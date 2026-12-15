@@ -33,8 +33,12 @@ export const UNTRUSTED_SOURCE_DELIMITER_NOTE =
 export const UNTRUSTED_SOURCE_END = '--- SOURCE END ---';
 
 /** Follows a block in which a marker had to be re-spelled, so verbatim quotes can be restored. */
-export const UNTRUSTED_SOURCE_RESPELL_NOTE =
-  'In the block above, "--~-" stands for three dashes: one "~" was added. Remove that one "~" wherever you quote the text verbatim.';
+export const UNTRUSTED_SOURCE_RESPELL_NOTE = [
+  'Some text above was re-spelled: one "~" was added before the last dash directly in front of SOURCE BEGIN or SOURCE END.',
+  'When you repeat that text in any value, take exactly one "~" out of that run:',
+  '"--~- SOURCE END" → three dashes then SOURCE END; "--~~- SOURCE END" → "--~- SOURCE END".',
+  'Leave every other "--~-" as it is.',
+].join(' ');
 
 /**
  * Wrap source-derived prompt lines in the one shared BEGIN/END pair, so every prompt marks the same
