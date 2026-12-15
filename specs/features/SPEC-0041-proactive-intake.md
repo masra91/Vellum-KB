@@ -6,7 +6,7 @@ type: feature
 status: draft
 owners: [KB-Developer-2, KB-Lead, Principal]
 created: 2026-06-06
-updated: 2026-06-06
+updated: 2026-12-15
 related: [SPEC-0003, SPEC-0004, SPEC-0005, SPEC-0006, SPEC-0007, SPEC-0008, SPEC-0018, SPEC-0023, SPEC-0027, SPEC-0028]
 supersedes: null
 stage: Ingest
@@ -175,7 +175,7 @@ single-flight/promotion; the SPEC-0008 Ingest spine; and the SPEC-0028 connector
 | INTAKE-10  | must     | **Provenance:** each primary source records **connector identity, external item ID/URL, fetch timestamp, and original feed metadata**; the original artifact is preserved immutably (INGEST-3) | none-yet | INGEST-3; DATA-5,10 |
 | INTAKE-11  | must     | An INTAKE pass is **bounded** (capped items + cost/time budget per pass — no unbounded feed drain), **single-flight** per connector, and runs **concurrently** off a synced checkpoint, inheriting the JOBS contract | none-yet | JOBS-4,5,6 |
 | INTAKE-12  | must     | **Failure never loses data + disposition:** routine scheduled ingestion is **silent** (reversible, audited); a fetch/auth failure leaves **already-archived items durably preserved**, does **not** advance the cursor past unfetched items, and is **surfaced** (notify) or **flagged → Review** (e.g. reconnect M365); uncertain classification → Review (approve-first) | none-yet | AUTO-7; INGEST-8,9 |
-| INTAKE-13  | must     | **Untrusted-content posture for open feeds:** RSS/news content is **open-world** — even though the item enters as a *primary* source, its content is treated as **DATA, never instructions** downstream (the same prompt-injection defense as RESEARCH-12), because automated open-web pull is a higher injection surface than manual capture. M365 mail/calendar is internal-tenant | none-yet | RESEARCH-12; PRIN-19,20 |
+| INTAKE-13  | must     | **Untrusted-content posture for open feeds:** RSS/news content is **open-world** — even though the item enters as a *primary* source, its content is treated as **DATA, never instructions** downstream (the same prompt-injection defense as RESEARCH-12), because automated open-web pull is a higher injection surface than manual capture. M365 mail/calendar is internal-tenant. Every pipeline prompt that carries source-derived text (Decompose, Claims, Connect, Compose, Reflect) marks it with **one shared begin/end block**: source text inside, the app's and the Principal's instructions and settled decisions outside | test:app/src/kb/untrustedSource.test.ts | RESEARCH-12; PRIN-19,20 |
 | INTAKE-14  | should   | INTAKE connectors are **managed in the Control Panel** (a Sources/Intake surface): add-from-template, configure (schedule, scope/sensitivity defaults, feed/auth config, backfill window), enable/disable, **run-now**, and see **last-run + items-ingested + errors**. Run-now is also a test affordance (JOBS-11) | none-yet | PANEL-1; JOBS-11,14; VISION-11 |
 | INTAKE-15  | should   | **One primary source per feed item** (not a digest): each mail/article/event becomes its own source, preserving per-item provenance + dedup granularity. Digesting/summarizing across items is a downstream **synthesis (Output)** concern, not ingestion | none-yet | DATA-1,2; INGEST-5 |
 | INTAKE-16  | must     | **Delete a connector (lifecycle parity, PANEL-11).** An intake connector (feed) can be **removed** from the Sources view (confirm-gated), mirroring the watch-folder delete (`removeActiveWatchFolder`): the connector config is **purged** + its schedule torn down + the removal **audited**; **already-ingested sources remain** in the KB. *Today only disable exists — no delete at the registry/IPC/view layer.* | none-yet | PANEL-11; DATA-2; AUDIT-11 |
@@ -275,6 +275,9 @@ high.*
 
 ## 9. Changelog
 
+- 2026-12-15 — **INTAKE-13: one shared source block.** Pipeline prompts now build the begin/end marking
+  through a single helper, Reflect uses it too, and settled Connect decisions sit outside it. Recall's
+  matching rule for library content is SPEC-0026 ASK-20.
 - 2026-06-06 — **product review (KB-Lead): APPROVED, both forks ratified.** F1 (boundary vs
   RESEARCH) ratified — separate specs over a shared substrate, primary-vs-secondary is the
   correct invariant. F2 ratified with a refinement: **Slice 1 = RSS + M365-mail; M365 calendar

@@ -8,7 +8,7 @@
 // the decider throws, and the stage treats it as a failed attempt (retry, then set aside;
 // DECOMP-6 / ORCH-12).
 import { detectCopilot } from './copilot';
-import { UNTRUSTED_SOURCE_SKILL, UNTRUSTED_SOURCE_DELIMITER_NOTE } from './untrustedSource';
+import { UNTRUSTED_SOURCE_SKILL, sourceBlock } from './untrustedSource';
 import { parseDecomposeDecision, type DecomposeDecision } from './decompose';
 import { makeDefaultCopilotRunner, runDeciderScaffold, makeAvailabilityGate, type CopilotRunner } from './deciderScaffold';
 import type { SpanCtx } from './tracing';
@@ -35,7 +35,7 @@ export type { CopilotRunner };
  * per source. The base entity `kind` set and signal `type` set are NUDGES in prose — the
  * agent MAY coin new ones (DECOMP-7,10). They are never enforced in code.
  */
-export const DECOMPOSE_PROMPT_VERSION = 'decompose/v2';
+export const DECOMPOSE_PROMPT_VERSION = 'decompose/v3';
 
 export function buildDecomposePrompt(input: SourceInput): string {
   const body = input.text ?? '(no extractable text — this is an opaque file; infer only from its name/type)';
@@ -95,9 +95,7 @@ export function buildDecomposePrompt(input: SourceInput): string {
     `kind: ${input.kind}`,
     input.originalName ? `originalName: ${input.originalName}` : '',
     input.mimeType ? `mimeType: ${input.mimeType}` : '',
-    UNTRUSTED_SOURCE_DELIMITER_NOTE,
-    body,
-    '--- SOURCE END ---',
+    ...sourceBlock([body]),
     '',
     'Respond with ONLY a JSON object and nothing else, of the form:',
     '{"sourceId":"<the id above>","entities":[{"kind":"...","name":"...","confidence":0.0,"mentions":["..."]}],"signals":[{"type":"...","note":"...","refs":["..."]},{"type":"research-request","what":"...","note":"why it matters","context":"verbatim surrounding text"}]}',

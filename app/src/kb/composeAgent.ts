@@ -9,7 +9,7 @@
 // ungrounded prose — the stage retries and then falls back to the structured blocks alone (never a
 // hard failure; unlike Research, Compose performs NO egress).
 import { detectCopilot } from './copilot';
-import { UNTRUSTED_SOURCE_SKILL, UNTRUSTED_SOURCE_DELIMITER_NOTE } from './untrustedSource';
+import { UNTRUSTED_SOURCE_SKILL, sourceBlock } from './untrustedSource';
 import { parseComposeDecision, type ComposeDecision } from './compose';
 import { makeDefaultCopilotRunner, runDeciderScaffold, makeAvailabilityGate, type CopilotRunner } from './deciderScaffold';
 import type { SpanCtx } from './tracing';
@@ -43,7 +43,7 @@ export type ComposeDecider = (input: ComposeInput, ctx?: SpanCtx) => Promise<Com
 export type { CopilotRunner };
 
 /** The versioned per-stage instruction template (SPEC-0046 §3/§4), composed per entity. */
-export const COMPOSE_PROMPT_VERSION = 'compose/v1';
+export const COMPOSE_PROMPT_VERSION = 'compose/v2';
 
 export function buildComposePrompt(input: ComposeInput): string {
   const claimLines = input.claims.map((c, i) => `  [${i + 1}] ${c.statement}  (source: ${c.title})`);
@@ -86,10 +86,8 @@ export function buildComposePrompt(input: ComposeInput): string {
       : []),
     `entity.kind: ${input.kind}`,
     `entity.name: ${input.name}`,
-    UNTRUSTED_SOURCE_DELIMITER_NOTE, // the claim statements + source titles below are untrusted DATA
     'CLAIMS (the ONLY material you may use; cite by number):',
-    ...claimLines,
-    '--- SOURCE END ---',
+    ...sourceBlock(claimLines), // the claim statements + source titles are untrusted DATA
     '',
     'Respond with ONLY a JSON object and nothing else, of the form:',
     '{"sections":[{"heading":"<omit on the first/lede section>","sentences":[{"text":"<one prose sentence, may contain [[Entity]] links, NO citation markers>","claims":[1,2]}]}]}',

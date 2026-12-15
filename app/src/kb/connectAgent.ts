@@ -8,7 +8,7 @@
 // failure the decider throws, and the stage treats it as a failed attempt (retry, then set
 // aside; CONNECT-14 / ORCH-12).
 import { detectCopilot } from './copilot';
-import { UNTRUSTED_SOURCE_SKILL, UNTRUSTED_SOURCE_DELIMITER_NOTE } from './untrustedSource';
+import { UNTRUSTED_SOURCE_SKILL, sourceBlock } from './untrustedSource';
 import { parseConnectDecision, type Candidate, type ConnectDecision } from './connect';
 import { makeDefaultCopilotRunner, runDeciderScaffold, makeAvailabilityGate, type CopilotRunner } from './deciderScaffold';
 import type { SpanCtx } from './tracing';
@@ -56,7 +56,7 @@ export type ConnectDecider = (set: CandidateSet, ctx?: SpanCtx) => Promise<Conne
 export type { CopilotRunner };
 
 /** The versioned per-stage instruction template (SPEC-0014 Q9 / SPEC-0020 §3.3). */
-export const CONNECT_PROMPT_VERSION = 'connect/v1';
+export const CONNECT_PROMPT_VERSION = 'connect/v2';
 
 export function buildConnectPrompt(set: CandidateSet): string {
   // PRIN-24 / "never surface ULIDs": reference each candidate's source by its HUMAN TITLE, never the
@@ -114,15 +114,14 @@ export function buildConnectPrompt(set: CandidateSet): string {
     '',
     `blockKey: ${set.blockKey}`,
     `kind: ${set.kind}`,
-    UNTRUSTED_SOURCE_DELIMITER_NOTE, // the candidate/existing-node names + mentions below are untrusted DATA
-    'CANDIDATES:',
-    ...candidateLines,
-    'EXISTING NODES (same block — fold a cluster into one only if truly the same thing):',
-    ...existingLines,
+    'The block below lists the CANDIDATES and the EXISTING NODES (same block — fold a cluster into one',
+    'only if truly the same thing).',
+    // The candidate/existing-node names + mentions are untrusted DATA.
+    ...sourceBlock(['CANDIDATES:', ...candidateLines, 'EXISTING NODES:', ...existingLines]),
+    // Decided verdicts are authoritative, not source text, so they sit OUTSIDE the source block.
     ...(priorDecisionLines
       ? ['ALREADY-DECIDED PAIRS (durable verdicts — resolve against these, NEVER re-ask):', ...priorDecisionLines]
       : []),
-    '--- SOURCE END ---',
     '',
     'Optionally add reviews[] for genuinely ambiguous merges — the affected candidates are',
     'parked, not merged, until answered. For each such review you MUST make the candidates',

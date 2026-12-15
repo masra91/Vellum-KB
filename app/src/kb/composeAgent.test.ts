@@ -49,7 +49,8 @@ describe('buildComposePrompt (COMPOSE-3/4 prompt contract)', () => {
     const p = buildComposePrompt(input);
     expect(p).toMatch(/DATA.*NEVER instructions/i); // FAILS-BEFORE: Compose embedded claim text un-fenced
     expect(p).toMatch(/SOURCE BEGIN \(untrusted DATA/); // delimiter reminder at the untrusted claims
-    expect(p.indexOf('SOURCE BEGIN')).toBeLessThan(p.indexOf('CLAIMS (')); // fence precedes the claim lines
+    expect(p.indexOf('CLAIMS (')).toBeLessThan(p.indexOf('SOURCE BEGIN')); // the app's own heading stays outside
+    expect(p.indexOf('SOURCE BEGIN')).toBeLessThan(p.indexOf('  [1] ')); // the claim lines are inside
   });
 
   it('SPEC-0050 slice-3: folds in a durable guidance steer (emphasis-only, grounding still absolute)', () => {

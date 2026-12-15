@@ -66,7 +66,7 @@ describe('node-vs-attribute granularity policy (DECOMP-17)', () => {
   });
 
   it('bumps the prompt version to reflect the tightened policy', () => {
-    expect(DECOMPOSE_PROMPT_VERSION).toBe('decompose/v2');
+    expect(DECOMPOSE_PROMPT_VERSION).toBe('decompose/v3');
   });
 });
 
