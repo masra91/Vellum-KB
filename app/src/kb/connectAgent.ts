@@ -79,7 +79,7 @@ export function buildConnectPrompt(set: CandidateSet): string {
       : null;
   return [
     'You are the Vellum Connect librarian. ENTITY RESOLUTION: decide which of these',
-    `per-source candidate mentions (all loosely grouped as kind "${set.kind}") refer to the`,
+    'per-source candidate mentions (all loosely grouped under the one kind given below) refer to the',
     'SAME real-world thing. The grouping is deliberately loose — it may over-group. SPLIT it',
     'into one CLUSTER per distinct real thing.',
     '',
@@ -112,12 +112,10 @@ export function buildConnectPrompt(set: CandidateSet): string {
     '(e.g. "S. Jobs" could be a different person), keep them in SEPARATE clusters and raise a',
     'review instead of guessing. A wrong merge conflates two real things.',
     '',
-    `blockKey: ${set.blockKey}`,
-    `kind: ${set.kind}`,
-    'The block below lists the CANDIDATES and the EXISTING NODES (same block — fold a cluster into one',
+    'The block below gives the blockKey and kind, then lists the CANDIDATES and the EXISTING NODES (same block — fold a cluster into one',
     'only if truly the same thing).',
     // The candidate/existing-node names + mentions are untrusted DATA.
-    ...sourceBlock(['CANDIDATES:', ...candidateLines, 'EXISTING NODES:', ...existingLines]),
+    ...sourceBlock([`blockKey: ${set.blockKey}`, `kind: ${set.kind}`, 'CANDIDATES:', ...candidateLines, 'EXISTING NODES:', ...existingLines]),
     // Decided verdicts are authoritative, not source text, so they sit OUTSIDE the source block.
     ...(priorDecisionLines
       ? ['ALREADY-DECIDED PAIRS (durable verdicts — resolve against these, NEVER re-ask):', ...priorDecisionLines]

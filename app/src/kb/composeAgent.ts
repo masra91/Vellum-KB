@@ -49,9 +49,7 @@ export function buildComposePrompt(input: ComposeInput): string {
   const claimLines = input.claims.map((c, i) => `  [${i + 1}] ${c.statement}  (source: ${c.title})`);
   const linkLine =
     input.links.length > 0
-      ? `These related entities have their own pages — when you mention one, write its name as a [[wikilink]]: ${input.links
-          .map((n) => `[[${n}]]`)
-          .join(', ')}.`
+      ? 'The RELATED ENTITIES listed in the block below have their own pages — when you mention one, write its name as a [[wikilink]].'
       : 'There are no related entities to link.';
   return [
     'You are the Vellum Compose editor. Write an ENCYCLOPEDIC page about ONE entity — like a',
@@ -84,10 +82,15 @@ export function buildComposePrompt(input: ComposeInput): string {
     ...(input.guidance && input.guidance.trim().length > 0
       ? [`EDITORIAL GUIDANCE (the user's standing steer for this entity — shape emphasis/framing, NEVER add ungrounded facts): ${input.guidance.trim()}`, '']
       : []),
-    `entity.kind: ${input.kind}`,
-    `entity.name: ${input.name}`,
-    'CLAIMS (the ONLY material you may use; cite by number):',
-    ...sourceBlock(claimLines), // the claim statements + source titles are untrusted DATA
+    'The block below names the entity and lists its CLAIMS (the ONLY material you may use; cite by number):',
+    // names, claim statements + source titles are untrusted DATA
+    ...sourceBlock([
+      `entity.kind: ${input.kind}`,
+      `entity.name: ${input.name}`,
+      ...(input.links.length > 0 ? [`RELATED ENTITIES: ${input.links.map((n) => `[[${n}]]`).join(', ')}`] : []),
+      'CLAIMS:',
+      ...claimLines,
+    ]),
     '',
     'Respond with ONLY a JSON object and nothing else, of the form:',
     '{"sections":[{"heading":"<omit on the first/lede section>","sentences":[{"text":"<one prose sentence, may contain [[Entity]] links, NO citation markers>","claims":[1,2]}]}]}',

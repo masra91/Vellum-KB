@@ -111,10 +111,9 @@ export function buildClaimsPrompt(input: EntityInput): string {
         ]
       : []),
     `entityId: ${input.entityId}`,
-    `entity.kind: ${input.kind}`,
-    `entity.name: ${input.name}`,
     `sourceId: ${input.source.sourceId}`,
-    ...sourceBlock([body]),
+    'The block below names THIS entity, then gives the source text.',
+    ...sourceBlock([`entity.kind: ${input.kind}`, `entity.name: ${input.name}`, body]),
     '',
     'Respond with ONLY a JSON object and nothing else, of the form:',
     '{"entityId":"<the id above>","claims":[{"statement":"...","status":"fact","confidence":0.0,"mentions":["..."],"relatesTo":["..."]}],"signals":[{"type":"...","note":"...","refs":["..."]}],"reviews":[{"question":"...","detail":"...","refs":["..."]}]}',
