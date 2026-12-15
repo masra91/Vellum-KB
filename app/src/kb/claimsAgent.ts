@@ -8,7 +8,7 @@
 // graph). On any failure the decider throws and the stage treats it as a failed attempt
 // (retry, then set aside; CLAIMS-12 / ORCH-12).
 import { detectCopilot } from './copilot';
-import { UNTRUSTED_SOURCE_SKILL, UNTRUSTED_SOURCE_DELIMITER_NOTE } from './untrustedSource';
+import { UNTRUSTED_SOURCE_SKILL, sourceBlock } from './untrustedSource';
 import { parseClaimsDecision, type ClaimsDecision, CLAIM_STATUSES } from './claims';
 import type { SourceInput } from './decomposeAgent';
 import { makeDefaultCopilotRunner, runDeciderScaffold, makeAvailabilityGate, type CopilotRunner } from './deciderScaffold';
@@ -42,7 +42,7 @@ export type { CopilotRunner };
 /** The versioned per-stage instruction template (SPEC-0014 Q9 / SPEC-0016 §3.1), composed
  *  per entity. Signal `type` is an OPEN nudge in prose (CLAIMS-13); claim `status` is a
  *  CLOSED set enforced in code (CLAIMS-8) and stated here so the agent uses it correctly. */
-export const CLAIMS_PROMPT_VERSION = 'claims/v1';
+export const CLAIMS_PROMPT_VERSION = 'claims/v2';
 
 export function buildClaimsPrompt(input: EntityInput): string {
   const body =
@@ -111,12 +111,9 @@ export function buildClaimsPrompt(input: EntityInput): string {
         ]
       : []),
     `entityId: ${input.entityId}`,
-    `entity.kind: ${input.kind}`,
-    `entity.name: ${input.name}`,
     `sourceId: ${input.source.sourceId}`,
-    UNTRUSTED_SOURCE_DELIMITER_NOTE,
-    body,
-    '--- SOURCE END ---',
+    'The block below names THIS entity, then gives the source text.',
+    ...sourceBlock([`entity.kind: ${input.kind}`, `entity.name: ${input.name}`, body]),
     '',
     'Respond with ONLY a JSON object and nothing else, of the form:',
     '{"entityId":"<the id above>","claims":[{"statement":"...","status":"fact","confidence":0.0,"mentions":["..."],"relatesTo":["..."]}],"signals":[{"type":"...","note":"...","refs":["..."]}],"reviews":[{"question":"...","detail":"...","refs":["..."]}]}',

@@ -7,6 +7,7 @@ import { extractBalancedJson } from './jsonExtract';
 import { detectCopilot } from './copilot';
 import { normalizeStatement as normalizeStatementForCompare } from './directives';
 import { makeDefaultCopilotRunner, runDeciderScaffold, makeAvailabilityGate, type CopilotRunner } from './deciderScaffold';
+import { UNTRUSTED_SOURCE_SKILL, sourceBlock } from './untrustedSource';
 import type { AgentTrace } from './archivist';
 
 const COPILOT_TIMEOUT_MS = 120_000;
@@ -63,7 +64,7 @@ export type ReflectDecider = (ctx: ReflectContext) => Promise<ReflectResult>;
 
 export type { CopilotRunner };
 
-export const REFLECT_PROMPT_VERSION = 'reflect/v1';
+export const REFLECT_PROMPT_VERSION = 'reflect/v2';
 
 export function buildReflectPrompt(ctx: ReflectContext): string {
   const nodeLines = ctx.workingSet.map(
@@ -90,11 +91,11 @@ export function buildReflectPrompt(ctx: ReflectContext): string {
     'CONFIRM = supersede with the newer/stronger source and REJECT = keep BOTH (a genuine disagreement,',
     'both stay attributed). Only for a real incompatibility about one entity, NOT merely related claims.',
     '',
-    'Prior runs (for continuity — avoid re-chewing the same ground):',
-    ...journalLines,
+    UNTRUSTED_SOURCE_SKILL,
     '',
-    'Working set:',
-    ...nodeLines,
+    'The block below holds notes from PRIOR RUNS (for continuity — avoid re-chewing the same ground) and',
+    'the WORKING SET to inspect. Both carry text derived from sources.',
+    ...sourceBlock(['PRIOR RUNS:', ...journalLines, 'WORKING SET:', ...nodeLines]),
     '',
     'Respond with ONLY a JSON object and nothing else, of the form:',
     '{"inspected":"<short note on what you looked at>","findings":[{"summary":"...","kind":"additive|destructive","confidence":0.0,"writes":[{"rel":"...","content":"..."}],"review":{"question":"...","detail":"...","contradiction":{"entityRel":"...","statementA":"...","statementB":"..."}}}]}',
