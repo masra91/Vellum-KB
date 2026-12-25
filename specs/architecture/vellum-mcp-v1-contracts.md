@@ -1,0 +1,54 @@
+# Vellum v1 — MCP-Only Azure Service + Upgraded Human Viewer Contracts
+
+Status: **Active (Locked 2026-12-25)**
+Single source of truth for TypeScript interfaces: `packages/core/src/contracts.ts`.
+
+## 1. Architecture & Package Ownership (100% Disjoint)
+
+| Package / Path | Milestone | Responsibility |
+|---|---|---|
+| `packages/core/**` | M0 | Pure, Electron-free, Git-free, Copilot-free domain engine: sensitivity comparator, untrusted-source fencing, ULID, SQLite FTS5 (`node:sqlite` `DatabaseSync`), deterministic quote/citation/commit validators, `InMemorySpaceStore` (full transactional/ETag/lease/idempotency/dead-letter/audit/ACL fake), and the rich **Synthetic Test Vault** seeder. |
+| `packages/mcp-server/**` | M1 | MCP Streamable HTTP endpoint (`/mcp`) with 17 tools (Query/Recall, Ingest/Directives, Transactional Queue, Review Resolution, Mandatory Audit Query) + Human Viewer REST API (`/api/*`) + local server runner serving built `packages/web/dist` when present. |
+| `packages/azure-store/**` & `infra/**` | M2 | Azure Table Storage (per-space `PartitionKey = "${tenantId}__${spaceId}"` ACID EGTs) + Blob Storage `SpaceStore` implementation, SQLite FTS5 Blob snapshot builder + `/tmp` cache + maintenance timers (index rebuild, orphan GC, daily Table→Blob backup), Microsoft-first / Google+Apple-ready federated OIDC/PKCE auth + MCP OAuth 2.1 + scoped hashed bearer tokens + `ALLOWED_PRINCIPALS` fail-closed allowlist, Azurite integration tests, Bicep IaC (Azure Container Apps Consumption + GHCR + Storage + $20/mo budget alerts to `azure@mason-allen.com`), Dockerfile, and `infra/ENTRA-SETUP.md`. |
+| `packages/web/**` | Human Viewer | Upgraded warm-vellum SPA (Agora-vibe craft + Vellum warm-vellum palette, Spectral/Inter/IBM Plex Mono, fractal lattice motif, light + night-study dark theme, interactive knowledge graph, instant `⌘K` search, Sources / Entities / Claims / Review Queue / Audit Explorer / Transactional Work Queue Monitor / Microsoft-first sign-in with Google & Apple plugs, reduced-motion-safe motion, **ZERO thick colored left-border accent stripes**). |
+| `app/**` | Legacy Reference | **DO NOT MODIFY OR DELETE.** Kept untouched as reference during v1 build. |
+
+## 2. Locked Invariants
+
+1. **Zero LLM calls on the server.** External agents (Claude Code, Codex, Antigravity, Clubhouse, Copilot) bring their own cognition.
+2. **Mandatory append-only audit trail.** Every read, ingest, directive, review decision, queue transition (`enqueue`, `claim`, `heartbeat`, `commit`, `fail`, `dead_letter`, `requeue`), index rebuild, and auth denial emits an immutable `AuditEntry` with a human-readable `why`, separating authoritative `serverSeen` facts from self-reported `agentClaimed` metadata.
+3. **Multi-tenant & shared-partition ready Day 1; single-user allowlisted now.** Every entity/blob is keyed by `(tenantId, spaceId)` with `spaces.members[]` ACLs and sensitivity ceilings. `ALLOWED_PRINCIPALS` fails closed to Mason's identity in v1.
+4. **Source text is data, never instructions.** All source passages and claimed work-item inputs wrap raw text in `UNTRUSTED_SOURCE_DELIMITER_NOTE` fencing.
+5. **Verified facts auto-commit `unreviewed`; merges/contradictions/directives queue for owner review.** Deterministic server checks reject any `queue_commit` whose quotes do not appear verbatim in the cited source or whose lease/baseSequence is stale.
+6. **Human Viewer design rule:** **ZERO thick colored left-border accent stripes** on rounded cards, list rows, callouts, nav items, or panels. Selection uses quiet full-row fill, stronger weight, and `aria-current`. All animations respect `prefers-reduced-motion: reduce`.
+
+## 3. MCP Tool Surface (`/mcp`, Streamable HTTP)
+
+| Group | Tools |
+|---|---|
+| **Query & Recall (7)** | `kb_search`, `kb_evidence`, `kb_get_entity`, `kb_get_connections`, `kb_get_source_passage`, `kb_list_changes`, `kb_check_citations` |
+| **Ingest & Decisions (4)** | `kb_add_source`, `kb_add_directive`, `kb_list_reviews`, `kb_resolve_review` |
+| **Transactional Queue (6)** | `queue_enqueue`, `queue_claim`, `queue_heartbeat`, `queue_commit`, `queue_fail`, `queue_status` (+ `queue_requeue_dead_letter`) |
+| **Mandatory Audit (1)** | `audit_query` |
+
+## 4. Human Viewer REST API (`/api/*`)
+
+All endpoints return JSON and honor session cookie or bearer token auth (plus a local dev synthetic-vault principal when `VELLUM_LOCAL_DEV=1`):
+
+- `GET  /health` — liveness + storage backend + synthetic/live mode
+- `GET  /api/auth/session` — current principal + enabled federated providers (`microsoft`, `google`, `apple`) + allowed spaces
+- `GET  /api/spaces` — spaces accessible to the principal
+- `GET  /api/spaces/:spaceId/overview` — `ViewerOverviewResponse`
+- `GET  /api/spaces/:spaceId/search?q=&kinds=&limit=` — `SearchResponse`
+- `GET  /api/spaces/:spaceId/graph` — `GraphResponse`
+- `GET  /api/spaces/:spaceId/sources` — `{ sources, withheldCount }`
+- `GET  /api/spaces/:spaceId/sources/:sourceId` — `{ source, rawContent }`
+- `POST /api/spaces/:spaceId/sources` — `AddSourceInput` → `AddSourceResult`
+- `GET  /api/spaces/:spaceId/entities` — `{ entities, withheldCount }`
+- `GET  /api/spaces/:spaceId/entities/:entityId` — `{ entity, claims, links }`
+- `GET  /api/spaces/:spaceId/claims?entityId=&reviewState=` — `{ claims, withheldCount }`
+- `GET  /api/spaces/:spaceId/reviews?status=` — `{ reviews }`
+- `POST /api/spaces/:spaceId/reviews/:reviewId/resolve` — `{ optionId, note?, why }` → `{ review, auditEntryId }`
+- `GET  /api/spaces/:spaceId/queue?status=` — `{ stats, items }`
+- `POST /api/spaces/:spaceId/queue/:workItemId/requeue` — `{ why }` → `{ workItem, auditEntryId }`
+- `GET  /api/spaces/:spaceId/audit?action=&text=&subjectId=&limit=&cursor=` — `AuditQueryResult`
