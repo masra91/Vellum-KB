@@ -1,0 +1,120 @@
+import { createHash } from 'node:crypto';
+import type { CommitWorkInput, SensitivityLabel, SourceRecord } from './contracts.js';
+import { canPrincipalReadSensitivity } from './sensitivity.js';
+
+export interface SourceContent {
+  source: SourceRecord;
+  rawContent: string;
+}
+
+/** Match literal text first. Preserve original UTF-16 offsets even across CRLF and tabs. */
+export function verifyQuoteInSource(sourceContent: string, quote: string) {
+  const miss = { matched: false, startOffset: -1, endOffset: -1 };
+  if (!quote.trim()) return miss;
+  const exact = sourceContent.indexOf(quote);
+  if (exact >= 0) return { matched: true, startOffset: exact, endOffset: exact + quote.length };
+  const needle = quote.trim().replace(/\s+/g, ' ');
+  const haystack = sourceContent.replace(/\s+/g, ' ');
+  const index = haystack.indexOf(needle);
+  if (index < 0) return miss;
+  let startOffset = index;
+  let endOffset = index + needle.length;
+  let skipped = 0;
+  for (const run of sourceContent.matchAll(/\s+/g)) {
+    const position = run.index - skipped;
+    if (position >= index + needle.length) break;
+    const extra = run[0].length - 1;
+    if (position < index) startOffset += extra;
+    endOffset += extra;
+    skipped += extra;
+  }
+  return { matched: true, startOffset, endOffset };
+}
+
+export function assertText(value: string, field: string) {
+  if (!value?.trim()) throw new Error(field + ' must not be empty');
+}
+
+export function validateCommitResult(
+  result: CommitWorkInput['result'],
+  sourcesById: ReadonlyMap<string, SourceContent>,
+  principalMaxSensitivity: SensitivityLabel,
+  parentDepth: number,
+): void {
+  if (
+    !Number.isInteger(parentDepth) ||
+    parentDepth < 0 ||
+    parentDepth > 2 ||
+    (parentDepth === 2 && result.followUpWork?.length)
+  ) {
+    throw new Error('Invalid work depth (maximum 2)');
+  }
+  function source(id: string) {
+    const row = sourcesById.get(id);
+    if (!row || row.source.id !== id || row.source.status !== 'accepted')
+      throw new Error('Missing or unaccepted cited source');
+    if (!canPrincipalReadSensitivity(principalMaxSensitivity, row.source.sensitivity))
+      throw new Error('Source exceeds sensitivity ceiling');
+    return row.rawContent;
+  }
+  function confidence(n: number) {
+    if (!Number.isFinite(n) || n < 0 || n > 1) throw new Error('Invalid confidence');
+  }
+  for (const entity of result.entities ?? []) {
+    assertText(entity.name, 'Entity name');
+    assertText(entity.kind, 'Entity kind');
+    confidence(entity.confidence);
+    entity.derivedFrom.forEach(source);
+  }
+  for (const claim of result.claims ?? []) {
+    assertText(claim.statement, 'Claim statement');
+    confidence(claim.confidence);
+    if (!claim.quotes.length) throw new Error('Claim requires a source quote');
+    for (const citation of claim.quotes) {
+      const raw = source(citation.sourceId);
+      const { startOffset, endOffset } = citation;
+      const match = verifyQuoteInSource(raw, citation.quote);
+      if (!match.matched) throw new Error('Quote not found in cited source');
+      if (startOffset !== undefined || endOffset !== undefined) {
+        const start = startOffset ?? match.startOffset;
+        const end = endOffset ?? match.endOffset;
+        const range = verifyQuoteInSource(raw.slice(start, end), citation.quote);
+        if (
+          !Number.isInteger(start) ||
+          !Number.isInteger(end) ||
+          start < 0 ||
+          end > raw.length ||
+          !range.matched ||
+          range.startOffset !== 0 ||
+          range.endOffset !== end - start
+        ) {
+          throw new Error('Quote offsets do not match cited source');
+        }
+      }
+    }
+  }
+  for (const link of result.links ?? []) {
+    confidence(link.confidence);
+    link.sourceIds.forEach(source);
+  }
+  for (const review of result.reviews ?? []) {
+    review.sourceIds.forEach(source);
+    if (!review.options.length || new Set(review.options.map((o) => o.id)).size !== review.options.length) {
+      throw new Error('A review requires distinct options');
+    }
+  }
+  for (const work of result.followUpWork ?? []) assertText(work.why, 'Follow-up why');
+}
+
+/** Stable JSON object ordering at every depth, retaining the order of arrays. */
+export function payloadSha256(obj: unknown): string {
+  const canonical = JSON.stringify(obj, (_key, value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, value[key]]),
+    );
+  });
+  return createHash('sha256').update(canonical).digest('hex');
+}
