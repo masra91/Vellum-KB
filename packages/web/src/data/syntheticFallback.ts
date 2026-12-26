@@ -48,7 +48,7 @@ export interface SessionInfo {
   authenticated: boolean;
   mode: 'live' | 'synthetic';
   allowlistMode: 'single-user-fail-closed';
-  principal: PrincipalContext;
+  principal: PrincipalContext | null;
   providers: FederatedProviderStatus[];
   tokens: TokenSummaryDTO[];
 }
@@ -3526,11 +3526,23 @@ export function createSyntheticStore() {
       let list = [...ds.audit];
       if (filter.action) list = list.filter((e) => e.action === filter.action);
       if (filter.connectionId) list = list.filter((e) => e.connectionId === filter.connectionId);
-      if (filter.subjectId) {
-        const s = filter.subjectId.toLowerCase();
+      if (filter.subjectId?.trim()) {
+        const s = filter.subjectId.trim().toLowerCase();
         list = list.filter((e) =>
           Object.values(e.subjectIds).some((v) => typeof v === 'string' && v.toLowerCase().includes(s)),
         );
+      }
+      if (filter.since) {
+        const sinceMs = Date.parse(filter.since);
+        if (!Number.isNaN(sinceMs)) {
+          list = list.filter((e) => Date.parse(e.ts) >= sinceMs);
+        }
+      }
+      if (filter.until) {
+        const untilMs = Date.parse(filter.until);
+        if (!Number.isNaN(untilMs)) {
+          list = list.filter((e) => Date.parse(e.ts) <= untilMs);
+        }
       }
       if (filter.text?.trim()) {
         const q = filter.text.trim().toLowerCase();
@@ -3542,10 +3554,15 @@ export function createSyntheticStore() {
             JSON.stringify(e.serverSeen).toLowerCase().includes(q),
         );
       }
+      const totalMatched = list.length;
+      const offset = filter.cursor ? Math.max(0, Number.parseInt(filter.cursor, 10) || 0) : 0;
       const limit = filter.limit ?? 100;
+      const page = list.slice(offset, offset + limit);
+      const nextOffset = offset + page.length;
       return {
-        entries: list.slice(0, limit),
-        totalMatched: list.length,
+        entries: page,
+        nextCursor: nextOffset < totalMatched ? String(nextOffset) : undefined,
+        totalMatched,
       };
     },
   };

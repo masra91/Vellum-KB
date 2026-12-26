@@ -210,6 +210,23 @@ export type AccessCheckResult =
   | { ok: true }
   | { ok: false; status: 403; error: string; reason: 'missing_scope' | 'space_not_allowed' };
 
+async function recordDeniedAudit(
+  store: SpaceStore,
+  entry: Parameters<SpaceStore['appendAudit']>[0],
+): Promise<void> {
+  try {
+    await store.appendAudit(entry);
+  } catch {
+    if (entry.spaceId !== '_global') {
+      try {
+        await store.appendAudit({ ...entry, spaceId: '_global' });
+      } catch {
+        // Never let missing-space audit persistence errors turn a 403 Forbidden into a 404/500.
+      }
+    }
+  }
+}
+
 /**
  * Enforces `ConnectionScope` and `allowedSpaces` for an authenticated principal.
  * Emits a mandatory `auth.denied` audit entry via `store.appendAudit` on every denial.
@@ -221,7 +238,7 @@ export async function enforceAccess(
 ): Promise<AccessCheckResult> {
   if (!hasAnyScope(principal, opts.requiredScopes)) {
     const scopeText = opts.requiredScopes.join(' or ');
-    await store.appendAudit({
+    await recordDeniedAudit(store, {
       tenantId: principal.tenantId,
       spaceId: opts.spaceId ?? '_global',
       action: 'auth.denied',
@@ -246,7 +263,7 @@ export async function enforceAccess(
   }
 
   if (opts.spaceId !== undefined && !isSpaceAllowed(principal, opts.spaceId)) {
-    await store.appendAudit({
+    await recordDeniedAudit(store, {
       tenantId: principal.tenantId,
       spaceId: opts.spaceId,
       action: 'auth.denied',

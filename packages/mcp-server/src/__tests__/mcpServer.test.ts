@@ -1,6 +1,9 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { PrincipalContext } from '@vellum/core';
@@ -10,12 +13,16 @@ import {
   VELLUM_MCP_TOOL_NAMES,
   createLocalDevAuthResolver,
   createStaticBearerAuthResolver,
+  redactSensitiveText,
   sanitizeErrorMessage,
   startVellumServer,
   type AuthResolver,
   type StartedVellumServer,
 } from '../index.js';
 import { StubSpaceStore } from './stubStore.js';
+
+const execFileAsync = promisify(execFile);
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 
 const TENANT_ID = 'tenant_test';
 const SPACE_MAIN = 'space_main';
@@ -1151,6 +1158,303 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       expect(sanitized).not.toContain('supersecret');
       expect(sanitized).not.toContain('/Users/mason');
       expect(sanitized).not.toContain('internalStack');
+    });
+  });
+
+  describe('Security remediation regression tests', () => {
+    it('tightens sanitizeErrorMessage and redactSensitiveText so /app/dist/service.js, apiKey=EXAMPLE, and password: EXAMPLE never leak', () => {
+      const leakErr = new Error(
+        'Crash in /app/dist/service.js with apiKey=EXAMPLE and password: EXAMPLE and sig=abc123token\n    at run (/app/dist/service.js:42:9)',
+      );
+      const sanitized = sanitizeErrorMessage(leakErr);
+      expect(sanitized).not.toContain('/app/dist/service.js');
+      expect(sanitized).not.toContain('apiKey=EXAMPLE');
+      expect(sanitized).not.toContain('password: EXAMPLE');
+      expect(sanitized).not.toContain('EXAMPLE');
+      expect(sanitized).not.toContain('abc123token');
+
+      // Unexpected JS runtime errors fall back to safe generic message
+      expect(sanitizeErrorMessage(new TypeError("Cannot read properties of undefined (reading 'secret')"))).toBe(
+        'Internal server error',
+      );
+
+      // redactSensitiveText preserves non-secret context while scrubbing secrets & paths
+      const redactedWorkerErr = redactSensitiveText(
+        'Upstream failed at /app/dist/service.js: Bearer tok_live_999 apiKey=EXAMPLE password: EXAMPLE token=xyz secret=s1 sig=sig999\n    at worker (/Users/dev/worker.ts:12:4)',
+      );
+      expect(redactedWorkerErr).toContain('Upstream failed');
+      expect(redactedWorkerErr).not.toContain('/app/dist/service.js');
+      expect(redactedWorkerErr).not.toContain('/Users/dev/worker.ts');
+      expect(redactedWorkerErr).not.toContain('tok_live_999');
+      expect(redactedWorkerErr).not.toContain('EXAMPLE');
+      expect(redactedWorkerErr).not.toContain('xyz');
+      expect(redactedWorkerErr).not.toContain('s1');
+      expect(redactedWorkerErr).not.toContain('sig999');
+      expect(redactedWorkerErr).not.toContain('at worker');
+    });
+
+    it('redacts secrets and paths in queue_fail.error before storage and in MCP/REST workItem.errors responses', async () => {
+      const enq = await callMcpTool<{ workItem: { id: string } }>(
+        server.url,
+        WORKER_TOKEN,
+        'queue_enqueue',
+        {
+          spaceId: SPACE_MAIN,
+          type: 'compose_summary',
+          inputRefs: ['src_seed_1'],
+          maxAttempts: 1,
+          why: 'regression test for worker error redaction',
+        },
+      );
+      expect(enq.isError).toBe(false);
+      const workItemId = enq.data.workItem.id;
+
+      const claimed = await callMcpTool<{ workItem: { id: string; leaseToken: string } }>(
+        server.url,
+        WORKER_TOKEN,
+        'queue_claim',
+        { spaceId: SPACE_MAIN, capabilities: ['compose_summary'] },
+      );
+      expect(claimed.isError).toBe(false);
+      expect(claimed.data.workItem.id).toBe(workItemId);
+
+      const failed = await callMcpTool<{ workItem: { errors: Array<{ message: string }> } }>(
+        server.url,
+        WORKER_TOKEN,
+        'queue_fail',
+        {
+          spaceId: SPACE_MAIN,
+          workItemId,
+          leaseToken: claimed.data.workItem.leaseToken,
+          error:
+            'Parser crashed in /app/dist/service.js with Bearer secret_abc apiKey=EXAMPLE password: EXAMPLE sig=rawsig123\n    at parse (/Users/mason/worker.ts:88:2)',
+          retryable: false,
+          why: 'recording sanitized failure',
+        },
+      );
+      expect(failed.isError).toBe(false);
+      const errMsg = failed.data.workItem.errors[0]?.message ?? '';
+      expect(errMsg).not.toContain('/app/dist/service.js');
+      expect(errMsg).not.toContain('/Users/mason');
+      expect(errMsg).not.toContain('secret_abc');
+      expect(errMsg).not.toContain('EXAMPLE');
+      expect(errMsg).not.toContain('rawsig123');
+      expect(errMsg).not.toContain('at parse');
+
+      // Also verify REST GET /queue returns redacted errors (even for pre-existing dirty store records)
+      const restQueue = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/queue?status=dead_letter`, {
+        headers: { Authorization: `Bearer ${OWNER_TOKEN}` },
+      });
+      expect(restQueue.status).toBe(200);
+      const queueBody = (await restQueue.json()) as {
+        items: Array<{ id: string; errors: Array<{ message: string }> }>;
+      };
+      const found = queueBody.items.find((i) => i.id === workItemId);
+      expect(found).toBeDefined();
+      expect(found!.errors[0]?.message).not.toContain('EXAMPLE');
+      expect(found!.errors[0]?.message).not.toContain('/app/dist/service.js');
+    });
+
+    it('blocks static file symlinks escaping staticDir, symlink components under assets/, and escaping SPA index.html symlinks', async () => {
+      const outsideDir = await mkdtemp(path.join(os.tmpdir(), 'vellum-outside-secret-'));
+      const symStaticDir = await mkdtemp(path.join(os.tmpdir(), 'vellum-sym-static-'));
+      try {
+        const outsideSecret = path.join(outsideDir, 'secret.txt');
+        await writeFile(outsideSecret, 'TOP_SECRET_OUTSIDE_DATA');
+
+        await writeFile(path.join(symStaticDir, 'index.html'), '<!doctype html><html><body>OK</body></html>');
+        await writeFile(path.join(symStaticDir, 'legit.js'), 'console.log("ok");');
+        await mkdir(path.join(symStaticDir, 'assets'), { recursive: true });
+        await symlink(outsideSecret, path.join(symStaticDir, 'escape.txt'));
+        await symlink(path.join(symStaticDir, 'legit.js'), path.join(symStaticDir, 'assets', 'linked.js'));
+
+        const symServer = await startVellumServer({
+          store,
+          auth: createLocalDevAuthResolver(),
+          staticDir: symStaticDir,
+        });
+        try {
+          const escapeRes = await fetch(`${symServer.url}/escape.txt`);
+          expect(escapeRes.status).toBe(403);
+          expect(await escapeRes.text()).not.toContain('TOP_SECRET_OUTSIDE_DATA');
+
+          const assetSymRes = await fetch(`${symServer.url}/assets/linked.js`);
+          expect(assetSymRes.status).toBe(403);
+
+          // Now replace index.html with a symlink escaping staticDir and verify SPA fallback is blocked
+          await rm(path.join(symStaticDir, 'index.html'));
+          await symlink(outsideSecret, path.join(symStaticDir, 'index.html'));
+          const spaFallbackRes = await fetch(`${symServer.url}/spaces/personal-lab/overview`);
+          expect(spaFallbackRes.status).toBe(403);
+          expect(await spaFallbackRes.text()).not.toContain('TOP_SECRET_OUTSIDE_DATA');
+        } finally {
+          await symServer.close();
+        }
+      } finally {
+        await rm(symStaticDir, { recursive: true, force: true });
+        await rm(outsideDir, { recursive: true, force: true });
+      }
+    });
+
+    it('returns 403 Forbidden (never 404/500) for disallowed non-existent spaces even when appendAudit throws', async () => {
+      const strictAuditStore = Object.create(store) as StubSpaceStore;
+      strictAuditStore.appendAudit = async (entry) => {
+        if (entry.spaceId === 'space_does_not_exist') {
+          throw new Error('Space not found: space_does_not_exist');
+        }
+        return store.appendAudit(entry);
+      };
+
+      const aclServer = await startVellumServer({
+        store: strictAuditStore,
+        auth: createStaticBearerAuthResolver({ [READER_TOKEN]: readerPrincipal }),
+      });
+      try {
+        const res = await fetch(`${aclServer.url}/api/spaces/space_does_not_exist/overview`, {
+          headers: { Authorization: `Bearer ${READER_TOKEN}` },
+        });
+        expect(res.status).toBe(403);
+
+        const mcpRes = await callMcpTool<{ error: string; code: string }>(
+          aclServer.url,
+          READER_TOKEN,
+          'kb_search',
+          { spaceId: 'space_does_not_exist', query: 'probe' },
+        );
+        expect(mcpRes.isError).toBe(true);
+        expect(mcpRes.data.code).toBe('FORBIDDEN_SPACE');
+      } finally {
+        await aclServer.close();
+      }
+    });
+
+    it('rejects unknown extra keys via strict Zod schemas, blank why strings, and invalid ISO-8601 timestamps', async () => {
+      // Unknown extra key on kb_search must be rejected
+      const extraKeyRes = await mcpRequest<McpToolCallResult>(server.url, OWNER_TOKEN, 'tools/call', {
+        name: 'kb_search',
+        arguments: { spaceId: SPACE_MAIN, query: 'Vellum', unexpectedExtraKey: 'boom' },
+      });
+      expect(extraKeyRes.status).toBe(200);
+      expect(extraKeyRes.body.result?.isError).toBe(true);
+
+      // Blank whitespace-only why must be rejected
+      const blankWhyRes = await mcpRequest<McpToolCallResult>(server.url, OWNER_TOKEN, 'tools/call', {
+        name: 'kb_add_source',
+        arguments: {
+          spaceId: SPACE_MAIN,
+          title: 'Blank Why Test',
+          content: 'Some content',
+          why: '   ',
+        },
+      });
+      expect(blankWhyRes.body.result?.isError).toBe(true);
+
+      // Invalid ISO-8601 timestamp on kb_list_changes & audit_query must be rejected
+      const badSinceRes = await mcpRequest<McpToolCallResult>(server.url, OWNER_TOKEN, 'tools/call', {
+        name: 'kb_list_changes',
+        arguments: { spaceId: SPACE_MAIN, since: 'not-a-valid-date' },
+      });
+      expect(badSinceRes.body.result?.isError).toBe(true);
+
+      const badAuditSince = await fetch(
+        `${server.url}/api/spaces/${SPACE_MAIN}/audit?since=not-a-timestamp`,
+        { headers: { Authorization: `Bearer ${OWNER_TOKEN}` } },
+      );
+      expect(badAuditSince.status).toBe(400);
+
+      // Unknown extra key on REST POST body must return 400
+      const extraRestBody = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/sources`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${OWNER_TOKEN}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          title: 'Strict REST Test',
+          content: 'Body text',
+          why: 'testing strict schema',
+          rogueField: 123,
+        }),
+      });
+      expect(extraRestBody.status).toBe(400);
+    });
+
+    it('enforces Content-Type: application/json (415) on REST JSON POST routes and same-origin checks on mutations', async () => {
+      const wrongContentType = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/sources`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${OWNER_TOKEN}`,
+          'Content-Type': 'text/plain',
+        },
+        body: JSON.stringify({ title: 'x', content: 'y', why: 'z' }),
+      });
+      expect(wrongContentType.status).toBe(415);
+
+      const crossOriginRest = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/sources`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${OWNER_TOKEN}`,
+          'Content-Type': 'application/json',
+          Origin: 'https://evil.example',
+        },
+        body: JSON.stringify({ title: 'x', content: 'y', why: 'z' }),
+      });
+      expect(crossOriginRest.status).toBe(403);
+
+      const crossOriginMcp = await fetch(`${server.url}/mcp`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${OWNER_TOKEN}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          Origin: 'https://evil.example',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      });
+      expect(crossOriginMcp.status).toBe(403);
+
+      // Same-origin Origin header is permitted
+      const sameOriginRest = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/sources`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${OWNER_TOKEN}`,
+          'Content-Type': 'application/json',
+          Origin: server.url,
+        },
+        body: JSON.stringify({
+          title: 'Same Origin Source',
+          content: 'Allowed same-origin browser mutation.',
+          why: 'verify same-origin passes',
+        }),
+      });
+      expect(sameOriginRest.status).toBe(201);
+
+      // GET /auth/providers returns enabled providers
+      const providersRes = await fetch(`${server.url}/auth/providers`);
+      expect(providersRes.status).toBe(200);
+      expect(await providersRes.json()).toEqual({ enabledProviders: ['microsoft', 'google'] });
+    });
+
+    it('infra/local-dev.mjs fails fast without VELLUM_LOCAL_DEV=1 and refuses non-loopback HOST', async () => {
+      const scriptPath = path.join(REPO_ROOT, 'infra', 'local-dev.mjs');
+
+      // Missing VELLUM_LOCAL_DEV=1
+      await expect(
+        execFileAsync(process.execPath, [scriptPath], {
+          env: { ...process.env, VELLUM_LOCAL_DEV: '', HOST: '127.0.0.1' },
+        }),
+      ).rejects.toMatchObject({
+        stderr: expect.stringContaining('VELLUM_LOCAL_DEV=1'),
+      });
+
+      // Non-loopback HOST
+      await expect(
+        execFileAsync(process.execPath, [scriptPath], {
+          env: { ...process.env, VELLUM_LOCAL_DEV: '1', HOST: '0.0.0.0' },
+        }),
+      ).rejects.toMatchObject({
+        stderr: expect.stringContaining('non-loopback HOST'),
+      });
     });
   });
 });

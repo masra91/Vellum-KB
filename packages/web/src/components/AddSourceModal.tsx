@@ -1,22 +1,27 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { SensitivityLabel, SourceKind } from '@vellum/core';
 import { vellumClient } from '../api/client';
+import { useFocusTrap } from '../lib/useFocusTrap';
 import { IconClose } from './Icons';
 
 interface AddSourceModalProps {
   open: boolean;
   spaceId: string;
   spaceName: string;
+  disabled?: boolean;
   onClose: () => void;
-  onCreated: (sourceTitle: string) => void;
+  onCreated: (sourceTitle: string, workItemId?: string) => void;
+  onError?: (message: string) => void;
 }
 
 export const AddSourceModal: React.FC<AddSourceModalProps> = ({
   open,
   spaceId,
   spaceName,
+  disabled = false,
   onClose,
   onCreated,
+  onError,
 }) => {
   const [title, setTitle] = useState('');
   const [kind, setKind] = useState<SourceKind>('note');
@@ -27,6 +32,11 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
   const [autoEnqueue, setAutoEnqueue] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const panelRef = useRef<HTMLFormElement>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
+
+  useFocusTrap(open, panelRef, titleInputRef);
 
   useEffect(() => {
     if (!open) return;
@@ -41,6 +51,7 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (disabled) return;
     if (!title.trim() || !content.trim() || !why.trim()) {
       setError('Title, immutable raw content, and audit rationale ("Why") are all required.');
       return;
@@ -48,9 +59,10 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
     setSubmitting(true);
     setError(null);
     try {
-      await vellumClient.addSource({
+      const savedTitle = title.trim();
+      const result = await vellumClient.addSource({
         spaceId,
-        title: title.trim(),
+        title: savedTitle,
         kind,
         origin: origin.trim() || undefined,
         sensitivity,
@@ -58,15 +70,18 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
         why: why.trim(),
         autoEnqueueExtract: autoEnqueue,
       });
-      const savedTitle = title.trim();
       setTitle('');
       setOrigin('');
       setContent('');
       setWhy('');
-      onCreated(savedTitle);
+      setError(null);
+      onCreated(savedTitle, result.workItemId);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save source.');
+      const msg = err instanceof Error ? err.message : 'Unable to save source.';
+      // Preserve all user form drafts on failure and display clear error feedback
+      setError(msg);
+      onError?.(`Failed to save source: ${msg}`);
     } finally {
       setSubmitting(false);
     }
@@ -82,7 +97,7 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <form className="modal-panel" onSubmit={handleSubmit}>
+      <form ref={panelRef} className="modal-panel" tabIndex={-1} onSubmit={handleSubmit}>
         <div className="modal-panel__header">
           <div>
             <h2 id="add-source-title" className="modal-panel__title">
@@ -109,6 +124,7 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
               Title
             </label>
             <input
+              ref={titleInputRef}
               id="src-title"
               className="input"
               value={title}
@@ -212,7 +228,7 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="btn btn--primary" disabled={submitting}>
+          <button type="submit" className="btn btn--primary" disabled={submitting || disabled}>
             {submitting ? 'Saving…' : 'Save immutable source'}
           </button>
         </div>

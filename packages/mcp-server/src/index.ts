@@ -17,8 +17,10 @@ export {
 export {
   VELLUM_MCP_TOOL_NAMES,
   createVellumMcpServer,
+  redactSensitiveText,
   registerVellumMcpTools,
   sanitizeErrorMessage,
+  sanitizeWorkItem,
   type VellumMcpToolName,
 } from './mcpTools.js';
 

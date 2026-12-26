@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { readFile, stat } from 'node:fs/promises';
+import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -19,7 +19,7 @@ import {
   isSpaceAllowed,
   type AuthResolver,
 } from './authTypes.js';
-import { createVellumMcpServer, sanitizeErrorMessage } from './mcpTools.js';
+import { createVellumMcpServer, sanitizeErrorMessage, sanitizeWorkItem } from './mcpTools.js';
 
 export const DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MiB
 
@@ -100,27 +100,37 @@ const VALID_AUDIT_ACTIONS = new Set<AuditAction>([
   'auth.denied',
 ]);
 
-const RestAddSourceBodySchema = z.object({
-  title: z.string().min(1).max(500),
-  content: z.string().min(1),
-  origin: z.string().optional(),
-  kind: z.enum(['note', 'article', 'meeting', 'clip', 'document', 'agent-note']).optional(),
-  sensitivity: z.enum(SENSITIVITY_LABELS).optional(),
-  authoredByAgent: z.boolean().optional(),
-  idempotencyKey: z.string().min(1).optional(),
-  why: z.string().min(1),
-  autoEnqueueExtract: z.boolean().optional(),
-});
+const NonBlankWhySchema = z.string().trim().min(1, 'why must be a non-empty string');
+const ISO_TIMESTAMP_RE =
+  /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
 
-const RestResolveReviewBodySchema = z.object({
-  optionId: z.string().min(1),
-  note: z.string().optional(),
-  why: z.string().min(1),
-});
+const RestAddSourceBodySchema = z
+  .object({
+    title: z.string().trim().min(1).max(500),
+    content: z.string().min(1),
+    origin: z.string().optional(),
+    kind: z.enum(['note', 'article', 'meeting', 'clip', 'document', 'agent-note']).optional(),
+    sensitivity: z.enum(SENSITIVITY_LABELS).optional(),
+    authoredByAgent: z.boolean().optional(),
+    idempotencyKey: z.string().trim().min(1).optional(),
+    why: NonBlankWhySchema,
+    autoEnqueueExtract: z.boolean().optional(),
+  })
+  .strict();
 
-const RestRequeueBodySchema = z.object({
-  why: z.string().min(1),
-});
+const RestResolveReviewBodySchema = z
+  .object({
+    optionId: z.string().trim().min(1),
+    note: z.string().optional(),
+    why: NonBlankWhySchema,
+  })
+  .strict();
+
+const RestRequeueBodySchema = z
+  .object({
+    why: NonBlankWhySchema,
+  })
+  .strict();
 
 class HttpError extends Error {
   readonly status: number;
@@ -213,6 +223,47 @@ async function readJsonBody(req: IncomingMessage, maxBodyBytes: number): Promise
   } catch {
     throw new HttpError(400, 'Malformed JSON request body');
   }
+}
+
+function assertJsonContentType(req: IncomingMessage): void {
+  const raw = req.headers['content-type'];
+  const header = Array.isArray(raw) ? raw[0] : raw;
+  const mediaType = (header ?? '').split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  if (mediaType !== 'application/json') {
+    throw new HttpError(415, 'Unsupported Media Type: Content-Type must be application/json');
+  }
+}
+
+function validateSameOriginIfPresent(req: IncomingMessage): void {
+  const rawOrigin = req.headers.origin;
+  const origin = Array.isArray(rawOrigin) ? rawOrigin[0] : rawOrigin;
+  if (!origin) return;
+
+  const rawHost = req.headers.host;
+  const hostHeader = Array.isArray(rawHost) ? rawHost[0] : rawHost;
+  if (!hostHeader) {
+    throw new HttpError(403, 'Forbidden: Origin header could not be verified against Host');
+  }
+
+  let parsedOrigin: URL;
+  try {
+    parsedOrigin = new URL(origin);
+  } catch {
+    throw new HttpError(403, 'Forbidden: invalid Origin header');
+  }
+
+  if (parsedOrigin.host.toLowerCase() !== hostHeader.toLowerCase()) {
+    throw new HttpError(403, 'Forbidden: cross-origin mutation rejected');
+  }
+}
+
+function parseIsoTimestampParam(raw: string | null, name: string): string | undefined {
+  if (raw === null || raw === '') return undefined;
+  const trimmed = raw.trim();
+  if (!ISO_TIMESTAMP_RE.test(trimmed) || Number.isNaN(Date.parse(trimmed))) {
+    throw new HttpError(400, `Invalid query parameter '${name}': expected ISO-8601 timestamp`);
+  }
+  return trimmed;
 }
 
 function safeDecodeSegment(segment: string): string {
@@ -325,6 +376,12 @@ async function handleMcpRequest(
     return;
   }
 
+  if (method === 'POST' || method === 'DELETE') {
+    if (options.mode === 'local-synthetic' || options.mode === 'synthetic') {
+      validateSameOriginIfPresent(req);
+    }
+  }
+
   let parsedBody: unknown;
   if (method === 'POST') {
     parsedBody = await readJsonBody(req, maxBodyBytes);
@@ -368,6 +425,9 @@ async function handleApiRequest(
   if (!principal) return;
 
   const method = (req.method ?? 'GET').toUpperCase();
+  if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
+    validateSameOriginIfPresent(req);
+  }
   const pathname = url.pathname;
   const { store, auth } = options;
 
@@ -517,6 +577,7 @@ async function handleApiRequest(
       return;
     }
     if (method === 'POST') {
+      assertJsonContentType(req);
       if (
         !(await requireRestAccess(res, store, principal, {
           spaceId,
@@ -673,6 +734,7 @@ async function handleApiRequest(
       sendJson(res, 405, { error: 'Method not allowed' }, { Allow: 'POST' });
       return;
     }
+    assertJsonContentType(req);
     if (
       !(await requireRestAccess(res, store, principal, {
         spaceId,
@@ -725,7 +787,7 @@ async function handleApiRequest(
       store.getQueueStats(principal, spaceId),
       store.listWorkItems(principal, spaceId, status),
     ]);
-    sendJson(res, 200, { stats, items });
+    sendJson(res, 200, { stats, items: items.map(sanitizeWorkItem) });
     return;
   }
 
@@ -735,6 +797,7 @@ async function handleApiRequest(
       sendJson(res, 405, { error: 'Method not allowed' }, { Allow: 'POST' });
       return;
     }
+    assertJsonContentType(req);
     if (
       !(await requireRestAccess(res, store, principal, {
         spaceId,
@@ -751,7 +814,7 @@ async function handleApiRequest(
       return;
     }
     const requeued = await store.requeueDeadLetter(principal, spaceId, subId, parsed.data.why);
-    sendJson(res, 200, requeued);
+    sendJson(res, 200, { ...requeued, workItem: sanitizeWorkItem(requeued.workItem) });
     return;
   }
 
@@ -780,14 +843,16 @@ async function handleApiRequest(
       action = rawAction as AuditAction;
     }
     const limit = parsePositiveIntParam(url.searchParams.get('limit'), 1, 500, 'limit');
+    const since = parseIsoTimestampParam(url.searchParams.get('since'), 'since');
+    const until = parseIsoTimestampParam(url.searchParams.get('until'), 'until');
     const result = await store.queryAudit(principal, {
       spaceId,
       action,
       principalId: url.searchParams.get('principalId') || undefined,
       connectionId: url.searchParams.get('connectionId') || undefined,
       subjectId: url.searchParams.get('subjectId') || undefined,
-      since: url.searchParams.get('since') || undefined,
-      until: url.searchParams.get('until') || undefined,
+      since,
+      until,
       text: url.searchParams.get('text') || undefined,
       limit,
       cursor: url.searchParams.get('cursor') || undefined,
@@ -797,6 +862,27 @@ async function handleApiRequest(
   }
 
   sendJson(res, 404, { error: 'Not found' });
+}
+
+function isWithinRealDir(realRoot: string, realTarget: string): boolean {
+  return realTarget === realRoot || realTarget.startsWith(realRoot + path.sep);
+}
+
+async function hasSymlinkComponent(realRoot: string, relPath: string): Promise<boolean> {
+  const parts = relPath.split('/').filter(Boolean);
+  let cursor = realRoot;
+  for (const part of parts) {
+    cursor = path.join(cursor, part);
+    try {
+      const info = await lstat(cursor);
+      if (info.isSymbolicLink()) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 async function tryServeStaticFile(
@@ -828,22 +914,55 @@ async function tryServeStaticFile(
     return true;
   }
 
-  const rootDir = path.resolve(staticDir);
-  const relativePath = decodedPath === '/' ? 'index.html' : decodedPath.replace(/^\/+/, '');
-  const candidate = path.resolve(rootDir, relativePath);
+  let realStaticDir: string;
+  try {
+    realStaticDir = await realpath(staticDir);
+  } catch {
+    return false;
+  }
 
-  if (candidate !== rootDir && !candidate.startsWith(rootDir + path.sep)) {
+  const relativePath = decodedPath === '/' ? 'index.html' : decodedPath.replace(/^\/+/, '');
+  const candidate = path.resolve(realStaticDir, relativePath);
+
+  if (!isWithinRealDir(realStaticDir, candidate)) {
     sendJson(res, 403, { error: 'Forbidden path' });
     return true;
   }
 
-  const servePath = async (filePath: string): Promise<boolean> => {
+  const servePath = async (
+    filePath: string,
+    relPath: string,
+  ): Promise<'served' | 'forbidden' | 'not_found'> => {
+    const isAssetPath = relPath === 'assets' || relPath.startsWith('assets/');
+    if (isAssetPath && (await hasSymlinkComponent(realStaticDir, relPath))) {
+      return 'forbidden';
+    }
+
+    let realTarget: string;
     try {
-      const info = await stat(filePath);
-      if (!info.isFile()) return false;
-      const ext = path.extname(filePath).toLowerCase();
+      realTarget = await realpath(filePath);
+    } catch (err) {
+      const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+      if (code === 'ELOOP' || code === 'EACCES') {
+        return 'forbidden';
+      }
+      // Broken symlink inside staticDir should not fall through if it is a symlink itself
+      if (await hasSymlinkComponent(realStaticDir, relPath)) {
+        return 'forbidden';
+      }
+      return 'not_found';
+    }
+
+    if (!isWithinRealDir(realStaticDir, realTarget)) {
+      return 'forbidden';
+    }
+
+    try {
+      const info = await stat(realTarget);
+      if (!info.isFile()) return 'not_found';
+      const ext = path.extname(realTarget).toLowerCase();
       const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
-      const content = await readFile(filePath);
+      const content = await readFile(realTarget);
       res.statusCode = 200;
       res.setHeader('Content-Type', contentType);
       res.setHeader('Content-Length', content.byteLength);
@@ -852,20 +971,30 @@ async function tryServeStaticFile(
       } else {
         res.end(content);
       }
-      return true;
+      return 'served';
     } catch {
-      return false;
+      return 'not_found';
     }
   };
 
-  if (await servePath(candidate)) {
+  const directStatus = await servePath(candidate, relativePath);
+  if (directStatus === 'served') {
+    return true;
+  }
+  if (directStatus === 'forbidden') {
+    sendJson(res, 403, { error: 'Forbidden path' });
     return true;
   }
 
   // SPA fallback to index.html for extension-less client routes.
   if (!path.extname(relativePath)) {
-    const indexPath = path.join(rootDir, 'index.html');
-    if (await servePath(indexPath)) {
+    const indexPath = path.join(realStaticDir, 'index.html');
+    const fallbackStatus = await servePath(indexPath, 'index.html');
+    if (fallbackStatus === 'served') {
+      return true;
+    }
+    if (fallbackStatus === 'forbidden') {
+      sendJson(res, 403, { error: 'Forbidden path' });
       return true;
     }
   }
@@ -926,6 +1055,15 @@ export function createVellumHttpHandler(
         if (handled) return;
       }
 
+      if (pathname === '/auth/providers') {
+        if ((req.method ?? 'GET').toUpperCase() !== 'GET') {
+          sendJson(res, 405, { error: 'Method not allowed' }, { Allow: 'GET' });
+          return;
+        }
+        sendJson(res, 200, { enabledProviders: options.auth.getEnabledProviders() });
+        return;
+      }
+
       // 3. Stateless Streamable HTTP MCP endpoint
       if (pathname === '/mcp') {
         await handleMcpRequest(req, res, options, maxBodyBytes);
@@ -951,7 +1089,10 @@ export function createVellumHttpHandler(
         sendJson(res, err.status, { error: err.message }, err.headers);
         return;
       }
-      sendJson(res, mapDomainErrorToStatus(err), { error: sanitizeErrorMessage(err) });
+      const status = mapDomainErrorToStatus(err);
+      sendJson(res, status, {
+        error: status === 500 ? 'Internal server error' : sanitizeErrorMessage(err),
+      });
     }
   };
 }
