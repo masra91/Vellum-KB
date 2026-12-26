@@ -1,14 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect } from '@playwright/test';
-import { assertViewerLayout, dropFile, launchChromium, scan, spec, withLocalServer, withPreviewServer } from './browser.mjs';
+import { assertViewerLayout, dropFile, launchChromium, spec, withLocalServer, withPreviewServer } from './browser.mjs';
 
 const OUT_DIR =
   process.env.VELLUM_SHOTS_DIR ||
   '/Users/masonallen/.clubhouse/scratch/durable_1796088463808_4dr4jw/vellum-viewer-shots';
 const EXTERNAL_URL = process.env.VELLUM_BASE_URL || '';
 
-async function captureViews(baseUrl, live, seedLocal = false) {
+async function captureViews(baseUrl, live) {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const consoleErrors = [];
   const pageErrors = [];
@@ -22,17 +22,6 @@ async function captureViews(baseUrl, live, seedLocal = false) {
     });
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
-
-    // Never write on VELLUM_BASE_URL. Only seed the disposable --live instance.
-    if (seedLocal) {
-      for (const { name, mimeType, buffer, title } of [scan, spec]) {
-        const response = await context.request.post(baseUrl + '/api/spaces/personal-lab/files', {
-          multipart: { file: { name, mimeType, buffer }, title, sensitivity: 'internal',
-            why: 'Preserve the berth survey and interface specification.', autoEnqueue: String(name === scan.name) },
-        });
-        await expect(response).toBeOK();
-      }
-    }
 
     page.on('console', (msg) => {
       if (msg.type() === 'error') {
@@ -201,7 +190,7 @@ async function captureViews(baseUrl, live, seedLocal = false) {
 }
 
 async function main() {
-  if (process.argv.includes('--live')) return withLocalServer((url) => captureViews(url, true, true));
+  if (process.argv.includes('--live')) return withLocalServer((url) => captureViews(url, true));
   if (EXTERNAL_URL) return captureViews(EXTERNAL_URL, true);
 
   return withPreviewServer((url) => captureViews(url, false));

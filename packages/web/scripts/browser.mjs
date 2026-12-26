@@ -140,12 +140,12 @@ export async function withPreviewServer(run) {
   }
 }
 
-function fixture(name, mimeType, title) {
-  return { name, mimeType, title, buffer: fs.readFileSync(path.join(WEB_DIR, 'src/data/files', name)) };
+function fixture(name, mimeType) {
+  return { name, mimeType, buffer: fs.readFileSync(path.join(WEB_DIR, 'src/data/files', name)) };
 }
 
-export const scan = fixture('berth-wiring-scan.png', 'image/png', 'Berth 04 · Wiring survey');
-export const spec = fixture('glass-pier-berth-spec.pdf', 'application/pdf', 'Glass Pier · Berth specification');
+export const scan = fixture('berth-wiring-scan.png', 'image/png');
+export const spec = fixture('glass-pier-berth-spec.pdf', 'application/pdf');
 
 export async function dropFile(page, file, checkDrag = false) {
   const dataTransfer = await page.evaluateHandle(({ name, mimeType, bytes }) => {

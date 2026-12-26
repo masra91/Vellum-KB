@@ -64,7 +64,7 @@ node packages/web/scripts/capture-screenshots.mjs --live
 The live checks start fresh loopback servers with in-memory vaults. The
 interactive suite checks both note and file permission denials, counting
 intentional 403 network diagnostics separately from application errors.
-The live capture seeds the PDF and PNG on its disposable server.
+The read-only live capture uses the PDF and PNG seeded by the core package.
 
 For the standalone file journey and screenshots, build the viewer and run
 these commands with `VELLUM_BASE_URL` unset.
