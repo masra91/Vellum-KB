@@ -12,3 +12,4 @@ export { clearance } from './partition.js';
 export { cursorScope, changesPage } from './pagination.js';
 export { isoTime, sourceTiming, sourcePassage, entityCandidates } from './recall.js';
 export * from './search.js';
+export { reciprocalRankFuse, type SearchGraph } from './hybridRrf.js';

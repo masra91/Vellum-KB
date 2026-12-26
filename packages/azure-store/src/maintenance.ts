@@ -29,7 +29,7 @@ function maintain<T>(
 }
 export function rebuildSpaceIndex(store: AzureSpaceStore, tenantId: string, spaceId: string) {
   return maintain(store, tenantId, spaceId, 'Rebuild search index', async (t) => {
-    await t.load('source', 'entity', 'claim');
+    await t.load('source', 'entity', 'claim', 'link');
     await consistent(t);
     return buildSnapshot(t);
   });

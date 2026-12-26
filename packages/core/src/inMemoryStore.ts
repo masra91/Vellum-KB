@@ -442,12 +442,25 @@ export class InMemorySpaceStore implements SpaceStore {
     for (const source of d.replacements.values()) {
       if (op.canRead(source.sensitivity)) superseded.add(source.supersedesSourceId!);
     }
+    const sources = p.scopes.includes('read_sources') || p.scopes.includes('admin');
+    const hybrid = opts.mode === 'hybrid_rrf';
+    const local = (r: { tenantId: string; spaceId: string }) => r.tenantId === p.tenantId && r.spaceId === spaceId;
     const result = searchKnowledge({
       scope: cursorScope(p, spaceId, headSequence, op.max),
-      visibleEntities: [...d.entities.values()].filter(e => op.canRead(e.sensitivity)),
+      visibleEntities: [...d.entities.values()].filter(e =>
+        op.canRead(e.sensitivity) && (!hybrid || (local(e) && op.visible(e.id)))),
+      graph: hybrid && sources ? {
+        *visibleLinks() {
+          for (const link of d.links.values()) if (local(link) && op.visible(link.id)) yield link;
+        },
+        visibleSource: id => {
+          const s = d.sources.get(id)?.source;
+          return !!s && local(s) && s.status === 'accepted' && (!s.extractionStatus || s.extractionStatus === 'ready')
+            && op.visible(id);
+        },
+      } : undefined,
       superseded,
-      visible: hit => op.canRead(hit.sensitivity) &&
-        (hit.kind !== 'source' || p.scopes.includes('read_sources') || p.scopes.includes('admin')),
+      visible: hit => op.canRead(hit.sensitivity) && (sources || hit.kind !== 'source'),
       // Do not deserialize full JSON records (including page arrays) for every hit.
       read: request => d.index.read(request, (kind, id) => searchMetadata(kind === 'source'
         ? d.sources.get(id)!.source : kind === 'entity' ? d.entities.get(id)! : d.claims.get(id)!)),

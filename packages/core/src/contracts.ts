@@ -624,6 +624,8 @@ export interface PassageOptions {
 }
 
 export interface SearchOptions {
+  /** Defaults to lexical. Hybrid adds local graph and similarity leads. */
+  mode?: 'lexical' | 'hybrid_rrf';
   kinds?: SearchHitItem['kind'][];
   limit?: number;
   cursor?: string;

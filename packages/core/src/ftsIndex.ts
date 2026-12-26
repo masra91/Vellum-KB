@@ -5,6 +5,7 @@ import type { ClaimRecord, EntityRecord, LinkRecord, SearchHitItem, SourceRecord
 type Kind = SearchHitItem['kind'];
 type BodyRecord = EntityRecord | SourceRecord | ClaimRecord;
 const tables = { entity: 'entities', claim: 'claims', source: 'sources' } as const;
+const tags = { entity: 0, claim: 1, source: 2 } as const;
 export interface SearchBodiesOptions {
   kinds?: Kind[];
   limit?: number;
@@ -72,7 +73,7 @@ export class SqliteFtsIndex {
   private replaceBody(kind: Kind, id: string, record?: BodyRecord, title?: string, body?: string) {
     // Disjoint rowid ranges let updates address a single FTS row without scanning unindexed IDs.
     const table = tables[kind];
-    const tag = { entity: 0, claim: 1, source: 2 }[kind];
+    const tag = tags[kind];
     this.transaction(() => {
       const old = this.db.prepare(`SELECT rowid FROM ${table} WHERE id = ?`).get(id);
       if (old) this.db.prepare('DELETE FROM fts_bodies WHERE rowid = ?').run(Number(old.rowid) * 3 + tag);
@@ -125,7 +126,16 @@ export class SqliteFtsIndex {
   }
 
   read(request: FtsRequest, metadata?: Parameters<typeof readFts>[3]) {
-    return readFts(this.db, 'fts_bodies', request, metadata);
+    // For graph coverage probes there may be no MATCH constraint. Resolve
+    // the handful of IDs by primary key instead of scanning every FTS body.
+    const { kinds, sourceIds, checkTerms } = request;
+    let rowIds: number[] | undefined;
+    if (sourceIds && checkTerms && kinds.length === 1 && Object.hasOwn(tables, kinds[0]!)) {
+      const kind = kinds[0]!;
+      const rows = this.db.prepare(`SELECT rowid FROM ${tables[kind]} WHERE id IN (SELECT value FROM json_each(?))`);
+      rowIds = rows.all(JSON.stringify(sourceIds)).map(r => Number(r.rowid) * 3 + tags[kind]);
+    }
+    return readFts(this.db, 'fts_bodies', request, metadata, rowIds);
   }
 
   searchBodies(query: string, options: SearchBodiesOptions | number = {}): SearchHitItem[] {

@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { readFts, searchKnowledge, searchMetadata, type FtsRequest, type SearchContext } from '@vellum/core';
+import { readFts, searchKnowledge, searchMetadata, type FtsRequest, type SearchContext, type SearchGraph } from '@vellum/core';
 import type { SearchOptions, SearchResponse } from '@vellum/core/contracts';
 import { Tx, check, digest, id, immutable, rank } from './storage.js';
 
@@ -18,6 +18,54 @@ export function ftsQuery(input: string) {
     .join(' AND ');
 }
 export const indexPath = (tx: Tx, sequence: number) => tx.prefix + 'index/library-' + sequence + '.db';
+
+// LinkRecord has no sensitivity field. Persist its independent Table label
+// alongside a minimal projection, never infer it from the two endpoints.
+function graphSnapshot(db: DatabaseSync, tx: Tx) {
+  db.exec('BEGIN; CREATE TABLE edges(id TEXT, sensitivity TEXT, data TEXT)');
+  const edge = db.prepare('INSERT INTO edges VALUES (?,?,?)');
+  for (const l of tx.all('link', true)) {
+    const { id, tenantId, spaceId, fromEntityId, toEntityId, sourceIds, confidence } = l;
+    check(tenantId === tx.tenantId && spaceId === tx.spaceId, 'Invalid link partition');
+    edge.run(id, tx.row('link', id)!.sensitivity, JSON.stringify({ fromEntityId, toEntityId, sourceIds, confidence }));
+  }
+  // Only accepted, ready sources occur in docs. Keep one indexed lookup
+  // per ID, also for links written after this snapshot.
+  db.exec(`CREATE TABLE graphSources(id TEXT PRIMARY KEY, sensitivity TEXT) WITHOUT ROWID;
+    INSERT INTO graphSources SELECT id, json_extract(metadata,'$.sensitivity') FROM docs WHERE kind='source';
+    COMMIT`);
+}
+
+async function searchGraph(tx: Tx, snapshot?: DatabaseSync): Promise<SearchGraph> {
+  const indexed = snapshot?.prepare("SELECT 1 FROM sqlite_master WHERE name='edges'").get();
+  const lookup = indexed && snapshot?.prepare('SELECT sensitivity FROM graphSources WHERE id=?');
+  // Old immutable snapshots lack link labels. Use authoritative rows
+  // from this partition until a new snapshot is built.
+  if (snapshot && !indexed) await tx.load('source', 'link');
+  function* visibleLinks() {
+    if (snapshot && indexed) {
+      for (const row of snapshot.prepare('SELECT * FROM edges').iterate()) {
+        if (!tx.row('link', String(row.id)) && rank(row.sensitivity) <= tx.ceiling)
+          yield JSON.parse(String(row.data));
+      }
+    }
+    for (const link of tx.all('link')) {
+      if (link.tenantId === tx.tenantId && link.spaceId === tx.spaceId && tx.visible('link', link.id))
+        yield link;
+    }
+  }
+  function visibleSource(id: string) {
+    // A newer row masks the snapshot even when the new row is restricted.
+    if (tx.row('source', id)) {
+      const s = tx.visibleSource(id);
+      return !!s && s.status === 'accepted' && (!s.extractionStatus || s.extractionStatus === 'ready');
+    }
+    const row = lookup?.get(id);
+    return !!row && rank(row.sensitivity) <= tx.ceiling;
+  }
+  return { visibleLinks, visibleSource };
+}
+
 async function populate(db: DatabaseSync, tx: Tx, since: number) {
   db.exec(schema);
   // Sparse routing metadata avoids a full Table scan (or reading source
@@ -27,6 +75,7 @@ async function populate(db: DatabaseSync, tx: Tx, since: number) {
   const add = db.prepare('INSERT INTO docs VALUES (?,?,?,?,?)');
   for (const s of tx.all('source', true)) {
     if (s.status !== 'accepted' || tx.row('source', s.id)!.sequence <= since) continue;
+    check(s.sensitivity === tx.row('source', s.id)!.sensitivity, 'Invalid source classification');
     if (s.supersedesSourceId) route.run('source', s.id, JSON.stringify({
       sensitivity: s.sensitivity, supersedesSourceId: s.supersedesSourceId,
     }));
@@ -38,6 +87,8 @@ async function populate(db: DatabaseSync, tx: Tx, since: number) {
   const entities = new Map(tx.all('entity', true).map(e => [e.id, e]));
   for (const e of entities.values()) {
     if (tx.row('entity', e.id)!.sequence <= since) continue;
+    check(e.tenantId === tx.tenantId && e.spaceId === tx.spaceId &&
+      e.sensitivity === tx.row('entity', e.id)!.sensitivity, 'Invalid entity partition or classification');
     const { name, aliases, tags, sensitivity, derivedFrom } = e;
     route.run('entity', e.id, JSON.stringify({ name, aliases, tags, sensitivity, derivedFrom }));
     add.run('entity', e.id, name, [e.summary, ...aliases, ...tags].join(' '), JSON.stringify(searchMetadata(e)));
@@ -58,6 +109,7 @@ export async function buildSnapshot(tx: Tx) {
     const db = new DatabaseSync(path);
     try {
       await populate(db, tx, -1);
+      graphSnapshot(db, tx);
     } finally {
       db.close();
     }
@@ -103,7 +155,7 @@ export async function searchIndex(
       if (db === snapshot && replaced(row.kind as 'entity' | 'source', String(row.id))) continue;
       const record = JSON.parse(String(row.data));
       if (rank(record.sensitivity) > tx.ceiling) continue;
-      if (row.kind === 'entity') visibleEntities.push(record);
+      if (row.kind === 'entity') visibleEntities.push({ ...record, id: String(row.id) });
       else superseded.add(record.supersedesSourceId);
     }
   }
@@ -146,6 +198,7 @@ export async function searchIndex(
     const result = searchKnowledge({
       scope: [tx.pk, headSequence, indexSequence, tx.actor.principalId, tx.actor.connectionId, tx.ceiling, sources],
       visibleEntities, superseded, read,
+      graph: opts.mode === 'hybrid_rrf' && sources ? await searchGraph(tx, snapshot) : undefined,
       visible: hit => rank(hit.sensitivity) <= tx.ceiling && (sources || hit.kind !== 'source'),
     }, query, opts);
     return { spaceId, query, ...result, indexSequence, headSequence, elapsedMs: Date.now() - start };
