@@ -1,0 +1,116 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { AddSourceResult, ChangesPage, SearchResponse } from '@vellum/core';
+import { base, principals, seedSurvey, since, spaceId, startLab, why, type Lab } from './securityFixture.js';
+
+let lab: Lab;
+beforeEach(async () => { lab = await startLab(); });
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await lab.close();
+});
+
+async function get<T>(path: string): Promise<T> {
+  const response = await lab.request('alpha', base + path);
+  expect(response.status, path).toBe(200);
+  return await response.json() as T;
+}
+
+it('resumes the same date window, sort, kinds and current revision filter in both directions', async () => {
+  const ids: string[] = [];
+  for (const year of [2019, 2020, 2021, 2022, 2023]) {
+    const effectiveAt = year + '-06-01T00:00:00.000Z';
+    const { source } = await lab.invoke<AddSourceResult>('alpha', 'kb_add_source', {
+      title: 'Weather report ' + year, content: 'Rainfall in June ' + year, effectiveAt, why, autoEnqueueExtract: false,
+    });
+    expect(source.effectiveAt).toBe(effectiveAt);
+    ids.push(source.id);
+  }
+  const opts = {
+    query: 'Rainfall', kinds: ['source'], since: '2020-01-01', until: '2022-12-31',
+    currentOnly: true, sortBy: 'recency', limit: 1,
+  };
+  const path = '/search?q=Rainfall&kinds=source&since=2020-01-01&until=2022-12-31&currentOnly=true&sortBy=recency&limit=1';
+  const first = await lab.invoke<SearchResponse>('alpha', 'kb_search', opts);
+  expect(first).toMatchObject({ hits: [{ id: ids[3] }], totalMatched: 3, hasMore: true });
+  const second = await get<SearchResponse>(path + '&cursor=' + first.nextCursor);
+  expect(second).toMatchObject({ hits: [{ id: ids[2] }], totalMatched: 3, hasMore: true });
+  expect(await lab.invoke('alpha', 'kb_search', { ...opts, cursor: second.nextCursor }))
+    .toMatchObject({ hits: [{ id: ids[1] }], totalMatched: 3, hasMore: false });
+  expect(await get(path.replace('limit=1', 'limit=200'))).toMatchObject({ totalMatched: 3, hasMore: false });
+});
+
+it('validates search enums, booleans, cursor length and date ranges at the appropriate layer', async () => {
+  const query = 'water';
+  for (const option of [
+    { currentOnly: 'true' }, { sortBy: 'date' }, { cursor: ' ' }, { cursor: 'x'.repeat(513) }, { limit: 201 },
+  ]) await lab.invoke('alpha', 'kb_search', { query, ...option }, 'invalid');
+  // A cursor within the wire limit still needs to identify a real result page.
+  expect(await lab.invoke('alpha', 'kb_search', { query, cursor: 'x'.repeat(512) }, 'denied'))
+    .toMatchObject({ code: 'TOOL_ERROR', error: expect.stringMatching(/cursor/i) });
+  for (const path of [
+    '/search?q=water&since=2024-01-01&until=2023-12-31', '/search?q=water&limit=201',
+    '/search?q=water&kinds=work', '/evidence?q=water&limit=101', '/changes?since=2024-02-29&limit=1.5',
+    '/changes?since=2024-02-29&kinds=work', '/changes?limit=1',
+  ]) expect((await lab.request('alpha', base + path)).status, path).toBe(400);
+});
+
+it('centers an exact budget on the q alias, prefers query and enforces the passage bounds', async () => {
+  const { source } = await lab.invoke<AddSourceResult>('alpha', 'kb_add_source', {
+    title: 'Materials', content: 'lead '.repeat(300) + 'pigment', why,
+  });
+  const args = { sourceId: source.id, why, maxChars: 7, query: 'pigment' };
+  const expected = await lab.invoke('alpha', 'kb_get_source_passage', args);
+  expect(expected).toMatchObject({ matched: true, passage: expect.stringContaining('\npigment\n--- SOURCE END') });
+  const path = '/sources/' + source.id + '/passage?why=Read';
+  expect(await get(path + '&q=pigment&maxChars=7')).toEqual(expected);
+  expect(await get(path + '&q=lead&query=pigment&maxChars=7')).toEqual(expected);
+  await lab.invoke('alpha', 'kb_get_source_passage', { ...args, maxChars: 20_000, query: 'x'.repeat(4096) });
+  for (const opts of [{ maxChars: 0 }, { maxChars: 20_001 }, { query: ' ' }, { query: 'x'.repeat(4097) }])
+    await lab.invoke('alpha', 'kb_get_source_passage', { ...args, ...opts }, 'invalid');
+  for (const query of ['maxChars=0', 'maxChars=20001', 'startOffset=-1', 'query=+', 'q=' + 'x'.repeat(4097)])
+    expect((await lab.request('alpha', base + path + '&' + query)).status, query.slice(0, 25)).toBe(400);
+});
+
+it('limits evidence independently of search and preserves abstention reasons', async () => {
+  for (const marker of ['North', 'South']) await seedSurvey(lab.store, principals.alpha, marker);
+  const query = 'Survey';
+  const full = await lab.invoke('alpha', 'kb_evidence', { query });
+  expect(full).toMatchObject({ claims: [expect.anything(), expect.anything()] });
+  const first = await lab.invoke('alpha', 'kb_evidence', { query, limit: 1 });
+  expect(first).toMatchObject({ claims: [{ quotes: [{ quote: expect.stringContaining(query) }] }] });
+  expect(await get('/evidence?q=Survey&limit=1')).toEqual(first);
+  expect(await lab.invoke('alpha', 'kb_evidence', { query: 'unrecorded' })).toMatchObject({
+    claims: [], hasStrongEvidence: false, abstentionRecommended: true, abstentionReason: 'No matching visible evidence',
+  });
+});
+
+it('round-trips source-only change pages without gaps or incidental audit records', async () => {
+  for (const title of ['First', 'Second', 'Third']) {
+    await lab.invoke('alpha', 'kb_add_source', { title, content: title, why, autoEnqueueExtract: false });
+  }
+  const path = '/changes?since=' + since + '&kinds=source&limit=1';
+  const first = await get<ChangesPage>(path);
+  expect(first).toMatchObject({ hasMore: true, sources: [expect.anything()], totalCounts: { sources: 3, auditEntries: 0 } });
+  const second = await lab.invoke<ChangesPage>('alpha', 'kb_list_changes', {
+    since, limit: 1, cursor: first.nextCursor, kinds: ['source'],
+  });
+  expect(second).toMatchObject({ hasMore: true, sources: [expect.anything()] });
+  const last = await get<ChangesPage>(path + '&cursor=' + second.nextCursor);
+  expect(last).toMatchObject({ hasMore: false, sources: [expect.anything()] });
+  expect(new Set([first, second, last].map(page => page.sources[0]!.id)).size).toBe(3);
+});
+
+it('sanitizes legacy worker diagnostics in both change feeds without changing stored history', async () => {
+  const { source } = await lab.invoke<AddSourceResult>('alpha', 'kb_add_source', { title: 'Log', content: 'Note', why });
+  const page = await lab.store.listChanges(principals.alpha, spaceId, since, { kinds: ['audit'] });
+  const entry = page.auditEntries.find(row => row.subjectIds.sourceId === source.id)!;
+  const legacy = { ...entry, action: 'queue.fail' as const, why: 'Try again\nsecond line', serverSeen: { error: null } };
+  vi.spyOn(lab.store, 'listChanges').mockResolvedValue({ ...page, auditEntries: [legacy] });
+  for (const result of [
+    await lab.invoke('alpha', 'kb_list_changes', { since, kinds: ['audit'] }),
+    await get('/changes?since=' + since + '&kinds=audit'),
+  ]) expect(result).toMatchObject({
+    auditEntries: [{ id: entry.id, action: 'queue.fail', serverSeen: { error: 'Operation failed' } }],
+  });
+  expect(legacy.serverSeen.error).toBeNull();
+});

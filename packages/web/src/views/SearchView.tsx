@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { SearchHitItem, SearchResponse, SensitivityLabel } from '@vellum/core';
 import { vellumClient } from '../api/client';
-import { splitHighlight } from '../lib/format';
+import { splitHighlight, splitSnippet } from '../lib/format';
 import { IconSearch, IconShield } from '../components/Icons';
 import { EntityKindPill, ReviewStatePill, SensitivityPill } from '../components/Pills';
 
@@ -210,7 +210,7 @@ export const SearchView = React.memo(function SearchView({ spaceId, initialQuery
                 </span>
               </div>
               <p className="claim-card__statement" style={{ fontFamily: hit.kind === 'entity' ? 'var(--voice)' : undefined }}>
-                {splitHighlight(hit.title, query).map((seg, i) =>
+                {splitHighlight(hit.title, query, null).map((seg, i) =>
                   seg.match ? (
                     <mark key={i} className="search-hl">
                       {seg.text}
@@ -221,7 +221,7 @@ export const SearchView = React.memo(function SearchView({ spaceId, initialQuery
                 )}
               </p>
               <p style={{ margin: 0, fontSize: '0.83rem', color: 'var(--stone)', lineHeight: 1.5 }}>
-                {splitHighlight(hit.snippet, query).map((seg, i) =>
+                {splitSnippet(hit, query).map((seg, i) =>
                   seg.match ? (
                     <mark key={i} className="search-hl">
                       {seg.text}

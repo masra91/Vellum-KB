@@ -1,4 +1,7 @@
 import { isoTime } from '@vellum/core';
+import { z } from 'zod';
+
+export const passageQuerySchema = z.string().trim().min(1).max(4096).optional();
 
 export function isIsoTimestamp(val: string): boolean {
   try {

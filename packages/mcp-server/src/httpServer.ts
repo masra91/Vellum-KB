@@ -19,7 +19,7 @@ import {
   type WorkItemStatus,
 } from '@vellum/core';
 import { z } from 'zod';
-import { hasReservedKey, isIsoTimestamp } from './validation.js';
+import { hasReservedKey, isIsoTimestamp, passageQuerySchema } from './validation.js';
 import {
   enforceAccess,
   isSpaceAllowed,
@@ -726,8 +726,10 @@ async function handleApiRequest(
     const why = params.get('why')?.trim();
     if (passage && subId) {
       if (!why) throw new HttpError(400, 'A reason (why) is required');
+      const query = passageQuerySchema.safeParse(params.get('query') ?? params.get('q') ?? undefined);
+      if (!query.success) throw new HttpError(400, 'Invalid passage query');
       const result = await store.getSourcePassage(principal, spaceId, subId, {
-        query: params.get('query') ?? params.get('q') ?? undefined, quote: params.get('quote') ?? undefined,
+        query: query.data, quote: params.get('quote') ?? undefined,
         startOffset: parsePositiveIntParam(params.get('startOffset'), 0, Number.MAX_SAFE_INTEGER, 'startOffset'),
         maxChars: parsePositiveIntParam(params.get('maxChars'), 1, 20_000, 'maxChars'),
       }, why);

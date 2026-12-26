@@ -308,3 +308,215 @@ describe('File upload transport', () => {
     await expect(client.uploadFileSource({ ...input, spaceId: 'personal-lab' })).rejects.toThrow(/Reconnect/);
   });
 });
+
+describe('Live session transitions and request lifetime', () => {
+  const session = { authenticated: true, principal: LIVE_PRINCIPAL };
+  const live = async (route: (url: string, init: RequestInit) => Response | Promise<Response>) => {
+    const client = new VellumApiClient({
+      fetchImpl: async (url, init) => {
+        if (url === '/health') return jsonResponse({ ok: true });
+        if (url === '/auth/providers') return jsonResponse({ enabledProviders: [] });
+        if (url === '/api/auth/session') return jsonResponse(session);
+        if (url === '/auth/csrf') return jsonResponse({ csrfToken: 'form-proof' });
+        return route(String(url), init!);
+      },
+    });
+    await client.initSession();
+    return client;
+  };
+
+  it.each([400, 401, 403, 404, 500])('treats HTTP %i at health as a server and propagates data errors', async status => {
+    const client = new VellumApiClient({
+      fetchImpl: async url => {
+        if (url === '/api/auth/session') return jsonResponse(session);
+        if (url === '/auth/providers' || url === '/auth/csrf') return jsonResponse({});
+        return jsonResponse({ message: 'Unavailable' }, status);
+      },
+    });
+    await expect(client.initSession()).resolves.toMatchObject({ mode: 'live', authenticated: true });
+    await expect(client.listSpaces()).rejects.toMatchObject({ status, message: 'HTTP ' + status + ': Unavailable' });
+    expect(client.getMode()).toBe('live');
+  });
+
+  it.each([400, 403, 404, 500])('reports session HTTP %i instead of inventing a signed-out user', async status => {
+    const client = new VellumApiClient({
+      fetchImpl: async url => url === '/api/auth/session' ? jsonResponse({}, status) : jsonResponse({ ok: true }),
+    });
+    await expect(client.initSession()).rejects.toMatchObject({ status });
+    expect(client.getMode()).toBe('live');
+  });
+
+  it('uses provider configuration and token summaries from their respective endpoints', async () => {
+    const tokens = [{ label: 'Survey client', connectionId: 'survey' }];
+    const client = new VellumApiClient({
+      fetchImpl: async url => {
+        if (url === '/health') return jsonResponse({ ok: true });
+        if (url === '/auth/providers') return jsonResponse({ providers: [
+          'GOOGLE', { provider: 'apple', configured: true }, { provider: 'microsoft', configured: false },
+        ] });
+        return jsonResponse({ ...session, providers: [], tokens });
+      },
+    });
+    const info = await client.initSession();
+    expect(info.tokens).toEqual(tokens);
+    expect(info.providers.filter(p => p.configured).map(p => p.provider)).toEqual(['google', 'apple']);
+  });
+
+  it('encodes search filters, relays cancellation to fetch and cleans up after completion', async () => {
+    const controller = new AbortController();
+    const remove = vi.spyOn(controller.signal, 'removeEventListener');
+    let observed: AbortSignal | undefined;
+    const client = await live((url, init) => {
+      expect(url).toBe('/api/spaces/sea%2Fport/search?q=salt+%26+lime&kinds=source%2Cclaim&limit=7');
+      expect(new Headers(init.headers).has('X-CSRF-Token')).toBe(false);
+      observed = init.signal!;
+      controller.abort();
+      return jsonResponse({ hits: [] });
+    });
+    try {
+      await expect(client.search('sea/port', 'salt & lime', {
+        kinds: ['source', 'claim'], limit: 7, signal: controller.signal,
+      })).rejects.toMatchObject({ name: 'AbortError' });
+      expect(observed?.aborted).toBe(true);
+      expect(remove).toHaveBeenCalledWith('abort', expect.any(Function));
+    } finally {
+      remove.mockRestore();
+    }
+  });
+
+  it('clears completed timers and interrupts a pending search at five seconds', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = await live((url, init) => {
+        if (url.endsWith('/overview')) return jsonResponse({});
+        return new Promise((_resolve, reject) => {
+          init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true });
+        });
+      });
+      await client.getOverview('sea');
+      expect(vi.getTimerCount()).toBe(0);
+      const result = client.search('sea', 'rain').catch((err: unknown) => err);
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(await result).toMatchObject({ message: 'Request timed out', name: 'TimeoutError' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('normalizes Markdown and trims form fields without setting a multipart Content-Type', async () => {
+    const client = await live(async (_url, init) => {
+      const form = init.body as FormData;
+      const file = form.get('file') as File;
+      expect(file.type).toBe('text/markdown');
+      expect(await file.text()).toBe('# Log');
+      expect(form.get('title')).toBe('log.md');
+      expect(form.get('why')).toBe('Archive');
+      expect(form.get('autoEnqueue')).toBe('true');
+      expect(new Headers(init.headers).has('Content-Type')).toBe(false);
+      return jsonResponse({}, 201);
+    });
+    await client.uploadFileSource({
+      spaceId: 'sea', file: new File(['# Log'], 'log.md'), title: '  ', why: ' Archive ', sensitivity: 'internal',
+    });
+  });
+
+  it('drops demo changes at logout, even when a new study opens on the same client', async () => {
+    const client = new VellumApiClient({ forceDemo: true });
+    await client.initSession();
+    const spaceId = 'personal-lab';
+    const { source } = await client.addSource({ spaceId, title: 'Draft', content: 'New note', why: 'Memo' });
+    await client.logout();
+    await client.initSession();
+    expect(await client.getSource(spaceId, source.id)).toBeNull();
+  });
+});
+
+describe('Session races', () => {
+  it('does not let a late offline probe replace a newer live session', async () => {
+    let offline!: () => void;
+    const delayed = new Promise<Response>((_, reject) => { offline = () => reject(new TypeError('offline')); });
+    let probes = 0;
+    const client = new VellumApiClient({
+      fetchImpl: async url => {
+        if (url === '/health') return ++probes === 1 ? delayed : jsonResponse({ ok: true });
+        if (url === '/auth/providers') return jsonResponse({ enabledProviders: [] });
+        return jsonResponse({ authenticated: false }, 401);
+      },
+    });
+    const old = client.initSession();
+    await expect(client.initSession()).resolves.toMatchObject({ mode: 'live', authenticated: false });
+    offline();
+    await expect(old).rejects.toMatchObject({ name: 'AbortError' });
+    expect(client.getMode()).toBe('live');
+  });
+
+  it('does not publish a canceled session when the optional provider lookup completes last', async () => {
+    const controller = new AbortController();
+    let finish!: () => void;
+    const providers = new Promise<Response>(resolve => {
+      finish = () => resolve(jsonResponse({ enabledProviders: [] }));
+    });
+    const client = new VellumApiClient({
+      fetchImpl: async url => {
+        if (url === '/health') return jsonResponse({ ok: true });
+        if (url === '/auth/providers') return providers;
+        setImmediate(() => { controller.abort(); finish(); });
+        return jsonResponse({ authenticated: false });
+      },
+    });
+    await expect(client.initSession(controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('ignores an old CSRF prefetch after a successful logout', async () => {
+    let resolve!: (response: Response) => void;
+    const pending = new Promise<Response>(done => { resolve = done; });
+    let requests = 0;
+    const client = new VellumApiClient({
+      fetchImpl: async url => {
+        if (url === '/health' || url === '/auth/logout') return jsonResponse({ ok: true });
+        if (url === '/auth/providers') return jsonResponse({ enabledProviders: [] });
+        if (url === '/auth/csrf') return ++requests === 1 ? pending : jsonResponse({ csrfToken: 'fresh' });
+        return jsonResponse({ principal: LIVE_PRINCIPAL });
+      },
+    });
+    await client.initSession();
+    await expect(client.logout()).resolves.toMatchObject({ ok: true });
+    resolve(jsonResponse({ csrfToken: 'old' }));
+    await new Promise(done => setTimeout(done, 0));
+    expect(client.getCsrfToken()).toBeNull();
+  });
+
+  it.each([
+    () => jsonResponse({ ok: false }),
+    () => new Response('not JSON', { headers: { 'Content-Type': 'application/json' } }),
+    () => new Response('maintenance', { headers: { 'Content-Type': 'text/html' } }),
+  ])('does not display a synthetic study for a malformed or unhealthy response %#', async response => {
+    const client = new VellumApiClient({ fetchImpl: async () => response() });
+    await expect(client.initSession()).rejects.toThrow();
+  });
+});
+
+it('keeps an HTTP status even when the error response stream is interrupted', async () => {
+  const client = new VellumApiClient({
+    fetchImpl: async url => {
+      if (url === '/auth/providers') return jsonResponse({ enabledProviders: [] });
+      if (url === '/api/auth/session') return jsonResponse({ authenticated: false }, 401);
+      const stream = new ReadableStream({ start(controller) { controller.error(new TypeError('connection reset')); } });
+      return new Response(stream, { status: 500 });
+    },
+  });
+  await expect(client.initSession()).resolves.toMatchObject({ mode: 'live', authenticated: false });
+  await expect(client.listSpaces()).rejects.toMatchObject({ name: 'ApiHttpError', status: 500, message: 'HTTP 500' });
+});
+
+it('recognizes the standalone HTML preview when no JSON service is present', async () => {
+  const fetchImpl = vi.fn(async () => new Response('<title>Vellum — Study</title>', {
+    headers: { 'Content-Type': 'text/html; charset=utf-8' },
+  }));
+  const client = new VellumApiClient({ fetchImpl });
+  await expect(client.initSession()).resolves.toMatchObject({ mode: 'synthetic', authenticated: true });
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+});

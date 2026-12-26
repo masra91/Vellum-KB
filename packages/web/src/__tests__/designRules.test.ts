@@ -84,12 +84,25 @@ describe('Vellum Human Viewer CSS & Security Design-Rule Guards', () => {
   it.each([
     '.nav { border-left: 2px solid red }',
     '.row { border-inline-start: 10px solid var(--gold); }',
+    '.row { border-inline-start-width: 3px }',
+    '.nav { BORDER-LEFT: 2px solid red }',
+    '.card { border-width: 0 0 0 2px }',
     '.card { border-width: 1px 1px 1px 3px; }',
     '.panel { box-shadow: inset 12px 0 0 var(--gold) }',
+    '.panel { box-shadow: inset 2px 0 0 var(--ink) }',
+    ':root { --rail: inset 3px 0 0 var(--gold) }',
+    '.item::before { left: 0; width: 4px; background-image: linear-gradient(red,blue) }',
     '.item::before { content: ""; left: 0; width: 2px; height: 100%; background: red }',
     '.item::after { inset-inline-start: 0; inline-size: 4px; background-color: blue; }',
   ])('detects forbidden stripe in %s', (css) => {
     expect(accentStripes(css)).not.toEqual([]);
+  });
+
+  it('ignores comments, hairlines, uniform borders and vertical shadows', () => {
+    expect(accentStripes(`
+      /* .old { border-left: 5px solid red } */
+      .row { border-inline-start: 1px solid var(--hair); border-width: 2px; box-shadow: inset 0 3px 0 red }
+    `)).toEqual([]);
   });
 
   it('includes prefers-reduced-motion: reduce motion suppression', () => {

@@ -3459,7 +3459,7 @@ export function createSyntheticStore() {
         addedBy: OWNER,
         connectionId: 'web-owner-session',
         contentHash: `sha256:${idCounter.toString(16)}a94e`,
-        byteLength: input.content.length,
+        byteLength: new TextEncoder().encode(input.content).byteLength,
         blobRef: `blobs/${ds.space.spaceId}/${sourceId}.txt`,
         preview: input.content.trim().slice(0, 180),
         createdAt: now,

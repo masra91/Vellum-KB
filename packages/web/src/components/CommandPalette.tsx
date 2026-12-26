@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { SearchHitItem, SearchResponse } from '@vellum/core';
 import { vellumClient } from '../api/client';
-import { splitHighlight } from '../lib/format';
+import { splitHighlight, splitSnippet } from '../lib/format';
 import { useFocusTrap } from '../lib/useFocusTrap';
 import { IconClose, IconSearch, IconShield } from './Icons';
 import { EntityKindPill, ReviewStatePill, SensitivityPill } from './Pills';
@@ -257,7 +257,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               >
                 <div className="palette-item__top">
                   <span className="palette-item__title">
-                    {splitHighlight(hit.title, query).map((seg, sIdx) =>
+                    {splitHighlight(hit.title, query, null).map((seg, sIdx) =>
                       seg.match ? (
                         <mark key={sIdx} className="search-hl">
                           {seg.text}
@@ -280,7 +280,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                   </span>
                 </div>
                 <div className="palette-item__snippet">
-                  {splitHighlight(hit.snippet, query).map((seg, sIdx) =>
+                  {splitSnippet(hit, query).map((seg, sIdx) =>
                     seg.match ? (
                       <mark key={sIdx} className="search-hl">
                         {seg.text}
