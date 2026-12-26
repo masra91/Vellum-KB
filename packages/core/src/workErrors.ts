@@ -8,7 +8,7 @@ const SECRET_KEY_RE =
   /\b(?:AccountKey|SharedAccessSignature|sig|token|lease[_-]?token|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret|password|passwd|pwd|api[_-]?key|authorization|x-api-key|cookie|set-cookie)\b/gi;
 
 const ABS_PATH_RE =
-  /(?:file:\/\/\/[^\s:'"`,;)\]}]+|(?<!:\/\/)(?<!\/)\/(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,10}(?::\d+)*|[A-Za-z]:\\+(?:[^\\\s:'"`,;)\]}]+\\+)*[^\\\s:'"`,;)\]}]+\.[A-Za-z0-9]{1,10}(?::\d+)*)/g;
+  /(?:file:\/\/\/[^\s:'"`,;)\]}]+|(?<!:\/\/)(?<![A-Za-z0-9._/-])\/(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,10}(?::\d+)*|[A-Za-z]:\\+(?:[^\\\s:'"`,;)\]}]+\\+)*[^\\\s:'"`,;)\]}]+\.[A-Za-z0-9]{1,10}(?::\d+)*)/g;
 
 function isWs(ch: string | undefined): boolean {
   return ch !== undefined && /\s/.test(ch);

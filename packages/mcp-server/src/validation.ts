@@ -12,10 +12,13 @@ export function isIsoTimestamp(val: string): boolean {
 
 /** Check the original JSON before SDK/Zod record parsing can discard reserved keys. */
 export function hasReservedKey(input: unknown): boolean {
-  const pending = [input];
+  const pending: unknown[] = [input];
+  const seen = new WeakSet<object>();
   while (pending.length) {
     const value = pending.pop();
     if (!value || typeof value !== 'object') continue;
+    if (seen.has(value)) continue;
+    seen.add(value);
     for (const key of Object.keys(value)) {
       if (key === '__proto__' || key === 'constructor' || key === 'prototype') return true;
       const child = (value as Record<string, unknown>)[key];

@@ -126,6 +126,20 @@ export interface ConnectionTokenRecord {
 export type SourceKind = 'note' | 'article' | 'meeting' | 'clip' | 'document' | 'agent-note';
 export type SourceStatus = 'accepted' | 'pending_review' | 'blocked' | 'deleted';
 
+export type ExtractionStatus = 'ready' | 'pending_extraction' | 'needs_ocr' | 'failed';
+export type ExtractionMethod =
+  | 'inline_text'
+  | 'backend_parser'
+  | 'pdf_text_layer'
+  | 'agent_ocr'
+  | 'none';
+
+export interface ExtractedPageAnchor {
+  page: number;
+  text: string;
+  section?: string;
+}
+
 export interface SourceRecord {
   tenantId: TenantId;
   spaceId: SpaceId;
@@ -144,6 +158,24 @@ export interface SourceRecord {
   blobRef: string;
   /** Short plain-text preview (never used to replace immutable raw content). */
   preview: string;
+  /** MIME type of the original source payload (defaults to text/plain for inline notes). */
+  mimeType?: string;
+  /** Sanitized original upload filename when ingested as a file source. */
+  originalFilename?: string;
+  /** Blob path to the immutable uploaded binary original (`sources/<id>/original`). */
+  originalBlobRef?: string;
+  /** Blob path to the derived searchable text (`sources/<id>/text.txt` or legacy `raw.txt`). */
+  textBlobRef?: string;
+  /** Current text-extraction lifecycle state for binary/file sources. */
+  extractionStatus?: ExtractionStatus;
+  /** How the derived text was obtained. */
+  extractionMethod?: ExtractionMethod;
+  /** Confidence (0..1) reported by backend extractor or OCR worker. */
+  extractionConfidence?: number;
+  /** Number of pages when known (e.g. PDF or multi-page OCR). */
+  pageCount?: number;
+  /** Optional page/section anchors for derived text. */
+  pages?: ExtractedPageAnchor[];
   idempotencyKey?: string;
   createdAt: string;
 }
@@ -287,6 +319,7 @@ export interface CitationCheckResult {
 
 export type WorkItemType =
   | 'extract_source'
+  | 'extract_text'
   | 'resolve_entities'
   | 'verify_claims'
   | 'compose_summary'
@@ -439,6 +472,14 @@ export interface WorkCommitReviewInput {
   options: ReviewOption[];
 }
 
+export interface WorkCommitExtractedTextInput {
+  sourceId: string;
+  text: string;
+  pages?: ExtractedPageAnchor[];
+  method?: 'agent_ocr' | 'backend_parser';
+  confidence?: number;
+}
+
 export interface CommitWorkInput {
   spaceId: SpaceId;
   workItemId: string;
@@ -452,6 +493,7 @@ export interface CommitWorkInput {
     links?: WorkCommitLinkInput[];
     reviews?: WorkCommitReviewInput[];
     followUpWork?: Array<Omit<EnqueueWorkInput, 'spaceId' | 'parentWorkItemId'>>;
+    extractedText?: WorkCommitExtractedTextInput;
     summary?: string;
   };
   agentMeta?: AgentClaimedMeta;
@@ -502,6 +544,10 @@ export type AuditAction =
   | 'kb.changes.read'
   | 'kb.citations.check'
   | 'kb.source.add'
+  | 'kb.source.upload_file'
+  | 'kb.source.download_file'
+  | 'kb.source.file_ref'
+  | 'kb.source.extract_text'
   | 'kb.directive.add'
   | 'review.resolve'
   | 'queue.enqueue'
@@ -670,6 +716,38 @@ export interface AddSourceResult {
   auditEntryId: string;
 }
 
+export interface AddFileSourceInput {
+  spaceId: SpaceId;
+  filename: string;
+  mimeType: string;
+  bytes: Uint8Array;
+  title?: string;
+  origin?: string;
+  kind?: SourceKind;
+  sensitivity?: SensitivityLabel;
+  authoredByAgent?: boolean;
+  idempotencyKey?: string;
+  why: string;
+  autoEnqueue?: boolean;
+}
+
+export interface AddFileSourceResult {
+  source: SourceRecord;
+  workItemId?: string;
+  workItemType?: 'extract_source' | 'extract_text';
+  idempotentReplay: boolean;
+  auditEntryId: string;
+}
+
+export interface SourceFileDownload {
+  source: SourceRecord;
+  bytes: Uint8Array;
+  mimeType: string;
+  filename: string;
+  sha256: string;
+  contentDisposition: string;
+}
+
 export interface AddDirectiveInput {
   spaceId: SpaceId;
   kind: DirectiveKind;
@@ -703,6 +781,8 @@ export interface SpaceStore {
 
   // Sources
   addSource(principal: PrincipalContext, input: AddSourceInput): Promise<AddSourceResult>;
+  addFileSource?(principal: PrincipalContext, input: AddFileSourceInput): Promise<AddFileSourceResult>;
+  getSourceFile?(principal: PrincipalContext, spaceId: SpaceId, sourceId: string, why?: string): Promise<SourceFileDownload | null>;
   listSources(principal: PrincipalContext, spaceId: SpaceId): Promise<{ sources: SourceRecord[]; withheldCount: number }>;
   getSource(principal: PrincipalContext, spaceId: SpaceId, sourceId: string): Promise<{ source: SourceRecord; rawContent: string } | null>;
   getSourcePassage(
