@@ -614,3 +614,10 @@
     font-size: 1.5rem;
   }
 }
+
+@media (max-width: 370px) {
+  .search-trigger__placeholder {
+    white-space: normal;
+    text-wrap: balance;
+  }
+}

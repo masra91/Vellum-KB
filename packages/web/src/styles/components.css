@@ -711,3 +711,265 @@ mark.search-hl {
     padding-right: 16px;
   }
 }
+
+/* Source intake and original-file reader */
+.source-modal {
+  align-items: safe center;
+  padding-block: 16px;
+}
+
+.source-modal .modal-panel__body {
+  max-height: calc(100dvh - 205px);
+}
+
+.source-modal .segmented,
+.drawer-panel .segmented {
+  align-self: flex-start;
+  max-width: 100%;
+}
+
+.source-modal fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: 15px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.source-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: 12px;
+}
+
+.source-fields--note {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.source-fields--note > :first-child {
+  grid-column: 1 / -1;
+}
+
+.source-enqueue {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 0.85rem;
+}
+
+.source-modal input[type='checkbox'],
+.source-modal progress {
+  accent-color: var(--viridian);
+  margin: 0;
+}
+
+.file-drop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 12px;
+  padding: 24px 12px;
+  background: var(--vellum);
+  border: 1px dashed var(--stone);
+  border-radius: var(--r-card);
+  transition: background var(--dur-quick), border-color var(--dur-quick);
+}
+
+.file-drop.is-dragging {
+  background: var(--tint-viridian);
+  border-color: var(--viridian);
+}
+
+.file-drop__mark {
+  display: grid;
+  place-items: center;
+  width: 39px;
+  height: 39px;
+  border-radius: 50%;
+  background: var(--tint-viridian);
+  color: var(--viridian-ink);
+}
+
+.file-drop .font-voice {
+  font-size: 1.14rem;
+  font-weight: 500;
+}
+
+.file-drop .field__help {
+  flex-basis: 100%;
+  text-align: center;
+}
+
+.selected-file {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--hair);
+  border-radius: var(--r-chip);
+  box-shadow: var(--shadow-card);
+  color: var(--stone);
+  font-size: 0.8rem;
+}
+
+.selected-file strong {
+  flex: 1;
+  color: var(--ink);
+  font-weight: 600;
+  font-size: 0.86rem;
+}
+
+.selected-file svg {
+  color: var(--slate-ink);
+}
+
+.drawer-panel__body > * {
+  flex-shrink: 0;
+}
+
+.drawer-panel .btn {
+  text-decoration: none;
+}
+
+.drawer-panel__header {
+  max-height: 45dvh;
+  overflow-y: auto;
+}
+
+.drawer-panel__header > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.original-file {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  margin-top: 5px;
+  color: var(--stone);
+  font-size: 0.8rem;
+}
+
+.original-file__name {
+  width: 100%;
+}
+
+.original-file .chip-group {
+  flex: 1 1 250px;
+  font-size: 0.72rem;
+}
+
+.image-preview {
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--hair-strong);
+  border-radius: var(--r-card);
+  padding: 14px;
+  background: var(--parchment);
+}
+
+.image-preview img {
+  display: block;
+  max-width: 100%;
+  max-height: 48dvh;
+  object-fit: contain;
+  box-shadow: var(--shadow-card);
+}
+
+/* Some native PDF viewers center against the browser viewport. Give the
+   preview its full width, keeping extracted pages in the regular drawer. */
+.drawer-panel:has(.pdf-preview) {
+  width: 100%;
+}
+
+#pdf-panel:has(.pdf-preview) {
+  margin-inline: -20px;
+}
+
+#pdf-panel .btn {
+  margin-inline: 20px;
+}
+
+.pdf-preview {
+  display: block;
+  width: 100%;
+  height: max(52dvh, calc(100dvh - 285px));
+  padding: 0;
+  margin-bottom: 8px;
+  border: 0;
+  border-radius: 0;
+}
+
+.source-page {
+  padding: 15px 16px;
+}
+
+.source-page + .source-page {
+  border-top: 1px solid var(--hair-strong);
+}
+
+.source-page h3 {
+  font-size: 1.1rem;
+  margin: 0 0 6px;
+}
+
+.source-page .untrusted-frame__body {
+  padding: 0;
+  max-height: none;
+}
+
+.untrusted-frame__banner .font-mono,
+.source-details dt {
+  font-size: 0.7rem;
+  color: var(--stone);
+}
+
+.source-details {
+  margin: 0;
+  padding: 12px 14px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+  font-size: 0.78rem;
+}
+
+.source-details dd {
+  margin: 0;
+  font-family: var(--mono);
+}
+
+.source-details > :last-child {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 480px) {
+  .source-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .selected-file {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+
+  .selected-file > svg {
+    display: none;
+  }
+
+  .selected-file strong {
+    grid-column: 1 / 3;
+  }
+
+  .selected-file .icon-btn {
+    grid-area: 1 / 3 / 3 / 4;
+  }
+
+  .selected-file .pill {
+    justify-self: start;
+  }
+}

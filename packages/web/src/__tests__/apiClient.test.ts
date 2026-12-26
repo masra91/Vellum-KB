@@ -239,3 +239,72 @@ describe('VellumApiClient live-mode integrity, auth, and error propagation', () 
     expect(client.getCsrfToken()).toBeNull();
   });
 });
+
+describe('File upload transport', () => {
+  const file = new File(['# Pier log\n'], 'berth.md', { type: 'text/markdown' });
+  const input = {
+    spaceId: 'bay / 4', file, sensitivity: 'confidential' as const,
+    why: 'Preserve the pier log.', title: 'Pier record', autoEnqueue: false,
+  };
+
+  async function session(post: (req: RequestInit) => Response, csrfStatus = 200) {
+    const fetchImpl = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (url === '/health') return jsonResponse({ ok: true });
+      if (url === '/api/auth/session') {
+        return jsonResponse({ authenticated: true, principal: { ...LIVE_PRINCIPAL, authMethod: 'microsoft' } });
+      }
+      if (url === '/auth/providers') return jsonResponse({ enabledProviders: ['microsoft'] });
+      if (url === '/auth/csrf') return jsonResponse({ csrfToken: 'cookie-session-token' }, csrfStatus);
+      if (url === '/api/spaces/bay%20%2F%204/files') return post(init!);
+      throw new Error('Unexpected route ' + url);
+    });
+    const client = new VellumApiClient({ fetchImpl });
+    await client.initSession();
+    return { client, fetchImpl };
+  }
+
+  it('sends the exact file and metadata, cookie credentials and CSRF with a browser-generated boundary', async () => {
+    const result = { source: { id: 'src-9' }, auditEntryId: 'aud-8', idempotentReplay: false };
+    const { client, fetchImpl } = await session((req) => {
+      expect(req.method).toBe('POST');
+      expect(req.credentials).toBe('same-origin');
+      const headers = new Headers(req.headers);
+      expect(headers.get('X-CSRF-Token')).toBe('cookie-session-token');
+      expect(headers.has('Content-Type')).toBe(false);
+      expect(req.body).toBeInstanceOf(FormData);
+      expect(Object.fromEntries(req.body as FormData)).toEqual({
+        file, title: input.title, sensitivity: input.sensitivity, why: input.why, autoEnqueue: 'false',
+      });
+      expect((req.body as FormData).get('file')).toBe(file);
+      return jsonResponse(result, 201);
+    });
+    await expect(client.uploadFileSource(input)).resolves.toEqual(result);
+    expect(fetchImpl.mock.calls.some(([url, init]) => url === '/auth/csrf' &&
+      (init?.method ?? 'GET') === 'GET' && init?.credentials === 'same-origin')).toBe(true);
+    const path = '/api/spaces/bay%20%2F%204/sources/src%23a%2Fb/file';
+    expect(client.getSourceFileUrl(input.spaceId, 'src#a/b')).toBe(path);
+    expect(client.getSourceFileUrl(input.spaceId, 'src#a/b', true)).toBe(path + '?disposition=inline');
+  });
+
+  it.each([400, 401, 403, 413, 415, 500, 503])('preserves HTTP %i without a synthetic write', async (status) => {
+    const { client } = await session(() => jsonResponse({ error: 'Upload rejected' }, status));
+    await expect(client.uploadFileSource(input)).rejects.toMatchObject({
+      name: 'ApiHttpError', message: `HTTP ${status}: Upload rejected`, status,
+    });
+    expect(client.getMode()).toBe('live');
+  });
+
+  it('does not post a cookie upload without a valid CSRF token', async () => {
+    const post = vi.fn(() => jsonResponse({}));
+    const { client } = await session(post, 403);
+    await expect(client.uploadFileSource(input)).rejects.toMatchObject({ status: 403 });
+    expect(post).not.toHaveBeenCalled();
+    expect(client.getMode()).toBe('live');
+  });
+
+  it('does not mistake a network failure for permission to upload locally', async () => {
+    const client = new VellumApiClient({ fetchImpl: async () => { throw new TypeError('Offline'); } });
+    await client.initSession();
+    await expect(client.uploadFileSource({ ...input, spaceId: 'personal-lab' })).rejects.toThrow(/Reconnect/);
+  });
+});

@@ -39,10 +39,18 @@ panning before the change, and 16.7 ms for both after. These observations apply
 to the 16-node seed. The repeatable test checks position accuracy without a
 machine-dependent frame-rate threshold.
 
+## File sources
+
+The viewer uses the browser's PDF and raster image renderers. The demo PDF,
+PNG, and local extraction code load with the synthetic store. The bundle audit
+checks that the two fixture names stay in the lazy chunk. The live browser
+suite also checks that a server session never requests that chunk.
+
 ## Run from the repository root
 
-Build the core and MCP server packages first. Use a cached Playwright Chromium.
-Run the checks sequentially.
+Build the core and MCP server packages first. Use a cached Playwright Chromium
+or set `VELLUM_CHROMIUM_PATH` to a compatible Chromium executable. Run each check
+after the previous one finishes.
 
 ```sh
 npm run typecheck --workspace=@vellum/web
@@ -53,9 +61,25 @@ node packages/web/scripts/e2e-hardening.mjs
 node packages/web/scripts/capture-screenshots.mjs --live
 ```
 
-The mutation suite always starts its own loopback server with a fresh in-memory
-vault on an ephemeral port. The expected 403 network diagnostic is counted
-separately from application errors. Set `VELLUM_MATRIX_DIR` to save intermediate
-responsive screenshots. Set `VELLUM_SHOTS_DIR` to change the 13-shot destination.
-The capture script also supports a read-only walk of `VELLUM_BASE_URL`, or Vite
-preview when neither a URL nor `--live` is supplied.
+The live checks start fresh loopback servers with in-memory vaults. The
+interactive suite checks both note and file permission denials, counting
+intentional 403 network diagnostics separately from application errors.
+The read-only live capture uses the PDF and PNG seeded by the core package.
+
+For the standalone file journey and screenshots, build the viewer and run
+these commands with `VELLUM_BASE_URL` unset.
+
+```sh
+node packages/web/scripts/e2e-hardening.mjs --standalone
+node packages/web/scripts/capture-screenshots.mjs
+```
+
+Both walks cover the Sources grid, selected-file modal and image reader.
+The interactive suite also checks the keyboard picker, size guard, drag and
+drop, retry, PDF page anchors, preview toggle, inert HTML, original bytes,
+and upload audit. Demo originals and queue changes last for the session.
+
+Set `VELLUM_MATRIX_DIR` for the live responsive checks and `VELLUM_SHOTS_DIR`
+to change the 15-shot destination. With `VELLUM_BASE_URL`, the capture script
+performs a read-only walk that expects a pending PNG and an extracted file
+visible on the first screen of the Sources grid.

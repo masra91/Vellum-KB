@@ -2,7 +2,8 @@
 // node packages/web/scripts/e2e-hardening.mjs
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
-import { assertViewerLayout, launchChromium, withLocalServer } from './browser.mjs';
+import { assertViewerLayout, launchChromium, withLocalServer, withPreviewServer } from './browser.mjs';
+import { fileJourney, fileLayouts } from './file-journey.mjs';
 
 const desktop = { width: 1440, height: 900 };
 const personal = '/api/spaces/personal-lab';
@@ -398,7 +399,9 @@ async function responsiveJourney(page, url) {
   console.log('PASS ' + checked + ' responsive checks, drawer inertness, Escape, focus and theme persistence');
 }
 
-await withLocalServer(async (url) => {
+const standalone = process.argv.includes('--standalone');
+const withServer = standalone ? withPreviewServer : withLocalServer;
+await withServer(async (url) => {
   const browser = await launchChromium();
   try {
     const page = await browser.newPage({ viewport: desktop, reducedMotion: 'no-preference' });
@@ -409,8 +412,8 @@ await withLocalServer(async (url) => {
     page.on('pageerror', (err) => errors.push(err.message));
     page.on('console', (msg) => {
       if (msg.type() !== 'error') return;
-      // Chromium also logs its own network diagnostic for the one intentional 403.
-      if (msg.location().url === url + sourcePath && /^Failed to load resource: .*403/.test(msg.text())) {
+      // Chromium also logs its own network diagnostic for intentional denial tests.
+      if (!standalone && [url + sourcePath, url + personal + '/files'].includes(msg.location().url) && /^Failed to load resource: .*403/.test(msg.text())) {
         deniedResources++;
       } else {
         errors.push(msg.text());
@@ -419,6 +422,20 @@ await withLocalServer(async (url) => {
     page.on('request', (req) => {
       if (/\/assets\/syntheticFallback-.*\.js$/.test(req.url())) demos.push(req.url());
     });
+    if (standalone) {
+      await page.goto(url + '/?demo=1#sources');
+      await expect(page.locator('.sidebar__mode-pill')).toHaveText('Synthetic Study Mode');
+      const why = await fileJourney(page);
+      await checkAudit(page, 'kb.source.upload_file', why);
+      await nav(page, 'Sources').click();
+      await fileLayouts(page);
+      await button(page, /Switch to night-study/).click();
+      await fileLayouts(page);
+      assert.equal(demos.length, 1);
+      assert.deepEqual(errors, []);
+      console.log('PASS standalone upload audit, both themes, one lazy demo request and zero console/page errors');
+      return;
+    }
     await page.goto(url + '/#overview');
     await expect(page.locator('.sidebar__mode-pill')).toHaveText('Live MCP Server');
     await expect(page.locator('.kpi-grid')).toBeVisible();
@@ -428,11 +445,14 @@ await withLocalServer(async (url) => {
     await knowledgeJourney(page);
     await reviewJourney(page);
     await sourceJourney(page, url);
+    await nav(page, 'Sources').click();
+    const why = await fileJourney(page, url + personal + '/files');
+    await checkAudit(page, 'kb.source.upload_file', why);
     await queueJourney(page);
     await isolationJourney(page);
     await graphJourney(page);
     await responsiveJourney(page, url);
-    assert.ok(deniedResources <= 1);
+    assert.ok(deniedResources <= 2);
     assert.deepEqual(demos, [], 'Live sessions must not request the fixture bundle');
     await page.goto(url + '/?demo=1#overview');
     await expect(page.locator('.kpi-grid')).toBeVisible();

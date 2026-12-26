@@ -1,4 +1,5 @@
 import type {
+  AddFileSourceResult,
   AddSourceInput,
   AddSourceResult,
   AuditQueryFilter,
@@ -23,6 +24,9 @@ import type {
   SyntheticStore,
   TokenSummaryDTO,
 } from '../data/syntheticFallback';
+import { fileMime, type UploadFileInput } from '../lib/sourceFiles';
+
+class StaticPreviewResponse extends Error {}
 
 export type ClientMode = 'live' | 'synthetic';
 
@@ -113,6 +117,8 @@ export class VellumApiClient {
   private mode: ClientMode = 'synthetic';
   private probed = false;
   private csrfToken: string | null = null;
+  private cookieSession = false;
+  private standalonePreview: boolean;
   private store?: SyntheticStore;
   private fetchImpl: typeof fetch;
   private forceDemo: boolean | undefined;
@@ -127,6 +133,7 @@ export class VellumApiClient {
       this.fetchImpl = opts.fetchImpl ?? ((...args) => fetch(...args));
       this.forceDemo = opts.forceDemo;
     }
+    this.standalonePreview = Boolean(this.store);
   }
 
   private get synthetic(): SyntheticStore {
@@ -142,7 +149,7 @@ export class VellumApiClient {
     return this.csrfToken;
   }
 
-  private async ensureCsrfToken(signal?: AbortSignal): Promise<string | null> {
+  private async ensureCsrfToken(signal?: AbortSignal, required = false): Promise<string | null> {
     if (this.mode !== 'live') return null;
     if (this.csrfToken) return this.csrfToken;
     try {
@@ -151,9 +158,11 @@ export class VellumApiClient {
         this.csrfToken = res.csrfToken;
         return this.csrfToken;
       }
-    } catch {
+    } catch (err) {
+      if (required) throw err;
       // CSRF endpoint may be absent in local-dev synthetic server mode
     }
+    if (required) throw new Error('Unable to verify this session. Sign in again and retry the upload.');
     return null;
   }
 
@@ -163,24 +172,26 @@ export class VellumApiClient {
     timeoutMs = 5000,
     externalSignal?: AbortSignal,
   ): Promise<T> {
-    const { signal, cleanup } = combineSignals(timeoutMs, externalSignal);
     const method = (init?.method ?? 'GET').toUpperCase();
     const isMutation = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
 
     const headers: Record<string, string> = {
       ...((init?.headers as Record<string, string> | undefined) ?? {}),
     };
-    if (isMutation || init?.body !== undefined) {
+    // Let fetch generate multipart/form-data with its matching boundary.
+    const multipart = init?.body instanceof FormData;
+    if (!multipart && (isMutation || init?.body !== undefined)) {
       headers['Content-Type'] = headers['Content-Type'] ?? 'application/json';
     }
 
     if (isMutation && this.mode === 'live') {
-      const token = await this.ensureCsrfToken(externalSignal);
+      const token = await this.ensureCsrfToken(externalSignal, multipart && this.cookieSession);
       if (token) {
         headers['X-CSRF-Token'] = token;
       }
     }
 
+    const { signal, cleanup } = combineSignals(timeoutMs, externalSignal);
     try {
       const res = await this.fetchImpl(url, {
         ...init,
@@ -206,7 +217,10 @@ export class VellumApiClient {
       }
 
       if (!contentType.includes('application/json')) {
-        throw new Error('Non-JSON response (standalone static mode)');
+        if (url === '/health' && contentType.includes('text/html') && text.includes('<title>Vellum')) {
+          throw new StaticPreviewResponse('Standalone Vellum preview');
+        }
+        throw new Error('Unexpected response from the server.');
       }
       return (text ? JSON.parse(text) : {}) as T;
     } finally {
@@ -238,6 +252,7 @@ export class VellumApiClient {
 
   async initSession(signal?: AbortSignal): Promise<SessionInfo> {
     if (this.forceDemo === true || (this.forceDemo === undefined && isExplicitDemoQuery())) {
+      this.standalonePreview = true;
       this.probed = true;
       this.mode = 'synthetic';
     }
@@ -259,6 +274,7 @@ export class VellumApiClient {
           this.mode = 'live';
         } else {
           // Network error or non-JSON static preview response -> standalone synthetic mode
+          this.standalonePreview ||= err instanceof StaticPreviewResponse;
           this.mode = 'synthetic';
         }
       }
@@ -304,6 +320,7 @@ export class VellumApiClient {
         };
       }
 
+      this.cookieSession = data.principal.authMethod !== 'api_token';
       void this.ensureCsrfToken(signal);
       return {
         authenticated: true,
@@ -345,6 +362,8 @@ export class VellumApiClient {
         };
       }
     }
+    this.store?.releaseOriginals();
+    this.store = undefined;
     return { ok: true, mode: 'synthetic' };
   }
 
@@ -445,6 +464,33 @@ export class VellumApiClient {
       );
     }
     return this.synthetic.addSource(input);
+  }
+
+  async uploadFileSource(input: UploadFileInput): Promise<AddFileSourceResult> {
+    if (this.mode === 'synthetic') {
+      if (!this.standalonePreview) {
+        throw new Error('Cannot reach the server. Reconnect or explicitly open demo mode to try a local upload.');
+      }
+      return this.synthetic.uploadFileSource(input);
+    }
+    const { spaceId, file, title, sensitivity, why, autoEnqueue = true } = input;
+    const body = new FormData();
+    const mime = fileMime(file);
+    body.append('file', mime === file.type ? file : new File([file], file.name, { type: mime }));
+    body.append('title', title?.trim() || file.name);
+    body.append('sensitivity', sensitivity);
+    body.append('why', why.trim());
+    body.append('autoEnqueue', String(autoEnqueue));
+    return this.fetchJson<AddFileSourceResult>(
+      `/api/spaces/${encodeURIComponent(spaceId)}/files`,
+      { method: 'POST', body },
+      120_000,
+    );
+  }
+
+  getSourceFileUrl(spaceId: string, sourceId: string, inline = false): string {
+    if (this.mode === 'synthetic') return this.synthetic.getSourceFileUrl(spaceId, sourceId, inline);
+    return `/api/spaces/${encodeURIComponent(spaceId)}/sources/${encodeURIComponent(sourceId)}/file${inline ? '?disposition=inline' : ''}`;
   }
 
   async listEntities(
