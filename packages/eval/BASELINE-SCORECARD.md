@@ -75,4 +75,4 @@ node packages/eval/dist/cli.js --scale medium --baseline packages/eval/baselines
 node packages/eval/dist/cli.js --scale large --baseline packages/eval/baselines/large.json
 ```
 
-This is a single synthetic seed with ten or twenty cases per class. The scan worker recognizes one fixture typeface. Azure adapter tests use local Azurite. The [offline Azure model](src/benchmark.ts) still uses the original snapshot proxy and excludes the new alias and supersession routing metadata. Its projection cannot establish updated production costs or latency. No live Azure, model or paid OCR calls ran.
+This is a single synthetic seed with ten or twenty cases per class. The scan worker recognizes one fixture typeface. Azure adapter tests use local Azurite. These historical runs used the original snapshot proxy without alias and supersession routing metadata. The [10k benchmark](SCALE-10K-BENCHMARK.md) updates that proxy and estimates cold I/O and storage costs. No live Azure, model or paid OCR calls ran.
