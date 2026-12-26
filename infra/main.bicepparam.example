@@ -1,0 +1,12 @@
+using './main.bicep'
+param image = readEnvironmentVariable('VELLUM_IMAGE')
+param origin = readEnvironmentVariable('VELLUM_ORIGIN')
+param microsoftClientId = readEnvironmentVariable('VELLUM_MICROSOFT_CLIENT_ID')
+param microsoftClientSecret = readEnvironmentVariable('VELLUM_MICROSOFT_CLIENT_SECRET')
+param signingKey = readEnvironmentVariable('VELLUM_SIGNING_KEY')
+param allowedPrincipals = readEnvironmentVariable('VELLUM_ALLOWED_PRINCIPALS', '')
+param ghcrUser = readEnvironmentVariable('VELLUM_GHCR_USER', '')
+param ghcrToken = readEnvironmentVariable('VELLUM_GHCR_TOKEN', '')
+param tenantId = 'personal'
+param spaceId = 'library'
+param maintenanceEnabled = false

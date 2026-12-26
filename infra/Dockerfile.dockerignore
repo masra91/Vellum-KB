@@ -1,0 +1,14 @@
+**
+!package.json
+!tsconfig.base.json
+!packages/
+!packages/**
+!infra/
+!infra/*.mjs
+**/node_modules
+**/dist
+**/.env*
+**/*.pem
+**/*.p8
+**/*.key
+**/*.bicepparam
