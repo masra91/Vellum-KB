@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { TabList } from '../components/TabList';
 import type { ClaimRecord, ClaimStatus, EntityRecord, SourceRecord } from '@vellum/core';
 import { ENTITY_KINDS } from '../lib/format';
 import { IconArrowRight, IconSearch } from '../components/Icons';
@@ -22,7 +23,7 @@ interface EntitiesClaimsViewProps {
   onJumpToReviews: () => void;
 }
 
-export const EntitiesClaimsView: React.FC<EntitiesClaimsViewProps> = ({
+export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
   entities,
   claims,
   sources,
@@ -30,7 +31,7 @@ export const EntitiesClaimsView: React.FC<EntitiesClaimsViewProps> = ({
   onInspectInGraph,
   onOpenSource,
   onJumpToReviews,
-}) => {
+}: EntitiesClaimsViewProps) {
   const [tab, setTab] = useState<EntitiesClaimsTab>(initialTab);
   const [search, setSearch] = useState('');
   const [kindFilter, setKindFilter] = useState<string>('all');
@@ -75,8 +76,10 @@ export const EntitiesClaimsView: React.FC<EntitiesClaimsViewProps> = ({
     [claims],
   );
 
+  const q = search.trim().toLowerCase();
   const filteredEntities = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    if (tab !== 'entities') return [];
+    if (!q && kindFilter === 'all') return entities;
     return entities.filter((e) => {
       if (kindFilter !== 'all' && e.kind !== kindFilter) return false;
       if (q && !`${e.name} ${e.summary} ${e.aliases.join(' ')} ${e.tags.join(' ')}`.toLowerCase().includes(q)) {
@@ -84,10 +87,11 @@ export const EntitiesClaimsView: React.FC<EntitiesClaimsViewProps> = ({
       }
       return true;
     });
-  }, [entities, kindFilter, search]);
+  }, [tab, entities, kindFilter, q]);
 
   const filteredClaims = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    if (tab !== 'claims') return [];
+    if (!q && statusFilter === 'all' && reviewFilter === 'all') return claims;
     return claims.filter((c) => {
       if (statusFilter !== 'all' && c.status !== statusFilter) return false;
       if (reviewFilter !== 'all' && c.reviewState !== reviewFilter) return false;
@@ -101,7 +105,7 @@ export const EntitiesClaimsView: React.FC<EntitiesClaimsViewProps> = ({
       }
       return true;
     });
-  }, [claims, statusFilter, reviewFilter, search, entityById]);
+  }, [tab, claims, statusFilter, reviewFilter, q, entityById]);
 
   return (
     <div className="view-enter">
@@ -114,12 +118,13 @@ export const EntitiesClaimsView: React.FC<EntitiesClaimsViewProps> = ({
           </p>
         </div>
 
-        <div className="segmented" role="tablist" aria-label="Entities and Claims views">
+        <TabList label="Entities and Claims views">
           <button
             type="button"
             role="tab"
             className="segmented__btn"
             aria-selected={tab === 'entities'}
+            tabIndex={tab === 'entities' ? 0 : -1}
             onClick={() => setTab('entities')}
           >
             Entities <span className="font-mono" style={{ fontSize: '0.73rem' }}>{entities.length}</span>
@@ -129,6 +134,7 @@ export const EntitiesClaimsView: React.FC<EntitiesClaimsViewProps> = ({
             role="tab"
             className="segmented__btn"
             aria-selected={tab === 'claims'}
+            tabIndex={tab === 'claims' ? 0 : -1}
             onClick={() => setTab('claims')}
           >
             Claims <span className="font-mono" style={{ fontSize: '0.73rem' }}>{claims.length}</span>
@@ -138,6 +144,7 @@ export const EntitiesClaimsView: React.FC<EntitiesClaimsViewProps> = ({
             role="tab"
             className="segmented__btn"
             aria-selected={tab === 'contradictions'}
+            tabIndex={tab === 'contradictions' ? 0 : -1}
             onClick={() => setTab('contradictions')}
           >
             Disputed / Contradictions
@@ -145,7 +152,7 @@ export const EntitiesClaimsView: React.FC<EntitiesClaimsViewProps> = ({
               {disputedCount}
             </span>
           </button>
-        </div>
+        </TabList>
       </div>
 
       {tab !== 'contradictions' && (
@@ -247,6 +254,7 @@ export const EntitiesClaimsView: React.FC<EntitiesClaimsViewProps> = ({
                 style={{
                   marginTop: 'auto',
                   paddingTop: 10,
+                  flexWrap: 'wrap',
                   borderTop: '1px solid var(--hair)',
                   display: 'flex',
                   alignItems: 'center',
@@ -255,7 +263,8 @@ export const EntitiesClaimsView: React.FC<EntitiesClaimsViewProps> = ({
                 }}
               >
                 <span className="font-mono" style={{ fontSize: '0.73rem', color: 'var(--stone)' }}>
-                  {claimCountByEntity.get(ent.id) ?? 0} claims · {ent.derivedFrom.length} sources
+                  {claimCountByEntity.get(ent.id) ?? 0} {claimCountByEntity.get(ent.id) === 1 ? 'claim' : 'claims'}
+                  {' · '}{ent.derivedFrom.length} {ent.derivedFrom.length === 1 ? 'source' : 'sources'}
                 </span>
                 <button
                   type="button"
@@ -391,4 +400,4 @@ export const EntitiesClaimsView: React.FC<EntitiesClaimsViewProps> = ({
       )}
     </div>
   );
-};
+});

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AuditAction, AuditEntry, AuditQueryFilter, AuditQueryResult } from '@vellum/core';
 import { vellumClient } from '../api/client';
 import { formatRelativeTime, formatShortDate } from '../lib/format';
@@ -52,7 +52,7 @@ interface AuditViewProps {
   initialResult: AuditQueryResult;
 }
 
-export const AuditView: React.FC<AuditViewProps> = ({ spaceId, initialResult }) => {
+export const AuditView = React.memo(function AuditView({ spaceId, initialResult }: AuditViewProps) {
   const [text, setText] = useState('');
   const [subjectId, setSubjectId] = useState('');
   const [actionFilter, setActionFilter] = useState<AuditAction | 'all'>('all');
@@ -71,9 +71,8 @@ export const AuditView: React.FC<AuditViewProps> = ({ spaceId, initialResult }) 
     return first ? { [first]: true } : {};
   });
 
-  const knownConnectionsRef = useRef<Set<string>>(
-    new Set(initialResult.entries.map((e) => e.connectionId)),
-  );
+  const knownConnectionsRef = useRef(new Set<string>());
+  const moreRequest = useRef<AbortController | null>(null);
   const isFirstRenderRef = useRef(true);
 
   // Sync with fresh space bundle when spaceId or initialResult changes
@@ -128,10 +127,12 @@ export const AuditView: React.FC<AuditViewProps> = ({ spaceId, initialResult }) 
       return;
     }
 
+    moreRequest.current?.abort();
+    setLoadingMore(false);
+    setLoading(true);
     const controller = new AbortController();
     let active = true;
     const timer = window.setTimeout(() => {
-      setLoading(true);
       setError(null);
       void vellumClient
         .queryAudit(buildFilter(undefined), controller.signal)
@@ -163,12 +164,21 @@ export const AuditView: React.FC<AuditViewProps> = ({ spaceId, initialResult }) 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spaceId, actionFilter, connectionFilter, text, subjectId, sinceInput, untilInput]);
 
+  useEffect(() => () => moreRequest.current?.abort(), []);
+
+  const toggleEntry = useCallback((id: string) => {
+    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  }, []);
+
   async function handleLoadMore() {
-    if (!nextCursor || loadingMore) return;
+    if (!nextCursor || loading || loadingMore) return;
+    const controller = new AbortController();
+    moreRequest.current = controller;
     setLoadingMore(true);
     setError(null);
     try {
-      const res = await vellumClient.queryAudit(buildFilter(nextCursor));
+      const res = await vellumClient.queryAudit(buildFilter(nextCursor), controller.signal);
+      if (controller.signal.aborted) return;
       for (const e of res.entries) knownConnectionsRef.current.add(e.connectionId);
       setEntries((prev) => {
         const seen = new Set(prev.map((p) => p.id));
@@ -184,9 +194,9 @@ export const AuditView: React.FC<AuditViewProps> = ({ spaceId, initialResult }) 
       setTotalMatched(res.totalMatched);
       setNextCursor(res.nextCursor);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load more audit entries.');
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Unable to load more audit entries.');
     } finally {
-      setLoadingMore(false);
+      if (!controller.signal.aborted) setLoadingMore(false);
     }
   }
 
@@ -328,89 +338,14 @@ export const AuditView: React.FC<AuditViewProps> = ({ spaceId, initialResult }) 
         </div>
       ) : (
         <div className="audit-list">
-          {entries.map((entry) => {
-            const expanded = Boolean(expandedIds[entry.id]);
-            const subjects = Object.entries(entry.subjectIds).filter(([, v]) => Boolean(v));
-            return (
-              <article key={entry.id} className="vellum-card audit-row">
-                <div className="audit-row__header">
-                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                    <span className="pill pill--mono pill--deep">#{entry.sequence}</span>
-                    <span className="pill pill--mono pill--slate">{entry.action}</span>
-                    <AuditOutcomePill outcome={entry.outcome} />
-                    <span className="pill pill--mono pill--stone">{entry.connectionId}</span>
-                  </div>
-
-                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
-                    <span
-                      className="font-mono"
-                      style={{ fontSize: '0.73rem', color: 'var(--stone)' }}
-                      title={formatShortDate(entry.ts)}
-                    >
-                      {formatRelativeTime(entry.ts)}
-                    </span>
-                    <button
-                      type="button"
-                      className="btn btn--sm"
-                      aria-expanded={expanded}
-                      onClick={() =>
-                        setExpandedIds((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))
-                      }
-                    >
-                      {expanded ? 'Hide verification' : 'Verify Server vs Agent'}
-                    </button>
-                  </div>
-                </div>
-
-                <p className="audit-row__why">
-                  <strong style={{ color: 'var(--stone)', fontSize: '0.78rem', marginRight: 6 }}>
-                    WHY:
-                  </strong>
-                  {entry.why}
-                </p>
-
-                {subjects.length > 0 && (
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                    {subjects.map(([k, v]) => (
-                      <span key={`${k}-${v}`} className="pill pill--mono pill--stone">
-                        {k}: {v}
-                      </span>
-                    ))}
-                  </div>
-                )}
-
-                {expanded && (
-                  <div className="audit-verify-grid">
-                    <div className="audit-verify-box">
-                      <div className="audit-verify-box__head audit-verify-box__head--server">
-                        <span>Server Seen</span>
-                        <span className="font-mono" style={{ fontSize: '0.67rem' }}>
-                          Authoritative · Verified
-                        </span>
-                      </div>
-                      <pre className="audit-verify-box__pre">
-                        {JSON.stringify(entry.serverSeen, null, 2)}
-                      </pre>
-                    </div>
-
-                    <div className="audit-verify-box">
-                      <div className="audit-verify-box__head audit-verify-box__head--agent">
-                        <span>Agent Claimed</span>
-                        <span className="font-mono" style={{ fontSize: '0.67rem' }}>
-                          Self-reported · Unverified
-                        </span>
-                      </div>
-                      <pre className="audit-verify-box__pre">
-                        {entry.agentClaimed
-                          ? JSON.stringify(entry.agentClaimed, null, 2)
-                          : 'No agent-claimed metadata (human or server-originated action).'}
-                      </pre>
-                    </div>
-                  </div>
-                )}
-              </article>
-            );
-          })}
+          {entries.map((entry) => (
+            <AuditRow
+              key={entry.id}
+              entry={entry}
+              expanded={Boolean(expandedIds[entry.id])}
+              onToggle={toggleEntry}
+            />
+          ))}
         </div>
       )}
 
@@ -419,7 +354,7 @@ export const AuditView: React.FC<AuditViewProps> = ({ spaceId, initialResult }) 
           <button
             type="button"
             className="btn"
-            disabled={loadingMore}
+            disabled={loading || loadingMore}
             onClick={() => void handleLoadMore()}
           >
             {loadingMore
@@ -430,4 +365,89 @@ export const AuditView: React.FC<AuditViewProps> = ({ spaceId, initialResult }) 
       )}
     </div>
   );
-};
+});
+
+const AuditRow = React.memo(function AuditRow({ entry, expanded, onToggle }: {
+  entry: AuditEntry;
+  expanded: boolean;
+  onToggle: (id: string) => void;
+}) {
+  const subjects = Object.entries(entry.subjectIds).filter(([, v]) => Boolean(v));
+  return (
+    <article className="vellum-card audit-row">
+      <div className="audit-row__header">
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+          <span className="pill pill--mono pill--deep">#{entry.sequence}</span>
+          <span className="pill pill--mono pill--slate">{entry.action}</span>
+          <AuditOutcomePill outcome={entry.outcome} />
+          <span className="pill pill--mono pill--stone">{entry.connectionId}</span>
+        </div>
+
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+          <span
+            className="font-mono"
+            style={{ fontSize: '0.73rem', color: 'var(--stone)' }}
+            title={formatShortDate(entry.ts)}
+          >
+            {formatRelativeTime(entry.ts)}
+          </span>
+          <button
+            type="button"
+            className="btn btn--sm"
+            aria-expanded={expanded}
+            onClick={() => onToggle(entry.id)}
+          >
+            {expanded ? 'Hide verification' : 'Verify Server vs Agent'}
+          </button>
+        </div>
+      </div>
+
+      <p className="audit-row__why">
+        <strong style={{ color: 'var(--stone)', fontSize: '0.78rem', marginRight: 6 }}>
+          WHY:
+        </strong>
+        {entry.why}
+      </p>
+
+      {subjects.length > 0 && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          {subjects.map(([k, v]) => (
+            <span key={`${k}-${v}`} className="pill pill--mono pill--stone">
+              {k}: {v}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {expanded && (
+        <div className="audit-verify-grid">
+          <div className="audit-verify-box">
+            <div className="audit-verify-box__head audit-verify-box__head--server">
+              <span>Server Seen</span>
+              <span className="font-mono" style={{ fontSize: '0.67rem' }}>
+                Authoritative · Verified
+              </span>
+            </div>
+            <pre className="audit-verify-box__pre">
+              {JSON.stringify(entry.serverSeen, null, 2)}
+            </pre>
+          </div>
+
+          <div className="audit-verify-box">
+            <div className="audit-verify-box__head audit-verify-box__head--agent">
+              <span>Agent Claimed</span>
+              <span className="font-mono" style={{ fontSize: '0.67rem' }}>
+                Self-reported · Unverified
+              </span>
+            </div>
+            <pre className="audit-verify-box__pre">
+              {entry.agentClaimed
+                ? JSON.stringify(entry.agentClaimed, null, 2)
+                : 'No agent-claimed metadata (human or server-originated action).'}
+            </pre>
+          </div>
+        </div>
+      )}
+    </article>
+  );
+});

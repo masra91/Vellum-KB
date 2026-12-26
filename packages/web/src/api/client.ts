@@ -17,12 +17,11 @@ import type {
   WorkItem,
   WorkItemStatus,
 } from '@vellum/core';
-import {
-  createSyntheticStore,
-  type FederatedProviderStatus,
-  type SessionInfo,
-  type SyntheticStore,
-  type TokenSummaryDTO,
+import type {
+  FederatedProviderStatus,
+  SessionInfo,
+  SyntheticStore,
+  TokenSummaryDTO,
 } from '../data/syntheticFallback';
 
 export type ClientMode = 'live' | 'synthetic';
@@ -114,20 +113,25 @@ export class VellumApiClient {
   private mode: ClientMode = 'synthetic';
   private probed = false;
   private csrfToken: string | null = null;
-  private synthetic: SyntheticStore;
+  private store?: SyntheticStore;
   private fetchImpl: typeof fetch;
   private forceDemo: boolean | undefined;
 
   constructor(syntheticStoreOrOpts?: SyntheticStore | VellumApiClientOptions) {
     if (syntheticStoreOrOpts && 'listSpaces' in syntheticStoreOrOpts) {
-      this.synthetic = syntheticStoreOrOpts;
+      this.store = syntheticStoreOrOpts;
       this.fetchImpl = (...args) => fetch(...args);
     } else {
       const opts = syntheticStoreOrOpts ?? {};
-      this.synthetic = opts.syntheticStore ?? createSyntheticStore();
+      this.store = opts.syntheticStore;
       this.fetchImpl = opts.fetchImpl ?? ((...args) => fetch(...args));
       this.forceDemo = opts.forceDemo;
     }
+  }
+
+  private get synthetic(): SyntheticStore {
+    if (!this.store) throw new Error('Initialize the viewer session before loading study data.');
+    return this.store;
   }
 
   getMode(): ClientMode {
@@ -236,19 +240,20 @@ export class VellumApiClient {
     if (this.forceDemo === true || (this.forceDemo === undefined && isExplicitDemoQuery())) {
       this.probed = true;
       this.mode = 'synthetic';
-      return this.synthetic.getSession();
     }
 
     if (!this.probed) {
-      this.probed = true;
       try {
         const health = await this.fetchJson<{ ok?: boolean }>('/health', undefined, 1500, signal);
+        signal?.throwIfAborted();
         if (health && health.ok === true) {
           this.mode = 'live';
         } else {
           this.mode = 'synthetic';
         }
       } catch (err) {
+        // A cancelled React mount must not lock the next mount into demo mode.
+        signal?.throwIfAborted();
         if (err instanceof ApiHttpError) {
           // Server responded with an HTTP status — it is a live server, NOT standalone preview
           this.mode = 'live';
@@ -257,9 +262,15 @@ export class VellumApiClient {
           this.mode = 'synthetic';
         }
       }
+      this.probed = true;
     }
 
     if (this.mode === 'synthetic') {
+      if (!this.store) {
+        const { createSyntheticStore } = await import('../data/syntheticFallback');
+        signal?.throwIfAborted();
+        this.store ??= createSyntheticStore();
+      }
       return this.synthetic.getSession();
     }
 

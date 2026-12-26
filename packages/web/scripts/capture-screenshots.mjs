@@ -1,122 +1,21 @@
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { chromium } from '@playwright/test';
+import { assertViewerLayout, launchChromium, WEB_DIR, withLocalServer } from './browser.mjs';
 
-const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
-const WEB_DIR = path.resolve(SCRIPT_DIR, '..');
 const OUT_DIR =
   process.env.VELLUM_SHOTS_DIR ||
   '/Users/masonallen/.clubhouse/scratch/durable_1796088463808_4dr4jw/vellum-viewer-shots';
 const PORT = Number(process.env.VELLUM_PREVIEW_PORT || 4178);
 const EXTERNAL_URL = process.env.VELLUM_BASE_URL || '';
-const BASE_URL = EXTERNAL_URL || `http://127.0.0.1:${PORT}`;
 
-function findFallbackChromiumExecutable() {
-  const cacheDir = path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright');
-  if (!fs.existsSync(cacheDir)) return undefined;
-  const candidates = fs
-    .readdirSync(cacheDir)
-    .filter((d) => d.startsWith('chromium-'))
-    .sort()
-    .reverse();
-  for (const dir of candidates) {
-    const possible = [
-      path.join(cacheDir, dir, 'chrome-mac-arm64', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'),
-      path.join(cacheDir, dir, 'chrome-mac', 'Chromium.app', 'Contents', 'MacOS', 'Chromium'),
-      path.join(cacheDir, dir, 'chrome-mac-arm64', 'Chromium.app', 'Contents', 'MacOS', 'Chromium'),
-    ];
-    for (const p of possible) {
-      if (fs.existsSync(p)) return p;
-    }
-  }
-  return undefined;
-}
-
-async function waitForServer(url, timeoutMs = 15000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    try {
-      const res = await fetch(url);
-      if (res.ok) return;
-    } catch {
-      // retry
-    }
-    await new Promise((r) => setTimeout(r, 200));
-  }
-  throw new Error(`Preview server did not start at ${url} within ${timeoutMs}ms`);
-}
-
-async function assertNoOverflow(page, label) {
-  const metrics = await page.evaluate(() => ({
-    scrollWidth: document.documentElement.scrollWidth,
-    innerWidth: window.innerWidth,
-  }));
-  if (metrics.scrollWidth > metrics.innerWidth + 1) {
-    throw new Error(
-      `Horizontal overflow on ${label}: scrollWidth=${metrics.scrollWidth} > innerWidth=${metrics.innerWidth}`,
-    );
-  }
-}
-
-async function assertNoLeftBorderAccentStripes(page, label) {
-  const offenders = await page.evaluate(() => {
-    const found = [];
-    const els = document.querySelectorAll('*');
-    for (const el of els) {
-      const style = window.getComputedStyle(el);
-      const blw = parseFloat(style.borderLeftWidth || '0');
-      const bls = style.borderLeftStyle;
-      if (blw >= 2 && bls !== 'none' && bls !== 'hidden') {
-        // Ignore elements that have identical uniform border on all 4 sides (e.g. a 2px full-border button or pill)
-        const btw = parseFloat(style.borderTopWidth || '0');
-        const brw = parseFloat(style.borderRightWidth || '0');
-        const bbw = parseFloat(style.borderBottomWidth || '0');
-        const uniform = Math.abs(blw - btw) < 0.2 && Math.abs(blw - brw) < 0.2 && Math.abs(blw - bbw) < 0.2;
-        if (!uniform) {
-          found.push({
-            tag: el.tagName,
-            cls: el.className?.toString?.() ?? '',
-            borderLeft: `${style.borderLeftWidth} ${style.borderLeftStyle} ${style.borderLeftColor}`,
-          });
-        }
-      }
-    }
-    return found;
-  });
-  if (offenders.length > 0) {
-    throw new Error(`Left-border accent stripe detected on ${label}: ${JSON.stringify(offenders)}`);
-  }
-}
-
-async function main() {
+async function captureViews(baseUrl, live) {
   fs.mkdirSync(OUT_DIR, { recursive: true });
-
-  const server = EXTERNAL_URL
-    ? null
-    : spawn(
-        'npx',
-        ['vite', 'preview', '--host', '127.0.0.1', '--port', String(PORT), '--strictPort'],
-        { cwd: WEB_DIR, stdio: ['ignore', 'pipe', 'pipe'] },
-      );
-
   const consoleErrors = [];
   const pageErrors = [];
   let browser;
 
   try {
-    await waitForServer(BASE_URL);
-
-    try {
-      browser = await chromium.launch({ headless: true });
-    } catch {
-      const executablePath = findFallbackChromiumExecutable();
-      if (!executablePath) throw new Error('No Chromium executable available in ms-playwright cache.');
-      browser = await chromium.launch({ headless: true, executablePath });
-    }
-
+    browser = await launchChromium();
     const context = await browser.newContext({
       viewport: { width: 1440, height: 900 },
       deviceScaleFactor: 2,
@@ -133,9 +32,7 @@ async function main() {
     });
 
     async function capture(filename, label) {
-      await page.waitForTimeout(420);
-      await assertNoOverflow(page, label);
-      await assertNoLeftBorderAccentStripes(page, label);
+      await assertViewerLayout(page, label);
       const outPath = path.join(OUT_DIR, filename);
       await page.screenshot({ path: outPath, fullPage: false });
       console.log(`Captured ${filename}`);
@@ -144,8 +41,9 @@ async function main() {
     const nav = page.locator('.sidebar__nav');
 
     // 01: Overview Light
-    await page.goto(`${BASE_URL}/#overview`, { waitUntil: 'networkidle' });
+    await page.goto(`${baseUrl}/#overview`, { waitUntil: 'networkidle' });
     await page.waitForSelector('.kpi-grid');
+    if (live) await page.getByText('Live MCP Server', { exact: true }).waitFor();
     await capture('01-overview-light.png', 'Overview Light');
 
     // 02: Knowledge Graph Light
@@ -154,23 +52,26 @@ async function main() {
     await capture('02-graph-light.png', 'Graph Light');
 
     // 03: Knowledge Graph with Entity Inspector open
-    const targetNode = page.locator('[data-graph-node="true"]').filter({ hasText: 'Cascadia Shore Charger' });
+    const targetNode = page.locator('[data-graph-node="true"]').filter({
+      hasText: live ? 'Kestrel' : 'Cascadia Shore Charger',
+    });
     if ((await targetNode.count()) > 0) {
-      await targetNode.first().click();
+      await targetNode.first().locator('circle').last().click();
     } else {
       await page.locator('[data-graph-node="true"]').first().click();
     }
-    await page.waitForSelector('.graph-inspector');
+    await page.mouse.move(0, 0);
+    await page.waitForSelector('.graph-inspector .quote-card');
     await capture('03-graph-inspector-light.png', 'Graph Inspector Light');
 
     // 04: Instant ⌘K Search Command Palette
     await page.getByRole('button', { name: /Open instant search command palette/i }).click();
     await page.waitForSelector('.palette-panel');
-    await page.locator('.palette-input').fill(EXTERNAL_URL ? 'ferry' : 'Cascadia');
-    await page.waitForTimeout(200);
+    await page.locator('.palette-input').fill(live ? 'ferry' : 'Cascadia');
+    await page.locator('.palette-item').first().waitFor();
     await capture('04-search-palette-light.png', 'Search Palette Light');
     await page.keyboard.press('Escape');
-    await page.waitForTimeout(150);
+    await page.locator('.palette-panel').waitFor({ state: 'detached' });
 
     // 05: Sources Light (with Reader Drawer closed so grid shines)
     await nav.getByRole('button', { name: 'Sources' }).click();
@@ -206,7 +107,7 @@ async function main() {
 
     // Toggle to Night-Study Dark Theme
     await page.getByRole('button', { name: /Switch to night-study dark theme/i }).click();
-    await page.waitForTimeout(200);
+    await page.locator('html[data-theme=dark]').waitFor();
 
     // 11: Overview Dark
     await nav.getByRole('button', { name: 'Overview' }).click();
@@ -216,17 +117,7 @@ async function main() {
     // 12: Knowledge Graph Dark (with inspector closed for wide vista)
     await nav.getByRole('button', { name: 'Knowledge Graph' }).click();
     await page.waitForSelector('.graph-svg');
-    const closeInspectorBtn = page.getByRole('button', { name: 'Close entity inspector' });
-    await closeInspectorBtn.waitFor({ state: 'visible', timeout: 1500 }).catch(() => {});
-    if (await closeInspectorBtn.isVisible()) {
-      await closeInspectorBtn.click();
-    }
-    await page.locator('.graph-inspector').waitFor({ state: 'detached', timeout: 5000 });
-    await page.waitForTimeout(420);
-    const inspectorCount = await page.locator('.graph-inspector').count();
-    if (inspectorCount !== 0) {
-      throw new Error(`Expected .graph-inspector count to be 0 before shot 12, got ${inspectorCount}`);
-    }
+    await page.locator('.graph-inspector').waitFor({ state: 'detached' });
     await capture('12-graph-dark.png', 'Graph Dark');
 
     // 13: Mobile Overview Light (390x844)
@@ -242,11 +133,9 @@ async function main() {
       pageErrors.push(`[mobile] ${err.message}`);
     });
 
-    await mobilePage.goto(`${BASE_URL}/#overview`, { waitUntil: 'networkidle' });
+    await mobilePage.goto(`${baseUrl}/#overview`, { waitUntil: 'networkidle' });
     await mobilePage.waitForSelector('.kpi-grid');
-    await mobilePage.waitForTimeout(420);
-    await assertNoOverflow(mobilePage, 'Mobile Overview Light (390x844)');
-    await assertNoLeftBorderAccentStripes(mobilePage, 'Mobile Overview Light');
+    await assertViewerLayout(mobilePage, 'Mobile Overview Light (390x844)');
     await mobilePage.screenshot({
       path: path.join(OUT_DIR, '13-mobile-overview-light.png'),
       fullPage: false,
@@ -266,7 +155,22 @@ async function main() {
     console.log('ALL 13 SCREENSHOTS CAPTURED WITH ZERO ERRORS, ZERO OVERFLOW, AND ZERO LEFT-BORDER STRIPES!');
   } finally {
     if (browser) await browser.close();
-    if (server) server.kill('SIGTERM');
+  }
+}
+
+async function main() {
+  if (process.argv.includes('--live')) return withLocalServer((url) => captureViews(url, true));
+  if (EXTERNAL_URL) return captureViews(EXTERNAL_URL, true);
+
+  const { preview } = await import('vite');
+  const server = await preview({
+    root: WEB_DIR,
+    preview: { host: '127.0.0.1', port: PORT, strictPort: true },
+  });
+  try {
+    await captureViews(`http://127.0.0.1:${PORT}`, false);
+  } finally {
+    await server.close();
   }
 }
 

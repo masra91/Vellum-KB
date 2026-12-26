@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   AuditQueryResult,
   ClaimRecord,
@@ -34,6 +34,7 @@ import {
 } from './components/Icons';
 import { LatticeMark } from './components/LatticeMark';
 import { SourceReaderDrawer } from './components/SourceReaderDrawer';
+import { useFocusTrap } from './lib/useFocusTrap';
 import { AuditView } from './views/AuditView';
 import { EntitiesClaimsView, type EntitiesClaimsTab } from './views/EntitiesClaimsView';
 import { GraphView } from './views/GraphView';
@@ -93,7 +94,7 @@ function isAbortError(err: unknown): boolean {
 }
 
 export const App: React.FC = () => {
-  const initialRoute = readHashRoute();
+  const [initialRoute] = useState(readHashRoute);
   const [view, setView] = useState<AppViewId>(initialRoute.view);
   const [claimsTab, setClaimsTab] = useState<EntitiesClaimsTab>(initialRoute.tab ?? 'claims');
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(initialRoute.entity ?? null);
@@ -167,18 +168,7 @@ export const App: React.FC = () => {
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  // Apply inert property to closed mobile sidebar so Tab never focuses offscreen nav items
-  useEffect(() => {
-    const el = sidebarRef.current;
-    if (!el) return;
-    const shouldBeInert = isMobileViewport && !mobileNavOpen;
-    (el as HTMLElement & { inert: boolean }).inert = shouldBeInert;
-    if (shouldBeInert) {
-      el.setAttribute('inert', '');
-    } else {
-      el.removeAttribute('inert');
-    }
-  }, [isMobileViewport, mobileNavOpen]);
+  useFocusTrap(mobileNavOpen, sidebarRef);
 
   // Escape closes mobile drawer and restores focus to mobile menu trigger
   useEffect(() => {
@@ -285,8 +275,6 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!session?.authenticated || !spaceId) return;
     setBundle(null);
-    setSelectedEntityId(null);
-    setReaderSourceId(null);
     void loadSpaceData(spaceId);
     return () => {
       loadAbortRef.current?.abort();
@@ -313,32 +301,41 @@ export const App: React.FC = () => {
       const parsed = readHashRoute();
       setView(parsed.view);
       if (parsed.tab) setClaimsTab(parsed.tab);
-      if (parsed.entity) setSelectedEntityId(parsed.entity);
+      setSelectedEntityId(parsed.entity ?? null);
     };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
   // Global ⌘K / Ctrl+K shortcut for instant Command Palette (only when signed in with an active space)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        if (!session?.authenticated || !spaceId) return;
+        if (!session?.authenticated || bundle?.spaceId !== spaceId || addSourceOpen || readerSourceId || mobileNavOpen) return;
         e.preventDefault();
         setPaletteOpen((open) => !open);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [session?.authenticated, spaceId]);
+  }, [session?.authenticated, bundle, spaceId, addSourceOpen, readerSourceId, mobileNavOpen]);
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [view, spaceId]);
+
+  useEffect(() => {
+    if (!markThinking) return;
+    const timer = window.setTimeout(() => setMarkThinking(false), 950);
+    return () => window.clearTimeout(timer);
+  }, [markThinking]);
 
   const navigate = useCallback((nextView: AppViewId, opts?: { tab?: EntitiesClaimsTab; entity?: string }) => {
     setView(nextView);
     if (opts?.tab) setClaimsTab(opts.tab);
-    if (opts?.entity !== undefined) setSelectedEntityId(opts.entity);
+    setSelectedEntityId(opts?.entity ?? null);
     setMobileNavOpen(false);
-    setMarkThinking(true);
-    setTimeout(() => setMarkThinking(false), 950);
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) setMarkThinking(true);
 
     const params = new URLSearchParams();
     if (opts?.tab) params.set('tab', opts.tab);
@@ -410,10 +407,34 @@ export const App: React.FC = () => {
     [navigate],
   );
 
+  const selectGraphEntity = useCallback((entity: string | null) => {
+    setSelectedEntityId(entity);
+    const hash = entity ? `#graph?entity=${encodeURIComponent(entity)}` : '#graph';
+    window.history.replaceState(null, '', hash);
+  }, []);
+  const inspectEntity = useCallback((entity: string) => navigate('graph', { entity }), [navigate]);
+  const openAddSource = useCallback(() => setAddSourceOpen(true), []);
+  const jumpToReviews = useCallback(() => navigate('reviews'), [navigate]);
+
+  function changeSpace(nextId: string) {
+    activeSpaceRef.current = nextId;
+    setSpaceId(nextId);
+    setSelectedEntityId(null);
+    setReaderSourceId(null);
+    setPaletteOpen(false);
+    setAddSourceOpen(false);
+    setSearchSeed('');
+    setToast(null);
+    navigate(view);
+  }
+
   const isAuthenticated = Boolean(session?.authenticated && session.principal);
   const spaceReady = Boolean(isAuthenticated && bundle && bundle.spaceId === spaceId);
-  const openReviews = spaceReady && bundle ? bundle.reviews.filter((r) => r.status === 'open') : [];
-  const activeSpace = spaces.find((s) => s.spaceId === spaceId) ?? (spaceReady ? bundle?.overview.space : undefined);
+  const openReviews = useMemo(
+    () => spaceReady && bundle ? bundle.reviews.filter((r) => r.status === 'open') : [],
+    [spaceReady, bundle],
+  );
+  const activeSpace = spaceReady ? bundle?.overview.space : spaces.find((s) => s.spaceId === spaceId);
   const deadLetterCount = spaceReady ? (bundle?.queueStats.deadLetter ?? 0) : 0;
   const activeQueueCount = spaceReady
     ? (bundle?.queueStats.queued ?? 0) + (bundle?.queueStats.leased ?? 0)
@@ -478,7 +499,11 @@ export const App: React.FC = () => {
 
       {/* Left Warm-Vellum Sidebar (248px desktop, slide-over drawer on mobile) */}
       <aside
+        id="primary-navigation"
         ref={sidebarRef}
+        inert={isMobileViewport && !mobileNavOpen}
+        role={mobileNavOpen ? 'dialog' : undefined}
+        aria-modal={mobileNavOpen || undefined}
         className={`sidebar ${mobileNavOpen ? 'is-open' : ''}`}
         aria-label="Primary navigation"
         aria-hidden={isMobileViewport && !mobileNavOpen ? true : undefined}
@@ -530,7 +555,7 @@ export const App: React.FC = () => {
               className="space-picker__select"
               value={spaceId}
               disabled={!isAuthenticated || spaces.length === 0}
-              onChange={(e) => setSpaceId(e.target.value)}
+              onChange={(e) => changeSpace(e.target.value)}
             >
               {spaces.length === 0 ? (
                 <option value="">{isAuthenticated ? 'No spaces available' : 'Sign in required'}</option>
@@ -617,7 +642,7 @@ export const App: React.FC = () => {
       </aside>
 
       {/* Main Column */}
-      <div className="workspace">
+      <div className="workspace" inert={mobileNavOpen}>
         <header className="topbar">
           <div className="topbar__left">
             <button
@@ -626,6 +651,7 @@ export const App: React.FC = () => {
               className="mobile-menu-btn"
               onClick={() => setMobileNavOpen(true)}
               aria-label="Open navigation menu"
+              aria-controls="primary-navigation"
               aria-expanded={mobileNavOpen}
             >
               <IconMenu size={18} />
@@ -660,7 +686,8 @@ export const App: React.FC = () => {
               type="button"
               className="btn btn--primary btn--sm"
               disabled={!spaceReady}
-              onClick={() => setAddSourceOpen(true)}
+              onClick={openAddSource}
+              aria-label="Add Source"
             >
               <IconPlus size={14} />
               <span className="topbar__add-label">Add Source</span>
@@ -713,9 +740,9 @@ export const App: React.FC = () => {
                   openReviews={openReviews}
                   theme={theme}
                   displayName={session.principal!.displayName}
-                  onNavigate={(v) => navigate(v)}
-                  onSelectEntityInGraph={(id) => navigate('graph', { entity: id })}
-                  onOpenAddSource={() => setAddSourceOpen(true)}
+                  onNavigate={navigate}
+                  onSelectEntityInGraph={inspectEntity}
+                  onOpenAddSource={openAddSource}
                 />
               )}
 
@@ -726,8 +753,8 @@ export const App: React.FC = () => {
                   sources={bundle.sources}
                   theme={theme}
                   selectedEntityId={selectedEntityId}
-                  onSelectEntity={setSelectedEntityId}
-                  onOpenSource={(sid) => setReaderSourceId(sid)}
+                  onSelectEntity={selectGraphEntity}
+                  onOpenSource={setReaderSourceId}
                 />
               )}
 
@@ -743,8 +770,8 @@ export const App: React.FC = () => {
                 <SourcesView
                   sources={bundle.sources}
                   withheldCount={bundle.sourcesWithheld}
-                  onOpenSource={(sid) => setReaderSourceId(sid)}
-                  onOpenAddSource={() => setAddSourceOpen(true)}
+                  onOpenSource={setReaderSourceId}
+                  onOpenAddSource={openAddSource}
                 />
               )}
 
@@ -754,9 +781,9 @@ export const App: React.FC = () => {
                   claims={bundle.claims}
                   sources={bundle.sources}
                   initialTab={claimsTab}
-                  onInspectInGraph={(eid) => navigate('graph', { entity: eid })}
-                  onOpenSource={(sid) => setReaderSourceId(sid)}
-                  onJumpToReviews={() => navigate('reviews')}
+                  onInspectInGraph={inspectEntity}
+                  onOpenSource={setReaderSourceId}
+                  onJumpToReviews={jumpToReviews}
                 />
               )}
 
@@ -766,7 +793,7 @@ export const App: React.FC = () => {
                   spaceId={spaceId}
                   reviews={bundle.reviews}
                   disabled={!spaceReady}
-                  onOpenSource={(sid) => setReaderSourceId(sid)}
+                  onOpenSource={setReaderSourceId}
                   onError={(msg) => {
                     if (!isCurrentSessionAndSpace(sessionGen, spaceId)) return;
                     notify(msg);

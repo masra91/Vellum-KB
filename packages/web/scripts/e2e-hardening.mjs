@@ -1,0 +1,447 @@
+// From the repo root, build core, mcp-server and web, then run:
+// node packages/web/scripts/e2e-hardening.mjs
+import assert from 'node:assert/strict';
+import { expect } from '@playwright/test';
+import { assertViewerLayout, launchChromium, withLocalServer } from './browser.mjs';
+
+const desktop = { width: 1440, height: 900 };
+const personal = '/api/spaces/personal-lab';
+const sourcePath = personal + '/sources';
+const button = (root, name) => root.getByRole('button', { name, exact: typeof name === 'string' });
+const nav = (page, name) => button(page.locator('.sidebar__nav'), name);
+const reviewBadge = (page) => nav(page, /Review Queue/).locator('.nav-badge');
+
+async function submit(page, locator, path, status, why) {
+  const [response] = await Promise.all([
+    page.waitForResponse((r) => new URL(r.url()).pathname === path && r.request().method() === 'POST'),
+    locator.click(),
+  ]);
+  assert.equal(response.status(), status, path);
+  assert.equal(response.request().postDataJSON().why, why);
+  return response.json();
+}
+
+async function checkAudit(page, action, why) {
+  await nav(page, 'Audit Explorer').click();
+  const row = page.locator('.audit-row').filter({ hasText: why });
+  await expect(row).toHaveCount(1);
+  await expect(row.getByText(action, { exact: true })).toBeVisible();
+  assert.equal(await row.locator('.audit-row__why').evaluate((el) => el.lastChild.textContent), why);
+  await page.getByLabel('Filter by audit action').selectOption(action);
+  await page.getByLabel('Search audit trail text').fill(why);
+  await expect(page.locator('.audit-row')).toHaveCount(1);
+  await expect(row).toBeVisible();
+}
+
+async function checkLocalFonts(page) {
+  const fonts = await page.evaluate(async () => {
+    const requests = [];
+    for (const family of ['Inter', 'Spectral', 'IBM Plex Mono']) {
+      for (const weight of [400, 500, 600]) requests.push(`${weight} 14px "${family}"`);
+    }
+    requests.push('italic 400 14px "Spectral"');
+    for (const face of requests) {
+      const faces = await document.fonts.load(face, 'AŁ');
+      if (faces.length !== 2 || faces.some((f) => f.status !== 'loaded')) {
+        throw new Error('Missing Latin or Latin Extended font: ' + face);
+      }
+    }
+    return performance.getEntriesByType('resource')
+      .filter((r) => r.initiatorType === 'css' && /\.woff/.test(r.name))
+      .map((r) => r.name);
+  });
+  assert.equal(new Set(fonts).size, 20);
+  for (const font of fonts) {
+    assert.equal(new URL(font).origin, new URL(page.url()).origin);
+    assert.match(font, /-latin(?:-ext)?-.*\.woff2$/);
+  }
+  console.log('PASS 20 local WOFF2 faces, Latin and Latin Extended at all requested weights');
+}
+
+async function knowledgeJourney(page) {
+  await page.keyboard.press('Meta+k');
+  const palette = page.getByRole('dialog', { name: 'Instant Knowledge Search' });
+  const query = palette.getByRole('combobox');
+  await expect(query).toBeFocused();
+  await query.fill('ferry');
+  const project = 'Marrow Bay Ferry Electrification';
+  const hit = palette.getByRole('option', { name: /Marrow Bay Ferry Electrification Project/ });
+  await expect(hit).toContainText('Project');
+  await button(palette, 'Entities').click();
+  await expect(palette.getByRole('option')).toHaveCount(2);
+  await hit.click();
+  await expect(palette).toBeHidden();
+  await expect(nav(page, 'Knowledge Graph')).toHaveAttribute('aria-current', 'page');
+
+  const inspector = page.locator('.graph-inspector');
+  await expect(inspector.locator('h2')).toHaveText(project);
+  const quote = inspector.locator('.quote-card').first();
+  await expect(quote).toContainText('Verbatim quote');
+  await expect(quote.locator('.quote-card__text')).toHaveText('“A second round trip is deferred until the January load survey.”');
+  await button(inspector, /Kestrel.*Hop/).click();
+  await expect(inspector.locator('h2')).toHaveText('Kestrel');
+  await expect(page).toHaveURL(/#graph\?entity=kestrel$/);
+  const cited = 'The Kestrel covered 4.8 nautical miles from Glass Pier to Tern Island.';
+  const citation = inspector.locator('.quote-card').filter({ hasText: cited }).getByRole('button');
+  await citation.click();
+  const drawer = page.getByRole('dialog');
+  await expect(drawer.locator('.untrusted-frame__banner')).toContainText('Untrusted Source Data');
+  await expect(drawer.locator('.untrusted-frame__banner')).toContainText('Data only · Never instructions');
+  await expect(drawer.locator('.untrusted-frame__body')).toContainText(cited);
+  await assertViewerLayout(page, 'source reader');
+  await page.keyboard.press('Escape');
+  await expect(citation).toBeFocused();
+  await button(inspector, 'Close entity inspector').click();
+  await expect(page).toHaveURL(/#graph$/);
+  console.log('PASS ⌘K → ferry entity → quote → Kestrel → fenced source and focus return');
+}
+
+async function reviewJourney(page) {
+  await nav(page, /Review Queue/).click();
+  const count = Number(await reviewBadge(page).textContent());
+  assert.ok(count > 1);
+  const review = page.locator('.review-card').filter({ hasText: 'merge-lantern' });
+  const choice = button(review, /Keep separate records/);
+  await choice.click();
+  await expect(choice).toHaveAttribute('aria-pressed', 'true');
+  const save = button(review, /Record decision/);
+  await save.click();
+  await expect(review.getByRole('alert')).toContainText('Why');
+  const why = 'Keep the relay records separate until a serial plate is available.';
+  await review.getByLabel(/Decision rationale/).fill(why);
+  const result = await submit(page, save, personal + '/reviews/merge-lantern/resolve', 200, why);
+  assert.equal(result.review.resolution.optionId, 'separate');
+  await expect(reviewBadge(page)).toHaveText(String(count - 1));
+  await expect(review).toHaveCount(0);
+  await page.getByRole('tab', { name: /Resolved/ }).click();
+  await expect(review).toContainText(why);
+  await checkAudit(page, 'review.resolve', why);
+  console.log('PASS review rationale, badge decrement and exact review.resolve audit');
+}
+
+async function sourceJourney(page, url) {
+  await nav(page, 'Sources').click();
+  await button(page.locator('.topbar'), 'Add Source').click();
+  const modal = page.getByRole('dialog');
+  const title = 'Pier log · Łódź calibration';
+  const why = 'Record the pier calibration before the next crossing.';
+  const fields = {
+    'src-title': title,
+    'src-origin': 'pier/calibration.md',
+    'src-content': 'Reference gauge reading on the morning watch.\nCompare on Friday.',
+    'src-why': why,
+  };
+  for (const [id, value] of Object.entries(fields)) await modal.locator('#' + id).fill(value);
+  await modal.getByLabel('Source kind').selectOption('document');
+  await modal.getByLabel('Sensitivity ceiling').selectOption('shareable');
+  const save = button(modal, 'Save immutable source');
+  const deny = (route) => route.request().method() === 'POST'
+    ? route.fulfill({ status: 403, json: { error: 'Draft permission denied' } })
+    : route.continue();
+  await page.route(url + sourcePath, deny);
+  try {
+    await submit(page, save, sourcePath, 403, why);
+    await expect(modal.getByRole('alert')).toHaveText('HTTP 403: Draft permission denied');
+    await expect(page.locator('.toast')).toContainText('Failed to save source');
+    await expect(page.getByText(/Saved immutable source/)).toHaveCount(0);
+    await expect(page.locator('.source-card').filter({ hasText: title })).toHaveCount(0);
+    for (const [id, value] of Object.entries(fields)) await expect(modal.locator('#' + id)).toHaveValue(value);
+    await expect(modal.getByLabel('Source kind')).toHaveValue('document');
+    await expect(modal.getByLabel('Sensitivity ceiling')).toHaveValue('shareable');
+  } finally {
+    await page.unroute(url + sourcePath, deny);
+  }
+  const saved = await submit(page, save, sourcePath, 201, why);
+  assert.equal(saved.source.title, title);
+  await expect(modal).toBeHidden();
+  await expect(page.locator('.source-card').filter({ hasText: title })).toHaveCount(1);
+  await checkAudit(page, 'kb.source.add', why);
+  console.log('PASS injected 403 preserves draft, retry returns 201, Sources and kb.source.add agree');
+}
+
+async function queueJourney(page) {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await nav(page, /Work Queue/).click();
+  const dead = button(page, /Dead Letter/);
+  const value = dead.locator('.kpi-card__value');
+  const count = Number(await value.textContent());
+  assert.ok(count > 0);
+  await dead.click();
+  await expect(dead).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.queue-row')).toHaveCount(count);
+  const row = page.locator('.queue-row').filter({ hasText: 'work-8' });
+  await button(row, /Errors/).click();
+  const history = row.locator('.error-history');
+  await expect(history.locator('.error-entry')).toHaveCount(3);
+  await expect(history).toContainText('Sequence reconciliation stopped at missing frame 216.');
+  await expect(history).not.toContainText(/alignFrames|decodeTransect|replay\.ts|survey\.ts/);
+  await button(row, 'Requeue').click();
+  const confirm = button(row, 'Confirm Requeue');
+  await expect(confirm).toBeDisabled();
+  const why = 'Retry after restoring the missing receive timestamp in frame 216.';
+  await row.getByLabel(/Why are you requeuing/).fill(why);
+  const result = await submit(page, confirm, personal + '/queue/work-8/requeue', 200, why);
+  assert.equal(result.workItem.status, 'queued');
+  await expect(value).toHaveText(String(count - 1));
+  await expect(page.locator('.queue-row')).toHaveCount(count - 1);
+  await expect(nav(page, /Work Queue/)).not.toContainText('DLQ');
+  await checkAudit(page, 'queue.requeue', why);
+  console.log('PASS redacted failure history, dead-letter requeue, count drop and queue.requeue audit');
+}
+
+async function isolationJourney(page) {
+  const openPalette = async () => {
+    await page.keyboard.press('Control+k');
+    await expect(page.locator('.palette-input')).toBeFocused();
+  };
+  const query = page.locator('.palette-input');
+  const hits = page.locator('.palette-item');
+  const add = button(page.locator('.topbar'), 'Add Source');
+  const title = page.getByLabel('Title', { exact: true });
+  const study = page.getByLabel('Search study', { exact: true });
+  const switchSpace = async (name) => {
+    await page.getByLabel('Active Space').selectOption({ label: name });
+    await expect(page.locator('.topbar__space-chip')).toContainText(name);
+    await expect(study).toHaveValue('');
+    await expect(page.locator('.claim-card')).toHaveCount(0);
+    await expect(page.locator('.toast')).toHaveCount(0);
+    await openPalette();
+    await expect(query).toHaveValue('');
+    await expect(hits).toHaveCount(0);
+  };
+
+  await openPalette();
+  await query.fill('ferry');
+  await expect(hits.filter({ hasText: 'Kestrel' }).first()).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await expect(query).toHaveAttribute('aria-activedescendant', 'search-option-1');
+  await button(page.getByRole('dialog'), /Open full Search/).click();
+  await expect(study).toHaveValue('ferry');
+  await expect(page.locator('.claim-card').first()).toBeVisible();
+  await add.click();
+  await title.fill('Personal draft');
+  await page.keyboard.press('Escape');
+  await add.click();
+  await expect(title).toHaveValue('Personal draft');
+  await page.keyboard.press('Escape');
+
+  await switchSpace('Harbor Research');
+  await query.fill('ferry');
+  await expect(page.getByText('No matching records', { exact: true })).toBeVisible();
+  await expect(hits).toHaveCount(0);
+  await query.fill('Reed');
+  await expect(hits.filter({ hasText: 'Reed Sound' }).first()).toBeVisible();
+  await expect(hits.filter({ hasText: /Kestrel|Marrow Bay/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await add.click();
+  await expect(title).toHaveValue('');
+  await expect(page.getByRole('dialog')).toContainText('Harbor Research');
+  await title.fill('Harbor draft');
+  await page.keyboard.press('Escape');
+
+  await switchSpace('Personal Lab');
+  await query.fill('ferry');
+  await expect(hits.filter({ hasText: 'Kestrel' }).first()).toBeVisible();
+  await expect(hits.filter({ hasText: 'Reed Sound' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await add.click();
+  await expect(title).toHaveValue('');
+  await page.keyboard.press('Escape');
+  console.log('PASS Personal Lab ↔ Harbor Research reload, full search, palette and draft isolation');
+}
+
+async function graphJourney(page) {
+  await nav(page, 'Knowledge Graph').click();
+  const canvas = page.locator('.graph-svg');
+  const kestrel = canvas.locator('[data-entity-id="kestrel"]');
+  const dot = kestrel.locator('circle').last();
+  const center = async () => {
+    const { x, y, width, height } = await dot.boundingBox();
+    return { x: x + width / 2, y: y + height / 2 };
+  };
+  await dot.hover();
+  await expect(canvas.locator('.graph-edge text').first()).toBeVisible();
+  await page.getByLabel('Highlight nodes in graph').fill('Kestrel');
+  await expect(kestrel.locator('.graph-node__ring-pulse')).toBeVisible();
+  await page.getByLabel('Highlight nodes in graph').clear();
+  const original = await center();
+  const bounds = await canvas.boundingBox();
+  for (const [name, start] of [
+    ['drag', original],
+    ['pan', { x: bounds.x + 18, y: bounds.y + bounds.height / 2 }],
+  ]) {
+    const before = await center();
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x + 52, start.y + 54, { steps: 12 });
+    await page.mouse.up();
+    await expect.poll(async () => {
+      const after = await center();
+      return Math.hypot(after.x - before.x - 52, after.y - before.y - 54);
+    }, { message: name + ' should track the pointer in CSS pixels' }).toBeLessThan(1);
+    await expect(page.locator('.graph-inspector')).toHaveCount(0);
+  }
+  const size = (await dot.boundingBox()).width;
+  await page.mouse.wheel(0, -100);
+  await expect.poll(async () => (await dot.boundingBox()).width).toBeGreaterThan(size);
+  await button(page, 'Reset').click();
+  await expect.poll(async () => (await center()).x).toBeCloseTo(original.x, 1);
+  await kestrel.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.graph-inspector__title')).toHaveText('Kestrel');
+  await expect(page.locator('.graph-inspector')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(kestrel).toBeFocused();
+  await expect(page.locator('.graph-inspector')).toHaveCount(0);
+  console.log('PASS drag, pan, wheel, reset and keyboard inspection');
+}
+
+const views = {
+  overview: '.kpi-grid',
+  graph: '.graph-node',
+  search: 'main input[type=search]',
+  sources: '.source-card',
+  claims: '.claims-list .claim-card',
+  reviews: '.review-card',
+  queue: '.queue-kpi-grid',
+  audit: '.audit-verify-grid',
+  signin: '.signin-grid',
+};
+
+async function responsiveJourney(page, url) {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const widths = [desktop, { width: 1280, height: 800 }, { width: 900, height: 700 }, { width: 390, height: 844 }];
+  const sidebar = page.locator('.sidebar');
+  let checked = 0;
+  for (const theme of ['dark', 'light']) {
+    await page.setViewportSize(desktop);
+    const dark = theme === 'dark';
+    await button(page, dark ? /Switch to night-study/ : /Switch to warm-vellum/).click();
+    await expect.poll(() => page.evaluate(() => localStorage.getItem('vellum-theme'))).toBe(theme);
+    await page.reload();
+    await expect(page.locator('.sidebar__mode-pill')).toHaveText('Live MCP Server');
+    await expect(page.locator('.search-trigger')).toBeEnabled();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme || 'light'), theme);
+
+    for (const viewport of widths) {
+      await page.setViewportSize(viewport);
+      const label = theme + ' ' + viewport.width + '×' + viewport.height;
+      const check = async (view) => {
+        await assertViewerLayout(page, label + ' ' + view, true);
+        if (process.env.VELLUM_MATRIX_DIR) {
+          await page.screenshot({ path: process.env.VELLUM_MATRIX_DIR + '/' + theme + '-' + viewport.width + '-' + view + '.png' });
+        }
+        checked++;
+      };
+      if (viewport.width === 390) {
+        const menu = button(page, 'Open navigation menu');
+        await expect(sidebar).toHaveJSProperty('inert', true);
+        await menu.click();
+        await expect(sidebar).toHaveJSProperty('inert', false);
+        await expect(page.locator('.workspace')).toHaveJSProperty('inert', true);
+        await expect(sidebar.locator('.sidebar__brand-btn')).toBeFocused();
+        await page.keyboard.press('Shift+Tab');
+        await expect(sidebar.locator('.theme-btn')).toBeFocused();
+        await check('drawer');
+        await page.keyboard.press('Escape');
+        await expect(sidebar).toHaveJSProperty('inert', true);
+        await expect(page.locator('.workspace')).toHaveJSProperty('inert', false);
+        await expect(menu).toBeFocused();
+      }
+      // Include the animated mark, not just the static watermark.
+      for (const selector of ['.dmk .d-out', '.dmk.is-working .d-out', '.vmark']) {
+        const styles = await page.locator(selector).evaluateAll((els) => els.map((el) => getComputedStyle(el).animationName));
+        assert.ok(styles.length > 0 && styles.every((name) => name === 'none'), label + ' ' + selector);
+      }
+
+      for (const [view, selector] of Object.entries(views)) {
+        await page.goto(url + '/#' + view);
+        await expect(page.locator(selector).first()).toBeVisible();
+        if (view === 'search') {
+          await page.getByLabel('Search study', { exact: true }).fill('ferry');
+          await expect(page.locator('.claim-card').first()).toBeVisible();
+        }
+        await check(view);
+        if (view === 'overview') {
+          await page.keyboard.press('Meta+k');
+          await page.locator('.palette-input').fill('ferry');
+          await expect(page.locator('.palette-item').first()).toBeVisible();
+          await check('palette');
+          await page.keyboard.press('Escape');
+          await button(page.locator('.topbar'), 'Add Source').click();
+          await expect(page.locator('#src-title')).toBeFocused();
+          await check('add-source');
+          await page.keyboard.press('Escape');
+        } else if (view === 'graph') {
+          await page.locator('[data-entity-id="kestrel"] circle').last().click();
+          await expect(page.locator('.graph-inspector')).toBeVisible();
+          await check('inspector');
+          await page.locator('.quote-card__source-btn').first().click();
+          await expect(page.locator('.untrusted-frame__body')).toBeVisible();
+          await check('reader');
+          await page.keyboard.press('Escape');
+          await button(page, 'Close entity inspector').click();
+        } else if (view === 'claims') {
+          const tab = page.getByRole('tab', { name: /^Claims/ });
+          await tab.focus();
+          await page.keyboard.press('ArrowRight');
+          await expect(page.locator('.contradiction-pair').first()).toBeVisible();
+          await check('contradictions');
+          await page.keyboard.press('Home');
+          await expect(page.locator('.entity-card').first()).toBeVisible();
+          await check('entities');
+        }
+      }
+      console.log('PASS ' + label + ' all views and overlays, instant motion, overflow and stripe checks');
+    }
+  }
+  console.log('PASS ' + checked + ' responsive checks, drawer inertness, Escape, focus and theme persistence');
+}
+
+await withLocalServer(async (url) => {
+  const browser = await launchChromium();
+  try {
+    const page = await browser.newPage({ viewport: desktop, reducedMotion: 'no-preference' });
+    page.setDefaultTimeout(7000);
+    const errors = [];
+    const demos = [];
+    let deniedResources = 0;
+    page.on('pageerror', (err) => errors.push(err.message));
+    page.on('console', (msg) => {
+      if (msg.type() !== 'error') return;
+      // Chromium also logs its own network diagnostic for the one intentional 403.
+      if (msg.location().url === url + sourcePath && /^Failed to load resource: .*403/.test(msg.text())) {
+        deniedResources++;
+      } else {
+        errors.push(msg.text());
+      }
+    });
+    page.on('request', (req) => {
+      if (/\/assets\/syntheticFallback-.*\.js$/.test(req.url())) demos.push(req.url());
+    });
+    await page.goto(url + '/#overview');
+    await expect(page.locator('.sidebar__mode-pill')).toHaveText('Live MCP Server');
+    await expect(page.locator('.kpi-grid')).toBeVisible();
+    await assertViewerLayout(page, 'initial overview');
+    await expect(page.locator('.dmk.is-working .d-out')).toHaveCSS('animation-name', 'dMeshOut');
+    await checkLocalFonts(page);
+    await knowledgeJourney(page);
+    await reviewJourney(page);
+    await sourceJourney(page, url);
+    await queueJourney(page);
+    await isolationJourney(page);
+    await graphJourney(page);
+    await responsiveJourney(page, url);
+    assert.ok(deniedResources <= 1);
+    assert.deepEqual(demos, [], 'Live sessions must not request the fixture bundle');
+    await page.goto(url + '/?demo=1#overview');
+    await expect(page.locator('.kpi-grid')).toBeVisible();
+    await expect(page.locator('.sidebar__mode-pill')).toHaveText('Synthetic Study Mode');
+    assert.equal(demos.length, 1);
+    assert.deepEqual(errors, []);
+    console.log('PASS demo chunk requested once, only after explicitly opening demo mode');
+    console.log(`PASS zero application console/page errors (${deniedResources} intentional 403 network diagnostic)`);
+  } finally {
+    await browser.close();
+  }
+});

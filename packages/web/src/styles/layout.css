@@ -14,7 +14,7 @@
 .sidebar {
   position: sticky;
   top: 0;
-  height: 100vh;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
   background: var(--parchment);
@@ -28,7 +28,7 @@
 
 .sidebar__wmark {
   position: absolute;
-  right: -28px;
+  right: 0;
   bottom: 72px;
   width: 136px;
   height: 136px;
@@ -223,7 +223,7 @@
 
 .nav-badge--oxide {
   background: var(--tint-oxide);
-  color: var(--oxide);
+  color: var(--oxide-ink);
 }
 
 .nav-badge--neutral {
@@ -546,13 +546,16 @@
     bottom: 0;
     width: min(290px, 86vw);
     transform: translateX(-104%);
-    transition: transform var(--dur-state) var(--e-out);
-    box-shadow: var(--shadow-win);
+    visibility: hidden;
+    transition: transform var(--dur-state) var(--e-out), visibility 0s var(--dur-state);
     z-index: 60;
   }
 
   .sidebar.is-open {
     transform: translateX(0);
+    visibility: visible;
+    transition-delay: 0s;
+    box-shadow: var(--shadow-win);
   }
 
   .icon-btn.sidebar__close-mobile,
@@ -588,6 +591,11 @@
 
   .kbd-hint {
     display: none;
+  }
+
+  .topbar__right .btn {
+    min-height: 40px;
+    min-width: 40px;
   }
 
   .topbar__add-label {
