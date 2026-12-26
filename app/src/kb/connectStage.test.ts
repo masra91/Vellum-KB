@@ -1,7 +1,8 @@
 // Connect stage tests (SPEC-0020). Real FS + git + worktrees against a throwaway temp vault
 // (TEST-18); the decider is injected so nothing shells out to copilot (TEST-2).
 import { describe, it, expect } from 'vitest';
-import { promises as fs } from 'node:fs';
+import { mkdtempSync, promises as fs } from 'node:fs';
+import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import simpleGit from 'simple-git';
@@ -14,6 +15,7 @@ import { connectOne, readConnectQueue, ConnectStage, DEFAULT_MAX_ATTEMPTS, linkO
 import { captureToInbox } from './ingest';
 import { cohesionFromFiles } from './cohesion';
 import { resolveIndexLockPath, GATE3_STALE_AGE_MS } from './canonicalLockHeal';
+import { readLockMeta } from './canonicalLockMeta';
 import { readDisambiguationDecisions, decisionForPair } from './disambiguationDecisions';
 import { readDisambiguationDirectives, directiveForIdentity } from './directives';
 import type { DevLog } from './devlog';
@@ -37,7 +39,7 @@ function gitInstalledSync(): boolean {
 const gitAvailable = gitInstalledSync();
 
 async function withTempVault(fn: (root: string) => Promise<void>): Promise<void> {
-  const dir = await makeTempDir();
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'kb-connect-'));
   try {
     await fn(path.join(dir, 'vault'));
   } finally {
@@ -625,6 +627,83 @@ describe.skipIf(!gitAvailable)('connectOne — signals route to the audit log on
 });
 
 describe.skipIf(!gitAvailable)('linkOne — promote relatesTo hints into [[wikilinks]] (CONNECT-12/13)', () => {
+  it.each(['post-checkout', 'pre-commit'] as const)('bounds a noisy %s under connect:link and releases the next writer', async (hook) => {
+    await withTempVault(async (root) => {
+      await createKb({ path: root, initGitIfNeeded: true });
+      const steve = await seedNode(root, 'person', 'Steve Jobs', ['sources/a/01SA']);
+      await seedNode(root, 'organization', 'Apple', ['sources/b/01SB']);
+      await seedClaimRelatesTo(root, steve.rel, 'Co-founded Apple.', ['Apple']);
+      await commitAll(root, 'seed pending link');
+      const before = await simpleGit(root).revparse(['HEAD']);
+      const hookFile = path.join(root, '.git/hooks', hook);
+      // Enough stderr output to keep a per-command inactivity timer alive indefinitely.
+      await fs.writeFile(hookFile, '#!/bin/sh\necho reached > "$0.ran"\ni=0; while [ "$i" -lt 50 ]; do echo working >&2; sleep 0.1; i=$((i+1)); done\n', { mode: 0o755 });
+      const lock = new Mutex();
+      const started = Date.now();
+      const write = lock.run(() => linkOne(root, steve.rel, undefined, 1200), 'connect:link');
+      const next = lock.run(async () => Date.now() - started, 'next');
+      await expect(write).rejects.toThrow(/abort|timeout/i);
+      expect(await next).toBeLessThan(4000);
+      expect(lock.state().held).toBe(false);
+      expect(await fs.readFile(hookFile + '.ran', 'utf8')).toContain('reached');
+      expect(await simpleGit(root).revparse(['HEAD'])).toBe(before);
+      await fs.unlink(hookFile);
+      // The same fixed checkout can be used by the existing in-pass retry after a timeout.
+      expect((await lock.run(() => linkOne(root, steve.rel), 'connect:link')).changed).toBe(true);
+    });
+  });
+
+  it('never resets a foreign checkout in the fixed worktree location', async () => {
+    await withTempVault(async (root) => {
+      await createKb({ path: root, initGitIfNeeded: true });
+      const wt = path.join(root, '.kb/cache/worktrees/connect');
+      await simpleGit(root).raw('worktree', 'add', '-b', 'personal', wt);
+      const note = path.join(wt, 'entities/local.md');
+      await fs.mkdir(path.dirname(note), { recursive: true });
+      await fs.writeFile(note, 'keep me');
+      const lock = new Mutex();
+      await expect(lock.run(() => dedupClaimsOnce(root), 'connect:dedup')).rejects.toThrow(/worktree/i);
+      await expect(lock.run(() => linkOrphansOnce(root), 'connect:orphan-link')).rejects.toThrow(/worktree/i);
+      expect(await fs.readFile(note, 'utf8')).toBe('keep me');
+      expect(lock.state().held).toBe(false);
+    });
+  });
+
+  it('recreates a missing Connect checkout without pruning unrelated registrations', async () => {
+    await withTempVault(async (root) => {
+      await createKb({ path: root, initGitIfNeeded: true });
+      const git = simpleGit(root);
+      const user = path.join(root, '.kb/cache/worktrees/user');
+      const wt = path.join(root, '.kb/cache/worktrees/connect');
+      await git.raw('worktree', 'add', '-b', 'personal', user);
+      await dedupClaimsOnce(root);
+      await fs.rm(user, { recursive: true });
+      await fs.rm(wt, { recursive: true });
+      expect((await dedupClaimsOnce(root)).committed).toBe(false);
+      expect(await git.raw('worktree', 'list', '--porcelain')).toContain('branch refs/heads/personal');
+      expect(await simpleGit(wt).revparse(['--abbrev-ref', 'HEAD'])).toBe('kb/connect-work');
+    });
+  });
+
+  it('does not claim or clear a live external index.lock on link retries', async () => {
+    await withTempVault(async (root) => {
+      await createKb({ path: root, initGitIfNeeded: true });
+      const steve = await seedNode(root, 'person', 'Steve Jobs', ['sources/a/01SA']);
+      await seedNode(root, 'organization', 'Apple', ['sources/b/01SB']);
+      await seedClaimRelatesTo(root, steve.rel, 'Co-founded Apple.', ['Apple']);
+      await commitAll(root, 'seed pending link');
+      const lock = new Mutex();
+      const external = await resolveIndexLockPath(root);
+      await fs.writeFile(external, 'external writer');
+      for (let retry = 0; retry < 2; retry++) {
+        await expect(lock.run(() => linkOne(root, steve.rel), 'connect:link')).rejects.toThrow('index.lock');
+        expect(await fs.readFile(external, 'utf8')).toBe('external writer');
+        expect(await readLockMeta(root)).toBeNull();
+        expect(lock.state().held).toBe(false);
+      }
+    });
+  });
+
   it('resolves a relatesTo hint by name to a canonical node and renders a real [[wikilink]] block', async () => {
     await withTempVault(async (root) => {
       await createKb({ path: root, initGitIfNeeded: true });

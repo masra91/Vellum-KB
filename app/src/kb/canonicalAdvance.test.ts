@@ -3,7 +3,9 @@
 // force the exact interleavings the lock would otherwise hide: two items prepared off the SAME base,
 // advanced in sequence, so the second sees a moved canonical (disjoint→replay, same-path→collision).
 import { describe, it, expect } from 'vitest';
-import { promises as fs } from 'node:fs';
+import { mkdtempSync, promises as fs } from 'node:fs';
+import os from 'node:os';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import simpleGit from 'simple-git';
 import { makeTempDir, rmTempDir } from '../../test/tempVault';
@@ -317,13 +319,14 @@ describe.skipIf(!gitAvailable)('withEphemeralWorktree — per-item isolation for
       const root = await makeCanonicalRepo(dir);
       const base = await canonicalHead(root);
       // Simulate an orphan branch from a rare failed teardown (worktree gone, branch -D swallowed).
-      await simpleGit(root).raw('branch', 'kb/decompose-work-STALEULID', base);
-      expect((await simpleGit(root).branchLocal()).all).toContain('kb/decompose-work-STALEULID');
+      const stale = `kb/decompose-work-${ulid()}`;
+      await simpleGit(root).raw('branch', stale, base);
+      expect((await simpleGit(root).branchLocal()).all).toContain(stale);
       // A normal ephemeral run sweeps the orphan (and tears down its own branch after).
       const r = await withEphemeralWorktree(root, 'decompose', base, async () => 'ok');
       expect(r).toBe('ok');
       const branches = (await simpleGit(root).branchLocal()).all;
-      expect(branches).not.toContain('kb/decompose-work-STALEULID');
+      expect(branches).not.toContain(stale);
       expect(branches.filter((b) => /^kb\/decompose-work-/.test(b))).toEqual([]); // none left behind
     } finally {
       await rmTempDir(dir);
@@ -604,6 +607,91 @@ describe.skipIf(!gitAvailable)('withConcurrentAdvance — ephemeral-worktree wra
 });
 
 describe.skipIf(!gitAvailable)('reapEphemeralWorktrees — #135 cascade recovery (leaked ephemeral worktrees)', () => {
+  it('cleans up compose when worktree add fails after checkout but before prepare', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'kb-setup-'));
+    try {
+      const root = await makeCanonicalRepo(dir);
+      const git = simpleGit(root);
+      const hook = path.join(root, '.git/hooks/post-checkout');
+      await fs.writeFile(hook, '#!/bin/sh\necho "setup aborted" >&2\nexit 1\n', { mode: 0o755 });
+      let prepared = false;
+      await expect(withEphemeralWorktree(root, 'compose', await canonicalHead(root), async () => {
+        prepared = true;
+      })).rejects.toThrow('setup aborted');
+      expect(prepared).toBe(false);
+      expect(await fs.readdir(path.join(root, '.kb/cache/worktrees'))).toEqual([]);
+      expect(await git.raw('worktree', 'list', '--porcelain')).not.toContain('compose-');
+      expect((await git.branchLocal()).all).toEqual(['canon']);
+    } finally {
+      await rmTempDir(dir);
+    }
+  });
+
+  it('reaps abandoned compose checkouts and orphan branches on staging startup, preserving active and user worktrees', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'kb-reap-'));
+    try {
+      const repo = await makeCanonicalRepo(dir);
+      const root = path.join(repo, '.kb/cache/worktrees/staging');
+      await simpleGit(repo).raw('worktree', 'add', '-b', 'staging', root);
+      const git = simpleGit(root);
+      const wtRoot = path.join(root, '.kb/cache/worktrees');
+      const leaked = ulid();
+      const orphan = `kb/compose-work-${ulid()}`;
+      const user = `kb/personal-work-${ulid()}`;
+      const outside = `kb/compose-work-${ulid()}`;
+      const locked = ulid();
+      const mismatch = path.join(wtRoot, `compose-${ulid()}`);
+      await git.raw('worktree', 'add', '-b', `kb/compose-work-${leaked}`, path.join(wtRoot, `compose-${leaked}`));
+      await git.raw('worktree', 'add', '--lock', '-b', `kb/compose-work-${locked}`, path.join(wtRoot, `compose-${locked}`));
+      await git.raw('worktree', 'add', '-b', outside, path.join(dir, 'user'));
+      await git.raw('worktree', 'add', '-b', 'personal', mismatch);
+      await git.raw('branch', user);
+      await git.raw('branch', 'kb/compose-work-my-project');
+      await withEphemeralWorktree(root, 'compose', await canonicalHead(root), async ({ wt, workBranch }) => {
+        await git.raw('branch', orphan);
+        expect(await reapEphemeralWorktrees(root)).toEqual({ worktrees: 1, branches: 2 });
+        expect(await exists('', wt)).toBe(true);
+        const branches = (await git.branchLocal()).all;
+        expect(branches).toContain(workBranch);
+        expect(branches).not.toContain(orphan);
+        expect(branches).not.toContain(`kb/compose-work-${leaked}`);
+        expect(await exists(wtRoot, `compose-${leaked}`)).toBe(false);
+        expect(await git.raw('worktree', 'list', '--porcelain')).not.toContain(leaked);
+      });
+      expect(await reapEphemeralWorktrees(root)).toEqual({ worktrees: 0, branches: 0 });
+      expect((await git.branchLocal()).all).toEqual(expect.arrayContaining([user, 'kb/compose-work-my-project', outside, 'personal', `kb/compose-work-${locked}`]));
+      for (const wt of [root, mismatch, path.join(dir, 'user'), path.join(wtRoot, `compose-${locked}`)]) {
+        expect(await exists(wt, 'README')).toBe(true);
+      }
+    } finally {
+      await rmTempDir(dir);
+    }
+  });
+
+  it('only unlocks a crashed ephemeral owner, never a live owner', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'kb-owner-'));
+    try {
+      const root = await makeCanonicalRepo(dir);
+      const git = simpleGit(root);
+      const dead = execFileSync(process.execPath, ['-p', 'process.pid'], { encoding: 'utf8' }).trim();
+      const live = String(process.pid);
+      const add = async (pid: string): Promise<string> => {
+        const id = ulid();
+        const wt = path.join(root, '.kb/cache/worktrees', `compose-${id}`);
+        await git.raw('worktree', 'add', '--lock', '--reason', `kb-ephemeral:${pid}`, '-b', `kb/compose-work-${id}`, wt);
+        return wt;
+      };
+      const crashedWt = await add(dead);
+      const liveWt = await add(live);
+      expect(await reapEphemeralWorktrees(root)).toEqual({ worktrees: 1, branches: 1 });
+      expect(await exists('', crashedWt)).toBe(false);
+      expect(await exists(liveWt, 'README')).toBe(true);
+      expect(await git.raw('worktree', 'list', '--porcelain')).toContain(`locked kb-ephemeral:${live}`);
+    } finally {
+      await rmTempDir(dir);
+    }
+  });
+
   it('reaps leaked <stage>-<ULID> worktrees + kb/*-work-* branches; preserves staging + job worktrees', async () => {
     const dir = await makeTempDir();
     try {

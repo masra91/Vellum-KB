@@ -2,16 +2,17 @@
 // temp vault (TEST-18). Proves: staging is created off main; the promotion gate publishes
 // the evergreen path set to main and NEVER the working paths (the CANON invariant).
 import { describe, it, expect } from 'vitest';
-import { promises as fs } from 'node:fs';
+import { mkdtempSync, promises as fs } from 'node:fs';
+import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import simpleGit from 'simple-git';
-import { makeTempDir, rmTempDir, pathExists } from '../../test/tempVault';
+import { rmTempDir, pathExists } from '../../test/tempVault';
 import { createKb, ensureGitIdentity } from './vault';
 import { ensureStagingBranch, advanceStaging, promote, STAGING_BRANCH } from './staging';
 import { resolveIndexLockPath } from './canonicalLockHeal';
 import { writeLockMeta } from './canonicalLockMeta';
-import type { DevLog } from './devlog';
+import { noopDevLog, type DevLog } from './devlog';
 
 function gitInstalledSync(): boolean {
   try {
@@ -24,7 +25,7 @@ function gitInstalledSync(): boolean {
 const gitAvailable = gitInstalledSync();
 
 async function withTempVault(fn: (root: string) => Promise<void>): Promise<void> {
-  const dir = await makeTempDir();
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'kb-staging-'));
   try {
     await fn(path.join(dir, 'vault'));
   } finally {
@@ -96,6 +97,106 @@ describe.skipIf(!gitAvailable)('ensureStagingBranch (STAGING-1)', () => {
 });
 
 describe.skipIf(!gitAvailable)('promote — the evergreen gate (STAGING-3/4/6)', () => {
+  it('preserves uncommitted Obsidian edits on main across staging updates and deletions while publishing clean files', async () => {
+    await withTempVault(async (root) => {
+      await createKb({ path: root, initGitIfNeeded: true });
+      const git = simpleGit(root);
+      await git.raw('branch', '-M', 'main');
+      await ensureStagingBranch(root);
+      await commitOnStaging(root, { 'entities/update.md': 'initial', 'entities/remove.md': 'initial', 'entities/clean.md': 'initial' });
+      await promote(root);
+      await fs.writeFile(path.join(root, 'entities/update.md'), 'unsaved to git');
+      await fs.writeFile(path.join(root, 'entities/remove.md'), 'also local');
+      await commitOnStaging(root, { 'entities/update.md': 'machine edit', 'entities/clean.md': 'new' });
+      await deleteOnStaging(root, ['entities/remove.md']);
+      const warnings: string[] = [];
+      const log = { ...noopDevLog, warn: (event: string) => { warnings.push(event); } };
+      expect(await promote(root, undefined, undefined, log)).toBe(true);
+      expect(await Promise.all(['update', 'remove', 'clean'].map((name) =>
+        fs.readFile(path.join(root, `entities/${name}.md`), 'utf8').catch(() => null),
+      ))).toEqual(['unsaved to git', 'also local', 'new']);
+      expect(await git.raw('show', 'HEAD:entities/update.md')).toBe('initial');
+      expect(await git.raw('show', 'HEAD:entities/remove.md')).toBe('initial');
+      expect(warnings).toContain('promote.localEdits');
+      expect(await promote(root)).toBe(false);
+      // The pending changes converge on a subsequent sweep after the user resolves the edits.
+      await git.raw('restore', '--', 'entities/update.md', 'entities/remove.md');
+      expect(await promote(root)).toBe(true);
+      expect(await fs.readFile(path.join(root, 'entities/update.md'), 'utf8')).toBe('machine edit');
+      expect(await pathExists(path.join(root, 'entities/remove.md'))).toBe(false);
+    });
+  });
+
+  it('preserves staged, unstaged, deleted, untracked and ignored notes without committing unrelated index entries', async () => {
+    await withTempVault(async (root) => {
+      await createKb({ path: root, initGitIfNeeded: true });
+      const git = simpleGit(root);
+      await ensureStagingBranch(root);
+      const staged = 'entities/Résumé [1].md';
+      const deleted = 'entities/deleted.md';
+      await commitOnStaging(root, { [staged]: 'old', [deleted]: 'old', 'entities/a.md': 'old' });
+      await promote(root);
+      await fs.writeFile(path.join(root, staged), 'staged edit');
+      await fs.writeFile(path.join(root, 'personal.md'), 'personal');
+      await git.raw('add', '-A');
+      await fs.writeFile(path.join(root, staged), 'more typing');
+      await fs.unlink(path.join(root, deleted));
+      await fs.writeFile(path.join(root, 'entities/a.md'), 'my draft');
+      await fs.writeFile(path.join(root, 'entities/new.md'), 'untracked');
+      await fs.appendFile(path.join(root, '.git/info/exclude'), '\nentities/private.md\n');
+      await fs.writeFile(path.join(root, 'entities/private.md'), 'ignored');
+      const before = await git.raw('diff', '--cached');
+      await commitOnStaging(root, {
+        [staged]: 'incoming', [deleted]: 'incoming', 'entities/a.md': 'incoming',
+        'entities/new.md': 'incoming', 'entities/private.md': 'incoming', 'entities/[a].md': 'publish me',
+      });
+      expect(await promote(root)).toBe(true);
+      expect(await git.raw('diff', '--cached')).toBe(before);
+      expect(await git.raw('diff', '--name-only', 'HEAD^', 'HEAD')).toBe('entities/[a].md\n');
+      expect(await fs.readFile(path.join(root, staged), 'utf8')).toBe('more typing');
+      expect(await pathExists(path.join(root, deleted))).toBe(false);
+      expect(await fs.readFile(path.join(root, 'entities/a.md'), 'utf8')).toBe('my draft');
+      expect(await fs.readFile(path.join(root, 'entities/new.md'), 'utf8')).toBe('untracked');
+      expect(await fs.readFile(path.join(root, 'entities/private.md'), 'utf8')).toBe('ignored');
+      expect(await fs.readFile(path.join(root, 'entities/[a].md'), 'utf8')).toBe('publish me');
+      expect(await promote(root)).toBe(false);
+    });
+  });
+
+  it('uses the same safeguards on an unborn branch and preserves a staged local addition', async () => {
+    await withTempVault(async (root) => {
+      await createKb({ path: root, initGitIfNeeded: true });
+      const git = simpleGit(root);
+      await ensureStagingBranch(root);
+      await commitOnStaging(root, { 'entities/first.md': 'incoming', 'entities/second.md': 'publish me' });
+      await git.raw('switch', '--orphan', 'unborn');
+      await fs.mkdir(path.join(root, 'entities'), { recursive: true });
+      await fs.writeFile(path.join(root, 'entities/first.md'), 'local');
+      await git.raw('add', 'entities/first.md');
+      expect(await promote(root)).toBe(true);
+      expect(await fs.readFile(path.join(root, 'entities/first.md'), 'utf8')).toBe('local');
+      expect(await git.raw('diff', '--cached', '--name-only')).toBe('entities/first.md\n');
+      expect(await git.raw('show', 'HEAD:entities/second.md')).toBe('publish me');
+    });
+  });
+
+  it('refuses a tracked edit made between the initial scan and applying the publication tree', async () => {
+    await withTempVault(async (root) => {
+      await createKb({ path: root, initGitIfNeeded: true });
+      await ensureStagingBranch(root);
+      await commitOnStaging(root, { 'entities/live.md': 'old' });
+      await promote(root);
+      await commitOnStaging(root, { 'entities/live.md': 'incoming' });
+      // Simulate an editor save as Git prepares the private publication index.
+      await fs.writeFile(path.join(root, '.git/hooks/post-index-change'),
+        '#!/bin/sh\ncase "$GIT_INDEX_FILE" in */promote-*/index) echo "editing now" > entities/live.md ;; esac\n',
+        { mode: 0o755 });
+      await expect(promote(root)).rejects.toThrow('live vault changed');
+      expect(await fs.readFile(path.join(root, 'entities/live.md'), 'utf8')).toBe('editing now\n');
+      expect(await simpleGit(root).raw('show', 'HEAD:entities/live.md')).toBe('old');
+    });
+  });
+
   it('publishes sources/ to main but NEVER working paths, leaving main clean', async () => {
     await withTempVault(async (root) => {
       await createKb({ path: root, initGitIfNeeded: true });

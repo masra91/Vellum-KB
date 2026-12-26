@@ -24,7 +24,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import simpleGit from 'simple-git';
 import { ulid, dateShard, isUlid } from './ulid';
 import { ensureGitIdentity } from './vault';
 import { validCandidate, blockKey, normalizeName, type Candidate } from './connect';
@@ -55,7 +54,7 @@ import { normalizeEventDates, type EventDate } from './eventDate';
 import type { Review, ReviewSubjectCandidate } from './reviews';
 import { Mutex } from './stageLock';
 import { epochScopedLines } from './replayEpoch';
-import { advanceOrCollide, boundedGit, canonicalHead, DEFAULT_MAX_COLLISION_RETRIES, DEFAULT_STAGE_CAP, withConcurrentAdvance, withEphemeralWorktree, type PrepareContext } from './canonicalAdvance';
+import { advanceOrCollide, boundedGit, canonicalHead, registeredWorktrees, WORKTREE_GIT_TIMEOUT_MS, DEFAULT_MAX_COLLISION_RETRIES, DEFAULT_STAGE_CAP, withConcurrentAdvance, withEphemeralWorktree, type PrepareContext } from './canonicalAdvance';
 import { CanonicalQueueCache } from './queueCache';
 import { noopDevLog, type DevLog } from './devlog';
 import { noopTracer, noopActiveSpan, STAGE_RUN_OP, type Tracer, type ActiveSpan } from './tracing';
@@ -65,7 +64,7 @@ import { walkVaultFiles } from './vaultWalk';
  * The branch Connect's worktree is based on and fast-forwards into.
  *
  * `null` (the v1 default) means "the vault's CURRENT branch" — resolved at runtime via
- * `rev-parse --abbrev-ref HEAD`, exactly as decomposeStage/claimsStage do. This is correct on
+ * `rev-parse HEAD`, exactly as decomposeStage/claimsStage do. This is correct on
  * any vault regardless of its default branch name (`main`, `master`, a CI PR ref, …) — the
  * earlier hardcoded `'main'` broke on vaults whose branch wasn't literally `main`.
  *
@@ -77,12 +76,6 @@ import { walkVaultFiles } from './vaultWalk';
  * the same hardcoded-branch hazard the `null` default was introduced to fix.
  */
 export const BASE_BRANCH: string | null = null;
-
-/** Resolve the base branch: the explicit override, else the vault's current branch. */
-async function resolveBaseBranch(git: ReturnType<typeof simpleGit>): Promise<string> {
-  if (BASE_BRANCH) return BASE_BRANCH;
-  return (await git.raw('rev-parse', '--abbrev-ref', 'HEAD')).trim();
-}
 
 const WORKTREE_REL = path.join('.kb', 'cache', 'worktrees', 'connect');
 const WORK_BRANCH = 'kb/connect-work';
@@ -118,15 +111,6 @@ export const LINK_WRITE_MAX_ATTEMPTS = 3;
 const TERMINAL_EVENTS = new Set(['setaside', 'dismissed']);
 /** Which terminal marker a block reached (OBS-17): `setaside` is recoverable, `dismissed` is not. */
 export type ConnectTerminalReason = 'setaside' | 'dismissed';
-
-async function pathExists(p: string): Promise<boolean> {
-  try {
-    await fs.access(p);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Resolve a candidate's `sourceId` to the repo-relative SOURCE DIR the archivist wrote it to
@@ -399,7 +383,7 @@ async function appendConnectAudit(
     const auditPath = path.join(wt, blockAuditRel(key)); // SCALE-5: per-block (keeps reopened/dismissed in chronological order with the resolve events)
     await fs.mkdir(path.dirname(auditPath), { recursive: true });
     await fs.appendFile(auditPath, auditLine({ runId: ulid(), blockKey: key, ...fields }), 'utf8');
-    const wtGit = simpleGit(wt);
+    const wtGit = boundedGit(wt);
     await wtGit.raw('add', '-A');
     await wtGit.commit(commitMessage(key));
     return true;
@@ -433,28 +417,47 @@ export async function dismissConnectItem(root: string, key: string, lock: Mutex 
 
 // ── Worktree + audit helpers (mirror decomposeStage/claimsStage) ───────────────────────────
 
-async function ensureWorktree(root: string): Promise<{ wt: string; base: string }> {
-  const git = simpleGit(root);
+// #588 / ORCH-25. Link, orphan-link and dedup share a fixed worktree, so keep the whole
+// cycle serialized. Start ONE deadline on acquisition and pass it through every git client,
+// including the final advance. Output can refresh a block timeout but never this deadline.
+// Do not race Mutex.run against a timer (#515): the next writer must wait for git to exit.
+async function ensureWorktree(root: string, log: DevLog, timeoutMs = WORKTREE_GIT_TIMEOUT_MS) {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const git = boundedGit(root, timeoutMs, deadline);
   await ensureGitIdentity(git);
-  const base = await resolveBaseBranch(git);
-  const wt = path.join(root, WORKTREE_REL);
-  try {
-    await git.raw('worktree', 'prune');
-  } catch {
-    /* none yet */
+  const checkpoint = (await git.revparse([BASE_BRANCH ?? 'HEAD'])).trim();
+  const wt = path.join(await fs.realpath(root), WORKTREE_REL);
+  const registered = (await registeredWorktrees(git)).get(wt);
+  if (registered && (registered.lock || registered.branch !== `refs/heads/${WORK_BRANCH}`)) {
+    throw new Error('connect: locked or unexpected worktree');
   }
-  const healthy =
-    (await pathExists(wt)) &&
-    (await simpleGit(wt)
-      .revparse(['--is-inside-work-tree'])
-      .then(() => true)
-      .catch(() => false));
-  if (!healthy) {
-    if (await pathExists(wt)) await fs.rm(wt, { recursive: true, force: true });
+  const stat = await fs.lstat(wt).catch((err) => {
+    if (err.code !== 'ENOENT') throw err;
+    return null;
+  });
+  if (!stat) {
     await fs.mkdir(path.dirname(wt), { recursive: true });
-    await git.raw('worktree', 'add', '-B', WORK_BRANCH, wt, base);
+    // Reconcile just the missing Connect registration. A repo-wide prune could also
+    // unregister a user's temporarily unavailable worktree.
+    if (registered) await git.raw('worktree', 'remove', wt);
+    await git.raw('worktree', 'add', '-B', WORK_BRANCH, wt, checkpoint);
+  } else if (!registered || !stat.isDirectory()) {
+    throw new Error('connect: unexpected worktree path');
   }
-  return { wt, base };
+  const wtGit = boundedGit(wt, timeoutMs, deadline);
+  // A failed probe can be a timeout. Never turn it into permission to delete a directory,
+  // or let Git discover the parent repository and reset the canonical tree by mistake.
+  const top = (await wtGit.raw('rev-parse', '--show-toplevel')).trimEnd();
+  if (path.normalize(top) !== wt) {
+    throw new Error('connect: unexpected worktree or branch');
+  }
+  await wtGit.raw('reset', '--hard', checkpoint);
+  await wtGit.raw('clean', '-fd', 'entities', 'claims');
+  const advance = async (): Promise<void> => {
+    const outcome = await advanceOrCollide(root, WORK_BRANCH, checkpoint, timeoutMs, log, deadline);
+    if (outcome !== 'advanced') throw new Error('connect: canonical changed during link sweep');
+  };
+  return { wt, wtGit, advance };
 }
 
 /** The rigid audit envelope (SPEC-0020 §3.9) — orchestrator-owned fields wrap freeform payloads. */
@@ -597,7 +600,7 @@ export async function connectOne(
   // collision → bounded retry on the moved canonical → onExhausted set-aside, ORCH-18/19). The resolve/
   // merge body below is UNCHANGED — only the worktree source + the advance/retry wrapper moved.
   const prepare = async ({ wt, base }: PrepareContext): Promise<boolean> => {
-    const wtGit = simpleGit(wt);
+    const wtGit = boundedGit(wt);
     const checkpoint = base; // the canonical commit this block prepared off (for the catch's discard-partial)
 
     // Re-derive the set INSIDE the worktree (authoritative view at this commit).
@@ -972,7 +975,7 @@ export async function connectOne(
     for (let i = 0; i <= DEFAULT_MAX_COLLISION_RETRIES; i++) {
       const base = await canonicalHead(root);
       const outcome = await withEphemeralWorktree(root, STAGE, base, async ({ wt, workBranch }) => {
-        const wtGit = simpleGit(wt);
+        const wtGit = boundedGit(wt);
         await appendBlockAudit(wt, key, auditLine({ runId, blockKey: key, event: 'setaside', reason: 'collision-exhausted' }));
         await wtGit.raw('add', '-A');
         await wtGit.commit(`connect: set aside ${key} (collision-exhausted)`);
@@ -1163,12 +1166,9 @@ export async function linkOneWouldChange(root: string, nodeRel: string): Promise
  * it CONSUMES Claims' `relatesTo` output, so making it optimistic/concurrent with Claims is a
  * producer-consumer ordering concern that needs its own design (deferred slice-2 follow-up).
  */
-export async function linkOne(root: string, nodeRel: string, log: DevLog = noopDevLog): Promise<LinkOneResult> {
+export async function linkOne(root: string, nodeRel: string, log: DevLog = noopDevLog, timeoutMs?: number): Promise<LinkOneResult> {
   root = path.resolve(root);
-  const { wt, base } = await ensureWorktree(root);
-  const wtGit = boundedGit(wt); // #163: bounded — runs under the canonical-writer lock
-  await wtGit.raw('reset', '--hard', base); // sync to the base branch HEAD
-  await wtGit.raw('clean', '-fd', 'entities', 'claims'); // drop stray files from a prior aborted run
+  const { wt, wtGit, advance } = await ensureWorktree(root, log, timeoutMs);
 
   const plan = await planLinkOne(wt, nodeRel);
   if (!plan.nodeExists) {
@@ -1213,8 +1213,7 @@ export async function linkOne(root: string, nodeRel: string, log: DevLog = noopD
   // sidecar guard, so a stale lock (the #256 wedge) made every link advance throw `connect.link-error`
   // — links never rendered — while decompose/connect self-healed. We're coarse-locked single-writer, so
   // head === checkpoint and advanceOrCollide takes the guarded ff path (heal-then-advance).
-  const checkpoint = await canonicalHead(root);
-  await advanceOrCollide(root, WORK_BRANCH, checkpoint, undefined, log);
+  await advance();
   return { nodeRel, changed: true, links: plan.links.length, unresolved: plan.unresolved, reviewsRaised: plan.toRaise.length };
 }
 
@@ -1228,12 +1227,9 @@ export async function linkOne(root: string, nodeRel: string, log: DevLog = noopD
  * canonical advance. A no-dupe vault is a byte-stable no-op. MUST be called serialized via the shared
  * canonical-writer lock. Returns the report (for the drain's audit/log) + whether it committed.
  */
-export async function dedupClaimsOnce(root: string, log: DevLog = noopDevLog): Promise<DedupReport & { committed: boolean }> {
+export async function dedupClaimsOnce(root: string, log: DevLog = noopDevLog, timeoutMs?: number): Promise<DedupReport & { committed: boolean }> {
   root = path.resolve(root);
-  const { wt, base } = await ensureWorktree(root);
-  const wtGit = boundedGit(wt); // #163: bounded — runs under the canonical-writer lock
-  await wtGit.raw('reset', '--hard', base);
-  await wtGit.raw('clean', '-fd', 'entities', 'claims');
+  const { wt, wtGit, advance } = await ensureWorktree(root, log, timeoutMs);
 
   const report = await applyClaimDedup(wt); // delete dropped claim files + regenerate affected blocks
   if (report.dropped === 0) return { ...report, committed: false }; // nothing collapsed → byte-stable no-op
@@ -1255,8 +1251,7 @@ export async function dedupClaimsOnce(root: string, log: DevLog = noopDevLog): P
   await wtGit.commit(`connect: dedup ${report.dropped} within-source duplicate claim(s)`);
   // Serialized canonical advance through the ORCH-27 discipline (heal stale `index.lock` + sidecar
   // guard), same as linkOne — a raw `merge --ff-only` here had the same #256-wedge blind spot.
-  const checkpoint = await canonicalHead(root);
-  await advanceOrCollide(root, WORK_BRANCH, checkpoint, undefined, log);
+  await advance();
   return { ...report, committed: true };
 }
 
@@ -1297,12 +1292,9 @@ export type OrphanLinkConfig = Pick<OrphanLinkOptions, 'minScore' | 'maxLinksPer
  * one commit, one ORCH-27 canonical advance (never a raw ff — the #256/#293 wedge class). MUST be
  * called serialized via the shared canonical-writer lock.
  */
-export async function linkOrphansOnce(root: string, log: DevLog = noopDevLog, config: OrphanLinkConfig = {}): Promise<OrphanLinkReport> {
+export async function linkOrphansOnce(root: string, log: DevLog = noopDevLog, config: OrphanLinkConfig = {}, timeoutMs?: number): Promise<OrphanLinkReport> {
   root = path.resolve(root);
-  const { wt, base } = await ensureWorktree(root);
-  const wtGit = boundedGit(wt); // #163: bounded — runs under the canonical-writer lock
-  await wtGit.raw('reset', '--hard', base);
-  await wtGit.raw('clean', '-fd', 'entities', 'claims');
+  const { wt, wtGit, advance } = await ensureWorktree(root, log, timeoutMs);
 
   // Read every entity node ONCE (body + parsed fields). The body feeds the existing-graph build
   // (so we orphan-detect against the real current link structure) AND the per-orphan block rewrite.
@@ -1376,8 +1368,7 @@ export async function linkOrphansOnce(root: string, log: DevLog = noopDevLog, co
   await wtGit.commit(`connect: orphan-link ${plans.length} node(s) → ${totalLinks} discovered link(s)`);
   // Serialized canonical advance through the SAME ORCH-27 discipline every other writer uses (#256
   // second symptom) — a raw `merge --ff-only` here had the stale-`index.lock` wedge blind spot.
-  const checkpoint = await canonicalHead(root);
-  await advanceOrCollide(root, WORK_BRANCH, checkpoint, undefined, log);
+  await advance();
   return { orphans: orphanCount, linked: plans.length, links: totalLinks, committed: true };
 }
 
