@@ -18,5 +18,6 @@
 # in via #333 and were removed in the cleanup; ignore them so they can't return.
 # (app's own build output — app/dist — is ignored by app/.gitignore.)
 node_modules/
+packages/*/dist/
 test-results/
 /package-lock.json

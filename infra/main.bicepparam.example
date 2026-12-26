@@ -1,0 +1,14 @@
+using './main.bicep'
+// Canonical origin: https://vellum.mason-allen.dev
+// DNS: dns1.registrar-servers.com / dns2.registrar-servers.com (Namecheap CNAME `vellum` + TXT `asuid.vellum`)
+param image = readEnvironmentVariable('VELLUM_IMAGE')
+param origin = readEnvironmentVariable('VELLUM_ORIGIN', 'https://vellum.mason-allen.dev')
+param microsoftClientId = readEnvironmentVariable('VELLUM_MICROSOFT_CLIENT_ID')
+param microsoftClientSecret = readEnvironmentVariable('VELLUM_MICROSOFT_CLIENT_SECRET')
+param signingKey = readEnvironmentVariable('VELLUM_SIGNING_KEY')
+param allowedPrincipals = readEnvironmentVariable('VELLUM_ALLOWED_PRINCIPALS', '')
+param ghcrUser = readEnvironmentVariable('VELLUM_GHCR_USER', '')
+param ghcrToken = readEnvironmentVariable('VELLUM_GHCR_TOKEN', '')
+param tenantId = 'personal'
+param spaceId = 'library'
+param maintenanceEnabled = false

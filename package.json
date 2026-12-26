@@ -1,0 +1,20 @@
+{
+  "name": "vellum-workspace",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace=@vellum/core && npm run build --workspace=@vellum/azure-store && npm run build --workspace=@vellum/mcp-server && npm run build --workspace=@vellum/web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "@types/node": "26.6.12",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

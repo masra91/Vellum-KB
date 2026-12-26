@@ -1,0 +1,900 @@
+/**
+ * @vellum/core — Canonical Shared Contracts for Vellum MCP-only + Human Viewer (v1).
+ *
+ * Single source of truth shared across:
+ *   - packages/core        (pure domain logic, FTS5 index, InMemorySpaceStore, synthetic vault)
+ *   - packages/mcp-server  (Streamable HTTP MCP server + Human Viewer REST API)
+ *   - packages/azure-store (Azure Table Storage EGT + Blob adapter + federated auth + Bicep IaC)
+ *   - packages/web         (Upgraded warm-vellum Human Viewer SPA)
+ *
+ * Multi-tenant & shared-partition ready from Day 1 (`tenantId` + `spaceId` + `members[]` ACLs),
+ * fail-closed to a single allowlisted Principal in v1.
+ */
+
+// ---------------------------------------------------------------------------
+// 1. Identity, Multi-Tenancy, Partitioning & ACLs
+// ---------------------------------------------------------------------------
+
+export type TenantId = string;
+export type SpaceId = string;
+export type PrincipalId = string;
+export type AuthProvider = 'microsoft' | 'google' | 'apple' | 'api_token';
+
+/** Sensitivity classification labels (ordered in sensitivity.ts; unknown fails closed). */
+export const SENSITIVITY_LABELS = [
+  'shareable',
+  'internal',
+  'confidential',
+  'private-opinion',
+  'embargoed',
+] as const;
+export type SensitivityLabel = (typeof SENSITIVITY_LABELS)[number];
+export const DEFAULT_SENSITIVITY: SensitivityLabel = 'internal';
+
+export type SpaceVisibility = 'private' | 'shared';
+export type SpaceRole = 'owner' | 'editor' | 'reader' | 'worker';
+
+export type ConnectionScope =
+  | 'read'
+  | 'read_sources'
+  | 'add_source'
+  | 'suggest'
+  | 'queue_read'
+  | 'queue_work'
+  | 'queue_admin'
+  | 'audit_read'
+  | 'review_decide'
+  | 'admin';
+
+/** One federated OIDC/OAuth identity bound to a Vellum principal (Microsoft first; Google & Apple plug in). */
+export interface FederatedIdentity {
+  provider: Exclude<AuthProvider, 'api_token'>;
+  issuer: string;
+  subject: string;
+  displayName?: string;
+  linkedAt: string;
+}
+
+export interface PrincipalContext {
+  tenantId: TenantId;
+  principalId: PrincipalId;
+  displayName: string;
+  authMethod: AuthProvider;
+  /** Stable identifier of the agent/client connection (never agent-self-asserted). */
+  connectionId: string;
+  /** Verified provider issuer + subject when authenticated via OIDC/session. */
+  federated?: {
+    provider: Exclude<AuthProvider, 'api_token'>;
+    issuer: string;
+    subject: string;
+  };
+  /** Spaces this connection/session is permitted to access ('*' only for owner session). */
+  allowedSpaces: string[];
+  scopes: ConnectionScope[];
+  maxSensitivity: SensitivityLabel;
+  /** True when the connection is a trusted direct-add source (else new agent sources wait for review). */
+  trustedDirectAdd?: boolean;
+}
+
+export interface SpaceMember {
+  principalId: PrincipalId;
+  role: SpaceRole;
+  maxSensitivity: SensitivityLabel;
+  addedAt: string;
+  addedBy: PrincipalId;
+}
+
+export interface SpaceRecord {
+  tenantId: TenantId;
+  spaceId: SpaceId;
+  name: string;
+  description?: string;
+  ownerId: PrincipalId;
+  visibility: SpaceVisibility;
+  defaultSensitivity: SensitivityLabel;
+  members: SpaceMember[];
+  /** Monotonic commit sequence for optimistic concurrency & index freshness. */
+  headSequence: number;
+  /** Sequence covered by the latest built SQLite FTS5 snapshot. */
+  indexSequence: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ConnectionTokenRecord {
+  tenantId: TenantId;
+  principalId: PrincipalId;
+  connectionId: string;
+  label: string;
+  /** SHA-256 hex digest of the raw bearer token. Raw token is NEVER stored. */
+  tokenHash: string;
+  allowedSpaces: SpaceId[];
+  scopes: ConnectionScope[];
+  maxSensitivity: SensitivityLabel;
+  dailyItemQuota: number;
+  trustedDirectAdd: boolean;
+  enabled: boolean;
+  createdAt: string;
+  lastUsedAt?: string;
+  expiresAt?: string;
+}
+
+// ---------------------------------------------------------------------------
+// 2. Knowledge Base Domain Records
+// ---------------------------------------------------------------------------
+
+export type SourceKind = 'note' | 'article' | 'meeting' | 'clip' | 'document' | 'agent-note';
+export type SourceStatus = 'accepted' | 'pending_review' | 'blocked' | 'deleted';
+
+export type ExtractionStatus = 'ready' | 'pending_extraction' | 'needs_ocr' | 'failed';
+export type ExtractionMethod =
+  | 'inline_text'
+  | 'backend_parser'
+  | 'pdf_text_layer'
+  | 'agent_ocr'
+  | 'none';
+
+export interface ExtractedPageAnchor {
+  page: number;
+  text: string;
+  section?: string;
+}
+
+export interface SourceTiming {
+  effectiveAt?: string;
+  supersedesSourceId?: string;
+  supersededBySourceId?: string;
+}
+
+export interface SourceRecord extends SourceTiming {
+  tenantId: TenantId;
+  spaceId: SpaceId;
+  id: string;
+  title: string;
+  kind: SourceKind;
+  origin: string;
+  sensitivity: SensitivityLabel;
+  status: SourceStatus;
+  authoredByAgent: boolean;
+  addedBy: PrincipalId;
+  connectionId: string;
+  contentHash: string;
+  byteLength: number;
+  /** Storage pointer (e.g. blob path) for the immutable raw payload. */
+  blobRef: string;
+  /** Short plain-text preview (never used to replace immutable raw content). */
+  preview: string;
+  /** MIME type of the original source payload (defaults to text/plain for inline notes). */
+  mimeType?: string;
+  /** Sanitized original upload filename when ingested as a file source. */
+  originalFilename?: string;
+  /** Blob path to the immutable uploaded binary original (`sources/<id>/original`). */
+  originalBlobRef?: string;
+  /** Blob path to the derived searchable text (`sources/<id>/text.txt` or legacy `raw.txt`). */
+  textBlobRef?: string;
+  /** Current text-extraction lifecycle state for binary/file sources. */
+  extractionStatus?: ExtractionStatus;
+  /** How the derived text was obtained. */
+  extractionMethod?: ExtractionMethod;
+  /** Confidence (0..1) reported by backend extractor or OCR worker. */
+  extractionConfidence?: number;
+  /** Number of pages when known (e.g. PDF or multi-page OCR). */
+  pageCount?: number;
+  /** Optional page/section anchors for derived text. */
+  pages?: ExtractedPageAnchor[];
+  idempotencyKey?: string;
+  createdAt: string;
+}
+
+export interface EntityRecord {
+  tenantId: TenantId;
+  spaceId: SpaceId;
+  id: string;
+  kind: string;
+  name: string;
+  aliases: string[];
+  summary: string;
+  tags: string[];
+  sensitivity: SensitivityLabel;
+  confidence: number;
+  reviewState: 'unreviewed' | 'reviewed' | 'disputed';
+  derivedFrom: string[]; // source IDs
+  createdAt: string;
+  updatedAt: string;
+  version: number;
+}
+
+export type ClaimStatus = 'fact' | 'interpretation' | 'hypothesis';
+
+export interface ClaimQuote {
+  sourceId: string;
+  quote: string;
+  startOffset?: number;
+  endOffset?: number;
+}
+
+export interface ClaimRecord {
+  tenantId: TenantId;
+  spaceId: SpaceId;
+  id: string;
+  subjectEntityId: string;
+  statement: string;
+  status: ClaimStatus;
+  confidence: number;
+  sensitivity: SensitivityLabel;
+  reviewState: 'unreviewed' | 'reviewed' | 'disputed' | 'superseded';
+  quotes: ClaimQuote[];
+  derivedFrom: string[]; // source IDs
+  relatedEntityIds: string[];
+  contradictsClaimIds?: string[];
+  createdByConnection: string;
+  workItemId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LinkRecord {
+  tenantId: TenantId;
+  spaceId: SpaceId;
+  id: string;
+  fromEntityId: string;
+  toEntityId: string;
+  relation: string;
+  reason: string;
+  sourceIds: string[];
+  confidence: number;
+  reviewState: 'unreviewed' | 'reviewed';
+  createdAt: string;
+}
+
+export type DirectiveKind =
+  | 'correction'
+  | 'disambiguation'
+  | 'consolidation'
+  | 'contradiction'
+  | 'guidance'
+  | 'sensitivity_override';
+
+export interface DirectiveRecord {
+  tenantId: TenantId;
+  spaceId: SpaceId;
+  id: string;
+  kind: DirectiveKind;
+  targetId: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  status: 'pending_review' | 'accepted' | 'rejected';
+  proposedBy: PrincipalId;
+  connectionId: string;
+  idempotencyKey?: string;
+  createdAt: string;
+  resolvedAt?: string;
+  resolvedBy?: PrincipalId;
+}
+
+export interface ReviewOption {
+  id: string;
+  label: string;
+  description?: string;
+  effect?: string;
+}
+
+export interface ReviewRecord {
+  tenantId: TenantId;
+  spaceId: SpaceId;
+  id: string;
+  kind: 'entity_merge' | 'contradiction' | 'directive' | 'source_approval' | 'disambiguation';
+  status: 'open' | 'resolved' | 'dismissed';
+  question: string;
+  detail: string;
+  subjectIds: string[];
+  sourceIds: string[];
+  options: ReviewOption[];
+  raisedByConnection: string;
+  workItemId?: string;
+  createdAt: string;
+  resolution?: {
+    optionId: string;
+    note?: string;
+    why: string;
+    resolvedBy: PrincipalId;
+    resolvedAt: string;
+  };
+}
+
+export interface CitationRef {
+  sourceId: string;
+  quote: string;
+  claimId?: string;
+  entityId?: string;
+}
+
+export interface CitationCheckResult {
+  citation: CitationRef;
+  valid: boolean;
+  sourceExists: boolean;
+  quoteMatched: boolean;
+  claimExists?: boolean;
+  entityExists?: boolean;
+  reason?: string;
+}
+
+// ---------------------------------------------------------------------------
+// 3. Transactional Work Queue
+// ---------------------------------------------------------------------------
+
+export type WorkItemType =
+  | 'extract_source'
+  | 'extract_text'
+  | 'resolve_entities'
+  | 'verify_claims'
+  | 'compose_summary'
+  | 'reprocess_source'
+  | 'custom';
+
+export type WorkItemStatus =
+  | 'queued'
+  | 'leased'
+  | 'done'
+  | 'needs_review'
+  | 'dead_letter'
+  | 'cancelled';
+
+export interface WorkErrorRecord {
+  attempt: number;
+  at: string;
+  connectionId: string;
+  message: string;
+  retryable: boolean;
+}
+
+export interface WorkItem {
+  tenantId: TenantId;
+  spaceId: SpaceId;
+  id: string;
+  type: WorkItemType;
+  status: WorkItemStatus;
+  priority: number; // higher = sooner
+  depth: number; // max 2 to prevent runaway work multiplication
+  inputRefs: string[]; // source/entity IDs handed to the worker
+  instructionVersion: string;
+  payload: Record<string, unknown>;
+  dependsOn: string[];
+  baseSequence: number;
+  attempt: number;
+  maxAttempts: number;
+  leaseToken?: string;
+  leasedByConnection?: string;
+  leasedByPrincipal?: PrincipalId;
+  leasedAt?: string;
+  leaseExpiresAt?: string;
+  availableAt: string;
+  etag: string;
+  idempotencyKey?: string;
+  resultArtifactRef?: string;
+  commitSequence?: number;
+  errors: WorkErrorRecord[];
+  createdBy: PrincipalId;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ServerSeenMeta {
+  connectionId: string;
+  principalId: PrincipalId;
+  workItemId: string;
+  leaseToken: string;
+  attempt: number;
+  inputRefsGiven: string[];
+  instructionVersion: string;
+  checksPassed: string[];
+}
+
+export interface AgentClaimedMeta {
+  model?: string;
+  effort?: string;
+  agentProgram?: string;
+  agentVersion?: string;
+  toolsUsed?: string[];
+  tokensUsed?: number;
+}
+
+export interface EnqueueWorkInput {
+  spaceId: SpaceId;
+  type: WorkItemType;
+  inputRefs: string[];
+  payload?: Record<string, unknown>;
+  priority?: number;
+  dependsOn?: string[];
+  parentWorkItemId?: string;
+  instructionVersion?: string;
+  maxAttempts?: number;
+  idempotencyKey?: string;
+  why: string;
+}
+
+export interface ClaimWorkInput {
+  spaceId: SpaceId;
+  capabilities?: WorkItemType[];
+  leaseSeconds?: number;
+  why?: string;
+}
+
+export interface ClaimWorkResult {
+  workItem: WorkItem;
+  instructions: string;
+  sources: Array<{
+    id: string;
+    title: string;
+    sensitivity: SensitivityLabel;
+    fencedContent: string;
+  }>;
+}
+
+export interface HeartbeatWorkInput {
+  spaceId: SpaceId;
+  workItemId: string;
+  leaseToken: string;
+  extendSeconds?: number;
+  why?: string;
+}
+
+export interface WorkCommitEntityInput {
+  id?: string;
+  kind: string;
+  name: string;
+  aliases?: string[];
+  summary?: string;
+  tags?: string[];
+  confidence: number;
+  derivedFrom: string[];
+}
+
+export interface WorkCommitClaimInput {
+  subjectEntityId: string;
+  statement: string;
+  status: ClaimStatus;
+  confidence: number;
+  quotes: ClaimQuote[];
+  relatedEntityIds?: string[];
+  contradictsClaimIds?: string[];
+}
+
+export interface WorkCommitLinkInput {
+  fromEntityId: string;
+  toEntityId: string;
+  relation: string;
+  reason: string;
+  sourceIds: string[];
+  confidence: number;
+}
+
+export interface WorkCommitReviewInput {
+  kind: ReviewRecord['kind'];
+  question: string;
+  detail: string;
+  subjectIds: string[];
+  sourceIds: string[];
+  options: ReviewOption[];
+}
+
+export interface WorkCommitExtractedTextInput {
+  sourceId: string;
+  text: string;
+  pages?: ExtractedPageAnchor[];
+  method?: 'agent_ocr' | 'backend_parser';
+  confidence?: number;
+}
+
+export interface CommitWorkInput {
+  spaceId: SpaceId;
+  workItemId: string;
+  leaseToken: string;
+  idempotencyKey: string;
+  expectedBaseSequence?: number;
+  why: string;
+  result: {
+    entities?: WorkCommitEntityInput[];
+    claims?: WorkCommitClaimInput[];
+    links?: WorkCommitLinkInput[];
+    reviews?: WorkCommitReviewInput[];
+    followUpWork?: Array<Omit<EnqueueWorkInput, 'spaceId' | 'parentWorkItemId'>>;
+    extractedText?: WorkCommitExtractedTextInput;
+    summary?: string;
+  };
+  agentMeta?: AgentClaimedMeta;
+}
+
+export interface CommitWorkResult {
+  workItemId: string;
+  commitSequence: number;
+  idempotentReplay: boolean;
+  savedEntityIds: string[];
+  savedClaimIds: string[];
+  savedLinkIds: string[];
+  raisedReviewIds: string[];
+  enqueuedWorkIds: string[];
+  auditEntryId: string;
+}
+
+export interface FailWorkInput {
+  spaceId: SpaceId;
+  workItemId: string;
+  leaseToken: string;
+  error: string;
+  retryable: boolean;
+  why?: string;
+}
+
+export interface QueueStats {
+  spaceId: SpaceId;
+  queued: number;
+  leased: number;
+  done: number;
+  needsReview: number;
+  deadLetter: number;
+  cancelled: number;
+  oldestQueuedAt: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// 4. Mandatory Append-Only Audit Trail
+// ---------------------------------------------------------------------------
+
+export type AuditAction =
+  | 'kb.search'
+  | 'kb.evidence'
+  | 'kb.entity.read'
+  | 'kb.connections.read'
+  | 'kb.source.read_passage'
+  | 'kb.changes.read'
+  | 'kb.citations.check'
+  | 'kb.source.add'
+  | 'kb.source.upload_file'
+  | 'kb.source.download_file'
+  | 'kb.source.file_ref'
+  | 'kb.source.extract_text'
+  | 'kb.directive.add'
+  | 'review.resolve'
+  | 'queue.enqueue'
+  | 'queue.claim'
+  | 'queue.heartbeat'
+  | 'queue.commit'
+  | 'queue.fail'
+  | 'queue.dead_letter'
+  | 'queue.requeue'
+  | 'audit.query'
+  | 'index.rebuild'
+  | 'auth.denied';
+
+export interface AuditEntry {
+  tenantId: TenantId;
+  spaceId: SpaceId;
+  id: string;
+  sequence: number;
+  ts: string;
+  action: AuditAction;
+  principalId: PrincipalId;
+  connectionId: string;
+  /** Mandatory human-readable reason explaining WHY the action/decision happened. */
+  why: string;
+  subjectIds: {
+    sourceId?: string;
+    entityId?: string;
+    claimId?: string;
+    reviewId?: string;
+    directiveId?: string;
+    workItemId?: string;
+  };
+  outcome: 'ok' | 'rejected' | 'idempotent_replay' | 'withheld_by_sensitivity';
+  /** Authoritative facts observed by Vellum server. */
+  serverSeen: Record<string, unknown>;
+  /** Unverified metadata self-reported by the calling agent (never trusted as proof). */
+  agentClaimed?: AgentClaimedMeta;
+}
+
+export interface AuditQueryFilter {
+  spaceId: SpaceId;
+  action?: AuditAction;
+  principalId?: PrincipalId;
+  connectionId?: string;
+  subjectId?: string;
+  since?: string;
+  until?: string;
+  text?: string;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface AuditQueryResult {
+  entries: AuditEntry[];
+  totalMatched: number;
+  nextCursor?: string;
+}
+
+// ---------------------------------------------------------------------------
+// 5. Search & Viewer DTOs
+// ---------------------------------------------------------------------------
+
+export interface PassageOptions {
+  quote?: string;
+  query?: string;
+  startOffset?: number;
+  maxChars?: number;
+}
+
+export interface SearchOptions {
+  /** Defaults to lexical. Hybrid adds local graph and similarity leads. */
+  mode?: 'lexical' | 'hybrid_rrf';
+  kinds?: SearchHitItem['kind'][];
+  limit?: number;
+  cursor?: string;
+  currentOnly?: boolean;
+  since?: string;
+  until?: string;
+  sortBy?: 'relevance' | 'recency';
+  why?: string;
+}
+
+export interface SearchHitItem {
+  kind: 'entity' | 'claim' | 'source';
+  id: string;
+  title: string;
+  snippet: string;
+  /** Raw FTS5 BM25, lower is better. The response order also accounts for evidence and time. */
+  rank: number;
+  score?: number;
+  termCoverage?: number;
+  matchType?: 'exact' | 'alias' | 'partial';
+  superseded?: boolean;
+  effectiveAt?: string;
+  sensitivity: SensitivityLabel;
+  entityKind?: string;
+  reviewState?: string;
+  sourceIds?: string[];
+}
+
+export interface EvidenceStrength {
+  hasStrongEvidence: boolean;
+  abstentionRecommended: boolean;
+  abstentionReason?: string;
+}
+
+export interface SearchResponse extends EvidenceStrength {
+  confidence: 'high' | 'medium' | 'low' | 'none';
+  missingQueryTerms?: string[];
+  totalMatched: number;
+  hasMore: boolean;
+  nextCursor?: string;
+  spaceId: SpaceId;
+  query: string;
+  hits: SearchHitItem[];
+  withheldCount: number;
+  indexSequence: number;
+  headSequence: number;
+  elapsedMs: number;
+}
+
+export interface EvidenceBundle extends EvidenceStrength {
+  spaceId: SpaceId;
+  query: string;
+  claims: Array<{
+    claim: ClaimRecord;
+    subjectName: string;
+    quotes: Array<{
+      sourceId: string;
+      sourceTitle: string;
+      quote: string;
+      fencedContext: string;
+    }>;
+    disputed: boolean;
+  }>;
+  withheldCount: number;
+}
+
+export interface EntityLookup {
+  entity: EntityRecord;
+  claims: ClaimRecord[];
+  links: LinkRecord[];
+  ambiguous?: boolean;
+  candidates?: Array<{
+    entity: EntityRecord;
+    matchType: 'id' | 'exact_name' | 'alias' | 'partial';
+    score: number;
+  }>;
+}
+
+export interface ChangesOptions {
+  kinds?: Array<'source' | 'entity' | 'claim' | 'audit'>;
+  limit?: number;
+  cursor?: string;
+  why?: string;
+}
+
+export interface ChangesPage {
+  sources: SourceRecord[];
+  entities: EntityRecord[];
+  claims: ClaimRecord[];
+  auditEntries: AuditEntry[];
+  totalCounts: { sources: number; entities: number; claims: number; auditEntries: number };
+  hasMore: boolean;
+  nextCursor?: string;
+}
+
+export interface GraphNodeDTO {
+  id: string;
+  kind: string;
+  name: string;
+  summary: string;
+  tags: string[];
+  confidence: number;
+  reviewState: EntityRecord['reviewState'];
+  claimCount: number;
+  sourceCount: number;
+  sensitivity: SensitivityLabel;
+}
+
+export interface GraphEdgeDTO {
+  id: string;
+  from: string;
+  to: string;
+  relation: string;
+  reason: string;
+  confidence: number;
+}
+
+export interface GraphResponse {
+  spaceId: SpaceId;
+  nodes: GraphNodeDTO[];
+  edges: GraphEdgeDTO[];
+  withheldCount: number;
+}
+
+export interface ViewerOverviewResponse {
+  space: SpaceRecord;
+  counts: {
+    sources: number;
+    entities: number;
+    claims: number;
+    links: number;
+    openReviews: number;
+    auditEntries: number;
+  };
+  queue: QueueStats;
+  recentAudit: AuditEntry[];
+}
+
+// ---------------------------------------------------------------------------
+// 6. SpaceStore Abstraction (implemented by InMemorySpaceStore & AzureSpaceStore)
+// ---------------------------------------------------------------------------
+
+export interface AddSourceInput extends SourceTiming {
+  spaceId: SpaceId;
+  title: string;
+  content: string;
+  origin?: string;
+  kind?: SourceKind;
+  sensitivity?: SensitivityLabel;
+  authoredByAgent?: boolean;
+  idempotencyKey?: string;
+  why: string;
+  autoEnqueueExtract?: boolean;
+}
+
+export interface AddSourceResult {
+  source: SourceRecord;
+  workItemId?: string;
+  idempotentReplay: boolean;
+  auditEntryId: string;
+}
+
+export interface AddFileSourceInput {
+  spaceId: SpaceId;
+  filename: string;
+  mimeType: string;
+  bytes: Uint8Array;
+  title?: string;
+  origin?: string;
+  kind?: SourceKind;
+  sensitivity?: SensitivityLabel;
+  authoredByAgent?: boolean;
+  idempotencyKey?: string;
+  why: string;
+  autoEnqueue?: boolean;
+}
+
+export interface AddFileSourceResult {
+  source: SourceRecord;
+  workItemId?: string;
+  workItemType?: 'extract_source' | 'extract_text';
+  idempotentReplay: boolean;
+  auditEntryId: string;
+}
+
+export interface SourceFileDownload {
+  source: SourceRecord;
+  bytes: Uint8Array;
+  mimeType: string;
+  filename: string;
+  sha256: string;
+  contentDisposition: string;
+}
+
+export interface AddDirectiveInput {
+  spaceId: SpaceId;
+  kind: DirectiveKind;
+  targetId: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  idempotencyKey?: string;
+  why: string;
+}
+
+export interface AddDirectiveResult {
+  directive: DirectiveRecord;
+  reviewId?: string;
+  idempotentReplay: boolean;
+  auditEntryId: string;
+}
+
+export interface ResolveReviewInput {
+  spaceId: SpaceId;
+  reviewId: string;
+  optionId: string;
+  note?: string;
+  why: string;
+}
+
+export interface SpaceStore {
+  // Spaces & ACL
+  getSpace(tenantId: TenantId, spaceId: SpaceId): Promise<SpaceRecord | null>;
+  listSpaces(principal: PrincipalContext): Promise<SpaceRecord[]>;
+  upsertSpace(space: SpaceRecord): Promise<void>;
+
+  // Sources
+  addSource(principal: PrincipalContext, input: AddSourceInput): Promise<AddSourceResult>;
+  addFileSource?(principal: PrincipalContext, input: AddFileSourceInput): Promise<AddFileSourceResult>;
+  getSourceFile?(principal: PrincipalContext, spaceId: SpaceId, sourceId: string, why?: string): Promise<SourceFileDownload | null>;
+  listSources(principal: PrincipalContext, spaceId: SpaceId): Promise<{ sources: SourceRecord[]; withheldCount: number }>;
+  getSource(principal: PrincipalContext, spaceId: SpaceId, sourceId: string): Promise<{ source: SourceRecord; rawContent: string } | null>;
+  getSourcePassage(
+    principal: PrincipalContext,
+    spaceId: SpaceId,
+    sourceId: string,
+    queryOrOffset: PassageOptions,
+    why: string,
+  ): Promise<{ sourceId: string; title: string; sensitivity: SensitivityLabel; passage: string; matched: boolean } | null>;
+
+  // Entities, Claims, Links, Search & Citations
+  search(principal: PrincipalContext, spaceId: SpaceId, query: string, opts?: SearchOptions): Promise<SearchResponse>;
+  evidence(principal: PrincipalContext, spaceId: SpaceId, query: string, opts?: { limit?: number; why?: string }): Promise<EvidenceBundle>;
+  getEntity(principal: PrincipalContext, spaceId: SpaceId, entityIdOrName: string, why?: string): Promise<EntityLookup | null>;
+  listEntities(principal: PrincipalContext, spaceId: SpaceId): Promise<{ entities: EntityRecord[]; withheldCount: number }>;
+  listClaims(principal: PrincipalContext, spaceId: SpaceId, opts?: { entityId?: string; reviewState?: ClaimRecord['reviewState'] }): Promise<{ claims: ClaimRecord[]; withheldCount: number }>;
+  getConnections(principal: PrincipalContext, spaceId: SpaceId, entityId: string, why?: string): Promise<{ incoming: LinkRecord[]; outgoing: LinkRecord[] }>;
+  getGraph(principal: PrincipalContext, spaceId: SpaceId): Promise<GraphResponse>;
+  listChanges(principal: PrincipalContext, spaceId: SpaceId, since: string, options?: string | ChangesOptions): Promise<ChangesPage>;
+  checkCitations(principal: PrincipalContext, spaceId: SpaceId, citations: CitationRef[], why?: string): Promise<CitationCheckResult[]>;
+
+  // Directives & Reviews
+  addDirective(principal: PrincipalContext, input: AddDirectiveInput): Promise<AddDirectiveResult>;
+  listReviews(principal: PrincipalContext, spaceId: SpaceId, status?: ReviewRecord['status']): Promise<ReviewRecord[]>;
+  resolveReview(principal: PrincipalContext, input: ResolveReviewInput): Promise<{ review: ReviewRecord; auditEntryId: string }>;
+
+  // Transactional Work Queue
+  enqueueWork(principal: PrincipalContext, input: EnqueueWorkInput): Promise<{ workItem: WorkItem; idempotentReplay: boolean; auditEntryId: string }>;
+  claimWork(principal: PrincipalContext, input: ClaimWorkInput): Promise<ClaimWorkResult | null>;
+  heartbeatWork(principal: PrincipalContext, input: HeartbeatWorkInput): Promise<WorkItem>;
+  commitWork(principal: PrincipalContext, input: CommitWorkInput): Promise<CommitWorkResult>;
+  failWork(principal: PrincipalContext, input: FailWorkInput): Promise<{ workItem: WorkItem; deadLettered: boolean; auditEntryId: string }>;
+  requeueDeadLetter(principal: PrincipalContext, spaceId: SpaceId, workItemId: string, why: string): Promise<{ workItem: WorkItem; auditEntryId: string }>;
+  listWorkItems(principal: PrincipalContext, spaceId: SpaceId, status?: WorkItemStatus): Promise<WorkItem[]>;
+  getQueueStats(principal: PrincipalContext, spaceId: SpaceId): Promise<QueueStats>;
+
+  // Mandatory Append-Only Audit Trail
+  appendAudit(entry: Omit<AuditEntry, 'id' | 'sequence' | 'ts'> & { ts?: string }): Promise<AuditEntry>;
+  queryAudit(principal: PrincipalContext, filter: AuditQueryFilter): Promise<AuditQueryResult>;
+
+  // Overview
+  getOverview(principal: PrincipalContext, spaceId: SpaceId): Promise<ViewerOverviewResponse>;
+}

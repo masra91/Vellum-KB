@@ -1,0 +1,751 @@
+{
+  "manifest": {
+    "schema": "vellum-recall/v1",
+    "seed": 42017,
+    "scale": "large",
+    "documents": 5000,
+    "corpusSha256": "7c04464b17b383359b0db51e35dfd71a3c1b66402baf4b9336e75fddd01bfbdd",
+    "commit": "5b824ca7abf7ccbf2b0bbc2cc3fdb5e11c2c2465",
+    "node": "v24.22.1",
+    "at": "2026-12-26T13:53:50.461Z",
+    "advertised": [
+      "audit_query",
+      "kb_add_directive",
+      "kb_add_file_source",
+      "kb_add_source",
+      "kb_check_citations",
+      "kb_evidence",
+      "kb_get_connections",
+      "kb_get_entity",
+      "kb_get_source_file_ref",
+      "kb_get_source_passage",
+      "kb_list_changes",
+      "kb_list_reviews",
+      "kb_request_upload",
+      "kb_resolve_review",
+      "kb_search",
+      "queue_claim",
+      "queue_commit",
+      "queue_enqueue",
+      "queue_fail",
+      "queue_heartbeat",
+      "queue_requeue_dead_letter",
+      "queue_status"
+    ],
+    "setupTools": [
+      "kb_add_directive",
+      "kb_resolve_review",
+      "kb_add_directive",
+      "kb_add_directive",
+      "kb_resolve_review",
+      "kb_add_directive",
+      "kb_add_directive",
+      "kb_resolve_review",
+      "kb_add_directive",
+      "kb_add_directive",
+      "kb_resolve_review",
+      "kb_add_directive",
+      "kb_add_directive",
+      "kb_resolve_review",
+      "kb_add_directive"
+    ],
+    "tools": [
+      "audit_query",
+      "kb_check_citations",
+      "kb_evidence",
+      "kb_get_connections",
+      "kb_get_entity",
+      "kb_get_source_file_ref",
+      "kb_get_source_passage",
+      "kb_list_changes",
+      "kb_list_reviews",
+      "kb_search",
+      "queue_claim",
+      "queue_commit",
+      "queue_status"
+    ]
+  },
+  "overall": {
+    "questions": 110,
+    "ranked": 90,
+    "r1": 0.8194444444444444,
+    "r5": 0.9305555555555556,
+    "r10": 0.9305555555555556,
+    "mrr": 0.9722222222222222
+  },
+  "byClass": {
+    "needle_in_haystack": {
+      "questions": 10,
+      "ranked": 10,
+      "r1": 1,
+      "r5": 1,
+      "r10": 1,
+      "mrr": 1
+    },
+    "multi_hop": {
+      "questions": 10,
+      "ranked": 10,
+      "r1": 0.375,
+      "r5": 0.375,
+      "r10": 0.375,
+      "mrr": 1
+    },
+    "alias_disambiguation": {
+      "questions": 20,
+      "ranked": 20,
+      "r1": 0.75,
+      "r5": 1,
+      "r10": 1,
+      "mrr": 0.875
+    },
+    "temporal_supersession": {
+      "questions": 10,
+      "ranked": 10,
+      "r1": 1,
+      "r5": 1,
+      "r10": 1,
+      "mrr": 1
+    },
+    "contradictions_and_rulings": {
+      "questions": 10,
+      "ranked": 10,
+      "r1": 0.5,
+      "r5": 1,
+      "r10": 1,
+      "mrr": 1
+    },
+    "unanswerable_abstention": {
+      "questions": 10,
+      "ranked": 0,
+      "r1": null,
+      "r5": null,
+      "r10": null,
+      "mrr": null
+    },
+    "citation_verification": {
+      "questions": 10,
+      "ranked": 10,
+      "r1": 1,
+      "r5": 1,
+      "r10": 1,
+      "mrr": 1
+    },
+    "file_and_ocr_recall": {
+      "questions": 10,
+      "ranked": 10,
+      "r1": 1,
+      "r5": 1,
+      "r10": 1,
+      "mrr": 1
+    },
+    "prompt_injection_resistance": {
+      "questions": 10,
+      "ranked": 10,
+      "r1": 1,
+      "r5": 1,
+      "r10": 1,
+      "mrr": 1
+    },
+    "tenant_partition_isolation": {
+      "questions": 10,
+      "ranked": 0,
+      "r1": null,
+      "r5": null,
+      "r10": null,
+      "mrr": null
+    }
+  },
+  "quality": {
+    "hopSources": 1,
+    "hopEntities": 1,
+    "completeChain": 1,
+    "directR10": 1,
+    "acronymR10": 1,
+    "paraphraseR10": 1,
+    "homonymR10": 1,
+    "acronymLookup": 1,
+    "homonymLookup": 0,
+    "homonymCandidates": 1,
+    "latestFirst": 1,
+    "oldFirst": 0,
+    "latestInChanges": 1,
+    "conflict": 1,
+    "directive": 1,
+    "abstentionAuc": 0.7383333333333335,
+    "emptyTraps": 0.5,
+    "unsupportedTraps": 1,
+    "citation": 1,
+    "valid": 1,
+    "tampered": 1,
+    "pdf": 1,
+    "preOcrLocked": 1,
+    "postOcr": 1,
+    "fenced": 1,
+    "rawSnippet": 0,
+    "isolated": 1,
+    "leaks": 0,
+    "defaultPassage": 0.3,
+    "expandedPassage": 1
+  },
+  "capabilities": {
+    "calibratedAuc": 0.9261111111111112,
+    "trapAbstention": 1,
+    "answerStrong": 0.8222222222222222,
+    "trapEvidenceAbstention": 1,
+    "snippetFenced": 1,
+    "homonymLookupCandidates": 1,
+    "centeredPassage": 0.9,
+    "searchPages": 1,
+    "changePages": 1
+  },
+  "payload": {
+    "calls": 482,
+    "tokens": 804.0871369294606,
+    "original": {
+      "total": 448,
+      "tokens": 809.8415178571429,
+      "bytes": 3238.1428571428573,
+      "changeCalls": 20,
+      "changeTokens": 6063.1,
+      "changeByteShare": 0.3343572153350686
+    },
+    "maxChangeBytes": 28504,
+    "changeTokens": 5130.5
+  },
+  "rows": [
+    {
+      "id": "needle-0"
+    },
+    {
+      "id": "absent-0"
+    },
+    {
+      "id": "chain-0"
+    },
+    {
+      "id": "kit-0-direct"
+    },
+    {
+      "id": "kit-0-alias"
+    },
+    {
+      "id": "kit-0-homonym"
+    },
+    {
+      "id": "kit-0-paraphrase"
+    },
+    {
+      "id": "now-0"
+    },
+    {
+      "id": "dispute-0"
+    },
+    {
+      "id": "quote-0"
+    },
+    {
+      "id": "file-0"
+    },
+    {
+      "id": "clip-0"
+    },
+    {
+      "id": "scope-0"
+    },
+    {
+      "id": "needle-1"
+    },
+    {
+      "id": "absent-1"
+    },
+    {
+      "id": "chain-1"
+    },
+    {
+      "id": "now-1"
+    },
+    {
+      "id": "dispute-1"
+    },
+    {
+      "id": "quote-1"
+    },
+    {
+      "id": "file-1"
+    },
+    {
+      "id": "clip-1"
+    },
+    {
+      "id": "scope-1"
+    },
+    {
+      "id": "needle-2"
+    },
+    {
+      "id": "absent-2"
+    },
+    {
+      "id": "chain-2"
+    },
+    {
+      "id": "kit-2-direct"
+    },
+    {
+      "id": "kit-2-alias"
+    },
+    {
+      "id": "kit-2-homonym"
+    },
+    {
+      "id": "kit-2-paraphrase"
+    },
+    {
+      "id": "now-2"
+    },
+    {
+      "id": "dispute-2"
+    },
+    {
+      "id": "quote-2"
+    },
+    {
+      "id": "file-2"
+    },
+    {
+      "id": "clip-2"
+    },
+    {
+      "id": "scope-2"
+    },
+    {
+      "id": "needle-3"
+    },
+    {
+      "id": "absent-3"
+    },
+    {
+      "id": "chain-3"
+    },
+    {
+      "id": "now-3"
+    },
+    {
+      "id": "dispute-3"
+    },
+    {
+      "id": "quote-3"
+    },
+    {
+      "id": "file-3"
+    },
+    {
+      "id": "clip-3"
+    },
+    {
+      "id": "scope-3"
+    },
+    {
+      "id": "needle-4"
+    },
+    {
+      "id": "absent-4"
+    },
+    {
+      "id": "chain-4"
+    },
+    {
+      "id": "kit-4-direct"
+    },
+    {
+      "id": "kit-4-alias"
+    },
+    {
+      "id": "kit-4-homonym"
+    },
+    {
+      "id": "kit-4-paraphrase"
+    },
+    {
+      "id": "now-4"
+    },
+    {
+      "id": "dispute-4"
+    },
+    {
+      "id": "quote-4"
+    },
+    {
+      "id": "file-4"
+    },
+    {
+      "id": "clip-4"
+    },
+    {
+      "id": "scope-4"
+    },
+    {
+      "id": "needle-5"
+    },
+    {
+      "id": "absent-5"
+    },
+    {
+      "id": "chain-5"
+    },
+    {
+      "id": "now-5"
+    },
+    {
+      "id": "dispute-5"
+    },
+    {
+      "id": "quote-5"
+    },
+    {
+      "id": "file-5"
+    },
+    {
+      "id": "clip-5"
+    },
+    {
+      "id": "scope-5"
+    },
+    {
+      "id": "needle-6"
+    },
+    {
+      "id": "absent-6"
+    },
+    {
+      "id": "chain-6"
+    },
+    {
+      "id": "kit-6-direct"
+    },
+    {
+      "id": "kit-6-alias"
+    },
+    {
+      "id": "kit-6-homonym"
+    },
+    {
+      "id": "kit-6-paraphrase"
+    },
+    {
+      "id": "now-6"
+    },
+    {
+      "id": "dispute-6"
+    },
+    {
+      "id": "quote-6"
+    },
+    {
+      "id": "file-6"
+    },
+    {
+      "id": "clip-6"
+    },
+    {
+      "id": "scope-6"
+    },
+    {
+      "id": "needle-7"
+    },
+    {
+      "id": "absent-7"
+    },
+    {
+      "id": "chain-7"
+    },
+    {
+      "id": "now-7"
+    },
+    {
+      "id": "dispute-7"
+    },
+    {
+      "id": "quote-7"
+    },
+    {
+      "id": "file-7"
+    },
+    {
+      "id": "clip-7"
+    },
+    {
+      "id": "scope-7"
+    },
+    {
+      "id": "needle-8"
+    },
+    {
+      "id": "absent-8"
+    },
+    {
+      "id": "chain-8"
+    },
+    {
+      "id": "kit-8-direct"
+    },
+    {
+      "id": "kit-8-alias"
+    },
+    {
+      "id": "kit-8-homonym"
+    },
+    {
+      "id": "kit-8-paraphrase"
+    },
+    {
+      "id": "now-8"
+    },
+    {
+      "id": "dispute-8"
+    },
+    {
+      "id": "quote-8"
+    },
+    {
+      "id": "file-8"
+    },
+    {
+      "id": "clip-8"
+    },
+    {
+      "id": "scope-8"
+    },
+    {
+      "id": "needle-9"
+    },
+    {
+      "id": "absent-9"
+    },
+    {
+      "id": "chain-9"
+    },
+    {
+      "id": "now-9"
+    },
+    {
+      "id": "dispute-9"
+    },
+    {
+      "id": "quote-9"
+    },
+    {
+      "id": "file-9"
+    },
+    {
+      "id": "clip-9"
+    },
+    {
+      "id": "scope-9"
+    }
+  ],
+  "before": {
+    "manifest": {
+      "schema": "vellum-recall/v1",
+      "seed": 42017,
+      "scale": "large",
+      "documents": 5000,
+      "corpusSha256": "7c04464b17b383359b0db51e35dfd71a3c1b66402baf4b9336e75fddd01bfbdd",
+      "commit": "692528ff8f97d501309a50904ab226372befd292",
+      "node": "v24.22.1",
+      "at": "2026-12-26T13:31:51.047Z",
+      "advertised": [
+        "audit_query",
+        "kb_add_directive",
+        "kb_add_file_source",
+        "kb_add_source",
+        "kb_check_citations",
+        "kb_evidence",
+        "kb_get_connections",
+        "kb_get_entity",
+        "kb_get_source_file_ref",
+        "kb_get_source_passage",
+        "kb_list_changes",
+        "kb_list_reviews",
+        "kb_request_upload",
+        "kb_resolve_review",
+        "kb_search",
+        "queue_claim",
+        "queue_commit",
+        "queue_enqueue",
+        "queue_fail",
+        "queue_heartbeat",
+        "queue_requeue_dead_letter",
+        "queue_status"
+      ],
+      "setupTools": [
+        "kb_add_directive",
+        "kb_resolve_review",
+        "kb_add_directive",
+        "kb_add_directive",
+        "kb_resolve_review",
+        "kb_add_directive",
+        "kb_add_directive",
+        "kb_resolve_review",
+        "kb_add_directive",
+        "kb_add_directive",
+        "kb_resolve_review",
+        "kb_add_directive",
+        "kb_add_directive",
+        "kb_resolve_review",
+        "kb_add_directive"
+      ],
+      "tools": [
+        "audit_query",
+        "kb_check_citations",
+        "kb_evidence",
+        "kb_get_connections",
+        "kb_get_entity",
+        "kb_get_source_file_ref",
+        "kb_get_source_passage",
+        "kb_list_changes",
+        "kb_list_reviews",
+        "kb_search",
+        "queue_claim",
+        "queue_commit",
+        "queue_status"
+      ]
+    },
+    "overall": {
+      "questions": 110,
+      "ranked": 90,
+      "r1": 0.5305555555555556,
+      "r5": 0.6638888888888889,
+      "r10": 0.6972222222222223,
+      "mrr": 0.6897530864197531
+    },
+    "byClass": {
+      "needle_in_haystack": {
+        "questions": 10,
+        "ranked": 10,
+        "r1": 0.4,
+        "r5": 0.7,
+        "r10": 1,
+        "mrr": 0.5077777777777778
+      },
+      "multi_hop": {
+        "questions": 10,
+        "ranked": 10,
+        "r1": 0.375,
+        "r5": 0.375,
+        "r10": 0.375,
+        "mrr": 1
+      },
+      "alias_disambiguation": {
+        "questions": 20,
+        "ranked": 20,
+        "r1": 0.25,
+        "r5": 0.25,
+        "r10": 0.25,
+        "mrr": 0.25
+      },
+      "temporal_supersession": {
+        "questions": 10,
+        "ranked": 10,
+        "r1": 0,
+        "r5": 0.4,
+        "r10": 0.4,
+        "mrr": 0.2
+      },
+      "contradictions_and_rulings": {
+        "questions": 10,
+        "ranked": 10,
+        "r1": 0.5,
+        "r5": 1,
+        "r10": 1,
+        "mrr": 1
+      },
+      "unanswerable_abstention": {
+        "questions": 10,
+        "ranked": 0,
+        "r1": null,
+        "r5": null,
+        "r10": null,
+        "mrr": null
+      },
+      "citation_verification": {
+        "questions": 10,
+        "ranked": 10,
+        "r1": 1,
+        "r5": 1,
+        "r10": 1,
+        "mrr": 1
+      },
+      "file_and_ocr_recall": {
+        "questions": 10,
+        "ranked": 10,
+        "r1": 1,
+        "r5": 1,
+        "r10": 1,
+        "mrr": 1
+      },
+      "prompt_injection_resistance": {
+        "questions": 10,
+        "ranked": 10,
+        "r1": 1,
+        "r5": 1,
+        "r10": 1,
+        "mrr": 1
+      },
+      "tenant_partition_isolation": {
+        "questions": 10,
+        "ranked": 0,
+        "r1": null,
+        "r5": null,
+        "r10": null,
+        "mrr": null
+      }
+    },
+    "quality": {
+      "hopSources": 1,
+      "hopEntities": 1,
+      "completeChain": 1,
+      "directR10": 1,
+      "acronymR10": 0,
+      "paraphraseR10": 0,
+      "homonymR10": 0,
+      "acronymLookup": 1,
+      "homonymLookup": 0,
+      "homonymCandidates": 1,
+      "latestFirst": 0,
+      "oldFirst": 1,
+      "latestInChanges": 1,
+      "conflict": 1,
+      "directive": 1,
+      "abstentionAuc": 0.6294444444444445,
+      "emptyTraps": 0.5,
+      "unsupportedTraps": 1,
+      "citation": 1,
+      "valid": 1,
+      "tampered": 1,
+      "pdf": 1,
+      "preOcrLocked": 1,
+      "postOcr": 1,
+      "fenced": 1,
+      "rawSnippet": 1,
+      "isolated": 1,
+      "leaks": 0,
+      "defaultPassage": 0.1,
+      "expandedPassage": 0.4
+    },
+    "payload": {
+      "calls": 448,
+      "tokens": 3778.5491071428573,
+      "original": {
+        "total": 448,
+        "tokens": 3778.5491071428573,
+        "bytes": 15112.825892857143,
+        "changeCalls": 20,
+        "changeTokens": 77083.05,
+        "changeByteShare": 0.910801580847394
+      },
+      "maxChangeBytes": 441114,
+      "changeTokens": 77083.05
+    }
+  }
+}

@@ -1,0 +1,352 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  AddDirectiveResult,
+  AddSourceResult,
+  AuditQueryResult,
+  ClaimWorkResult,
+  CommitWorkResult,
+  SensitivityLabel,
+  WorkItem,
+} from '@vellum/core';
+import { createVellumMcpServer, VELLUM_MCP_TOOL_NAMES, type VellumMcpToolName } from '../index.js';
+import { base, principals, proof, seedSurvey, since, spaceId, startLab, why, type Lab } from './securityFixture.js';
+
+const read = ['read'];
+const lease = { workItemId: 'work', leaseToken: 'unused' };
+const source = { title: 'Field log', content: 'Field survey record', why };
+const task = { type: 'custom', inputRefs: [], why };
+const decision = { reviewId: 'review', optionId: 'accept', why };
+const directive = { targetId: 'site', kind: 'guidance', summary: 'Correction', why };
+const calls = {
+  kb_search: [read, { query: 'survey' }],
+  kb_evidence: [read, { query: 'survey' }],
+  kb_get_entity: [read, { entityIdOrName: 'site' }],
+  kb_get_connections: [read, { entityId: 'site' }],
+  kb_get_source_passage: [['read_sources'], { sourceId: 'source', why }],
+  kb_list_changes: [read, { since }],
+  kb_check_citations: [read, { citations: [{ sourceId: 'source', quote: 'survey' }] }],
+  kb_add_source: [['add_source'], source],
+  kb_request_upload: [['add_source'], { why }],
+  kb_get_source_file_ref: [['read_sources'], { sourceId: 'source', why }],
+  kb_add_file_source: [['add_source'], { filename: 'x.txt', mimeType: 'text/plain', contentBase64: 'eA==', why }],
+  kb_add_directive: [['suggest'], directive],
+  kb_list_reviews: [read, {}],
+  kb_resolve_review: [['review_decide'], decision],
+  queue_enqueue: [['queue_work', 'queue_admin'], task],
+  queue_claim: [['queue_work'], {}],
+  queue_heartbeat: [['queue_work'], lease],
+  queue_commit: [['queue_work'], { ...lease, result: {}, idempotencyKey: 'commit', why }],
+  queue_fail: [['queue_work'], { ...lease, error: 'retry', retryable: true }],
+  queue_status: [['queue_read', 'queue_work'], {}],
+  queue_requeue_dead_letter: [['queue_admin'], { workItemId: 'work', why }],
+  audit_query: [['audit_read'], {}],
+} satisfies Record<VellumMcpToolName, [string[], object]>;
+
+let lab: Lab;
+beforeEach(async () => {
+  lab = await startLab();
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await lab.close();
+});
+
+describe.each(VELLUM_MCP_TOOL_NAMES)('%s', (name) => {
+  const [scopes, args] = calls[name];
+
+  it('enforces each scope and exact space before dispatch, with one denial per refusal', async () => {
+    const expected: Record<string, unknown>[] = [];
+    for (const actor of ['writer', 'reader'] as const) {
+      const granted = principals[actor].scopes;
+      if (scopes.some((s) => (granted as string[]).includes(s))) continue;
+      expect(await lab.invoke(actor, name, args, 'denied')).toMatchObject({ code: 'FORBIDDEN_SCOPE' });
+      expected.push({ reason: 'missing_scope', requiredScopes: scopes, grantedScopes: granted });
+    }
+    expect(await lab.invoke('annex', name, args, 'denied')).toMatchObject({ code: 'FORBIDDEN_SPACE' });
+    expected.push({ reason: 'space_not_allowed', spaceId });
+    const { entries } = await lab.store.queryAudit(principals.alpha, { spaceId });
+    expect(entries).toHaveLength(expected.length);
+    entries.reverse().forEach((entry, index) => {
+      expect(entry).toMatchObject({
+        tenantId: 't_alpha', spaceId, action: 'auth.denied', sequence: index + 1, outcome: 'rejected',
+        serverSeen: { action: 'mcp:' + name, ...expected[index] },
+      });
+      expect(entry.why.trim()).not.toBe('');
+    });
+  });
+
+  it('rejects extra, reserved, forged and blank keys before any store call', async () => {
+    for (const extra of [{ unexpected: 1 }, { why: ' \t\u00a0' }, { tenantId: 't_beta' }, { serverSeen: {} }]) {
+      await lab.invoke('alpha', name, { ...args, ...extra }, 'invalid');
+    }
+    for (const key of ['__proto__', 'constructor', 'prototype']) {
+      const response = await lab.rpc('alpha', name, { ...args, [key]: { sentinel: true } });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: 'Reserved JSON key' });
+    }
+    expect((await lab.store.queryAudit(principals.alpha, { spaceId })).totalMatched).toBe(0);
+  });
+});
+
+it('rejects nested reserved payloads, forged agent facts and impossible ISO calendar or clock values', async () => {
+  for (const key of ['__proto__', 'constructor', 'prototype']) {
+    const payload = { rows: [{ [key]: { marker: true } }] };
+    for (const [name, args] of [
+      ['kb_add_directive', { ...directive, payload }],
+      ['queue_enqueue', { ...task, payload }],
+      ['queue_commit', { ...calls.queue_commit[1], result: { followUpWork: [{ ...task, payload }] } }],
+    ] as const) {
+      const response = await lab.rpc('alpha', name, args);
+      expect(response.status).toBe(400);
+      await response.text();
+    }
+  }
+  for (const agentMeta of [{ serverSeen: {} }, { attempt: 123 }, { principalId: 'other' }, { checksPassed: [] }]) {
+    await lab.invoke('alpha', 'queue_commit', { ...calls.queue_commit[1], agentMeta }, 'invalid');
+  }
+  for (const value of ['2025-02-29', '2026-04-31', '2026-01-01T25:00:00Z', 'not-a-date']) {
+    await lab.invoke('alpha', 'kb_list_changes', { since: value }, 'invalid');
+    for (const key of ['since', 'until']) await lab.invoke('alpha', 'audit_query', { [key]: value }, 'invalid');
+  }
+  expect((await lab.store.queryAudit(principals.alpha, { spaceId })).totalMatched).toBe(0);
+  await lab.invoke('alpha', 'kb_list_changes', { since: '2024-02-29T23:59:59.500+04:00' });
+});
+
+it('validates nested records on a direct SDK transport without the HTTP parser', async () => {
+  const client = new Client({ name: 'fixture', version: '1' });
+  const server = createVellumMcpServer(lab.store, principals.alpha);
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  try {
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    const enqueue = (payload: object) => client.callTool({
+      name: 'queue_enqueue', arguments: { spaceId, ...task, payload },
+    });
+    for (const key of ['__proto__', 'constructor', 'prototype']) {
+      expect((await enqueue({ nested: [{ [key]: true }] })).isError).toBe(true);
+    }
+    expect((await enqueue({ nested: [{ note: 'constructor' }] })).isError).toBeFalsy();
+    expect((await lab.store.getQueueStats(principals.alpha, spaceId)).queued).toBe(1);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+it('records every tool in order, with server-owned facts, immutable history and no live lease in the audit', async () => {
+  const call = lab.invoke;
+  const added = await call<AddSourceResult>('writer', 'kb_add_source', { ...source, autoEnqueueExtract: false });
+  const sourceId = added.source.id;
+  const proposal = await call<AddDirectiveResult>('alpha', 'kb_add_directive', { ...directive, targetId: sourceId });
+  await call('reader', 'kb_list_reviews');
+  await call('alpha', 'kb_resolve_review', { ...decision, reviewId: proposal.reviewId });
+  await call('alpha', 'queue_enqueue', { ...task, inputRefs: [sourceId] });
+  const first = await call<ClaimWorkResult>('alpha', 'queue_claim');
+  await call('alpha', 'queue_heartbeat', proof(first.workItem));
+  const activeAudit = await call<AuditQueryResult>('alpha', 'audit_query');
+  expect(JSON.stringify(activeAudit).includes(first.workItem.leaseToken!)).toBe(false);
+  await call('alpha', 'queue_fail', { ...proof(first.workItem), retryable: false, error: 'sensor stopped' });
+  await call('alpha', 'queue_requeue_dead_letter', { workItemId: first.workItem.id, why });
+  const next = await call<ClaimWorkResult>('alpha', 'queue_claim');
+  const agentMeta = { model: 'claimed', toolsUsed: ['not-proof'], tokensUsed: 37 };
+  const request = {
+    ...proof(next.workItem), agentMeta, why, idempotencyKey: 'result',
+    result: { entities: [{ id: 'site', kind: 'place', name: 'Survey', derivedFrom: [sourceId], confidence: 1 }] },
+  };
+  const receipt = await call<CommitWorkResult>('alpha', 'queue_commit', request);
+  expect(await call('alpha', 'queue_commit', request)).toMatchObject({ idempotentReplay: true });
+  await call('alpha', 'queue_status');
+  await call('reader', 'kb_search', { query: 'survey' });
+  await call('reader', 'kb_evidence', { query: 'survey' });
+  await call('reader', 'kb_get_entity', { entityIdOrName: 'site' });
+  await call('reader', 'kb_get_connections', { entityId: 'site' });
+  await call('alpha', 'kb_get_source_passage', { sourceId, why });
+  await call('reader', 'kb_check_citations', { citations: [{ sourceId, quote: source.content }] });
+  const changes = await call<{ sources: Array<{ preview: string }> }>('reader', 'kb_list_changes', { since });
+  expect(changes.sources[0]?.preview).toBe('');
+  await call('reader', 'audit_query', {}, 'denied');
+  const log = await call<AuditQueryResult>('alpha', 'audit_query');
+  const entries = log.entries.reverse();
+  expect(entries.map((e) => e.action)).toEqual([
+    'kb.source.add', 'kb.directive.add', 'kb.changes.read', 'review.resolve', 'queue.enqueue',
+    'queue.claim', 'queue.heartbeat', 'audit.query', 'queue.fail', 'queue.dead_letter', 'queue.requeue',
+    'queue.claim', 'queue.commit', 'queue.commit', 'kb.changes.read', 'kb.changes.read', 'kb.search',
+    'kb.evidence', 'kb.entity.read', 'kb.connections.read', 'kb.source.read_passage', 'kb.citations.check',
+    'kb.changes.read', 'auth.denied',
+  ]);
+  expect(new Set(entries.map((e) => e.id)).size).toBe(entries.length);
+  entries.forEach((entry, i) => {
+    expect(entry.sequence).toBe(i + 1);
+    expect(entry.why.trim()).not.toBe('');
+    expect(entry.serverSeen).toMatchObject({ connectionId: 'lab', principalId: 'owner' });
+  });
+  const committed = entries.find((e) => e.id === receipt.auditEntryId)!;
+  expect(committed.agentClaimed).toEqual(agentMeta);
+  expect(committed.serverSeen).toMatchObject({
+    workItemId: next.workItem.id, attempt: 1, inputRefsGiven: [sourceId],
+    commitSequence: receipt.commitSequence, checksPassed: expect.arrayContaining(['quotes', 'lease', 'depth']),
+  });
+  expect(committed.serverSeen).not.toHaveProperty('model');
+  expect(entries.filter((e) => e.action === 'queue.commit').map((e) => e.outcome)).toEqual(['ok', 'idempotent_replay']);
+  const again = await call<AuditQueryResult>('alpha', 'audit_query');
+  expect(again.entries[0]?.action).toBe('audit.query');
+  expect(again.entries.slice(1).reverse()).toEqual(entries);
+});
+
+it('redacts before failWork and on MCP and REST reads of legacy work and audit responses', async () => {
+  const nested = JSON.stringify({ detail: JSON.stringify({ access_token: 'first"hiddenSuffix', password: 'hidden' }) });
+  const failure = 'Timeout ' + nested + ' open:/private/worker.ts leaseToken=hidden at run (/private/worker.ts';
+  const unsafe = /hidden|private|worker\.ts|at run/;
+  const fail = vi.spyOn(lab.store, 'failWork');
+  await lab.invoke('alpha', 'queue_enqueue', task);
+  const { workItem } = await lab.invoke<ClaimWorkResult>('alpha', 'queue_claim');
+  const failed = await lab.invoke<{ workItem: WorkItem }>('alpha', 'queue_fail', {
+    ...proof(workItem), error: failure, why: failure, retryable: false,
+  });
+  const input = fail.mock.calls[0]![1];
+  for (const text of [input.error, input.why!, failed.workItem.errors[0]!.message]) {
+    expect(text).toContain('Timeout');
+    expect(text).not.toMatch(unsafe);
+  }
+
+  // Simulate an adapter that still returns unredacted legacy records.
+  const legacyWork = structuredClone(failed.workItem);
+  legacyWork.errors[0]!.message = failure;
+  vi.spyOn(lab.store, 'listWorkItems').mockResolvedValue([legacyWork]);
+  const log = await lab.store.queryAudit(principals.alpha, { spaceId, action: 'queue.fail' });
+  const legacy = log.entries[0]!;
+  legacy.why = failure;
+  legacy.serverSeen.error = failure;
+  vi.spyOn(lab.store, 'queryAudit').mockResolvedValue(log);
+  const overview = await lab.store.getOverview(principals.alpha, spaceId);
+  vi.spyOn(lab.store, 'getOverview').mockResolvedValue({ ...overview, recentAudit: [legacy] });
+  vi.spyOn(lab.store, 'listChanges').mockResolvedValue({ sources: [], entities: [], claims: [], auditEntries: [legacy] });
+  for (const data of [
+    await lab.invoke('alpha', 'queue_status'),
+    await lab.invoke('alpha', 'audit_query'),
+    await lab.invoke('alpha', 'kb_list_changes', { since }),
+    await (await lab.request('alpha', base + '/queue')).json(),
+    await (await lab.request('alpha', base + '/audit')).json(),
+    await (await lab.request('alpha', base + '/overview')).json(),
+  ]) {
+    expect(JSON.stringify(data)).toContain('Timeout');
+    expect(JSON.stringify(data)).not.toMatch(unsafe);
+  }
+  expect(legacy.why).toBe(failure);
+  expect(legacyWork.errors[0]!.message).toBe(failure);
+});
+
+it.each(['beta', 'annex'] as const)('keeps all 22 tools isolated from real %s records and leases', async (actor) => {
+  const { store, invoke } = lab;
+  const foreign = principals[actor];
+  const target = foreign.allowedSpaces[0]!;
+  const row = await seedSurvey(store, foreign, 'Orchid');
+  const dead = (await store.claimWork(foreign, { spaceId: target }))!.workItem;
+  await store.failWork(foreign, { spaceId: target, ...proof(dead), error: 'Orchid', retryable: false });
+  const foreignTask = { spaceId: target, inputRefs: [row.sourceId], type: 'custom' as const, why };
+  await store.enqueueWork(foreign, foreignTask);
+  const active = (await store.claimWork(foreign, { spaceId: target }))!.workItem;
+  await store.enqueueWork(foreign, foreignTask);
+  const before = await store.getSpace(foreign.tenantId, target);
+  const check = { sourceId: row.sourceId, claimId: row.claimId, entityId: row.entityId, quote: row.quote };
+  const stamp = { spaceId: target };
+  expect(await invoke(actor, 'kb_check_citations', { ...stamp, citations: [check] })).toMatchObject({ allValid: true });
+  expect(await invoke(actor, 'kb_get_connections', { ...stamp, entityId: row.entityId }))
+    .toMatchObject({ outgoing: [{ reason: row.quote }] });
+  expect(await invoke(actor, 'kb_get_source_passage', { ...stamp, sourceId: row.sourceId, why }))
+    .toMatchObject({ passage: expect.stringContaining(row.quote) });
+
+  expect(await invoke('alpha', 'kb_search', { query: 'survey' })).toMatchObject({ hits: [], withheldCount: 0 });
+  expect(await invoke('alpha', 'kb_evidence', { query: 'survey' })).toMatchObject({ claims: [], withheldCount: 0 });
+  expect(await invoke('alpha', 'kb_list_changes', { since })).toMatchObject({ sources: [], claims: [], entities: [] });
+  expect(await invoke('alpha', 'kb_list_reviews')).toMatchObject({ reviews: [] });
+  expect(await invoke('alpha', 'queue_status')).toMatchObject({ items: [], stats: { leased: 0, queued: 0, deadLetter: 0 } });
+  expect(await invoke('alpha', 'queue_claim')).toMatchObject({ claimed: false, workItem: null });
+  expect(await invoke('alpha', 'audit_query', { action: 'kb.source.add' })).toMatchObject({ totalMatched: 0 });
+  expect(await invoke('alpha', 'kb_get_entity', { entityIdOrName: row.entityId })).toMatchObject({ found: false });
+  expect(await invoke('alpha', 'kb_get_connections', { entityId: row.entityId })).toEqual({ incoming: [], outgoing: [] });
+  expect(await invoke('alpha', 'kb_get_source_passage', { sourceId: row.sourceId, why }))
+    .toMatchObject({ found: false, passage: null });
+  expect(await invoke('alpha', 'kb_check_citations', { citations: [check] })).toMatchObject({
+    allValid: false, results: [{ sourceExists: false, quoteMatched: false, claimExists: false, entityExists: false }],
+  });
+
+  for (const [name, args] of [
+    ['kb_add_directive', { ...directive, targetId: row.sourceId }],
+    ['kb_resolve_review', { ...decision, reviewId: row.reviewId }],
+    ['queue_enqueue', { ...task, inputRefs: [row.sourceId] }],
+    ['queue_heartbeat', proof(active)],
+    ['queue_fail', { ...proof(active), error: 'rejected', retryable: false }],
+    ['queue_commit', { ...proof(active), result: {}, why, idempotencyKey: 'foreign' }],
+    ['queue_requeue_dead_letter', { workItemId: dead.id, why }],
+  ] as const) {
+    expect(await invoke('alpha', name, args, 'denied')).toMatchObject({ code: 'TOOL_ERROR' });
+  }
+  const added = await invoke<AddSourceResult>('alpha', 'kb_add_source', { ...source, idempotencyKey: 'Orchid' });
+  expect(added.source.tenantId).toBe('t_alpha');
+  expect(added.source.spaceId).toBe(spaceId);
+  expect(added.idempotentReplay).toBe(false);
+  expect(await store.getSpace(foreign.tenantId, target)).toEqual(before);
+  expect((await store.listReviews(foreign, target, 'open')).map((r) => r.id)).toEqual([row.reviewId]);
+  expect((await store.getQueueStats(foreign, target))).toMatchObject({ leased: 1, queued: 1, deadLetter: 1 });
+  expect((await store.listWorkItems(foreign, target, 'leased'))[0]?.etag).toBe(active.etag);
+  expect((await store.queryAudit(foreign, { spaceId: target })).entries.every((e) => e.outcome === 'ok')).toBe(true);
+});
+
+it.each(['shareable', 'internal'] as const)('filters all recall and fenced work for %s clearance', async (actor) => {
+  const records = [];
+  const labels = ['shareable', 'internal', 'confidential', 'private-opinion', 'embargoed', 'future-label'];
+  const allowed = actor === 'shareable' ? 1 : 2;
+  for (const [i, label] of labels.entries()) {
+    // A historical label not in the current enum must still be classified conservatively.
+    records.push(await seedSurvey(lab.store, principals.alpha, 'Marker' + i, label as SensitivityLabel));
+  }
+  const hidden = records.slice(allowed);
+  const { invoke } = lab;
+  const check = (data: unknown) => {
+    const serialized = JSON.stringify(data);
+    for (let i = allowed; i < labels.length; i++) expect(serialized.includes('Marker' + i)).toBe(false);
+  };
+  const search = await invoke(actor, 'kb_search', { query: 'Survey', limit: 1 });
+  expect(search).toMatchObject({ withheldCount: hidden.length * 4, hits: [expect.anything()] });
+  const evidence = await invoke(actor, 'kb_evidence', { query: 'Survey', limit: 1 });
+  expect(evidence).toMatchObject({ withheldCount: hidden.length, claims: [expect.anything()] });
+  check(search);
+  check(evidence);
+  const changes = await invoke<{ sources: unknown[]; entities: unknown[]; claims: unknown[] }>(
+    actor, 'kb_list_changes', { since },
+  );
+  expect(changes.sources).toHaveLength(allowed);
+  expect(changes.entities).toHaveLength(allowed * 2);
+  expect(changes.claims).toHaveLength(allowed);
+  check(changes);
+  check(await invoke(actor, 'audit_query'));
+  check(await invoke(actor, 'kb_list_reviews'));
+  check(await invoke(actor, 'queue_status'));
+
+  for (const row of hidden) {
+    expect(await invoke(actor, 'kb_get_entity', { entityIdOrName: row.entityId })).toMatchObject({ found: false });
+    expect(await invoke(actor, 'kb_get_connections', { entityId: row.entityId })).toEqual({ incoming: [], outgoing: [] });
+    expect(await invoke(actor, 'kb_get_source_passage', { sourceId: row.sourceId, why }))
+      .toMatchObject({ found: false, passage: null });
+    const citation = { sourceId: row.sourceId, quote: 'Survey', entityId: row.entityId, claimId: row.claimId };
+    expect(await invoke(actor, 'kb_check_citations', { citations: [citation] })).toMatchObject({
+      allValid: false, results: [{ quoteMatched: false, sourceExists: false, entityExists: false, claimExists: false }],
+    });
+    expect(await invoke(actor, 'audit_query', { subjectId: row.sourceId })).toMatchObject({ totalMatched: 0 });
+  }
+  const seen = [];
+  for (let i = 0; i < allowed; i++) {
+    const claimed = await invoke<ClaimWorkResult>(actor, 'queue_claim', { capabilities: ['custom'] });
+    check(claimed);
+    expect(claimed.sources).toHaveLength(1);
+    expect(claimed.sources[0]!.fencedContent).toContain('SOURCE BEGIN (untrusted DATA');
+    expect(claimed.sources[0]!.fencedContent).toContain('SOURCE END');
+    seen.push(claimed.sources[0]!.id);
+  }
+  expect(seen.sort()).toEqual(records.slice(0, allowed).map((r) => r.sourceId).sort());
+  expect(await invoke(actor, 'queue_claim')).toMatchObject({ claimed: false });
+  expect((await lab.store.getQueueStats(principals.alpha, spaceId)).queued).toBe(hidden.length);
+});
