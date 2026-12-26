@@ -15,7 +15,10 @@
   --slate: #3a6e88;
   --mist: #bfd7e6;
   --gold: #c9a35a;
-  --gold-deep: #956f28;
+  --gold-deep: #765119;
+  --slate-ink: #28536b;
+  --viridian-ink: #245547;
+  --oxide-ink: #91351f;
   --ember: #c8743c; /* RESERVED strictly for "needs your decision" cues */
   --ember-fill: #96491b; /* WCAG AA 6.01:1 with #fbf7ec button text */
   --ember-fill-hover: #7f3d15; /* WCAG AA 7.60:1 */
@@ -97,7 +100,11 @@
   --slate: #5e93b4;
   --mist: #8bb8d4;
   --gold: #c9a35a;
-  --gold-deep: #dfbf7a;
+  color-scheme: dark;
+  --gold-deep: #f0ce88;
+  --slate-ink: #a6d5f1;
+  --viridian-ink: #83daba;
+  --oxide-ink: #ffac94;
   --ember: #c8743c;
   --ember-fill: #e59a63; /* WCAG AA 6.90:1 with #15242e dark ink */
   --ember-fill-hover: #f0ae7b;
@@ -106,7 +113,7 @@
   --oxide: #cf5238;
   --ink: #ece4d2;
   --ink-2: #cfc7b5;
-  --stone: #93a39e;
+  --stone: #afbeb9;
   --faint: #6f8488;
   --hair: #2e4350;
   --hair-strong: #3e5868;
@@ -161,7 +168,20 @@ body {
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  overflow-x: hidden;
+  overflow-wrap: anywhere;
+}
+
+html {
+  scroll-padding-top: calc(var(--topbar-h) + 12px);
+}
+
+html:has(.modal-backdrop, .drawer-backdrop, .mobile-drawer-backdrop) {
+  overflow: hidden;
+}
+
+::placeholder {
+  color: var(--stone);
+  opacity: 1;
 }
 
 /* Subtle paper-grain tooth across the study ground */
@@ -313,8 +333,8 @@ textarea {
 }
 
 @keyframes decisionPulse {
-  0%, 100% { opacity: 0.78; }
-  50% { opacity: 1; }
+  0%, 100% { box-shadow: 0 0 0 0 transparent; }
+  50% { box-shadow: 0 0 0 3px var(--tint-ember); }
 }
 
 @keyframes focusRingPulse {
@@ -335,9 +355,14 @@ textarea {
   *,
   *::before,
   *::after {
-    animation-duration: 0.001ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.001ms !important;
+    animation: none !important;
+    transition: none !important;
     scroll-behavior: auto !important;
+  }
+
+  .vellum-card--lift:hover,
+  .spotlight-item:hover,
+  .btn:hover:not(:disabled) {
+    transform: none !important;
   }
 }

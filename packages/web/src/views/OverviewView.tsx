@@ -28,7 +28,7 @@ interface OverviewViewProps {
   onOpenAddSource: () => void;
 }
 
-export const OverviewView: React.FC<OverviewViewProps> = ({
+export const OverviewView = React.memo(function OverviewView({
   overview,
   graph,
   openReviews,
@@ -37,9 +37,18 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   onNavigate,
   onSelectEntityInGraph,
   onOpenAddSource,
-}) => {
+}: OverviewViewProps) {
   const firstName = displayName.split(' ')[0] || 'Mason';
-  const miniNodes = useMemo(() => computeGraphLayout(graph.nodes, graph.edges, 680, 320), [graph]);
+  // Project the full graph layout into the preview. Running the full-size
+  // repulsion model on a tiny canvas pushes most nodes onto its boundaries.
+  const miniNodes = useMemo(
+    () => computeGraphLayout(graph.nodes, graph.edges).map((node) => ({
+      ...node,
+      x: node.x * (680 / 1040),
+      y: node.y * (320 / 660),
+    })),
+    [graph],
+  );
   const nodeById = useMemo(() => new Map(miniNodes.map((n) => [n.id, n])), [miniNodes]);
 
   const queueHealthText =
@@ -118,9 +127,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           type="button"
           className={`vellum-card vellum-card--lift kpi-card ${overview.counts.openReviews > 0 ? 'vellum-card--ember' : ''}`}
           onClick={() => onNavigate('reviews')}
+          aria-label={`Open reviews: ${overview.counts.openReviews}`}
         >
           <div className="kpi-card__top">
-            <span className="kpi-card__label">Open Reviews</span>
+            <span className="kpi-card__label">Reviews</span>
             {overview.counts.openReviews > 0 ? (
               <span className="pill pill--ember decision-pulse">Needs you</span>
             ) : (
@@ -189,7 +199,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             role="region"
             aria-label="Interactive graph preview"
           >
-            <svg viewBox="0 0 680 320" width="100%" height="100%" style={{ display: 'block' }}>
+            <svg role="group" aria-label="Study entities" viewBox="0 0 680 320" width="100%" height="100%" style={{ display: 'block' }}>
               <defs>
                 <pattern id="mini-grid" width="28" height="28" patternUnits="userSpaceOnUse">
                   <circle cx="2" cy="2" r="0.9" fill="var(--graph-grid)" />
@@ -223,8 +233,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 );
                 for (const n of ranked) {
                   if (labeledIds.size >= 7) break;
-                  const collides = placed.some((p) => Math.abs(p.x - n.x) < 118 && Math.abs(p.y - n.y) < 26);
-                  if (!collides && n.x > 64 && n.x < 616 && n.y < 292) {
+                  const collides = placed.some((p) => Math.abs(p.x - n.x) < 130 && Math.abs(p.y - n.y) < 28);
+                  const nearNode = miniNodes.some((p) =>
+                    p.id !== n.id && Math.abs(p.x - n.x) < 72 && Math.abs(p.y - n.y - 18) < 18);
+                  if (!collides && !nearNode && n.x > 64 && n.x < 616 && n.y < 292) {
                     labeledIds.add(n.id);
                     placed.push({ x: n.x, y: n.y });
                   }
@@ -232,17 +244,27 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 return miniNodes.map((node) => {
                   const st = getKindStyle(node.kind);
                   const fill = theme === 'dark' ? st.colorDark : st.colorLight;
-                  const r = Math.max(6, node.radius * 0.48);
+                  const r = Math.max(8, node.radius * 0.58);
                   return (
                     <g
                       key={node.id}
                       transform={`translate(${node.x}, ${node.y})`}
                       style={{ cursor: 'pointer' }}
+                      tabIndex={0}
+                      role="button"
+                      aria-label={`Inspect ${node.name}`}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onSelectEntityInGraph(node.id);
+                        }
+                      }}
                       onClick={(e) => {
                         e.stopPropagation();
                         onSelectEntityInGraph(node.id);
                       }}
                     >
+                      <title>{node.name}</title>
                       {node.reviewState === 'disputed' && (
                         <circle r={r + 4} fill="none" stroke="var(--oxide)" strokeWidth={1.5} strokeDasharray="2 2" />
                       )}
@@ -256,7 +278,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                         <text
                           y={r + 12}
                           textAnchor="middle"
-                          fontSize="9.2"
+                          fontSize="11.5"
                           fontWeight="550"
                           fill="var(--ink)"
                           stroke={theme === 'dark' ? 'rgba(21,36,46,0.88)' : 'rgba(251,247,236,0.94)'}
@@ -356,4 +378,4 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       </section>
     </div>
   );
-};
+});

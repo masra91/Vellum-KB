@@ -11,12 +11,12 @@ interface SourcesViewProps {
   onOpenAddSource: () => void;
 }
 
-export const SourcesView: React.FC<SourcesViewProps> = ({
+export const SourcesView = React.memo(function SourcesView({
   sources,
   withheldCount,
   onOpenSource,
   onOpenAddSource,
-}) => {
+}: SourcesViewProps) {
   const [search, setSearch] = useState('');
   const [kindFilter, setKindFilter] = useState<SourceKind | 'all'>('all');
   const [sensitivityFilter, setSensitivityFilter] = useState<SensitivityLabel | 'all'>('all');
@@ -169,4 +169,4 @@ export const SourcesView: React.FC<SourcesViewProps> = ({
       )}
     </div>
   );
-};
+});

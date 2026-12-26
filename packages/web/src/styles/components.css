@@ -33,12 +33,14 @@
 .vellum-card--lift::before {
   content: '';
   position: absolute;
-  right: -18px;
-  top: -18px;
+  right: 0;
+  top: 0;
   width: 72px;
   height: 72px;
   border-radius: 50%;
   background: var(--sheen);
+  background-position: 18px -18px;
+  background-repeat: no-repeat;
   opacity: 0;
   transition: opacity 280ms var(--e-out);
   pointer-events: none;
@@ -75,7 +77,8 @@
   font-weight: 500;
   line-height: 1.2;
   cursor: pointer;
-  white-space: nowrap;
+  max-width: 100%;
+  white-space: normal;
   transition:
     background var(--dur-quick) var(--e-out),
     border-color var(--dur-quick) var(--e-out),
@@ -85,7 +88,7 @@
 
 .btn:hover:not(:disabled) {
   border-color: var(--slate);
-  color: var(--slate);
+  color: var(--slate-ink);
 }
 
 .btn:disabled {
@@ -131,9 +134,14 @@
 }
 
 .btn--viridian:hover:not(:disabled) {
-  background: var(--sprout);
-  border-color: var(--sprout);
+  background: var(--viridian-ink);
+  border-color: var(--viridian-ink);
   color: #fbf7ec;
+}
+
+:root[data-theme='dark'] .btn--viridian,
+:root[data-theme='dark'] .btn--viridian:hover:not(:disabled) {
+  color: #10202a;
 }
 
 .btn--ember {
@@ -152,12 +160,12 @@
 .btn--danger {
   background: var(--tint-oxide);
   border-color: rgba(168, 67, 42, 0.35);
-  color: var(--oxide);
+  color: var(--oxide-ink);
 }
 
 .btn--danger:hover:not(:disabled) {
-  background: var(--oxide);
-  border-color: var(--oxide);
+  background: #91351f;
+  border-color: #91351f;
   color: #fbf7ec;
 }
 
@@ -190,7 +198,7 @@
 
 .icon-btn:hover {
   border-color: var(--slate);
-  color: var(--slate);
+  color: var(--slate-ink);
 }
 
 /* Filter chips (aria-pressed toggle) */
@@ -287,7 +295,8 @@
   font-size: 0.72rem;
   font-weight: 550;
   line-height: 1.5;
-  white-space: nowrap;
+  max-width: 100%;
+  white-space: normal;
   border: 1px solid transparent;
 }
 
@@ -296,12 +305,12 @@
   font-size: 0.69rem;
 }
 
-.pill--slate { background: var(--tint-slate); color: var(--slate); border-color: rgba(58, 110, 136, 0.22); }
-.pill--viridian { background: var(--tint-viridian); color: var(--viridian); border-color: rgba(47, 107, 91, 0.22); }
-.pill--sprout { background: var(--tint-sprout); color: var(--viridian); border-color: rgba(62, 158, 130, 0.28); }
+.pill--slate { background: var(--tint-slate); color: var(--slate-ink); border-color: rgba(58, 110, 136, 0.22); }
+.pill--viridian { background: var(--tint-viridian); color: var(--viridian-ink); border-color: rgba(47, 107, 91, 0.22); }
+.pill--sprout { background: var(--tint-sprout); color: var(--viridian-ink); border-color: rgba(62, 158, 130, 0.28); }
 .pill--gold { background: var(--tint-gold); color: var(--gold-deep); border-color: rgba(201, 163, 90, 0.32); }
 .pill--ember { background: var(--tint-ember); color: var(--ember-ink); border-color: rgba(200, 116, 60, 0.38); }
-.pill--oxide { background: var(--tint-oxide); color: var(--oxide); border-color: rgba(168, 67, 42, 0.3); }
+.pill--oxide { background: var(--tint-oxide); color: var(--oxide-ink); border-color: rgba(168, 67, 42, 0.3); }
 .pill--deep { background: var(--tint-deep); color: var(--deep); border-color: rgba(30, 53, 87, 0.2); }
 .pill--stone { background: var(--tint-stone); color: var(--stone); border-color: rgba(106, 100, 86, 0.2); }
 
@@ -493,7 +502,7 @@
   background: transparent;
   border: 0;
   padding: 0;
-  color: var(--slate);
+  color: var(--slate-ink);
   font-size: 0.75rem;
   font-weight: 550;
   cursor: pointer;
@@ -502,7 +511,7 @@
 }
 
 .quote-card__source-btn:hover {
-  color: var(--viridian);
+  color: var(--viridian-ink);
 }
 
 /* Withheld notice */
@@ -517,6 +526,8 @@
   color: var(--ink-2);
   font-size: 0.82rem;
 }
+
+.notice-banner > svg { flex-shrink: 0; }
 
 .notice-banner--ember {
   background: var(--tint-ember);
@@ -568,7 +579,8 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
-  max-height: calc(100vh - 160px);
+  max-height: calc(100dvh - 260px);
+  min-height: 160px;
   overflow-y: auto;
 }
 
@@ -595,7 +607,7 @@
 
 .drawer-panel {
   width: min(560px, 100vw);
-  height: 100vh;
+  height: 100dvh;
   background: var(--linen);
   box-shadow: var(--shadow-win);
   display: flex;
@@ -657,6 +669,8 @@ mark.search-hl {
 .toast {
   position: fixed;
   right: 22px;
+  max-width: calc(100vw - 44px);
+  pointer-events: none;
   bottom: 22px;
   z-index: 100;
   display: inline-flex;
@@ -679,6 +693,14 @@ mark.search-hl {
 }
 
 @media (max-width: 640px) {
+  .filter-bar__search {
+    flex-basis: 100%;
+    max-width: none;
+  }
+  .segmented__btn {
+    min-height: 38px;
+    padding: 5px 8px;
+  }
   .modal-backdrop {
     padding: 16px 10px;
   }

@@ -230,7 +230,7 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
               checked={autoEnqueue}
               onChange={(e) => setAutoEnqueue(e.target.checked)}
             />
-            Enqueue transactional <code className="font-mono">extract_source</code> work item automatically
+            <span>Queue <code className="font-mono">extract_source</code> automatically</span>
           </label>
         </div>
 

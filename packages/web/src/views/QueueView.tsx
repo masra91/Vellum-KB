@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { QueueStats, WorkItem, WorkItemStatus } from '@vellum/core';
 import { vellumClient } from '../api/client';
 import { formatCountdown, formatRelativeTime } from '../lib/format';
@@ -32,7 +32,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
   onError,
 }) => {
   const [statusFilter, setStatusFilter] = useState<WorkItemStatus | 'all'>('all');
-  const [expandedErrors, setExpandedErrors] = useState<Record<string, boolean>>({ 'wrk-106': true });
+  const [expandedErrors, setExpandedErrors] = useState<Record<string, boolean>>({});
   const [requeueTarget, setRequeueTarget] = useState<string | null>(null);
   const [requeueWhy, setRequeueWhy] = useState('');
   const [requeueError, setRequeueError] = useState<string | null>(null);
@@ -45,7 +45,10 @@ export const QueueView: React.FC<QueueViewProps> = ({
     return () => clearInterval(id);
   }, []);
 
-  const filtered = statusFilter === 'all' ? items : items.filter((w) => w.status === statusFilter);
+  const filtered = useMemo(
+    () => statusFilter === 'all' ? items : items.filter((w) => w.status === statusFilter),
+    [statusFilter, items],
+  );
 
   async function submitRequeue(workItemId: string) {
     if (disabled) return;
@@ -123,6 +126,11 @@ export const QueueView: React.FC<QueueViewProps> = ({
 
       {/* Work Items List */}
       <div className="queue-list">
+        {!filtered.length && (
+          <div className="vellum-card empty-state" role="status">
+            <p className="empty-state__title">No work items in this queue</p>
+          </div>
+        )}
         {filtered.map((item) => {
           const showErr = Boolean(expandedErrors[item.id]);
           const isRequeuing = requeueTarget === item.id;
@@ -163,11 +171,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
                       onClick={() => {
                         setRequeueError(null);
                         setRequeueTarget(isRequeuing ? null : item.id);
-                        if (!isRequeuing) {
-                          setRequeueWhy(
-                            'Requeuing after reviewing dead-letter cause and confirming worker clearance.',
-                          );
-                        }
+                        setRequeueWhy('');
                       }}
                     >
                       <IconRefresh size={13} />
@@ -217,6 +221,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
                     <input
                       id={`rq-${item.id}`}
                       className="input"
+                      required
                       value={requeueWhy}
                       onChange={(e) => setRequeueWhy(e.target.value)}
                       placeholder="Describe what changed before retrying…"
@@ -252,7 +257,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
 
               {showErr && item.errors.length > 0 && (
                 <div className="error-history">
-                  <div style={{ fontSize: '0.73rem', fontWeight: 650, color: 'var(--oxide)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+                  <div style={{ fontSize: '0.73rem', fontWeight: 650, color: 'var(--oxide-ink)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
                     Failure History ({item.errors.length} attempts)
                   </div>
                   {item.errors.map((err) => (

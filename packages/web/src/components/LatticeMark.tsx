@@ -49,7 +49,7 @@ export const LatticeMark: React.FC<LatticeMarkProps> = ({
 
   return (
     <span className={wrapperClass} aria-hidden="true">
-      <svg width={size} height={size} viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+      <svg className="vmark" width={size} height={size} viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
         <g fill="none" stroke={stroke} strokeLinejoin="round">
           {Array.from({ length: depth }, (_, i) => {
             const radius = OUTER_RADIUS / 2 ** i;

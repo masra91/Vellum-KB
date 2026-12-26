@@ -18,6 +18,50 @@ function walkFiles(dir: string, ext: string): string[] {
   return out;
 }
 
+// Inspect declarations even when the final semicolon is omitted. Restrict left
+// detailing to hairlines. Chromium also checks computed values and pseudo styles.
+function accentStripes(css: string): string[] {
+  const found: string[] = [];
+  const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  for (const [, selector, block] of stripped.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const declarations = block.split(';').map((line) => {
+      const colon = line.indexOf(':');
+      return [line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim()];
+    });
+    for (const [prop, value] of declarations) {
+      if (/^border-(left|inline-start)(-width|-color)?$/.test(prop)) {
+        const hairline = /^(?:0|none|1px(?:\s+solid\s+(?:var\(--hair(?:-strong)?\)|transparent))?)$/i;
+        if (!hairline.test(value)) found.push(`${selector.trim()} ${prop}: ${value}`);
+      }
+      if (prop === 'border-width') {
+        const [top, right, bottom, left = right] = value.split(/\s+/);
+        if (parseFloat(left) >= 2 && [top, right, bottom ?? top].some((v) => v !== left)) {
+          found.push(`${selector.trim()} border-width: ${value}`);
+        }
+      }
+      if (prop === 'box-shadow' || prop.startsWith('--')) {
+        for (const shadow of value.split(/,(?![^()]*\))/)) {
+          if (!/\binset\b/i.test(shadow)) continue;
+          const [x, y, blur = 0] = shadow.trim().split(/\s+/)
+            .filter((part) => /^-?(?:[\d.]+px|0)$/.test(part))
+            .map(parseFloat);
+          if (x >= 2 && y === 0 && blur === 0) found.push(`${selector.trim()} inset: ${shadow}`);
+        }
+      }
+    }
+
+    if (!/::?(before|after)\b/i.test(selector)) continue;
+    const styles = Object.fromEntries(declarations);
+    const width = styles.width ?? styles['inline-size'];
+    const left = styles.left ?? styles['inset-inline-start'] ?? styles['inset-inline'] ?? styles.inset;
+    const painted = styles.background || styles['background-color'] || styles['background-image'];
+    if (left && painted && width && !/^(?:0|1px|100%|auto)$/.test(width)) {
+      found.push(`${selector.trim()} left pseudo-bar: ${width}`);
+    }
+  }
+  return found;
+}
+
 describe('Vellum Human Viewer CSS & Security Design-Rule Guards', () => {
   const cssFiles = walkFiles(SRC_DIR, '.css');
 
@@ -30,37 +74,34 @@ describe('Vellum Human Viewer CSS & Security Design-Rule Guards', () => {
 
     for (const file of cssFiles) {
       const content = fs.readFileSync(file, 'utf8');
-      const stripped = content.replace(/\/\*[\s\S]*?\*\//g, '');
       const rel = path.relative(SRC_DIR, file);
-
-      // Disallow border-left / border-inline-start with >= 2px width or any accent color
-      const borderLeftRegex =
-        /\b(border-left|border-inline-start)(?:-(width|color))?\s*:\s*([^;{}]+);/gi;
-      let match: RegExpExecArray | null;
-      while ((match = borderLeftRegex.exec(stripped)) !== null) {
-        const prop = match[1].toLowerCase();
-        const value = match[3].trim();
-        const pxMatch = value.match(/(\d+(?:\.\d+)?)\s*px/i);
-        const px = pxMatch ? Number(pxMatch[1]) : 0;
-        const isHairlineOnly = px <= 1 && (value.includes('--hair') || value.includes('transparent') || value === '0' || value === 'none');
-        if (!isHairlineOnly) {
-          violations.push(`${rel}: forbidden ${prop} declaration "${match[0]}"`);
-        }
-      }
-
-      // Disallow inset left box-shadow stripes (e.g. inset 3px 0 0 ...)
-      const insetLeftStripe = /box-shadow\s*:[^;{}]*inset\s+[2-9]\d*px\s+0(?:\s+0)?/gi;
-      while ((match = insetLeftStripe.exec(stripped)) !== null) {
-        violations.push(`${rel}: forbidden inset left stripe "${match[0]}"`);
-      }
+      violations.push(...accentStripes(content).map((issue) => `${rel}: ${issue}`));
     }
 
     expect(violations).toEqual([]);
   });
 
+  it.each([
+    '.nav { border-left: 2px solid red }',
+    '.row { border-inline-start: 10px solid var(--gold); }',
+    '.card { border-width: 1px 1px 1px 3px; }',
+    '.panel { box-shadow: inset 12px 0 0 var(--gold) }',
+    '.item::before { content: ""; left: 0; width: 2px; height: 100%; background: red }',
+    '.item::after { inset-inline-start: 0; inline-size: 4px; background-color: blue; }',
+  ])('detects forbidden stripe in %s', (css) => {
+    expect(accentStripes(css)).not.toEqual([]);
+  });
+
   it('includes prefers-reduced-motion: reduce motion suppression', () => {
     const allCss = cssFiles.map((f) => fs.readFileSync(f, 'utf8')).join('\n');
     expect(allCss).toMatch(/@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)/);
+  });
+
+  it('sets animation and transition to none for reduced motion', () => {
+    const css = fs.readFileSync(path.join(SRC_DIR, 'styles', 'tokens.css'), 'utf8');
+    const reduced = css.split('@media (prefers-reduced-motion: reduce)')[1];
+    expect(reduced).toContain('animation: none !important');
+    expect(reduced).toContain('transition: none !important');
   });
 
   it('preserves exact Vellum warm-vellum light and night-study dark tokens', () => {

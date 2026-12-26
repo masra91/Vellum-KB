@@ -43,6 +43,21 @@ describe('VellumApiClient live-mode integrity, auth, and error propagation', () 
     expect(demoFetch).not.toHaveBeenCalled();
   });
 
+  it('reprobes after a cancelled mount without activating the synthetic store', async () => {
+    const controller = new AbortController();
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      if (input === '/health') return jsonResponse({ ok: true });
+      if (input === '/auth/providers') return jsonResponse({ enabledProviders: [] });
+      return jsonResponse({ authenticated: false });
+    });
+    const client = new VellumApiClient({ fetchImpl });
+    const cancelled = client.initSession(controller.signal);
+    controller.abort();
+    await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(client.initSession()).resolves.toMatchObject({ mode: 'live', authenticated: false });
+    expect(fetchImpl.mock.calls.filter(([url]) => url === '/health')).toHaveLength(2);
+  });
+
   it('represents HTTP 401 from /api/auth/session as explicit signed-out state in live mode and loads real providers', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);

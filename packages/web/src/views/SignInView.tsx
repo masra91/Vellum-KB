@@ -103,7 +103,7 @@ export const SignInView: React.FC<SignInViewProps> = ({ session, onNotify, onSig
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                color: 'var(--viridian)',
+                color: 'var(--viridian-ink)',
               }}
             >
               <LatticeMark size={26} depth={2} working />

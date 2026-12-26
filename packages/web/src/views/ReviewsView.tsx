@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
+import { TabList } from '../components/TabList';
 import type { ReviewRecord } from '@vellum/core';
 import { vellumClient } from '../api/client';
 import { formatRelativeTime, formatShortDate } from '../lib/format';
@@ -28,8 +29,8 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorByReview, setErrorByReview] = useState<Record<string, string>>({});
 
-  const openList = reviews.filter((r) => r.status === 'open');
-  const resolvedList = reviews.filter((r) => r.status !== 'open');
+  const openList = useMemo(() => reviews.filter((r) => r.status === 'open'), [reviews]);
+  const resolvedList = useMemo(() => reviews.filter((r) => r.status !== 'open'), [reviews]);
   const shown = tab === 'open' ? openList : resolvedList;
 
   async function handleResolve(rev: ReviewRecord) {
@@ -85,12 +86,13 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
           </p>
         </div>
 
-        <div className="segmented" role="tablist" aria-label="Review queue filter">
+        <TabList label="Review queue filter">
           <button
             type="button"
             role="tab"
             className="segmented__btn"
             aria-selected={tab === 'open'}
+            tabIndex={tab === 'open' ? 0 : -1}
             onClick={() => setTab('open')}
           >
             Open
@@ -103,12 +105,13 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
             role="tab"
             className="segmented__btn"
             aria-selected={tab === 'resolved'}
+            tabIndex={tab === 'resolved' ? 0 : -1}
             onClick={() => setTab('resolved')}
           >
             Resolved
             <span className="font-mono" style={{ fontSize: '0.73rem' }}>{resolvedList.length}</span>
           </button>
-        </div>
+        </TabList>
       </div>
 
       {shown.length === 0 ? (
@@ -200,6 +203,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
                         </label>
                         <textarea
                           id={`why-${rev.id}`}
+                          required
                           className="textarea"
                           style={{ minHeight: 62 }}
                           value={whyByReview[rev.id] ?? ''}

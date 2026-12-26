@@ -56,7 +56,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   }, [spaceId]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setResult(null);
+      return;
+    }
     setSelectedIdx(0);
     setError(null);
   }, [open]);
@@ -75,9 +78,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     const controller = new AbortController();
     let active = true;
     setResult(null);
+    setLoading(true);
+    setError(null);
     const handle = window.setTimeout(() => {
-      setLoading(true);
-      setError(null);
       const kinds = kindFilter === 'all' ? undefined : [kindFilter];
       void vellumClient
         .search(spaceId, trimmed, { kinds, limit: 16, signal: controller.signal })
@@ -134,6 +137,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, result, selectedIdx, onClose, onSelectHit]);
 
+  useEffect(() => {
+    if (!open || !result?.hits.length) return;
+    panelRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [selectedIdx, open, result]);
+
   if (!open) return null;
 
   const trimmedQuery = query.trim();
@@ -155,10 +163,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           <input
             ref={inputRef}
             className="palette-input"
+            role="combobox"
+            aria-expanded="true"
+            aria-autocomplete="list"
+            aria-controls="search-options"
+            aria-activedescendant={hits[selectedIdx] ? `search-option-${selectedIdx}` : undefined}
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={`Search entities, claims, and sources in ${spaceName}…`}
+            placeholder={`Search ${spaceName}…`}
             aria-label="Search knowledge base"
           />
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close search">
@@ -181,7 +194,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             ))}
           </div>
           {result && (
-            <span className="font-mono" style={{ fontSize: '0.72rem', color: 'var(--stone)' }}>
+            <span className="font-mono" role="status" style={{ fontSize: '0.72rem', color: 'var(--stone)' }}>
               {result.hits.length} {result.hits.length === 1 ? 'hit' : 'hits'} · {result.elapsedMs.toFixed(1)}ms
             </span>
           )}
@@ -207,7 +220,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           </div>
         )}
 
-        <div className="palette-results" role="listbox" aria-label="Search results">
+        <div className="palette-results" id="search-options" role="listbox" aria-label="Search results">
           {!trimmedQuery ? (
             <div className="empty-state" style={{ padding: '28px 16px' }}>
               <p className="empty-state__title">Start typing to search {spaceName}</p>
@@ -232,9 +245,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 key={`${hit.kind}-${hit.id}`}
                 type="button"
                 role="option"
+                tabIndex={-1}
+                id={`search-option-${idx}`}
                 aria-selected={idx === selectedIdx}
                 className={`palette-item ${idx === selectedIdx ? 'is-selected' : ''}`}
-                onMouseEnter={() => setSelectedIdx(idx)}
+                onMouseMove={() => setSelectedIdx(idx)}
                 onClick={() => {
                   onSelectHit(hit);
                   onClose();
@@ -252,7 +267,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                       ),
                     )}
                   </span>
-                  <span style={{ display: 'inline-flex', gap: 5, flexShrink: 0 }}>
+                  <span className="palette-item__pills">
                     {hit.entityKind ? (
                       <EntityKindPill kind={hit.entityKind} />
                     ) : (

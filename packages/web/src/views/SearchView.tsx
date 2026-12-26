@@ -26,7 +26,7 @@ function isAbortError(err: unknown): boolean {
     : err instanceof Error && err.name === 'AbortError';
 }
 
-export const SearchView: React.FC<SearchViewProps> = ({ spaceId, initialQuery, onSelectHit }) => {
+export const SearchView = React.memo(function SearchView({ spaceId, initialQuery, onSelectHit }: SearchViewProps) {
   const [query, setQuery] = useState(initialQuery);
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
   const [sensitivityFilter, setSensitivityFilter] = useState<SensitivityLabel | 'all'>('all');
@@ -49,9 +49,10 @@ export const SearchView: React.FC<SearchViewProps> = ({ spaceId, initialQuery, o
 
     const controller = new AbortController();
     let active = true;
+    setResult(null);
+    setLoading(true);
+    setError(null);
     const timer = window.setTimeout(() => {
-      setLoading(true);
-      setError(null);
       const kinds = kindFilter === 'all' ? undefined : [kindFilter];
       void vellumClient
         .search(spaceId, trimmed, { kinds, limit: 60, signal: controller.signal })
@@ -93,8 +94,8 @@ export const SearchView: React.FC<SearchViewProps> = ({ spaceId, initialQuery, o
         </div>
         {result && (
           <div className="page-header__actions">
-            <span className="pill pill--mono pill--slate">
-              index seq #{result.indexSequence} · {result.elapsedMs.toFixed(1)}ms
+            <span className="pill pill--mono pill--slate" role="status">
+              {filteredHits.length} {filteredHits.length === 1 ? 'result' : 'results'} · index seq #{result.indexSequence} · {result.elapsedMs.toFixed(1)}ms
             </span>
           </div>
         )}
@@ -111,7 +112,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ spaceId, initialQuery, o
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search entities, quotes, claims, sources (e.g. Cascadia, 1.9 MW, Ed25519)…"
+              placeholder="Search entities, claims, or sources…"
               aria-label="Search study"
             />
           </div>
@@ -236,4 +237,4 @@ export const SearchView: React.FC<SearchViewProps> = ({ spaceId, initialQuery, o
       )}
     </div>
   );
-};
+});
