@@ -3,11 +3,12 @@
 // REAL claims→compose handoff: archive a source → seed an entity → run Claims to attach a real
 // claims block + claim files + source.md → then Compose.
 import { describe, it, expect } from 'vitest';
-import { promises as fs } from 'node:fs';
+import { mkdtempSync, promises as fs } from 'node:fs';
+import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import simpleGit from 'simple-git';
-import { makeTempDir, rmTempDir } from '../../test/tempVault';
+import { rmTempDir } from '../../test/tempVault';
 import { createKb } from './vault';
 import { captureToInbox } from './ingest';
 import { archiveOne, readQueue } from './orchestrator';
@@ -45,7 +46,7 @@ function gitInstalledSync(): boolean {
 const gitAvailable = gitInstalledSync();
 
 async function withTempVault(fn: (root: string) => Promise<void>): Promise<void> {
-  const dir = await makeTempDir();
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'kb-compose-'));
   try {
     await fn(path.join(dir, 'vault'));
   } finally {
@@ -127,6 +128,51 @@ async function composeReady(root: string, text: string, name: string, claims: Cl
 const LEDE: ComposeSection[] = [{ sentences: [{ text: 'Steve Jobs co-founded [[Apple]].', claims: [1] }] }];
 
 describe.skipIf(!gitAvailable)('composeOne (COMPOSE-1/2/5/7/8)', () => {
+  it('tears down every compose checkout and branch on commit failure, success and no-op', async () => {
+    await withTempVault(async (root) => {
+      await createKb({ path: root, initGitIfNeeded: true });
+      const entity = await composeReady(root, 'Steve co-founded Apple.', 'Steve Jobs');
+      const git = simpleGit(root);
+      const expectClean = async (): Promise<void> => {
+        expect(await git.raw('worktree', 'list', '--porcelain')).not.toContain('/worktrees/compose-');
+        expect(await git.raw('for-each-ref', 'refs/heads/kb/compose-work-*')).toBe('');
+        expect((await fs.readdir(path.join(root, '.kb/cache/worktrees'))).filter((n) => n.startsWith('compose-'))).toEqual([]);
+      };
+      const hook = path.join(root, '.git/hooks/pre-commit');
+      await fs.writeFile(hook, '#!/bin/sh\necho "commit failed" >&2\nexit 1\n', { mode: 0o755 });
+      await expect(composeOne(root, entity, composeDeciderFor(LEDE))).rejects.toThrow('commit failed');
+      await expectClean();
+      await fs.unlink(hook);
+      expect((await composeOne(root, entity, composeDeciderFor(LEDE))).composed).toBe(true);
+      await expectClean();
+      expect((await composeOne(root, entity, composeDeciderFor(LEDE))).composed).toBe(false);
+      expect(await reopenComposeSetAside(root)).toBe(0);
+      await expectClean();
+    });
+  });
+
+  it('unwinds all retries and the extra set-aside checkout if its commit fails', async () => {
+    await withTempVault(async (root) => {
+      await createKb({ path: root, initGitIfNeeded: true });
+      const entity = await composeReady(root, 'Steve co-founded Apple.', 'Steve Jobs');
+      const git = simpleGit(root);
+      const audit = (await git.raw('ls-files', 'sources/*/audit.jsonl')).trim();
+      await fs.writeFile(path.join(root, '.git/hooks/commit-msg'),
+        '#!/bin/sh\nif grep -q "compose: set aside" "$1"; then echo "marker failed" >&2; exit 1; fi\n', { mode: 0o755 });
+      const collide: ComposeDecider = async (input, ctx) => {
+        // A competing canonical append conflicts with the prepared audit on every attempt.
+        await fs.appendFile(path.join(root, audit), '{"event":"racer"}\n');
+        await git.raw('add', '--', audit);
+        await git.commit('racing writer');
+        return composeDeciderFor(LEDE)(input, ctx);
+      };
+      await expect(composeOne(root, entity, collide)).rejects.toThrow('marker failed');
+      expect(await git.raw('worktree', 'list', '--porcelain')).not.toContain('/worktrees/compose-');
+      expect(await git.raw('for-each-ref', 'refs/heads/kb/compose-work-*')).toBe('');
+      expect(await readComposeQueue(root)).toContain(entity);
+    });
+  });
+
   it('writes grounded prose with a titled References citation, keeping the claims block below', async () => {
     await withTempVault(async (root) => {
       await createKb({ path: root, initGitIfNeeded: true });

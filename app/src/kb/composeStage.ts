@@ -18,7 +18,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import simpleGit from 'simple-git';
 import { ulid } from './ulid';
 import { CLAIMS_BLOCK_START, CLAIMS_BLOCK_END, oneLine } from './claimDoc';
 import { LINKS_BLOCK_START, LINKS_BLOCK_END } from './connectDoc';
@@ -31,7 +30,7 @@ import type { CitedClaim } from './compose';
 import { makeComposeDecider, type ComposeDecider, type ComposeInput } from './composeAgent';
 import { Mutex } from './stageLock';
 import { epochScopedLines } from './replayEpoch';
-import { withConcurrentAdvance, withEphemeralWorktree, advanceOrCollide, canonicalHead, DEFAULT_STAGE_CAP, type PrepareContext } from './canonicalAdvance';
+import { boundedGit, withConcurrentAdvance, DEFAULT_STAGE_CAP, type PrepareContext } from './canonicalAdvance';
 import { noopDevLog, type DevLog } from './devlog';
 import { noopTracer, noopActiveSpan, STAGE_RUN_OP, type Tracer, type ActiveSpan } from './tracing';
 import { CanonicalQueueCache } from './queueCache';
@@ -264,7 +263,7 @@ export async function composeOne(
   let result: ComposeOneResult = { entityId, ok: false, composed: false, setAside: false };
 
   const prepare = async ({ wt, base }: PrepareContext): Promise<boolean> => {
-    const wtGit = simpleGit(wt);
+    const wtGit = boundedGit(wt);
     const entityPathWt = path.join(wt, entityRel);
     const entityMd = await fs.readFile(entityPathWt, 'utf8');
     // Re-check pending off this fresh checkpoint — a concurrent writer may have composed it already.
@@ -339,24 +338,28 @@ export async function composeOne(
   // Same-path collision exhaustion (ORCH-19): set aside this entity for its current signature so it
   // can't head-of-line-block. It re-tries when the claims next change.
   const onExhausted = async (): Promise<void> => {
-    const base = await canonicalHead(root);
-    await withEphemeralWorktree(root, STAGE, base, async ({ wt, workBranch }) => {
+    // Use the same scoped checkout + replay fence for the marker as for a normal attempt.
+    const mark = async ({ wt }: PrepareContext): Promise<boolean> => {
       const entityMd = await fs.readFile(path.join(wt, entityRel), 'utf8');
       const ref = parseEntityNode(entityMd);
       const sig = claimsBlockSig(entityMd);
       const auditPath = path.join(wt, ref.sources[0], 'audit.jsonl');
       await fs.mkdir(path.dirname(auditPath), { recursive: true });
       await fs.appendFile(auditPath, auditLine({ runId: ulid(), entityId, sig, event: 'setaside', reason: 'collision-exhausted' }), 'utf8');
-      const wtGit = simpleGit(wt);
+      const wtGit = boundedGit(wt);
       await wtGit.raw('add', '-A');
       await wtGit.commit(`compose: set aside ${entityId} (collision-exhausted)`);
-      await lock.run(() => advanceOrCollide(root, workBranch, base), 'compose:setaside-advance');
+      return true;
+    };
+    const outcome = await withConcurrentAdvance({ root, lock, stage: STAGE, label: 'compose:setaside-advance', log }, mark, async () => {
+      throw new Error(`compose: could not persist collision-exhausted set-aside for ${entityId}`);
     });
+    if (outcome !== 'advanced') return;
     log.warn('compose.setaside', { itemId: entityId, reason: 'collision-exhausted' });
-    result = { ...result, ok: false, setAside: true };
+    result = { entityId, ok: false, composed: false, setAside: true };
   };
 
-  await withConcurrentAdvance({ root, lock, stage: STAGE }, prepare, onExhausted);
+  await withConcurrentAdvance({ root, lock, stage: STAGE, log }, prepare, onExhausted);
   return result;
 }
 
@@ -590,7 +593,7 @@ export async function reopenComposeSetAside(root: string, lock: Mutex = new Mute
       reopened += 1;
     }
     if (reopened === 0) return false; // nothing set aside → nothing to recover (noop)
-    const wtGit = simpleGit(wt);
+    const wtGit = boundedGit(wt);
     await wtGit.raw('add', '-A');
     await wtGit.commit(`compose: reopened ${reopened} set-aside entit${reopened === 1 ? 'y' : 'ies'} for backfill`);
     return true;
