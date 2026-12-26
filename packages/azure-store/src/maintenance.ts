@@ -61,7 +61,7 @@ export function gcOrphanBlobs(
     const candidates = new Map<string, string>();
     for await (const b of t.db.container.listBlobsFlat({ prefix: t.prefix })) {
       if (
-        /^(sources\/[^/]+\/raw\.txt|artifacts\/[^/]+\.json|staging\/[^/]+|index\/library-\d+\.db)$/.test(
+        /^(sources\/[^/]+\/(?:raw\.txt|original|text\.txt)|artifacts\/[^/]+\.json|staging\/[^/]+|index\/library-\d+\.db)$/.test(
           b.name.slice(t.prefix.length),
         ) &&
         b.properties.lastModified.getTime() < cutoff
@@ -69,7 +69,11 @@ export function gcOrphanBlobs(
         candidates.set(b.name, b.properties.etag);
     }
     await t.load('source', 'work');
-    for (const s of t.all('source')) candidates.delete(s.blobRef);
+    for (const s of t.all('source')) {
+      candidates.delete(s.blobRef);
+      if (s.originalBlobRef) candidates.delete(s.originalBlobRef);
+      if (s.textBlobRef) candidates.delete(s.textBlobRef);
+    }
     for (const w of t.all('work'))
       if (w.resultArtifactRef) {
         candidates.delete(w.resultArtifactRef);

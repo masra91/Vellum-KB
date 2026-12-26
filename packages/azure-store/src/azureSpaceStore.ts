@@ -11,6 +11,9 @@ import type {
   CitationRef,
   ReviewRecord,
   AddSourceInput,
+  AddFileSourceInput,
+  AddFileSourceResult,
+  SourceFileDownload,
   AddDirectiveInput,
   ResolveReviewInput,
   EnqueueWorkInput,
@@ -22,6 +25,7 @@ import type {
 } from '@vellum/core/contracts';
 import {
   check,
+  compactPages,
   digest,
   fence,
   findRow,
@@ -37,6 +41,12 @@ import {
   validLabel,
   type Storage,
 } from './storage.js';
+import {
+  buildSafeContentDisposition,
+  checkSize,
+  extractTextDeterministic,
+  validateFileUpload,
+} from './fileExtraction.js';
 import { reserveItems } from './auth/bearerTokens.js';
 import { searchIndex, type SearchOptions } from './sqliteSnapshot.js';
 import {
@@ -75,6 +85,44 @@ function auditRows(tx: Tx) {
 }
 function canAudit(tx: Tx, p: Principal) {
   return can(p, 'audit_read') && members(p, tx.head)?.role === 'owner';
+}
+function enqueueExtraction(t: Tx, source: SourceRecord, why: string) {
+  const ocr = source.extractionStatus === 'needs_ocr';
+  const type = ocr ? 'extract_text' : 'extract_source';
+  const payload = ocr
+    ? {
+        sourceId: source.id,
+        sha256: source.contentHash,
+        mimeType: source.mimeType,
+        originalFilename: source.originalFilename,
+        byteSize: source.byteLength,
+        extractionHint: 'Download the original and return extractedText with page anchors when available.',
+      }
+    : undefined;
+  const item = makeWork(t, { type, spaceId: t.spaceId, inputRefs: [source.id], payload, why });
+  t.subjects.workItemId = item.id;
+  return { id: item.id, type } as const;
+}
+function submitSource(t: Tx, source: SourceRecord, why: string, autoEnqueue?: boolean) {
+  t.subjects.sourceId = source.id;
+  if (source.status === 'pending_review') {
+    t.subjects.reviewId = review(
+      t,
+      {
+        kind: 'source_approval',
+        subjectIds: [source.id],
+        sourceIds: [source.id],
+        question: 'Accept this source?',
+        detail: source.title,
+        options: [
+          { id: 'approve', label: 'Accept' },
+          { id: 'reject', label: 'Reject' },
+        ],
+      },
+      undefined,
+      autoEnqueue,
+    );
+  } else if (autoEnqueue !== false) return enqueueExtraction(t, source, why);
 }
 export class AzureSpaceStore implements SpaceStore {
   constructor(readonly db: Storage) {}
@@ -186,7 +234,12 @@ export class AzureSpaceStore implements SpaceStore {
         )
           throw Object.assign(new Error('Space changed'), { statusCode: 412 });
         t.seen.operation = action;
-        const actual = t.seen.deadLettered ? 'queue.dead_letter' : action;
+        const actual =
+          action === 'kb.source.download_file' && t.outcome !== 'ok'
+            ? 'auth.denied'
+            : t.seen.deadLettered
+              ? 'queue.dead_letter'
+              : action;
         await t.finish(actual, reason);
         return result;
       });
@@ -243,43 +296,130 @@ export class AzureSpaceStore implements SpaceStore {
           idempotencyKey: x.idempotencyKey,
         };
         t.bump();
-        t.subjects.sourceId = i;
         t.put('source', i, source, sensitivity);
-        let workItemId: string | undefined;
-        if (source.status === 'pending_review')
-          t.subjects.reviewId = review(
-            t,
-            {
-              kind: 'source_approval',
-              subjectIds: [i],
-              sourceIds: [i],
-              question: 'Accept this source?',
-              detail: x.title,
-              options: [
-                { id: 'approve', label: 'Accept' },
-                { id: 'reject', label: 'Reject' },
-              ],
-            },
-            undefined,
-            x.autoEnqueueExtract,
-          );
-        else if (x.autoEnqueueExtract !== false)
-          workItemId = t.subjects.workItemId = makeWork(t, {
-            type: 'extract_source',
-            spaceId: x.spaceId,
-            inputRefs: [i],
-            why: x.why,
-          }).id;
+        const workItemId = submitSource(t, source, x.why, x.autoEnqueueExtract)?.id;
         await reserve();
         await immutable(t.db.container, blobRef, Buffer.from(x.content));
         return { source, workItemId, auditEntryId: t.auditId, idempotentReplay: false };
       }),
     );
   }
+  async addFileSource(p: Principal, input: AddFileSourceInput): Promise<AddFileSourceResult> {
+    // Snapshot mutable bytes before the first await. Never JSON-serialize them
+    // into a receipt, work payload or audit.
+    const { bytes: data, ...x } = input;
+    checkSize(data);
+    const bytes = Buffer.from(data);
+    const { filename, mimeType, sha256, byteLength } = validateFileUpload({ ...x, bytes });
+    const reserve = this.budget(p);
+    return this.run(p, x.spaceId, 'kb.source.upload_file', x.why, 'add_source', [], async (t) => {
+      t.seen = { sha256, byteLength, mimeType };
+      let text: string | undefined;
+      const result = await t.replay<AddFileSourceResult>(
+        'kb.source.upload_file',
+        x.idempotencyKey,
+        { ...x, sha256 },
+        async () => {
+          const sensitivity = x.sensitivity ?? t.head.defaultSensitivity;
+          check(validLabel(sensitivity) && rank(sensitivity) <= t.ceiling, 'Access denied');
+          const extracted = extractTextDeterministic({ bytes, mimeType });
+          const i = id(),
+            base = t.prefix + 'sources/' + i + '/';
+          text = extracted.text;
+          const source = compactPages(
+            {
+              tenantId: p.tenantId,
+              spaceId: x.spaceId,
+              id: i,
+              title: x.title?.trim() || filename,
+              origin: x.origin ?? 'upload',
+              kind: x.kind ?? 'document',
+              sensitivity,
+              status: p.trustedDirectAdd === true ? 'accepted' : 'pending_review',
+              authoredByAgent: x.authoredByAgent ?? p.authMethod === 'api_token',
+              addedBy: p.principalId,
+              connectionId: p.connectionId,
+              contentHash: sha256,
+              byteLength,
+              mimeType,
+              originalFilename: filename,
+              blobRef: base + 'original',
+              originalBlobRef: base + 'original',
+              textBlobRef: extracted.status === 'ready' ? base + 'text.txt' : undefined,
+              extractionStatus: extracted.status,
+              extractionMethod: extracted.method,
+              extractionConfidence: extracted.confidence,
+              pageCount: extracted.pageCount,
+              pages: extracted.pages,
+              preview: text.slice(0, 400),
+              createdAt: t.now,
+              idempotencyKey: x.idempotencyKey,
+            },
+            text,
+          );
+          t.bump();
+          t.put(
+            'source',
+            i,
+            source,
+            sensitivity,
+            source.textBlobRef ? { textHash: digest(text) } : undefined,
+          );
+          const item = submitSource(t, source, x.why, x.autoEnqueue);
+          await reserve();
+          await immutable(t.db.container, source.blobRef, bytes, mimeType);
+          if (source.textBlobRef)
+            await immutable(t.db.container, source.textBlobRef, Buffer.from(text), 'text/plain');
+          return {
+            source,
+            workItemId: item?.id,
+            workItemType: item?.type,
+            auditEntryId: t.auditId,
+            idempotentReplay: false,
+          };
+        },
+      );
+      t.subjects.sourceId = result.source.id;
+      t.seen.extractionStatus = result.source.extractionStatus;
+      t.seen.extractionMethod = result.source.extractionMethod;
+      if (result.idempotentReplay && 'pageRanges' in result.source)
+        check(await t.loadSource(result.source.id), 'Access denied');
+      return { ...result, source: await t.withPages(result.source, text) };
+    });
+  }
+  getSourceFile(
+    p: Principal,
+    s: string,
+    i: string,
+    reason = 'Download source file',
+  ): Promise<SourceFileDownload | null> {
+    return this.run(p, s, 'kb.source.download_file', reason, 'read_sources', [], async (t) => {
+      const source = await t.loadSource(i);
+      if (!source) {
+        t.level = 'embargoed';
+        t.outcome = 'rejected';
+        return null;
+      }
+      t.require('source', i);
+      const bytes = await t.original(source);
+      const filename = source.originalFilename ?? source.id + '.txt';
+      const mimeType = source.mimeType ?? 'text/plain';
+      t.subjects.sourceId = i;
+      t.seen = { sha256: source.contentHash, byteLength: bytes.length, mimeType };
+      return {
+        source: await t.withPages(source),
+        bytes,
+        filename,
+        mimeType,
+        sha256: source.contentHash,
+        contentDisposition: buildSafeContentDisposition(filename, mimeType),
+      };
+    });
+  }
   listSources(p: Principal, s: string) {
     return this.run(p, s, 'kb.source.read_passage', 'List sources', 'read', ['source'], async (t) => {
       const { rows, withheldCount } = filtered(t, 'source');
-      const sources = can(p, 'read_sources') ? rows : rows.map((source) => ({ ...source, preview: '' }));
+      const sources = await t.sourceViews(rows, can(p, 'read_sources'));
       return { sources, withheldCount };
     });
   }
@@ -295,7 +435,9 @@ export class AzureSpaceStore implements SpaceStore {
         t.subjects.sourceId = i;
         const source = t.get('source', i);
         if (!source && t.row('source', i)) t.outcome = 'withheld_by_sensitivity';
-        return source ? { source, rawContent: await t.raw(source) } : null;
+        if (!source) return null;
+        const rawContent = await t.raw(source);
+        return { source: await t.withPages(source, rawContent), rawContent };
       },
     );
   }
@@ -444,7 +586,12 @@ export class AzureSpaceStore implements SpaceStore {
   }
   listChanges(p: Principal, s: string, since: string, reason = 'List changes') {
     return this.run(p, s, 'kb.changes.read', reason, 'read', [...knowledge, 'audit'], async (t) => ({
-      sources: can(p, 'read_sources') ? t.all('source').filter((v) => v.createdAt > since) : [],
+      sources: can(p, 'read_sources')
+        ? await t.sourceViews(
+            t.all('source').filter((v) => v.createdAt > since),
+            true,
+          )
+        : [],
       entities: t.all('entity').filter((v) => v.updatedAt > since),
       claims: t.all('claim').filter((v) => v.updatedAt > since),
       auditEntries: canAudit(t, p) ? auditRows(t).filter((v) => v.ts > since) : [],
@@ -550,7 +697,7 @@ export class AzureSpaceStore implements SpaceStore {
             optionId === 'approve' &&
             (r as ReviewRecord & { autoEnqueueExtract?: boolean }).autoEnqueueExtract !== false
           )
-            makeWork(t, { type: 'extract_source', inputRefs: [i], spaceId: x.spaceId, why });
+            enqueueExtraction(t, t.get('source', i)!, why);
         } else if (r.kind === 'directive') {
           t.require('directive', i);
           t.put('directive', i, {
@@ -630,6 +777,9 @@ export class AzureSpaceStore implements SpaceStore {
     );
   }
   async commitWork(p: Principal, x: CommitWorkInput) {
+    // Keep the hash, quoted text, staged bytes and committed source in sync
+    // even if a caller reuses its request object while storage is in flight.
+    if (x.result.extractedText) x = structuredClone(x);
     const reserve = this.budget(p, x.result.followUpWork?.length ?? 0);
     let tx!: Tx;
     const result = await this.run(p, x.spaceId, 'queue.commit', x.why, 'queue_work', workKinds, async (t) => {

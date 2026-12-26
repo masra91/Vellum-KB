@@ -21,7 +21,11 @@ async function populate(db: DatabaseSync, tx: Tx, since: number) {
   db.exec(schema);
   const add = db.prepare('INSERT INTO docs VALUES (?,?,?,?,?)');
   for (const s of tx.all('source', true))
-    if (s.status === 'accepted' && tx.row('source', s.id)!.sequence > since) {
+    if (
+      s.status === 'accepted' &&
+      (!s.originalBlobRef || s.textBlobRef) &&
+      tx.row('source', s.id)!.sequence > since
+    ) {
       // Index restricted rows too so both paths can report withheld matches.
       add.run(
         'source',
