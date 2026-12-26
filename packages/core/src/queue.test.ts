@@ -300,4 +300,13 @@ it('redacts worker errors before storage and on legacy reads', async () => {
   stored.errors[0]!.message = error;
   expect(JSON.stringify(await store.listWorkItems(p, spaceId))).not.toContain('SECRET');
   expect(JSON.stringify(await store.requeueDeadLetter(p, spaceId, w.id, why))).not.toContain('SECRET');
+
+  // Linear-time scaling guard on adversarial backslash and whitespace runs (no ReDoS)
+  const t0 = performance.now();
+  await store.failWork(p, {
+    ...(await lease().then(proof)),
+    error: `non-secret ${'\\'.repeat(16_000)} ${' '.repeat(16_000)} done`,
+    retryable: false,
+  });
+  expect(performance.now() - t0).toBeLessThan(100);
 });

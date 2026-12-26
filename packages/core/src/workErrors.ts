@@ -1,10 +1,45 @@
 import type { WorkItem } from './contracts.js';
 
+/**
+ * Starts directly at a keyword word boundary (NO leading optional quantifiers)
+ * so scanning non-matching backslash/quote runs is strictly O(n).
+ */
 const SECRET_KEY_RE =
-  /(?:\\*["'])?\b(?:AccountKey|SharedAccessSignature|sig|token|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret|password|passwd|pwd|api[_-]?key|authorization|x-api-key|cookie|set-cookie)\b(?:\\*["'])?\s*[:=]\s*/gi;
+  /\b(?:AccountKey|SharedAccessSignature|sig|token|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret|password|passwd|pwd|api[_-]?key|authorization|x-api-key|cookie|set-cookie)\b/gi;
 
 const ABS_PATH_RE =
   /(?:file:\/\/\/[^\s:'"`,;)\]}]+|(?<!:\/\/)(?<!\/)\/(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,10}(?::\d+)*|[A-Za-z]:\\(?:[^\s:'"`,;)\]}]+\\)*[^\s:'"`,;)\]}]+\.[A-Za-z0-9]{1,10}(?::\d+)*)/g;
+
+/**
+ * Single-pass O(n) stack-frame stripper (no `\s+at\s+` backtracking on long whitespace runs).
+ */
+function stripStackFrames(input: string): string {
+  const keptLines: string[] = [];
+  for (const rawLine of input.split(/\r?\n/)) {
+    const trimmedStart = rawLine.trimStart();
+    if (trimmedStart.startsWith('at ') || trimmedStart.startsWith('at\t')) continue;
+
+    // Strip inline ` at fn (/path:1:2)` or ` at /path:1:2` suffix in linear time.
+    let line = rawLine;
+    let searchFrom = 0;
+    while (searchFrom < line.length) {
+      const idx = line.indexOf(' at ', searchFrom);
+      if (idx === -1) break;
+      const rest = line.slice(idx + 4).trimStart();
+      if (
+        rest.startsWith('/') ||
+        /^[A-Za-z]:\\/.test(rest) ||
+        /^(?:[A-Za-z0-9_$.<>]+\s+)?\([^)]*\)/.test(rest)
+      ) {
+        line = line.slice(0, idx);
+        break;
+      }
+      searchFrom = idx + 4;
+    }
+    keptLines.push(line);
+  }
+  return keptLines.join('\n');
+}
 
 /**
  * Deterministic O(n) scanner for bare, quoted, and arbitrarily backslash-escaped
@@ -17,25 +52,46 @@ function redactSecretAssignments(input: string, replacement: string): string {
   let match: RegExpExecArray | null;
 
   while ((match = SECRET_KEY_RE.exec(input)) !== null) {
-    const start = match.index;
-    const valStart = start + match[0].length;
-    if (start < cursor) continue;
+    const keyStart = match.index;
+    const keyEnd = keyStart + match[0].length;
+    if (keyStart < cursor) continue;
+
+    // After the keyword, allow optional backslash-escaped closing quote, then optional spaces, then `:` or `=`.
+    let p = keyEnd;
+    let closeBs = 0;
+    while (p + closeBs < input.length && input[p + closeBs] === '\\') closeBs += 1;
+    if (input[p + closeBs] === '"' || input[p + closeBs] === "'") {
+      p += closeBs + 1;
+    }
+    while (p < input.length && (input[p] === ' ' || input[p] === '\t')) p += 1;
+    if (input[p] !== ':' && input[p] !== '=') {
+      // Not a key=value / key:value assignment — continue linearly.
+      continue;
+    }
+    p += 1;
+    while (p < input.length && (input[p] === ' ' || input[p] === '\t')) p += 1;
+
+    // Only on a confirmed match, step backward across optional opening quote + its backslashes.
+    let start = keyStart;
+    if (start > cursor && (input[start - 1] === '"' || input[start - 1] === "'")) {
+      start -= 1;
+      while (start > cursor && input[start - 1] === '\\') start -= 1;
+    }
 
     out += input.slice(cursor, start) + replacement;
 
-    let i = valStart;
-    // Count leading backslashes before an opening quote (supports JSON and nested escaped JSON).
+    let i = p;
     let bsCount = 0;
     while (i + bsCount < input.length && input[i + bsCount] === '\\') {
       bsCount += 1;
     }
     const q = input[i + bsCount];
     if (q === '"' || q === "'") {
-      i += bsCount + 1; // step past opening quote
+      i += bsCount + 1;
       while (i < input.length) {
         if (bsCount === 0) {
           if (input[i] === '\\') {
-            i += 2; // skip escaped char such as \" inside JSON string
+            i += 2;
             continue;
           }
           if (input[i] === q) {
@@ -44,10 +100,7 @@ function redactSecretAssignments(input: string, replacement: string): string {
           }
           i += 1;
         } else {
-          // Inside an escaped JSON string (e.g. \"...\" or \\\"...\\\"):
-          // stop at a matching run of bsCount backslashes + q, OR at an unescaped outer delimiter.
           if (input[i] === q) {
-            // Unescaped outer quote closes the enclosing JSON string; do not consume it.
             break;
           }
           if (input[i] === '\\') {
@@ -58,7 +111,6 @@ function redactSecretAssignments(input: string, replacement: string): string {
                 i += run + 1;
                 break;
               }
-              // Deeper-escaped quote inside the secret value — consume and continue.
               i += run + 1;
               continue;
             }
@@ -69,7 +121,6 @@ function redactSecretAssignments(input: string, replacement: string): string {
         }
       }
     } else {
-      // Unquoted value: stop at whitespace or structural delimiter.
       while (i < input.length && !/[\s;,&'"}\]]/.test(input[i]!)) {
         i += 1;
       }
@@ -84,11 +135,9 @@ function redactSecretAssignments(input: string, replacement: string): string {
 
 /** Keep a bounded diagnostic, without forwarding worker credentials, local paths, or stack traces. */
 export function sanitizeWorkError(message: string, maxLen = 500): string {
+  const withoutStacks = stripStackFrames(message);
   const cleaned = redactSecretAssignments(
-    message
-      .replace(/^[ \t]*at[ \t]+.*$/gim, '')
-      .replace(/\s+at\s+(?:[A-Za-z0-9_$.<>]+\s+)?\([^)]*\)/g, '')
-      .replace(/\b(?:Bearer|Basic)\s+[^\s,;'"}\]]+/gi, '[redacted]'),
+    withoutStacks.replace(/\b(?:Bearer|Basic)\s+[^\s,;'"}\]]+/gi, '[redacted]'),
     '[redacted]',
   )
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?\b/g, '[redacted]')

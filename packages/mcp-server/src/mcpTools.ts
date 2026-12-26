@@ -212,11 +212,7 @@ const SAFE_DOMAIN_ERROR_RE =
  */
 export function redactSensitiveText(raw: string, maxLen = 300): string {
   const firstLine = raw.split(/\r?\n/, 1)[0] ?? '';
-  const withoutInlineStack = firstLine
-    .replace(/\s+at\s+(?:[A-Za-z0-9_$.<>]+\s+)?\([^)]*\)/g, '')
-    .replace(/\s+at\s+(?:\/|[A-Za-z]:\\)\S+/g, '');
-
-  const redacted = sanitizeWorkError(withoutInlineStack, maxLen + 32);
+  const redacted = sanitizeWorkError(firstLine, maxLen + 32);
   if (!redacted) return '';
   return redacted.length > maxLen ? `${redacted.slice(0, Math.max(0, maxLen - 3))}...` : redacted;
 }
