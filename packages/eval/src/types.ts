@@ -1,7 +1,26 @@
 import type { SensitivityLabel, SourceKind, CitationRef } from '@vellum/core';
 
-export const scales = { small: 200, medium: 1_500, large: 5_000 } as const;
+export const scales = { small: 200, medium: 1_500, large: 5_000, xlarge: 10_000 } as const;
 export type Scale = keyof typeof scales | number;
+
+// The scale label participates in the corpus digest. Keep custom counts numeric.
+export function resolveScale(input: string): Scale {
+  if (input === '10k') return 'xlarge';
+  if (Object.hasOwn(scales, input)) return input as keyof typeof scales;
+  if (/^\d+$/.test(input)) return Number(input);
+  throw new Error('Unknown scale ' + input);
+}
+
+export interface MemoryCheckpoints {
+  baseline: NodeJS.MemoryUsage;
+  postGenerate: NodeJS.MemoryUsage;
+  postIngest: NodeJS.MemoryUsage;
+  postFtsRebuild: NodeJS.MemoryUsage;
+  postSnapshot: NodeJS.MemoryUsage;
+  peakDuringEval: NodeJS.MemoryUsage;
+  postTeardown: NodeJS.MemoryUsage;
+}
+
 export const classes = [
   'needle_in_haystack',
   'multi_hop',

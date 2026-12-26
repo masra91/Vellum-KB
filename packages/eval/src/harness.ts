@@ -4,11 +4,12 @@ import {
   InMemorySpaceStore, type PrincipalContext, type SourceRecord, type CommitWorkInput,
 } from '@vellum/core';
 import { createStaticBearerAuthResolver, startVellumServer } from '@vellum/mcp-server';
-import { measureIndex, type SeedJob } from './benchmark.js';
+import { measureIndex, memoryReport, peakMemory, type SeedJob } from './benchmark.js';
+import { deterministicEval } from './deterministicEval.js';
 import { binary } from './files.js';
-import { validateCorpus } from './generator.js';
-import { connectMcp, SEED_TOOLS } from './mcpClient.js';
-import { MAIN, RESTRICTED, type Partition, type EvalCorpus, type EvalDocument, type EvalQuestion } from './types.js';
+import { generateCorpus, validateCorpus } from './generator.js';
+import { connectMcp, EVAL_TOOLS, SEED_TOOLS } from './mcpClient.js';
+import { MAIN, RESTRICTED, type Partition, type EvalCorpus, type EvalDocument, type EvalQuestion, type Scale } from './types.js';
 
 const tenant = 'eval-tenant';
 const token = () => randomBytes(32).toString('hex');
@@ -150,8 +151,11 @@ async function seed(store: InMemorySpaceStore, corpus: EvalCorpus) {
         });
       }
       const seedMs = performance.now() - start;
-      const bench = measureIndex(rows, jobs, client.audit.length);
-      return { questions, since, bench: { seedMs, ...bench }, setupTools: client.audit.map(c => c.tool) };
+      const postIngest = process.memoryUsage();
+      const { postFtsRebuild, ...bench } = measureIndex(rows, jobs, client.audit.length);
+      const postSnapshot = process.memoryUsage();
+      return { questions, since, bench: { seedMs, ...bench }, setupTools: client.audit.map(c => c.tool),
+        checkpoints: { postIngest, postFtsRebuild, postSnapshot } };
     } finally {
       await client.close();
     }
@@ -160,7 +164,7 @@ async function seed(store: InMemorySpaceStore, corpus: EvalCorpus) {
   }
 }
 
-export async function startHarness(corpus: EvalCorpus) {
+export async function startHarness(corpus: EvalCorpus, afterCall?: () => void) {
   validateCorpus(corpus);
   const digest = createHash('sha256').update(JSON.stringify(corpus)).digest('hex');
   const store = new InMemorySpaceStore();
@@ -176,7 +180,7 @@ export async function startHarness(corpus: EvalCorpus) {
     try {
       const url = server.url + '/mcp';
       const forbidden = corpus.questions.flatMap(q => q.forbiddenCrossSpaceCanary ? [q.forbiddenCrossSpaceCanary] : []);
-      const client = await connectMcp({ url, token: secret }, forbidden);
+      const client = await connectMcp({ url, token: secret }, forbidden, EVAL_TOOLS, afterCall);
       return {
         ...fixture, digest, client, agentEndpoint: { url, token: reader },
         async close() {
@@ -191,4 +195,31 @@ export async function startHarness(corpus: EvalCorpus) {
     store.close();
     throw error;
   }
+}
+
+// Keep baseline parsing and report serialization outside the measured lifecycle.
+export async function runBenchmark(scale: Scale, seed: number) {
+  const baseline = process.memoryUsage();
+  const corpus = generateCorpus(scale, seed);
+  const postGenerate = process.memoryUsage();
+  const documents = corpus.documents.length;
+  const samples: NodeJS.MemoryUsage[] = [];
+  const sample = () => samples.push(process.memoryUsage());
+  const h = await startHarness(corpus, sample);
+  let rows;
+  try {
+    sample();
+    rows = await deterministicEval(h.client, h.questions, h.since);
+    sample();
+    if (samples.length !== h.client.audit.length + 2) throw new Error('Incomplete MCP memory sampling');
+  } finally {
+    await h.close();
+  }
+  const postTeardown = process.memoryUsage();
+  const memory = memoryReport({
+    baseline, postGenerate, ...h.checkpoints, peakDuringEval: peakMemory(...samples), postTeardown,
+  }, documents, h.bench.azure.snapshotBytes);
+  const { advertised, audit } = h.client;
+  return { documents, digest: h.digest, setupTools: h.setupTools, advertised, audit, rows,
+    bench: { ...h.bench, memory } };
 }
