@@ -2436,7 +2436,7 @@ function buildPersonalLabDataset(): SpaceDataset {
       outcome: 'idempotent_replay',
       serverSeen: {
         commitSequence: 385,
-        idempotencyKey: 'idem-wrk102-rfc014',
+        idempotencyKey: 'idem-wrk102-1',
         replayed: true,
       },
       agentClaimed: {

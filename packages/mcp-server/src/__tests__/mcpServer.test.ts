@@ -28,9 +28,9 @@ const TENANT_ID = 'tenant_test';
 const SPACE_MAIN = 'space_main';
 const SPACE_PRIVATE = 'space_private';
 
-const OWNER_TOKEN = 'vellum_tok_owner_secret_001';
-const READER_TOKEN = 'vellum_tok_reader_secret_002';
-const WORKER_TOKEN = 'vellum_tok_worker_secret_003';
+const OWNER_TOKEN = 'test-owner-001';
+const READER_TOKEN = 'test-reader-002';
+const WORKER_TOKEN = 'test-worker-003';
 
 const ownerPrincipal: PrincipalContext = {
   tenantId: TENANT_ID,
