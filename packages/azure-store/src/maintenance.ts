@@ -1,0 +1,95 @@
+import type { AzureSpaceStore } from './azureSpaceStore.js';
+import { check, findRow, id, immutable, retry, status, system, Tx } from './storage.js';
+import { buildSnapshot, indexPath } from './sqliteSnapshot.js';
+import { publish } from './queue.js';
+
+async function consistent(t: Tx) {
+  const row = await findRow(t.db.table, t.pk, 'head!');
+  if (row?.etag !== t.row('head', '')!.etag)
+    throw Object.assign(new Error('Space changed'), { statusCode: 412 });
+}
+function maintain<T>(
+  store: AzureSpaceStore,
+  tenant: string,
+  space: string,
+  operation: string,
+  fn: (t: Tx) => Promise<T>,
+) {
+  return retry(async () => {
+    const t = new Tx(store.db, tenant, space, system);
+    check(await t.open(), 'Missing space');
+    t.seen.operation = operation;
+    t.level = 'embargoed';
+    const result = await fn(t);
+    await t.finish(operation === 'Rebuild search index' ? 'index.rebuild' : 'kb.changes.read', operation);
+    return result;
+  });
+}
+export function rebuildSpaceIndex(store: AzureSpaceStore, tenantId: string, spaceId: string) {
+  return maintain(store, tenantId, spaceId, 'Rebuild search index', async (t) => {
+    await t.load('source', 'entity', 'claim');
+    await consistent(t);
+    return buildSnapshot(t);
+  });
+}
+export function backupSpaceTablesToBlob(store: AzureSpaceStore, tenantId: string, spaceId: string) {
+  return maintain(store, tenantId, spaceId, 'Back up table partition', async (t) => {
+    const lines: string[] = [];
+    for await (const row of t.db.table.listEntities({
+      queryOptions: { filter: "PartitionKey eq '" + t.pk + "'" },
+    }))
+      lines.push(JSON.stringify(row));
+    await consistent(t);
+    const path = t.prefix + 'backups/' + t.now.replaceAll(':', '-') + '-' + id() + '.ndjson';
+    await immutable(t.db.container, path, Buffer.from(lines.join('\n') + '\n'));
+    return path;
+  });
+}
+export function gcOrphanBlobs(
+  store: AzureSpaceStore,
+  tenantId: string,
+  spaceId: string,
+  olderThanMs: number,
+) {
+  check(Number.isSafeInteger(olderThanMs) && olderThanMs >= 0, 'Invalid retention period');
+  return retry(async () => {
+    const t = new Tx(store.db, tenantId, spaceId, system);
+    check(await t.open(), 'Missing space');
+    const cutoff = t.clock() - olderThanMs;
+    const candidates = new Map<string, string>();
+    for await (const b of t.db.container.listBlobsFlat({ prefix: t.prefix })) {
+      if (
+        /^(sources\/[^/]+\/raw\.txt|artifacts\/[^/]+\.json|staging\/[^/]+|index\/library-\d+\.db)$/.test(
+          b.name.slice(t.prefix.length),
+        ) &&
+        b.properties.lastModified.getTime() < cutoff
+      )
+        candidates.set(b.name, b.properties.etag);
+    }
+    await t.load('source', 'work');
+    for (const s of t.all('source')) candidates.delete(s.blobRef);
+    for (const w of t.all('work'))
+      if (w.resultArtifactRef) {
+        candidates.delete(w.resultArtifactRef);
+        await publish(t, w);
+      }
+    candidates.delete(indexPath(t, t.head.indexSequence));
+    // A concurrent rebuild can reuse the current sequence's immutable path.
+    candidates.delete(indexPath(t, t.head.headSequence));
+    // Commit a head barrier after listing. Any writer which uploaded a
+    // candidate but hasn't referenced it yet must now retry with a new ID.
+    t.level = 'embargoed';
+    t.seen = { operation: 'gc', candidateCount: candidates.size };
+    await t.finish('kb.changes.read', 'Repair artifacts and collect orphan blobs');
+    let deleted = 0;
+    for (const [path, ifMatch] of candidates) {
+      try {
+        const response = await t.db.container.getBlobClient(path).deleteIfExists({ conditions: { ifMatch } });
+        if (response.succeeded) deleted++;
+      } catch (e) {
+        if (status(e) !== 412) throw e;
+      }
+    }
+    return deleted;
+  });
+}
