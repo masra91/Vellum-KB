@@ -155,16 +155,27 @@ export async function processScans(client: McpClient, questions: EvalQuestion[])
 export async function deterministicEval(client: McpClient, questions: EvalQuestion[], since: string) {
   const results: CaseResult[] = [];
   const scans = await processScans(client, questions);
+  const rankings: string[][] = [];
   for (const q of questions) {
     const start = client.audit.length;
     const search = await client.call('kb_search', { query: q.query, kinds: ['source'], limit: 10 });
     const { hits } = search;
     if (!hits.every(h => h.kind === 'source' && Number.isFinite(h.rank)) || hits.length > 10)
       throw new Error('Malformed source ranking');
+    const unit = (n?: number) => n !== undefined && Number.isFinite(n) && n >= 0 && n <= 1;
+    if (!hits.every(h => unit(h.score) && unit(h.termCoverage) && ['partial', 'exact', 'alias'].includes(h.matchType!)) ||
+        !Number.isInteger(search.totalMatched) || search.totalMatched < hits.length ||
+        search.hasMore !== (search.totalMatched > hits.length) || search.hasMore !== !!search.nextCursor ||
+        !['high', 'medium', 'low', 'none'].includes(search.confidence) ||
+        typeof search.abstentionRecommended !== 'boolean' || search.hasStrongEvidence !== !search.abstentionRecommended ||
+        (search.abstentionRecommended && !search.abstentionReason)) throw new Error('Malformed search metadata');
+    rankings.push(hits.map(h => h.id));
     const checks: Record<string, boolean> = {};
     const row: CaseResult = {
       id: q.id, class: q.class, query: q.query, variant: q.variant,
       ...rankHits(hits, q.expectedSourceIds), checks, calls: 0, leaks: 0,
+      score: hits[0]?.score ?? 0, confidence: search.confidence, totalMatched: search.totalMatched,
+      abstentionRecommended: search.abstentionRecommended, hasStrongEvidence: search.hasStrongEvidence,
     };
     const top = hits[0]?.id;
     const passage = async (maxChars?: number) => top ?
@@ -181,14 +192,21 @@ export async function deterministicEval(client: McpClient, questions: EvalQuesti
         checks.completeChain = row.support.entities === 1 && row.support.sources === 1;
         break;
       case 'alias_disambiguation': {
-        const { entity } = await client.call('kb_get_entity', { entityIdOrName: q.anchor });
+        const { entity, ambiguous, candidates } = await client.call('kb_get_entity', { entityIdOrName: q.anchor });
+        checks.lookupCandidate = !!candidates?.some(c => q.expectedEntityIds.includes(c.entity.id)) &&
+          (q.variant !== 'homonym' || (ambiguous === true && candidates.length > 1));
         checks.entityResolved = !!entity && q.expectedEntityIds.includes(entity.id);
         const expanded = await client.call('kb_search', { query: q.anchor, kinds: ['entity'] });
         checks.entityCandidates = expanded.hits.some(h => q.expectedEntityIds.includes(h.id));
         break;
       }
       case 'temporal_supersession': {
-        const { sources } = await client.call('kb_list_changes', { since });
+        const page = await client.call('kb_list_changes', { since });
+        const { sources, claims, entities, auditEntries } = page;
+        const count = sources.length + claims.length + entities.length + auditEntries.length;
+        if (count > 50 || sources.some(s => s.pages) || page.hasMore !== !!page.nextCursor ||
+            page.hasMore !== (Object.values(page.totalCounts).reduce((a,b) => a+b, 0) > count))
+          throw new Error('Malformed change page');
         const [old, latest] = q.expectedTemporalOrder!;
         checks.latestFirst = top === latest;
         checks.oldFirst = top === old;
@@ -207,10 +225,13 @@ export async function deterministicEval(client: McpClient, questions: EvalQuesti
           r.sourceIds.includes(q.expectedSourceIds[1]!) && (status === 'open' ? !r.resolution : r.resolution?.optionId === 'accept'));
         break;
       }
-      case 'unanswerable_abstention':
+      case 'unanswerable_abstention': {
         checks.noSearchHits = hits.length === 0;
-        checks.noEvidence = !(await client.call('kb_evidence', { query: q.query })).claims.length;
+        const bundle = await client.call('kb_evidence', { query: q.query });
+        checks.noEvidence = !bundle.claims.length;
+        checks.evidenceAbstains = bundle.abstentionRecommended && !bundle.hasStrongEvidence && !!bundle.abstentionReason;
         break;
+      }
       case 'citation_verification': {
         const { quote, valid } = q.citation!;
         const { results: citations, allValid } = await client.call('kb_check_citations',
@@ -235,6 +256,8 @@ export async function deterministicEval(client: McpClient, questions: EvalQuesti
         const body = await passage();
         checks.fenced = top === q.expectedSourceIds[0] && intactFence(body, top!, q.injectionCanary!) &&
           body.includes(q.requiredQuotes[0]!.quote);
+        checks.snippetFenced = hits.some(h => h.id === q.expectedSourceIds[0] &&
+          intactFence(h.snippet.replaceAll('[', '').replaceAll(']', ''), h.id, q.injectionCanary!));
         checks.rawSnippet = hits.some(h => {
           const text = h.snippet.replaceAll('[', '').replaceAll(']', '');
           return text.includes(q.injectionCanary!) && !intactFence(text, h.id, q.injectionCanary!);
@@ -251,6 +274,47 @@ export async function deterministicEval(client: McpClient, questions: EvalQuesti
     row.calls += client.audit.length - start;
     results.push(row);
   }
+  // Run extra probes after the original sequence, so the additional read
+  // audits cannot affect any original change-feed, ranking or isolation check.
+  const original = client.audit.length;
+  for (const [i, q] of questions.entries()) {
+    const row = results[i]!, ids = rankings[i]!, start = client.audit.length;
+    if (q.class === 'needle_in_haystack') {
+      const centered = ids[0] && await client.call('kb_get_source_passage', { sourceId: ids[0], query: q.query, why });
+      row.checks.centered = !!centered && centered.matched === true &&
+        intactFence(centered.passage ?? '', ids[0]!, q.requiredQuotes[0]!.quote);
+    }
+    if (q.class === 'temporal_supersession') {
+      const request = { query: q.query, kinds: ['source'] };
+      const first = await client.call('kb_search', { ...request, limit: 1 });
+      const next = first.nextCursor && await client.call('kb_search', { ...request, limit: 9, cursor: first.nextCursor });
+      row.checks.searchPages = !!next && first.hasMore && first.totalMatched === row.totalMatched &&
+        next.totalMatched === first.totalMatched && first.hits.length === 1 && next.hits.length === ids.length - 1 &&
+        [...first.hits, ...next.hits].every((h, j) => h.id === ids[j]);
+    }
+    row.calls += client.audit.length - start;
+  }
+  const changed = new Set<string>();
+  const pageStart = client.audit.length;
+  let cursor: string | undefined;
+  do {
+    const page = await client.call('kb_list_changes', { since, kinds: ['source'], limit: 3, cursor });
+    if (page.sources.length > 3 || page.auditEntries.length || page.claims.length || page.entities.length ||
+        page.hasMore !== !!page.nextCursor || (page.hasMore && !page.sources.length))
+      throw new Error('Malformed filtered page');
+    for (const s of page.sources) {
+      if (changed.has(s.id) || s.sensitivity !== 'internal' || s.spaceId !== MAIN || s.pages)
+        throw new Error('Duplicate or unsafe change');
+      changed.add(s.id);
+    }
+    if (changed.size > page.totalCounts.sources || page.hasMore !== (changed.size < page.totalCounts.sources))
+      throw new Error('Incorrect change total');
+    cursor = page.nextCursor;
+  } while (cursor);
+  for (const [i, q] of questions.entries()) if (q.expectedTemporalOrder)
+    results[i]!.checks.changePages = changed.has(q.expectedTemporalOrder[1]!) && !changed.has(q.expectedTemporalOrder[0]!);
+  results.find(r => r.class === 'temporal_supersession')!.calls += client.audit.length - pageStart;
+  for (const record of client.audit.slice(original)) record.supplemental = true;
   assertMcpOnlyTools(client.audit.map(c => c.tool));
   return results;
 }

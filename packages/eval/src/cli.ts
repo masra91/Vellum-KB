@@ -46,6 +46,7 @@ async function main() {
       writeFileSync(values['save-baseline'], JSON.stringify(compactBaseline(card), null, 2) + '\n', { flag: 'wx' });
     process.stdout.write(values.json === '-' ? json : report);
     if (diff?.ok === false || card.quality.fenced !== 1 || card.quality.citation !== 1 ||
+      card.quality.rawSnippet !== 0 || card.capabilities.snippetFenced !== 1 ||
       card.quality.preOcrLocked !== 1 || card.quality.postOcr !== 1 || card.quality.pdf !== 1)
       process.exitCode = 1;
   } finally {

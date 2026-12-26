@@ -4,7 +4,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { VELLUM_MCP_TOOL_NAMES, type VellumMcpToolName } from '@vellum/mcp-server';
 import type {
   AddDirectiveResult, AuditQueryResult, CitationCheckResult, ClaimRecord, ClaimWorkResult, CommitWorkResult,
-  EntityRecord, EvidenceBundle, LinkRecord, ReviewRecord, SearchResponse, SourceRecord, WorkItem,
+  ChangesPage, EntityLookup, EntityRecord, EvidenceBundle, LinkRecord, ReviewRecord, SearchResponse, WorkItem,
 } from '@vellum/core';
 import { MAIN } from './types.js';
 
@@ -29,6 +29,7 @@ export interface CallRecord {
   bytes: number;
   tokens: number;
   error: boolean;
+  supplemental?: boolean;
 }
 export interface Endpoint { url: string; token: string }
 export interface FileRef {
@@ -38,10 +39,10 @@ export interface FileRef {
 export interface Output {
   kb_search: SearchResponse;
   kb_evidence: EvidenceBundle;
-  kb_get_entity: { entity: EntityRecord | null; claims: ClaimRecord[]; links: LinkRecord[] };
+  kb_get_entity: Omit<EntityLookup, 'entity'> & { entity: EntityRecord | null };
   kb_get_connections: { incoming: LinkRecord[]; outgoing: LinkRecord[] };
   kb_get_source_passage: { sourceId: string; passage: string | null; matched?: boolean };
-  kb_list_changes: { sources: SourceRecord[]; entities: EntityRecord[]; claims: ClaimRecord[] };
+  kb_list_changes: ChangesPage;
   kb_check_citations: { allValid: boolean; results: CitationCheckResult[] };
   kb_list_reviews: { reviews: ReviewRecord[] };
   queue_status: { items: WorkItem[] };

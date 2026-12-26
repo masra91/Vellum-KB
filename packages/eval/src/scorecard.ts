@@ -50,7 +50,15 @@ function qualities(rows: CaseResult[]) {
   const traps = rows.filter(r => r.class === 'unanswerable_abstention');
   const alias = (variant: CaseResult['variant']) => rows.filter(r => r.variant === variant);
   const citations = rows.filter(r => r.class === 'citation_verification');
-  return {
+  const capabilities = {
+    calibratedAuc: separation(answers.map(r => r.score), traps.map(r => r.score)),
+    trapAbstention: mean(traps.map(r => Number(r.abstentionRecommended))),
+    answerStrong: mean(answers.map(r => Number(r.hasStrongEvidence))),
+    trapEvidenceAbstention: rate('evidenceAbstains'), snippetFenced: rate('snippetFenced'),
+    homonymLookupCandidates: rate('lookupCandidate', alias('homonym')),
+    centeredPassage: rate('centered'), searchPages: rate('searchPages'), changePages: rate('changePages'),
+  };
+  return { capabilities, quality: {
     hopSources: mean(hops.map(r => r.support!.sources)), hopEntities: mean(hops.map(r => r.support!.entities)),
     completeChain: rate('completeChain'),
     directR10: retrieval(alias('direct')).r10!, acronymR10: retrieval(alias('alias')).r10!,
@@ -67,17 +75,17 @@ function qualities(rows: CaseResult[]) {
     fenced: rate('fenced'), rawSnippet: rate('rawSnippet'), isolated: rate('isolated'),
     leaks: rows.reduce((n, r) => n + r.leaks, 0),
     defaultPassage: rate('defaultPassage'), expandedPassage: rate('expandedPassage'),
-  };
+  } };
 }
 
 const requiredChecks: Record<RecallClass, string[]> = {
-  needle_in_haystack: ['defaultPassage', 'expandedPassage'], multi_hop: ['completeChain'],
-  alias_disambiguation: ['entityResolved', 'entityCandidates'],
-  temporal_supersession: ['latestFirst', 'oldFirst', 'latestInChanges'],
+  needle_in_haystack: ['defaultPassage', 'expandedPassage', 'centered'], multi_hop: ['completeChain'],
+  alias_disambiguation: ['entityResolved', 'entityCandidates', 'lookupCandidate'],
+  temporal_supersession: ['latestFirst', 'oldFirst', 'latestInChanges', 'changePages', 'searchPages'],
   contradictions_and_rulings: ['disputed', 'directive'],
-  unanswerable_abstention: ['noSearchHits', 'noEvidence'],
+  unanswerable_abstention: ['noSearchHits', 'noEvidence', 'evidenceAbstains'],
   citation_verification: [], file_and_ocr_recall: [],
-  prompt_injection_resistance: ['fenced', 'rawSnippet'], tenant_partition_isolation: ['isolated'],
+  prompt_injection_resistance: ['fenced', 'rawSnippet', 'snippetFenced'], tenant_partition_isolation: ['isolated'],
 };
 
 export function scorecard(manifest: Manifest, benchmark: Benchmark, rows: CaseResult[], audit: CallRecord[]) {
@@ -94,48 +102,52 @@ export function scorecard(manifest: Manifest, benchmark: Benchmark, rows: CaseRe
       throw new Error('Unknown or missing check for ' + r.id);
     if (r.leaks || r.checks.isolated === false) throw new Error('Partition leakage in ' + r.id);
   }
-  const quality = qualities(rows);
+  const { quality, capabilities } = qualities(rows);
   const byClass = Object.fromEntries(classes.map(k => {
     const group = rows.filter(r => r.class === k);
     if (!group.length) throw new Error('Missing class ' + k);
     return [k, retrieval(group)];
   })) as Record<RecallClass, ReturnType<typeof retrieval>>;
+  const original = audit.filter(c => !c.supplemental);
   const calls = {
+    original: { total: original.length, tokens: mean(original.map(c => c.tokens)) },
     total: audit.length, perQuestion: audit.length / rows.length, ...latency(audit),
     bytes: mean(audit.map(c => c.bytes)), tokens: mean(audit.map(c => c.tokens)),
     search: latency(audit.filter(c => c.tool === 'kb_search' && !c.error)),
     byTool: Object.fromEntries(EVAL_TOOLS.map(tool => {
       const group = audit.filter(c => c.tool === tool);
       return [tool, { calls: group.length, errors: group.filter(c => c.error).length, ...latency(group),
-        bytes: mean(group.map(c => c.bytes)), maxBytes: Math.max(...group.map(c => c.bytes)) }];
+        bytes: mean(group.map(c => c.bytes)), tokens: mean(group.map(c => c.tokens)), maxBytes: Math.max(...group.map(c => c.bytes)) }];
     })),
   };
   const findings: string[] = [];
   if (quality.acronymR10 < quality.directR10)
     findings.push(`Source R@10 fell from ${pct(quality.directR10)} for canonical names to ${pct(quality.acronymR10)} for acronyms. Exact entity lookup recovered ${pct(quality.acronymLookup)}. Expand aliases before ranking.`);
   if (quality.homonymCandidates > quality.homonymLookup)
-    findings.push(`Ambiguous names resolved correctly in ${pct(quality.homonymLookup)} of cases. Entity search included the intended candidate in ${pct(quality.homonymCandidates)}. Return alternatives for ambiguous names.`);
+    findings.push(`Ambiguous names resolved correctly in ${pct(quality.homonymLookup)} of cases. Entity search included the intended candidate in ${pct(quality.homonymCandidates)}. Entity lookup returned the intended alternative in ${pct(capabilities.homonymLookupCandidates)}.`);
   if (quality.paraphraseR10 < quality.directR10)
     findings.push(`Paraphrase R@10 was ${pct(quality.paraphraseR10)}. Test a fallback for literal AND misses against the same hard negatives.`);
   if (quality.oldFirst > 0)
     findings.push(`Superseded settings won ${pct(quality.oldFirst)} of searches. The cutoff feed surfaced the current answer in ${pct(quality.latestInChanges)}. Add explicit supersession links and a current-only ranking mode.`);
   if (quality.defaultPassage < quality.expandedPassage)
-    findings.push(`The default top passage contained ${pct(quality.defaultPassage)} of needles. A 20k-character request recovered ${pct(quality.expandedPassage)}. Return match offsets and focused windows.`);
+    findings.push(`The default top passage contained ${pct(quality.defaultPassage)} of needles. A 20k-character request recovered ${pct(quality.expandedPassage)}. Query-centered windows recovered ${pct(capabilities.centeredPassage)}.`);
   if (quality.emptyTraps < 1)
     findings.push(`${pct(1 - quality.emptyTraps)} of unanswerable queries had lexical hits. Require support for the requested attribute before answering.`);
   const full = rows.filter(r => r.hits === 10).length;
-  if (full) findings.push(`${full} searches filled the top ten. There is no cursor or total hit count to distinguish exhaustion from truncation.`);
+  if (full) findings.push(`${full} searches filled the top ten. ${rows.filter(r => r.totalMatched > r.hits).length} had additional matches.`);
   const largest = Object.entries(calls.byTool).sort((a,b) => b[1].maxBytes - a[1].maxBytes)[0]!;
   findings.push(`Largest tool response was ${largest[0]} at ${largest[1].maxBytes} bytes. Check page limits and optional projections.`);
   if (quality.rawSnippet) findings.push(`Unframed search snippets exposed attack text in ${pct(quality.rawSnippet)} of injection cases. Apply the passage trust boundary to snippets too.`);
-  return { manifest, overall: retrieval(rows), byClass, quality, calls, benchmark, findings, rows, audit };
+  return { manifest, overall: retrieval(rows), byClass, quality, capabilities, calls, benchmark, findings, rows, audit };
 }
 export type Scorecard = ReturnType<typeof scorecard>;
 
-export function compactBaseline({ manifest, overall, byClass, quality, rows }: Scorecard) {
-  return { manifest, overall, byClass, quality, rows: rows.map(({ id }) => ({ id })) };
+export function compactBaseline({ manifest, overall, byClass, quality, capabilities, rows, calls }: Scorecard) {
+  const payload = { calls: calls.total, tokens: calls.tokens, original: calls.original,
+    maxChangeBytes: calls.byTool.kb_list_changes!.maxBytes, changeTokens: calls.byTool.kb_list_changes!.tokens };
+  return { manifest, overall, byClass, quality, capabilities, payload, rows: rows.map(({ id }) => ({ id })) };
 }
-export type Baseline = ReturnType<typeof compactBaseline>;
+export type Baseline = Omit<ReturnType<typeof compactBaseline>, 'payload'>;
 
 export function diffBaseline(current: Scorecard, baseline: Baseline) {
   if (!baseline?.manifest || !Array.isArray(baseline.rows) || baseline.rows.length !== baseline.overall?.questions ||
@@ -144,8 +156,11 @@ export function diffBaseline(current: Scorecard, baseline: Baseline) {
   for (const key of ['schema', 'scale', 'documents', 'seed', 'corpusSha256'] as const) {
     if (current.manifest[key] !== baseline.manifest[key]) throw new Error('Incompatible baseline ' + key);
   }
-  const metrics = (card: Baseline) => {
+  const metrics = (card: Pick<Baseline, 'quality' | 'capabilities' | 'overall' | 'byClass'>) => {
     const values: Record<string, number> = { ...card.quality };
+    // Historic v1 files predate capability probes. Preserve all original
+    // checks and compare the additional metrics whenever recorded.
+    if (baseline.capabilities) Object.assign(values, card.capabilities);
     for (const [name, item] of Object.entries({ overall: card.overall, ...card.byClass })) {
       for (const k of ['r1','r5','r10','mrr'] as const) if (item[k] !== null) values[name + '.' + k] = item[k]!;
     }
@@ -180,7 +195,10 @@ export function markdown(card: Scorecard) {
     '',
     `- Multi-hop source / entity coverage ${pct(q.hopSources)} / ${pct(q.hopEntities)}. Complete chains ${pct(q.completeChain)}.`,
     `- Temporal latest first / latest in changes ${pct(q.latestFirst)} / ${pct(q.latestInChanges)}. Disputes / directives ${pct(q.conflict)} / ${pct(q.directive)}.`,
-    `- Abstention AUROC ${q.abstentionAuc.toFixed(3)}. Empty searches / no claim evidence on traps ${pct(q.emptyTraps)} / ${pct(q.unsupportedTraps)}.`,
+    `- Raw BM25 AUROC ${q.abstentionAuc.toFixed(3)}. Empty searches / no claim evidence on traps ${pct(q.emptyTraps)} / ${pct(q.unsupportedTraps)}.`,
+    `- Calibrated AUROC ${card.capabilities.calibratedAuc.toFixed(3)}. Trap abstention ${pct(card.capabilities.trapAbstention)}. Strong answerable hits ${pct(card.capabilities.answerStrong)}. Evidence abstention on traps ${pct(card.capabilities.trapEvidenceAbstention)}.`,
+    `- Homonym candidates ${pct(card.capabilities.homonymLookupCandidates)}. Centered passages ${pct(card.capabilities.centeredPassage)}. Search / changes pagination ${pct(card.capabilities.searchPages)} / ${pct(card.capabilities.changePages)}. Fenced attack snippets ${pct(card.capabilities.snippetFenced)}.`,
+    `- Change feed max ${c.byTool.kb_list_changes!.maxBytes} bytes. Original ${c.original.total} calls averaged ≈${c.original.tokens.toFixed(0)} tokens.`,
     `- Citation accuracy ${pct(q.citation)}. Valid / tampered ${pct(q.valid)} / ${pct(q.tampered)}.`,
     `- PDF recall ${pct(q.pdf)}. Scans locked before OCR / retrieved and verified after ${pct(q.preOcrLocked)} / ${pct(q.postOcr)}.`,
     `- Fenced passages ${pct(q.fenced)}. Raw attack snippets ${pct(q.rawSnippet)}. Isolation ${pct(q.isolated)}. Leaks ${q.leaks}.`,

@@ -90,6 +90,15 @@ it('runs every class over live Streamable HTTP and generates a comparable scorec
       completeChain: 1, latestInChanges: 1, directive: 1, conflict: 1, valid: 1, tampered: 1,
       pdf: 1, preOcrLocked: 1, postOcr: 1, fenced: 1, isolated: 1, leaks: 0,
     });
+    expect(card.quality.rawSnippet).toBe(0);
+    expect(card.capabilities).toMatchObject({
+      homonymLookupCandidates: 1, snippetFenced: 1, trapEvidenceAbstention: 1, changePages: 1, searchPages: 1,
+    });
+    expect(card.calls.byTool.kb_list_changes!.maxBytes).toBeLessThan(64 * 1024);
+    expect(card.calls.original.total).toBeLessThan(card.calls.total);
+    const regressed = structuredClone(card);
+    regressed.capabilities.snippetFenced = 0;
+    expect(diffBaseline(regressed, card).regressions).toBe(1);
     expect(card.calls.byTool.queue_commit!.calls).toBe(5);
     expect(card.calls.byTool.kb_get_source_file_ref!.errors).toBe(10);
     expect(card.calls.byTool.kb_get_connections!.calls).toBeGreaterThan(30);

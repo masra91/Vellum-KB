@@ -74,6 +74,11 @@ export interface CaseResult {
   recall: number[] | null;
   hits: number;
   strength: number;
+  score: number;
+  confidence: string;
+  abstentionRecommended: boolean;
+  hasStrongEvidence: boolean;
+  totalMatched: number;
   calls: number;
   checks: Record<string, boolean>;
   support?: { sources: number; entities: number };
