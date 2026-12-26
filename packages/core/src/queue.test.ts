@@ -272,3 +272,29 @@ describe('lease transactions', () => {
     expect((await store.getQueueStats(p, spaceId)).deadLetter).toBe(2);
   });
 });
+
+it('rejects more than 20 attempts and accepts the boundary', async () => {
+  await expect(enqueue({ maxAttempts: 21 })).rejects.toThrow(/maxAttempts/);
+  expect((await enqueue({ maxAttempts: 20 })).maxAttempts).toBe(20);
+});
+
+it('redacts worker errors before storage and on legacy reads', async () => {
+  await enqueue();
+  const w = await lease();
+  const error = [
+    'Timeout Bearer SECRET_TOKEN apiKey=SECRET password: "SECRET phrase" secret=SECRET',
+    'https://blob.test/path?sig=SECRET&sv=1',
+    '    at privateWorker (/Users/dev/worker.ts:13:2)',
+    '/home/dev/service.js:15:2',
+    'x'.repeat(550),
+  ].join('\n');
+  const { workItem } = await store.failWork(p, { ...proof(w), error, retryable: false });
+  const stored = store['partitions'].get(JSON.stringify([p.tenantId, spaceId]))!.work.get(w.id)!;
+  expect(stored.errors).toEqual(workItem.errors);
+  expect(stored.errors[0]!.message).toHaveLength(500);
+  expect(stored.errors[0]!.message).toContain('Timeout');
+  expect(stored.errors[0]!.message).not.toMatch(/SECRET|privateWorker|\/Users|\/home/);
+  stored.errors[0]!.message = error;
+  expect(JSON.stringify(await store.listWorkItems(p, spaceId))).not.toContain('SECRET');
+  expect(JSON.stringify(await store.requeueDeadLetter(p, spaceId, w.id, why))).not.toContain('SECRET');
+});

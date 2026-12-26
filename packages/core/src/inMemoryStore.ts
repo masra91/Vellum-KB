@@ -27,6 +27,7 @@ import type {
   WorkItemStatus,
 } from './contracts.js';
 import { type AuditInput, clearance, now, Operation, Partition } from './partition.js';
+import { sanitizeWorkItem } from './workErrors.js';
 import * as queue from './queue.js';
 import { newUlid } from './ulid.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
@@ -63,9 +64,12 @@ interface Options {
 export class InMemorySpaceStore implements SpaceStore {
   private readonly partitions = new Map<string, Partition>();
 
+  private readonly globalAudit: AuditEntry[] = [];
+
   close() {
     for (const d of this.partitions.values()) d.index.close();
     this.partitions.clear();
+    this.globalAudit.length = 0;
   }
 
   async getSpace(tenantId: string, spaceId: string) {
@@ -111,8 +115,19 @@ export class InMemorySpaceStore implements SpaceStore {
 
   async appendAudit(entry: AuditInput): Promise<AuditEntry> {
     const d = this.partitions.get(partitionKey(entry.tenantId, entry.spaceId));
-    if (!d) throw new Error('Space not found');
-    return structuredClone(d.append(entry));
+    if (d) return structuredClone(d.append(entry));
+    if (entry.action !== 'auth.denied') throw new Error('Space not found');
+    assertText(entry.why, 'Audit why');
+    const denial = {
+      ...entry,
+      spaceId: '_global',
+      serverSeen: { ...entry.serverSeen, requestedSpaceId: entry.spaceId },
+      id: newUlid(),
+      ts: entry.ts ?? now(),
+      sequence: this.globalAudit.length + 1,
+    };
+    this.globalAudit.push(structuredClone(denial));
+    return denial;
   }
 
   private run<T>(
@@ -253,10 +268,21 @@ export class InMemorySpaceStore implements SpaceStore {
   }
 
   async listSources(p: PrincipalContext, spaceId: string) {
-    return this.run(p, spaceId, 'kb.source.read_passage', 'List source records', (op) => {
-      const { visible, withheldCount } = op.filter([...op.data.sources.values()].map((row) => row.source));
-      return { sources: visible, withheldCount };
-    });
+    return this.run(
+      p,
+      spaceId,
+      'kb.source.read_passage',
+      'List source records',
+      (op) => {
+        const { visible, withheldCount } = op.filter([...op.data.sources.values()].map((row) => row.source));
+        const sources =
+          p.scopes.includes('admin') || p.scopes.includes('read_sources')
+            ? visible
+            : visible.map((source) => ({ ...source, preview: '' }));
+        return { sources, withheldCount };
+      },
+      { scope: 'read' },
+    );
   }
 
   async getSource(p: PrincipalContext, spaceId: string, sourceId: string) {
@@ -478,7 +504,8 @@ export class InMemorySpaceStore implements SpaceStore {
         const { sourceId, quote, claimId, entityId } = citation;
         const row = op.data.sources.get(sourceId);
         const sourceExists = !!row && op.visible(sourceId);
-        const quoteMatched = sourceExists && verifyQuoteInSource(row.rawContent, quote).matched;
+        const quoteMatched =
+          sourceExists && row.source.status === 'accepted' && verifyQuoteInSource(row.rawContent, quote).matched;
         const claimExists = claimId === undefined ? undefined : op.data.claims.has(claimId) && op.visible(claimId);
         const entityExists =
           entityId === undefined ? undefined : op.data.entities.has(entityId) && op.visible(entityId);
@@ -714,6 +741,7 @@ export class InMemorySpaceStore implements SpaceStore {
       (op) =>
         [...op.data.work.values()]
           .filter((w) => (!status || w.status === status) && op.visible(w.id))
+          .map(sanitizeWorkItem)
           .map((w) => {
             if (w.leasedByPrincipal === p.principalId && w.leasedByConnection === p.connectionId) return w;
             const { leaseToken, ...safe } = w;

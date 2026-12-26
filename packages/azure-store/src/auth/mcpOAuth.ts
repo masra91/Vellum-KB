@@ -132,12 +132,7 @@ export function createMcpOAuth(
       const { clientId, redirect } = validate(params);
       const verifier = params.get('code_verifier') ?? '',
         code = params.get('code') ?? '';
-      check(
-        params.get('grant_type') === 'authorization_code' &&
-          /^[\w-]{43}$/.test(code) &&
-          /^[\w.~-]{43,128}$/.test(verifier),
-        'Invalid grant',
-      );
+      check(params.get('grant_type') === 'authorization_code' && /^[\w-]{43}$/.test(code), 'Invalid grant');
       const rowKey = digest(code);
       const grant = await table.getEntity<{
         clientId: string;
@@ -150,12 +145,12 @@ export function createMcpOAuth(
         allowed(grant.principalId) &&
           grant.expires > Date.now() &&
           clientId === grant.clientId &&
-          redirect === grant.redirect &&
-          equal(challenge(verifier), grant.pkce),
+          redirect === grant.redirect,
         'Invalid grant',
       );
-      // Conditional consumption is shared by every ACA replica.
+      // Consume before checking PKCE so a failed verifier cannot be retried on any replica.
       await table.deleteEntity('code', rowKey, { etag: grant.etag });
+      check(/^[\w.~-]{43,128}$/.test(verifier) && equal(challenge(verifier), grant.pkce), 'Invalid grant');
       return {
         access_token: await jwt.sign(
           audience,

@@ -1,11 +1,12 @@
+import type { TableClient } from '@azure/data-tables';
 import type { AzureSpaceStore } from './azureSpaceStore.js';
-import { check, findRow, id, immutable, retry, status, system, Tx } from './storage.js';
+import { check, decode, findRow, id, immutable, retry, status, system, Tx } from './storage.js';
 import { buildSnapshot, indexPath } from './sqliteSnapshot.js';
 import { publish } from './queue.js';
 
 async function consistent(t: Tx) {
   const row = await findRow(t.db.table, t.pk, 'head!');
-  if (row?.etag !== t.row('head', '')!.etag)
+  if (!row || decode<'head'>(row).headSequence !== t.head.headSequence)
     throw Object.assign(new Error('Space changed'), { statusCode: 412 });
 }
 function maintain<T>(
@@ -21,7 +22,8 @@ function maintain<T>(
     t.seen.operation = operation;
     t.level = 'embargoed';
     const result = await fn(t);
-    await t.finish(operation === 'Rebuild search index' ? 'index.rebuild' : 'kb.changes.read', operation);
+    const writeHead = operation === 'Rebuild search index';
+    await t.finish(writeHead ? 'index.rebuild' : 'kb.changes.read', operation, { writeHead });
     return result;
   });
 }
@@ -80,7 +82,7 @@ export function gcOrphanBlobs(
     // candidate but hasn't referenced it yet must now retry with a new ID.
     t.level = 'embargoed';
     t.seen = { operation: 'gc', candidateCount: candidates.size };
-    await t.finish('kb.changes.read', 'Repair artifacts and collect orphan blobs');
+    await t.finish('kb.changes.read', 'Repair artifacts and collect orphan blobs', { writeHead: true });
     let deleted = 0;
     for (const [path, ifMatch] of candidates) {
       try {
@@ -92,4 +94,19 @@ export function gcOrphanBlobs(
     }
     return deleted;
   });
+}
+
+export async function gcExpiredOAuthCodes(tokens: TableClient) {
+  const now = Date.now();
+  for await (const row of tokens.listEntities<{ expires: number }>({
+    queryOptions: { filter: "PartitionKey eq 'code'" },
+  })) {
+    if (!row.rowKey || !row.etag || !(row.expires <= now)) continue;
+    try {
+      await tokens.deleteEntity('code', row.rowKey, { etag: row.etag });
+    } catch (e) {
+      // Another replica may have consumed or collected it since the scan.
+      if (status(e) !== 404 && status(e) !== 412) throw e;
+    }
+  }
 }

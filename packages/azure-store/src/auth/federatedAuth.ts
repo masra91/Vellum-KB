@@ -145,11 +145,19 @@ export function createFederatedAuth(origin: string, jwt: Signer, config: Provide
     keys.set(name, createRemoteJWKSet(new URL(providers[name].keys)));
     return true;
   });
+  function localPath(path: unknown) {
+    check(
+      typeof path === 'string' && path.startsWith('/') && !path.startsWith('//') && !/[\\\r\n\t]/.test(path),
+      'Invalid login continuation',
+    );
+    return path;
+  }
   const callback = (name: Provider) => origin + '/auth/callback/' + name;
   return {
     enabled,
     async start(name: Provider, continuation = '/') {
       check(enabled.includes(name), 'Provider disabled');
+      localPath(continuation);
       const spec = providers[name],
         clientId = config[name]!.clientId;
       const state = fresh(),
@@ -223,7 +231,7 @@ export function createFederatedAuth(origin: string, jwt: Signer, config: Provide
       );
       const identity: Identity = { provider: name, issuer: spec.issuer, subject: payload.sub };
       const displayName = typeof payload.name === 'string' ? payload.name : name + ' account';
-      return { identity, displayName, continuation: String(login.continuation) };
+      return { identity, displayName, continuation: localPath(login.continuation) };
     },
   };
 }

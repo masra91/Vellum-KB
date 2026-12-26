@@ -1,3 +1,4 @@
+import { newUlid } from '@vellum/core';
 import type {
   ClaimWorkInput,
   CommitWorkInput,
@@ -107,12 +108,16 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
     .sort(
       (a, b) => b.priority - a.priority || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
     );
+  let expired = 0;
   for (const w of candidates) {
     if (w.inputRefs.some((ref) => !tx.visible('entity', ref) && tx.get('source', ref)?.status !== 'accepted'))
       continue;
-    tx.require('work', w.id);
-    tx.subjects.workItemId = w.id;
     if (w.attempt >= w.maxAttempts) {
+      // Bound cleanup per claim to leave room for the lease and its audit in the EGT.
+      if (expired >= 20) continue;
+      expired++;
+      const level = tx.level;
+      tx.require('work', w.id);
       w.errors.push({
         attempt: w.attempt,
         at: tx.now,
@@ -122,9 +127,26 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
       });
       w.errors = w.errors.slice(-20);
       transition(tx, w, 'dead_letter');
-      tx.seen.expiredWorkItemId = w.id;
-      break;
+      const auditId = newUlid();
+      tx.put('audit', auditId, {
+        id: auditId,
+        tenantId: tx.tenantId,
+        spaceId: tx.spaceId,
+        principalId: tx.actor.principalId,
+        connectionId: tx.actor.connectionId,
+        ts: tx.now,
+        sequence: tx.head.headSequence,
+        action: 'queue.dead_letter',
+        why: 'Lease expired on final attempt',
+        subjectIds: { workItemId: w.id },
+        serverSeen: { expiredWorkItemId: w.id, attempt: w.attempt },
+        outcome: 'ok',
+      });
+      tx.level = level;
+      continue;
     }
+    tx.require('work', w.id);
+    tx.subjects.workItemId = w.id;
     const sources = [];
     for (const ref of w.inputRefs) {
       const s = tx.get('source', ref);
@@ -282,6 +304,12 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   ])
     if (!fresh.has(i)) tx.require('entity', i);
   for (const r of reviews) {
+    check(
+      r.options.length &&
+        r.options.every((o) => o.id.trim()) &&
+        new Set(r.options.map((o) => o.id)).size === r.options.length,
+      'A review requires distinct options',
+    );
     check(r.kind !== 'source_approval' && r.kind !== 'directive', 'Reserved review kind');
     for (const i of r.subjectIds)
       if (!fresh.has(i))
@@ -299,13 +327,13 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
       id: i,
       name: e.name,
       kind: e.kind,
-      aliases: e.aliases ?? [],
-      tags: e.tags ?? [],
-      summary: e.summary ?? '',
+      aliases: e.aliases ?? previous?.aliases ?? [],
+      tags: e.tags ?? previous?.tags ?? [],
+      summary: e.summary ?? previous?.summary ?? '',
       confidence: confidence(e.confidence),
       version: (previous?.version ?? 0) + 1,
       sensitivity: tx.level,
-      derivedFrom: e.derivedFrom,
+      derivedFrom: [...new Set([...(previous?.derivedFrom ?? []), ...e.derivedFrom])],
       updatedAt: now,
     });
   });

@@ -252,7 +252,8 @@ export function createAzureAuthResolver(options: AuthOptions) {
             const proof = await jwt.sign('consent', { binding, csrf, sub: principal.principalId }, 300);
             res.writeHead(200, {
               'Content-Security-Policy':
-                "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+                "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' " +
+                new URL(binding.redirect).origin,
               'Content-Type': 'text/html; charset=utf-8',
             });
             // The redirect is strictly matched against fixed callback patterns.

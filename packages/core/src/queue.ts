@@ -11,6 +11,7 @@ import type {
   WorkItemStatus,
   SensitivityLabel,
 } from './contracts.js';
+import { sanitizeWorkError, sanitizeWorkItem } from './workErrors.js';
 import { now, Operation } from './partition.js';
 import { mostRestrictive } from './sensitivity.js';
 import { newUlid } from './ulid.js';
@@ -23,7 +24,8 @@ function after(seconds: number) {
 }
 
 export function transition(item: WorkItem, status: WorkItemStatus): WorkItem {
-  const { leaseToken, leasedByConnection, leasedByPrincipal, leasedAt, leaseExpiresAt, ...rest } = item;
+  const { leaseToken, leasedByConnection, leasedByPrincipal, leasedAt, leaseExpiresAt, ...rest } =
+    sanitizeWorkItem(item);
   return { ...rest, status, etag: newUlid(), updatedAt: now() };
 }
 
@@ -36,7 +38,8 @@ export function enqueue(op: Operation, input: EnqueueWorkInput): WorkItem {
   const depth = parent ? parent.depth + 1 : 0;
   if (depth > 2) throw new Error('Maximum work depth is 2');
   const maxAttempts = input.maxAttempts ?? 3;
-  if (!Number.isSafeInteger(maxAttempts) || maxAttempts <= 0) throw new Error('Invalid maxAttempts');
+  if (!Number.isSafeInteger(maxAttempts) || maxAttempts <= 0 || maxAttempts > 20)
+    throw new Error('Invalid maxAttempts');
   if (!Number.isFinite(input.priority ?? 0)) throw new Error('Invalid priority');
   for (const id of input.inputRefs) {
     op.requireVisible(id);
@@ -127,7 +130,7 @@ export function claim(op: Operation, input: ClaimWorkInput): ClaimWorkResult | n
     if (item.attempt >= item.maxAttempts) {
       const dead = transition(item, 'dead_letter');
       dead.errors = [
-        ...item.errors,
+        ...dead.errors,
         {
           attempt: item.attempt,
           at: now(),
@@ -188,7 +191,7 @@ export function heartbeat(op: Operation, input: HeartbeatWorkInput) {
   const current = requireLease(op, input);
   const leaseExpiresAt = after(input.extendSeconds ?? 300);
   const item = {
-    ...current,
+    ...sanitizeWorkItem(current),
     leaseExpiresAt: leaseExpiresAt > current.leaseExpiresAt! ? leaseExpiresAt : current.leaseExpiresAt,
     updatedAt: now(),
     etag: newUlid(),
@@ -203,12 +206,12 @@ export function fail(op: Operation, input: FailWorkInput) {
   const deadLettered = !input.retryable || current.attempt >= current.maxAttempts;
   const workItem = transition(current, deadLettered ? 'dead_letter' : 'queued');
   workItem.errors = [
-    ...current.errors,
+    ...workItem.errors,
     {
       at: now(),
       attempt: current.attempt,
       connectionId: op.principal.connectionId,
-      message: input.error,
+      message: sanitizeWorkError(input.error),
       retryable: input.retryable,
     },
   ];

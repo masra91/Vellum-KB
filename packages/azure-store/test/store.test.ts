@@ -4,7 +4,7 @@ import type { PrincipalContext, CommitWorkInput } from '@vellum/core/contracts';
 import { AzureSpaceStore } from '../src/azureSpaceStore.js';
 import { backupSpaceTablesToBlob, gcOrphanBlobs, rebuildSpaceIndex } from '../src/maintenance.js';
 import { emulator } from './emulator.js';
-import { rank } from '../src/storage.js';
+import { hashInput, rank } from '../src/storage.js';
 import { readdir } from 'node:fs/promises';
 const clients = emulator();
 const p: PrincipalContext = {
@@ -47,7 +47,8 @@ async function fixture() {
     headSequence: 0,
   });
   const input = { spaceId, title: 'Record', content: 'Apples are delicious.', why };
-  const { source } = await store.addSource(p, input);
+  const added = await store.addSource(p, input);
+  const { source } = added;
   const lease = async () => {
     const { workItem: w } = (await store.claimWork(p, { spaceId, leaseSeconds: 10 }))!;
     const commit: CommitWorkInput = {
@@ -72,7 +73,7 @@ async function fixture() {
     };
     return commit;
   };
-  return { spaceId, tenantId, store, lease, input, source, tick: (ms: number) => (time += ms) };
+  return { spaceId, tenantId, store, lease, input, source, added, tick: (ms: number) => (time += ms) };
 }
 test('EGT validates quotes, base sequence, batch size and replay hashes', async () => {
   const { store, lease, spaceId, tenantId } = await fixture();
@@ -279,4 +280,210 @@ test('follow-up commit updates the entity version, removes stale index hits and 
   expect((await store.getEntity(p, spaceId, 'fruit'))?.entity.version).toBe(2);
   expect((await store.search(p, spaceId, 'quince')).hits).toHaveLength(0);
   expect((await store.search(p, spaceId, 'orchards')).hits).toHaveLength(1);
+});
+
+test('live audits outrank pre-bootstrap denials and paginate across tied timestamps', async () => {
+  const { store, tenantId, spaceId: template } = await fixture();
+  const spaceId = randomUUID();
+  const space = (await store.getSpace(tenantId, template))!;
+  for (let i = 0; i < 12; i++) {
+    const entry = await store.appendAudit({
+      tenantId,
+      spaceId,
+      principalId: 'anonymous',
+      connectionId: 'anonymous',
+      action: 'auth.denied',
+      subjectIds: {},
+      why,
+      outcome: 'rejected',
+      serverSeen: {},
+    });
+    expect(entry.sequence).toBe(0);
+  }
+  await store.createSpaceIfMissing({ ...space, spaceId });
+  await store.addSource(p, { spaceId, title: 'First', content: 'First entry', why });
+  await Promise.all(Array.from({ length: 10 }, () => store.listEntities(p, spaceId)));
+  const { recentAudit } = await store.getOverview(p, spaceId);
+  expect(recentAudit).toHaveLength(10);
+  expect(recentAudit.every((a) => a.action === 'kb.entity.read')).toBe(true);
+  const first = await store.queryAudit(p, { spaceId, limit: 5 });
+  const second = await store.queryAudit(p, { spaceId, cursor: first.nextCursor });
+  const ids = [...first.entries, ...second.entries].map((a) => a.id);
+  expect(new Set(ids).size).toBe(first.totalMatched);
+  expect(second.entries.slice(-12).every((a) => a.action === 'auth.denied')).toBe(true);
+});
+
+test('worker secrets are absent from stored failures, responses and legacy reads', async () => {
+  const { store, spaceId, tenantId, lease } = await fixture();
+  const x = await lease();
+  const error =
+    'Timeout Bearer SECRET_TOKEN apiKey=SECRET secret:SECRET password=SECRET ?sig=SECRET&v=1' +
+    '\n  at privateWorker (/tmp/job.ts:40:1)\n/home/user/app.js:10\n' +
+    'x'.repeat(550);
+  const { workItem } = await store.failWork(p, { ...x, error, retryable: false });
+  const partitionKey = tenantId + '__' + spaceId;
+  const rowKey = 'work!' + workItem.id;
+  const row = await clients.table.getEntity<{ data: string }>(partitionKey, rowKey);
+  expect(row.data).not.toMatch(/SECRET|privateWorker|\/tmp|\/home/);
+  expect(JSON.parse(row.data).errors).toEqual(workItem.errors);
+  expect(workItem.errors[0]!.message).toHaveLength(500);
+  expect(workItem.errors[0]!.message).toContain('Timeout');
+  workItem.errors[0]!.message = error;
+  await clients.table.updateEntity({ partitionKey, rowKey, data: JSON.stringify(workItem) }, 'Merge');
+  expect(JSON.stringify(await store.listWorkItems(p, spaceId))).not.toContain('SECRET');
+  expect(JSON.stringify(await store.requeueDeadLetter(p, spaceId, workItem.id, why))).not.toContain('SECRET');
+  expect(JSON.stringify(await store.claimWork(p, { spaceId }))).not.toContain('SECRET');
+});
+
+test('listSpaces denies write-only and empty grants', async () => {
+  const { store, spaceId } = await fixture();
+  const principal = { ...p, allowedSpaces: [spaceId] };
+  await expect(store.listSpaces({ ...principal, scopes: ['add_source'] })).rejects.toThrow(/denied/);
+  await expect(store.listSpaces({ ...principal, scopes: [] })).rejects.toThrow(/denied/);
+  expect(await store.listSpaces({ ...principal, scopes: ['read'] })).toHaveLength(1);
+});
+
+test('lists metadata with read while protecting source text and passages', async () => {
+  const { store, spaceId, source } = await fixture();
+  const reader: PrincipalContext = { ...p, scopes: ['read'] };
+  const { sources } = await store.listSources(reader, spaceId);
+  expect(sources).toMatchObject([{ id: source.id, title: source.title, preview: '' }]);
+  await expect(store.getSource(reader, spaceId, source.id)).rejects.toThrow(/denied/);
+  await expect(store.getSourcePassage(reader, spaceId, source.id, {}, why)).rejects.toThrow(/denied/);
+  await expect(store.listSources({ ...p, scopes: ['read_sources'] }, spaceId)).rejects.toThrow(/denied/);
+});
+
+test('idempotency keys span enqueue and commit but still detect per-action conflicts', async () => {
+  const { store, spaceId, lease } = await fixture();
+  const idempotencyKey = randomUUID();
+  const input = { spaceId, inputRefs: [], type: 'custom' as const, priority: 50, idempotencyKey, why };
+  const { workItem } = await store.enqueueWork(p, input);
+  const x = { ...(await lease()), idempotencyKey };
+  expect(x.workItemId).toBe(workItem.id);
+  expect((await store.commitWork(p, x)).idempotentReplay).toBe(false);
+  expect((await store.enqueueWork(p, input)).idempotentReplay).toBe(true);
+  expect((await store.commitWork(p, x)).idempotentReplay).toBe(true);
+  await expect(store.enqueueWork(p, { ...input, priority: 0 })).rejects.toThrow(/hash conflict/);
+  await expect(store.commitWork(p, { ...x, result: {} })).rejects.toThrow(/hash conflict/);
+});
+
+test('entity updates union provenance and retain omitted aliases, tags and summary', async () => {
+  const { store, spaceId, lease, source, input } = await fixture();
+  const first = await lease();
+  const metadata = { aliases: ['Malus'], tags: ['red'], summary: 'Apple tree' };
+  Object.assign(first.result.entities![0]!, metadata);
+  await store.commitWork(p, first);
+  const added = await store.addSource(p, { ...input, content: 'Another apple' });
+  const next = await lease();
+  next.result.entities![0]!.derivedFrom = [added.source.id, source.id];
+  await store.commitWork(p, next);
+  expect((await store.getEntity(p, spaceId, 'Malus'))?.entity).toMatchObject({
+    ...metadata,
+    derivedFrom: [source.id, added.source.id],
+    version: 2,
+  });
+});
+
+test('commit rejects empty, blank or duplicate review choices atomically', async () => {
+  const { store, lease, spaceId } = await fixture();
+  const x = await lease();
+  const option = { id: 'a', label: 'A' };
+  for (const options of [[], [{ ...option, id: ' ' }], [option, option]]) {
+    x.result.reviews = [
+      {
+        kind: 'entity_merge',
+        subjectIds: ['fruit'],
+        sourceIds: [],
+        question: 'Merge?',
+        detail: '',
+        options,
+      },
+    ];
+    await expect(store.commitWork(p, x)).rejects.toThrow(/distinct options/);
+  }
+  expect(await store.listReviews(p, spaceId)).toHaveLength(0);
+  expect((await store.listEntities(p, spaceId)).entities).toHaveLength(0);
+});
+
+test('repeated citations download each accepted source once per call', async () => {
+  const { store, spaceId, source } = await fixture();
+  const get = vi.spyOn(clients.container, 'getBlobClient');
+  try {
+    const refs = ['Apples', 'delicious', 'missing'].map((quote) => ({ quote, sourceId: source.id }));
+    expect((await store.checkCitations(p, spaceId, refs)).map((r) => r.valid)).toEqual([true, true, false]);
+    expect(get).toHaveBeenCalledTimes(1);
+    await store.checkCitations(p, spaceId, refs);
+    expect(get).toHaveBeenCalledTimes(2);
+  } finally {
+    get.mockRestore();
+  }
+});
+
+test('claim skips expired final attempts and leases the next ready item', async () => {
+  const { store, spaceId, tick } = await fixture();
+  const { workItem } = await store.enqueueWork(p, {
+    spaceId,
+    inputRefs: [],
+    type: 'custom',
+    priority: 100,
+    maxAttempts: 1,
+    why,
+  });
+  expect((await store.claimWork(p, { spaceId, leaseSeconds: 1 }))?.workItem.id).toBe(workItem.id);
+  tick(2000);
+  const next = await store.claimWork(p, { spaceId });
+  expect(next?.workItem.type).toBe('extract_source');
+  const trail = await store.queryAudit(p, { spaceId, action: 'queue.dead_letter' });
+  expect(trail.entries).toMatchObject([{ subjectIds: { workItemId: workItem.id } }]);
+  expect(await store.listWorkItems(p, spaceId, 'dead_letter')).toMatchObject([{ id: workItem.id }]);
+});
+
+test('concurrent read audits leave the head unchanged during rebuild and backup', async () => {
+  const { store, tenantId, spaceId } = await fixture();
+  const table = clients.table;
+  const get = table.getEntity.bind(table);
+  const pk = tenantId + '__' + spaceId;
+  for (const maintain of [rebuildSpaceIndex, backupSpaceTablesToBlob]) {
+    let checks = 0;
+    let reading = false;
+    const spy = vi.spyOn(table, 'getEntity').mockImplementation(async (partition, key, options) => {
+      // Interleave real reads between the maintenance scan and its consistency check.
+      if (!reading && key === 'head!' && ++checks === 2) {
+        reading = true;
+        const before = await get(pk, key);
+        await Promise.all(Array.from({ length: 12 }, () => store.listEntities(p, spaceId)));
+        expect((await get(pk, key)).etag).toBe(before.etag);
+        if (maintain === backupSpaceTablesToBlob) {
+          // A lease changes the ETag without advancing the knowledge sequence.
+          await store.claimWork(p, { spaceId });
+          expect((await get(pk, key)).etag).not.toBe(before.etag);
+        }
+        reading = false;
+      }
+      return get(partition, key, options);
+    });
+    try {
+      await maintain(store, tenantId, spaceId);
+      expect(checks).toBe(2);
+    } finally {
+      spy.mockRestore();
+    }
+  }
+  expect((await store.queryAudit(p, { spaceId, action: 'kb.entity.read' })).totalMatched).toBe(24);
+});
+
+test('legacy receipts still guard their original action after key migration', async () => {
+  const { spaceId, tenantId, store, added, input } = await fixture();
+  const idempotencyKey = randomUUID();
+  const payload = { ...input, idempotencyKey };
+  await clients.table.createEntity({
+    partitionKey: tenantId + '__' + spaceId,
+    rowKey: 'receipt!' + hashInput([p.principalId, p.connectionId, idempotencyKey]),
+    data: JSON.stringify({ hash: hashInput(payload), result: added }),
+    sensitivity: 'internal',
+  });
+  expect((await store.addSource(p, payload)).idempotentReplay).toBe(true);
+  await expect(store.addSource(p, { ...payload, title: 'Changed' })).rejects.toThrow(/hash conflict/);
+  const task = { spaceId, idempotencyKey, why, type: 'custom' as const, inputRefs: [] };
+  expect((await store.enqueueWork(p, task)).idempotentReplay).toBe(false);
 });

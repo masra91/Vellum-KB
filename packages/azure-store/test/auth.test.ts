@@ -22,6 +22,7 @@ import {
   revokeBearerToken,
   verifyBearerToken,
   reserveItems,
+  gcExpiredOAuthCodes,
 } from '../src/index.js';
 
 const clients = emulator();
@@ -174,7 +175,7 @@ test('Azurite stores only a PAT digest, enforces policy, daily quota and revocat
   await revokeBearerToken(clients.tokens, record.tokenHash);
   expect(await verifyBearerToken(clients.tokens, token, allowed)).toBeNull();
 });
-test('bounded DCR and audience bound single-use authorization codes with S256', async () => {
+test('burns authorization codes on failed PKCE and allows one exchange of a fresh code', async () => {
   const oauth = createMcpOAuth(origin, key, jwt, clients.tokens, allowed);
   for (const host of ['localhost', '127.0.0.1', '[::1]'])
     expect(!!callback('http://' + host + ':8080/oauth/callback')).toBe(true);
@@ -204,6 +205,8 @@ test('bounded DCR and audience bound single-use authorization codes with S256', 
   const incorrect = new URLSearchParams(form);
   incorrect.set('code_verifier', randomBytes(32).toString('base64url'));
   await expect(oauth.exchange(incorrect)).rejects.toThrow();
+  await expect(oauth.exchange(form)).rejects.toThrow();
+  form.set('code', new URL(await oauth.authorize(binding, principalId)).searchParams.get('code')!);
   const results = await Promise.allSettled([oauth.exchange(form), oauth.exchange(form)]);
   expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
   for (const r of results)
@@ -213,7 +216,11 @@ test('bounded DCR and audience bound single-use authorization codes with S256', 
       expect((await resolver('').resolveRequest(req(auth, 'POST', '/mcp'))).ok).toBe(false);
     }
 });
-test('HTTP metadata, authorization consent, bounded DCR and callback recovery', async () => {
+test.each([
+  'https://chatgpt.com/connector_platform_oauth_redirect',
+  'https://claude.ai/api/mcp/auth_callback',
+  'http://localhost:5301/oauth/callback',
+])('consent CSP permits only self and the validated callback origin for %s', async (redirect_uri) => {
   const r = resolver();
   const server = createServer((req, res) => {
     void r.handleAuthRoute(req, res);
@@ -231,7 +238,6 @@ test('HTTP metadata, authorization consent, bounded DCR and callback recovery', 
     ).toEqual(['S256']);
     const recovery = await fetch(base + '/auth/callback/microsoft');
     expect(recovery.headers.get('content-security-policy')).toContain("default-src 'none'");
-    const redirect_uri = 'https://chatgpt.com/connector_platform_oauth_redirect';
     const dcr = await fetch(base + '/oauth/register', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -251,6 +257,11 @@ test('HTTP metadata, authorization consent, bounded DCR and callback recovery', 
     });
     const target = base + '/oauth/authorize?' + query;
     const consent = await fetch(target, { headers: { cookie } });
+    const csp = consent.headers.get('content-security-policy')!;
+    expect(csp).not.toContain('*');
+    expect(csp.split(';').map((part) => part.trim())).toContain(
+      "form-action 'self' " + new URL(redirect_uri).origin,
+    );
     const proof = /name="proof" value="([^"]+)"/.exec(await consent.text())?.[1]!;
     const result = await fetch(target, {
       headers: { cookie, origin },
@@ -273,4 +284,26 @@ test('optional identity links require an explicit enabled row scoped to the tena
   expect(await linkedPrincipal(clients.tokens, 'other', other)).toBe(rowKey);
   await clients.tokens.updateEntity({ partitionKey: 'tenant', rowKey, enabled: false }, 'Merge');
   await expect(linkedPrincipal(clients.tokens, 'tenant', other)).rejects.toThrow(/denied/);
+});
+
+test('federated login allows only local continuations', async () => {
+  const fed = createFederatedAuth(origin, jwt, { microsoft: client });
+  for (const path of ['https://other.test', '//other.test', '/\\other.test', '/\t/other.test', 'relative'])
+    await expect(fed.start('microsoft', path)).rejects.toThrow(/continuation/);
+  const path = '/oauth/authorize?state=x';
+  const { cookie } = await fed.start('microsoft', path);
+  const signed = cookie.split(';')[0]!.split('=')[1]!;
+  expect((await jwt.verify('login', signed)).continuation).toBe(path);
+});
+
+test('maintenance removes expired codes and preserves active codes and other partitions', async () => {
+  const { tokens } = clients;
+  const expires = Date.now() - 1000;
+  await tokens.createEntity({ partitionKey: 'code', rowKey: 'expired', expires });
+  await tokens.createEntity({ partitionKey: 'code', rowKey: 'live', expires: Date.now() + 90000 });
+  await tokens.createEntity({ partitionKey: 'pat', rowKey: 'expired', expires });
+  await gcExpiredOAuthCodes(tokens);
+  await expect(tokens.getEntity('code', 'expired')).rejects.toMatchObject({ statusCode: 404 });
+  expect(await tokens.getEntity('code', 'live')).toBeDefined();
+  expect(await tokens.getEntity('pat', 'expired')).toBeDefined();
 });

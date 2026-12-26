@@ -1,3 +1,4 @@
+import { sanitizeWorkError } from '@vellum/core';
 import type {
   SpaceStore,
   SpaceRecord,
@@ -23,6 +24,7 @@ import {
   check,
   digest,
   fence,
+  findRow,
   id,
   immutable,
   members,
@@ -66,7 +68,10 @@ function filtered<K extends 'source' | 'entity' | 'claim'>(tx: Tx, k: K) {
 }
 function auditRows(tx: Tx) {
   // Free text reasons and self reports may mention any record in the space.
-  return tx.ceiling === 3 ? tx.all('audit').sort((a, b) => b.sequence - a.sequence) : [];
+  if (tx.ceiling !== 3) return [];
+  return tx
+    .all('audit')
+    .sort((a, b) => b.sequence - a.sequence || b.ts.localeCompare(a.ts) || b.id.localeCompare(a.id));
 }
 function canAudit(tx: Tx, p: Principal) {
   return can(p, 'audit_read') && members(p, tx.head)?.role === 'owner';
@@ -95,10 +100,9 @@ export class AzureSpaceStore implements SpaceStore {
         headSequence: exists ? t.head.headSequence : 0,
         indexSequence: exists ? t.head.indexSequence : 0,
         indexHash: exists ? t.head.indexHash : undefined,
-        auditSequence: exists ? t.head.auditSequence : 0,
       };
       t.seen.operation = 'space.upsert';
-      await t.finish('kb.changes.read', 'Configure space membership and defaults');
+      await t.finish('kb.changes.read', 'Configure space membership and defaults', { writeHead: true });
     });
   }
   async getSpace(tenantId: string, spaceId: string) {
@@ -121,7 +125,7 @@ export class AzureSpaceStore implements SpaceStore {
       const s = JSON.parse(r.data) as SpaceRecord;
       if (members(p, s))
         spaces.push(
-          await this.run(p, s.spaceId, 'kb.changes.read', 'List accessible spaces', null, [], async (t) =>
+          await this.run(p, s.spaceId, 'kb.changes.read', 'List accessible spaces', 'read', [], async (t) =>
             publicSpace(t.head),
           ),
         );
@@ -139,7 +143,7 @@ export class AzureSpaceStore implements SpaceStore {
           ...entry,
           agentClaimed: entry.agentClaimed ?? {},
           id: t.auditId,
-          sequence: t.clock(),
+          sequence: 0,
           ts: t.now,
         };
         await this.db.table.createEntity({
@@ -153,7 +157,7 @@ export class AzureSpaceStore implements SpaceStore {
       }
       // Unknown actor and denial details are visible only to a fully cleared owner.
       t.level = 'embargoed';
-      return t.finish(entry.action, why(entry.why), entry);
+      return t.finish(entry.action, why(entry.why), { explicit: entry });
     });
   }
   private async run<T>(
@@ -161,7 +165,7 @@ export class AzureSpaceStore implements SpaceStore {
     spaceId: string,
     action: Action,
     reason: string,
-    scope: ConnectionScope | null,
+    scope: ConnectionScope,
     kinds: readonly Kinds[number][],
     fn: (t: Tx) => Promise<T>,
   ): Promise<T> {
@@ -171,13 +175,18 @@ export class AzureSpaceStore implements SpaceStore {
         const t = new Tx(this.db, p.tenantId, spaceId, p);
         exists = await t.open();
         check(exists, 'Access denied');
-        if (scope) t.authorize(p, scope);
-        else check(members(p, t.head), 'Access denied');
+        t.authorize(p, scope);
         why(reason);
         await t.load(...kinds);
         const result = await fn(t);
+        // A read can span pages and blob downloads. Retry if data or membership changed.
+        if (
+          !t.tx.actions.length &&
+          (await findRow(t.db.table, t.pk, 'head!'))?.etag !== t.row('head', '')!.etag
+        )
+          throw Object.assign(new Error('Space changed'), { statusCode: 412 });
         t.seen.operation = action;
-        const actual = t.seen.expiredWorkItemId || t.seen.deadLettered ? 'queue.dead_letter' : action;
+        const actual = t.seen.deadLettered ? 'queue.dead_letter' : action;
         await t.finish(actual, reason);
         return result;
       });
@@ -208,7 +217,7 @@ export class AzureSpaceStore implements SpaceStore {
   addSource(p: Principal, x: AddSourceInput) {
     const reserve = this.budget(p);
     return this.run(p, x.spaceId, 'kb.source.add', x.why, 'add_source', [], async (t) =>
-      t.replay(x.idempotencyKey, x, async () => {
+      t.replay('kb.source.add', x.idempotencyKey, x, async () => {
         const sensitivity = x.sensitivity ?? t.head.defaultSensitivity;
         check(validLabel(sensitivity) && rank(sensitivity) <= t.ceiling, 'Access denied');
         check(x.content.trim() && Buffer.byteLength(x.content) <= 8 * 1024 * 1024, 'Invalid source length');
@@ -268,9 +277,10 @@ export class AzureSpaceStore implements SpaceStore {
     );
   }
   listSources(p: Principal, s: string) {
-    return this.run(p, s, 'kb.source.read_passage', 'List sources', 'read_sources', ['source'], async (t) => {
+    return this.run(p, s, 'kb.source.read_passage', 'List sources', 'read', ['source'], async (t) => {
       const { rows, withheldCount } = filtered(t, 'source');
-      return { sources: rows, withheldCount };
+      const sources = can(p, 'read_sources') ? rows : rows.map((source) => ({ ...source, preview: '' }));
+      return { sources, withheldCount };
     });
   }
   getSource(p: Principal, s: string, i: string) {
@@ -443,14 +453,14 @@ export class AzureSpaceStore implements SpaceStore {
   checkCitations(p: Principal, s: string, refs: CitationRef[], reason = 'Check citations') {
     return this.run(p, s, 'kb.citations.check', reason, 'read', knowledge, async (t) => {
       const results = [];
+      const blobs = new Map<string, string>();
       for (const citation of refs) {
         const src = t.get('source', citation.sourceId);
-        const quoteMatched = !!(
-          src &&
-          src.status === 'accepted' &&
-          citation.quote.trim() &&
-          (await t.raw(src)).includes(citation.quote)
-        );
+        let quoteMatched = false;
+        if (src?.status === 'accepted' && citation.quote.trim()) {
+          if (!blobs.has(src.id)) blobs.set(src.id, await t.raw(src));
+          quoteMatched = blobs.get(src.id)!.includes(citation.quote);
+        }
         const claimExists = citation.claimId ? t.visible('claim', citation.claimId) : undefined;
         const entityExists = citation.entityId ? t.visible('entity', citation.entityId) : undefined;
         results.push({
@@ -468,7 +478,7 @@ export class AzureSpaceStore implements SpaceStore {
   addDirective(p: Principal, x: AddDirectiveInput) {
     const reserve = this.budget(p);
     return this.run(p, x.spaceId, 'kb.directive.add', x.why, 'suggest', knowledge, async (t) =>
-      t.replay(x.idempotencyKey, x, async () => {
+      t.replay('kb.directive.add', x.idempotencyKey, x, async () => {
         const { spaceId, targetId, kind, summary, payload, idempotencyKey } = x;
         t.require(
           t.row('entity', targetId) ? 'entity' : t.row('claim', targetId) ? 'claim' : 'source',
@@ -578,7 +588,7 @@ export class AzureSpaceStore implements SpaceStore {
       can(p, 'queue_work') ? 'queue_work' : 'queue_admin',
       workKinds,
       async (t) =>
-        t.replay(x.idempotencyKey, x, async () => {
+        t.replay('queue.enqueue', x.idempotencyKey, x, async () => {
           const workItem = makeWork(t, x);
           await reserve();
           t.subjects.workItemId = workItem.id;
@@ -626,7 +636,7 @@ export class AzureSpaceStore implements SpaceStore {
       tx = t;
       t.subjects.workItemId = x.workItemId;
       check(x.idempotencyKey, 'Missing idempotency key');
-      return t.replay(x.idempotencyKey, x, async () => {
+      return t.replay('queue.commit', x.idempotencyKey, x, async () => {
         const saved = await commit(t, x);
         await reserve();
         return saved;
@@ -650,7 +660,7 @@ export class AzureSpaceStore implements SpaceStore {
           attempt: w.attempt,
           at: t.now,
           connectionId: p.connectionId,
-          message: x.error.slice(0, 512),
+          message: sanitizeWorkError(x.error),
           retryable: x.retryable,
         });
         w.errors = w.errors.slice(-20);
@@ -709,12 +719,14 @@ export class AzureSpaceStore implements SpaceStore {
             (!f.text || JSON.stringify(a).toLowerCase().includes(f.text.toLowerCase())),
         );
         const limit = Math.max(1, Math.min(500, f.limit ?? 100));
-        const page = all.filter((a) => !f.cursor || a.sequence < Number(f.cursor));
+        // Several entries can share a head sequence, even in the same millisecond.
+        // Resume after the immutable row rather than skipping the entire sequence.
+        const page = f.cursor ? all.slice(all.findIndex((a) => a.id === f.cursor) + 1) : all;
         const entries = page.slice(0, limit);
         return {
           entries,
           totalMatched: all.length,
-          nextCursor: page.length > limit ? String(entries.at(-1)!.sequence) : undefined,
+          nextCursor: page.length > limit ? entries.at(-1)!.id : undefined,
         };
       },
     );

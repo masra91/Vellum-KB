@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { TableTransaction, type TableClient } from '@azure/data-tables';
+import { newUlid, sanitizeWorkItem } from '@vellum/core';
 import type { ContainerClient } from '@azure/storage-blob';
 import type {
   AuditEntry,
@@ -97,7 +98,7 @@ type Records = {
   work: WorkItem;
   audit: AuditEntry;
   receipt: { hash: string; result: unknown };
-  head: SpaceRecord & { auditSequence: number; indexHash?: string };
+  head: SpaceRecord & { auditSequence?: number; indexHash?: string };
 };
 type Kind = keyof Records;
 export type Stored = {
@@ -109,7 +110,14 @@ export type Stored = {
 };
 export type Actor = { principalId: string; connectionId: string };
 export const system = { principalId: 'system', connectionId: 'maintenance' };
-export const decode = <K extends Kind>(row: Stored): Records[K] => JSON.parse(row.data);
+export function decode<K extends Kind>(row: Stored): Records[K] {
+  const value = JSON.parse(row.data);
+  // Older audit JSON used a separate counter (or a wall clock for denials).
+  // The table column has always held the partition's actual head sequence.
+  if (row.rowKey.startsWith('audit!')) value.sequence = row.sequence;
+  if (row.rowKey.startsWith('work!')) return sanitizeWorkItem(value) as Records[K];
+  return value;
+}
 const key = (k: Kind, i: string) => k + '!' + i;
 export async function findRow(table: TableClient, pk: string, rk: string) {
   try {
@@ -138,14 +146,14 @@ export function publicSpace(h: Records['head']): SpaceRecord {
   return space;
 }
 
-// One attempt owns its read set and write set. An ETag change anywhere in the
-// partition invalidates the head, so we can never publish a torn paged read.
+// Mutations conditionally replace the head. Read-only operations verify their
+// snapshot and append an audit without invalidating other readers' snapshots.
 export class Tx {
   readonly tx = new TableTransaction();
   readonly rows = new Map<string, Stored>();
   readonly pk: string;
   readonly prefix: string;
-  readonly auditId = id();
+  readonly auditId = newUlid();
   readonly now: string;
   readonly clock: () => number;
   head!: Records['head'];
@@ -257,11 +265,28 @@ export class Tx {
     this.head.updatedAt = this.now;
     return ++this.head.headSequence;
   }
-  async replay<T>(k: string | undefined, input: unknown, fn: () => Promise<T>): Promise<T> {
+  async replay<T>(
+    action: AuditEntry['action'],
+    k: string | undefined,
+    input: unknown,
+    fn: () => Promise<T>,
+  ): Promise<T> {
     if (k === undefined) return fn();
     check(k.trim() && k.length <= 512, 'Invalid idempotency key');
-    const rk = hashInput([this.actor.principalId, this.actor.connectionId, k]);
-    const r = await findRow(this.db.table, this.pk, key('receipt', rk));
+    const rk = hashInput([this.actor.principalId, this.actor.connectionId, action, k]);
+    let r = await findRow(this.db.table, this.pk, key('receipt', rk));
+    // Before action-scoped keys, the original audit recorded the receipt's action.
+    // Honor those retries without letting an old key shadow unrelated operations.
+    if (!r) {
+      const legacyKey = hashInput([this.actor.principalId, this.actor.connectionId, k]);
+      const legacy = await findRow(this.db.table, this.pk, key('receipt', legacyKey));
+      if (legacy) {
+        const { auditEntryId } = decode<'receipt'>(legacy).result as { auditEntryId: string };
+        const audit = await findRow(this.db.table, this.pk, key('audit', auditEntryId));
+        check(audit, 'Missing receipt audit');
+        if (decode<'audit'>(audit).action === action) r = legacy;
+      }
+    }
     const hash = hashInput(input);
     if (r) {
       check(rank(r.sensitivity) <= this.ceiling, 'Access denied');
@@ -275,7 +300,11 @@ export class Tx {
     this.put('receipt', rk, { hash, result });
     return result;
   }
-  async finish(action: AuditEntry['action'], why: string, explicit?: Partial<AuditEntry>) {
+  async finish(
+    action: AuditEntry['action'],
+    why: string,
+    { explicit, writeHead = false }: { explicit?: Partial<AuditEntry>; writeHead?: boolean } = {},
+  ) {
     const audit: AuditEntry = {
       tenantId: this.tenantId,
       spaceId: this.spaceId,
@@ -289,9 +318,19 @@ export class Tx {
       agentClaimed: this.agent,
       ...explicit,
       id: this.auditId,
-      sequence: ++this.head.auditSequence,
+      sequence: this.head.headSequence,
       ts: explicit?.ts ?? this.now,
     };
+    if (!writeHead && !this.tx.actions.length) {
+      await this.db.table.createEntity({
+        partitionKey: this.pk,
+        rowKey: key('audit', audit.id),
+        data: JSON.stringify(audit),
+        sequence: audit.sequence,
+        sensitivity: this.level,
+      });
+      return audit;
+    }
     this.put('audit', audit.id, audit);
     this.put('head', '', this.head, 'shareable');
     const actions = this.tx.actions;

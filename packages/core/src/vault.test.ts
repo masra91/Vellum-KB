@@ -21,7 +21,7 @@ beforeEach(async () => {
 afterEach(() => store.close());
 
 describe('synthetic field notebook', () => {
-  it('loads both complete spaces, including historical work, review choices and error traces', async () => {
+  it('loads both complete spaces, including historical work, review choices and sanitized errors', async () => {
     const lab = await store.getOverview(p, spaceId);
     expect(lab.counts).toEqual({ sources: 10, entities: 16, claims: 30, links: 24, openReviews: 4, auditEntries: 38 });
     expect(lab.queue).toMatchObject({ queued: 2, leased: 1, done: 3, needsReview: 2, deadLetter: 1, cancelled: 1 });
@@ -39,8 +39,8 @@ describe('synthetic field notebook', () => {
       'source_approval',
     ]);
     expect(reviews.every((r) => r.options.length >= 2)).toBe(true);
-    expect((await store.listWorkItems(p, spaceId, 'dead_letter'))[0]!.errors.at(-1)!.message).toContain(
-      'at alignFrames',
+    expect((await store.listWorkItems(p, spaceId, 'dead_letter'))[0]!.errors.at(-1)!.message).toBe(
+      'Sequence reconciliation stopped at missing frame 216.',
     );
     const graph = await store.getGraph(p, spaceId);
     expect(graph.edges).toHaveLength(24);
@@ -328,4 +328,44 @@ describe('ingest, decisions and audit custody', () => {
       Array.from({ length: all.totalMatched }, (_, i) => all.totalMatched - i),
     );
   });
+});
+
+it('records unknown-space denials globally without creating a space', async () => {
+  const entry = {
+    tenantId: p.tenantId,
+    spaceId: 'missing',
+    connectionId: p.connectionId,
+    principalId: p.principalId,
+    action: 'auth.denied' as const,
+    why,
+    serverSeen: {},
+    subjectIds: {},
+    outcome: 'rejected' as const,
+  };
+  expect(await store.appendAudit(entry)).toMatchObject({
+    spaceId: '_global',
+    sequence: 1,
+    serverSeen: { requestedSpaceId: 'missing' },
+  });
+  expect((await store.appendAudit(entry)).sequence).toBe(2);
+  expect(await store.getSpace(p.tenantId, 'missing')).toBeNull();
+  await expect(store.appendAudit({ ...entry, action: 'kb.search' })).rejects.toThrow(/not found/);
+});
+
+it('lists metadata with read while protecting source text and passages', async () => {
+  const reader: PrincipalContext = { ...p, scopes: ['read'] };
+  const { sources } = await store.listSources(reader, spaceId);
+  expect(sources.find((s) => s.id === 'run-17')).toMatchObject({ preview: '' });
+  await expect(store.getSource(reader, spaceId, 'run-17')).rejects.toThrow(/denied/);
+  await expect(store.getSourcePassage(reader, spaceId, 'run-17', {}, why)).rejects.toThrow(/denied/);
+  await expect(store.listSources({ ...p, scopes: ['read_sources'] }, spaceId)).rejects.toThrow(/denied/);
+});
+
+it('matches citations only for accepted sources', async () => {
+  const row = store['partitions'].get(JSON.stringify([p.tenantId, spaceId]))!.sources.get('run-17')!;
+  for (const status of ['pending_review', 'blocked', 'deleted', 'accepted'] as const) {
+    row.source.status = status;
+    const [check] = await store.checkCitations(p, spaceId, [{ sourceId: 'run-17', quote: '312 kWh' }]);
+    expect(check).toMatchObject({ valid: status === 'accepted', quoteMatched: status === 'accepted' });
+  }
 });

@@ -6,3 +6,4 @@ export * from './validators.js';
 export * from './ftsIndex.js';
 export * from './inMemoryStore.js';
 export * from './syntheticVault.js';
+export * from './workErrors.js';

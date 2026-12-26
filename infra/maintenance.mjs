@@ -1,6 +1,13 @@
-import { azureStorage, backupSpaceTablesToBlob, gcOrphanBlobs, rebuildSpaceIndex } from '@vellum/azure-store';
+import {
+  azureStorage,
+  backupSpaceTablesToBlob,
+  gcExpiredOAuthCodes,
+  gcOrphanBlobs,
+  rebuildSpaceIndex,
+} from '@vellum/azure-store';
 try {
-  const { store, tenantId, spaceId } = azureStorage();
+  const { store, tokens, tenantId, spaceId } = azureStorage();
+  await gcExpiredOAuthCodes(tokens);
   await backupSpaceTablesToBlob(store, tenantId, spaceId);
   await rebuildSpaceIndex(store, tenantId, spaceId);
   await gcOrphanBlobs(store, tenantId, spaceId, 24 * 3600 * 1000);
