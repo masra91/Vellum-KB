@@ -43,7 +43,7 @@ it('stays warming until the graph is ready, then pushes fresh Today totals on gr
     execFileSync('git', ['-C', vault, 'commit', '-m', 'Add an uncited source']);
     await refreshGraphProjection();
     await vi.waitFor(() => expect(paints).toEqual([[1, 3, 7, 9], [2, 3, 7, 9]]));
-    await vi.waitFor(async () => expect(await loadGraphProjection(vault)).toMatchObject({ sourceCount: 2, entityCount: 7, sourceMd: {} }));
+    await vi.waitFor(async () => expect(await loadGraphProjection(vault)).toMatchObject({ sourceCount: 2, entityCount: 7, connectionCount: 9, sourceMd: {} }));
 
     await refreshGraphProjection(); // unchanged HEAD is a no-op
     expect(paints).toHaveLength(2);

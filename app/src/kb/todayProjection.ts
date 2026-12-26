@@ -229,10 +229,10 @@ export function todayActivityFromFeed(
   });
 }
 
-/** The "Connections" stat = the total number of links across the graph (every precomputed incoming
- *  backlink is one edge). Read off the maintained graph projection (`graphProjectionForActive()!.data`);
- *  null/absent graph (warming) → 0. No live walk — the projection already precomputed the backlinks. */
+/** New snapshots count all resolved targets, including aliased links and entities outside Explore's
+ *  display limit. Older snapshots carry only the bounded literal backlink index. */
 export function countConnections(graph: GraphProjection | null | undefined): number {
+  if (graph?.connectionCount != null) return safeCount(graph.connectionCount);
   const backlinks = graph?.backlinks;
   if (!backlinks || typeof backlinks !== 'object') return 0;
   let n = 0;

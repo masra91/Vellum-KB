@@ -229,8 +229,8 @@ describe('v3 shell chrome (SPEC-0060 — top bar, brand-diamond motion, "you" ca
     expect(user!.textContent).not.toContain('kb-walkthrough-vault');
   });
 
-  it('uses the default library name when the configured name is blank', () => {
-    mountShell(root, '/Documents/raw-folder', '   ');
+  it.each(['   ', null, 42])('uses the default library name for a blank or invalid configured name (%j)', (name) => {
+    mountShell(root, '/Documents/raw-folder', name as string);
     const label = root.querySelector('.user-id span');
     expect(label?.textContent).toBe('My Library');
     expect(label?.getAttribute('title')).toBe('/Documents/raw-folder');

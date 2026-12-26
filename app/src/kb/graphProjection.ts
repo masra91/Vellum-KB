@@ -21,14 +21,13 @@ import { parseClaimMd, makeReadOnlyTools } from './recallTools';
 import { walkVaultFiles } from './vaultWalk';
 import type { RecallTools, EntityHit, ClaimHit, LinkHit, GrepHit } from './recall';
 
-/** A precomputed, serializable snapshot of the evergreen knowledge graph (STATE-2). Carries exactly what
- *  the Explore + Health surfaces consume — entities, per-node markdown (predicates / thin-detection),
- *  PRECOMPUTED backlinks, claims, library totals, and cited-source
- *  markdown (for citation titles). Plain records (no Map) so it persists to JSON for instant cold start. */
+/** A serializable snapshot of the evergreen graph (STATE-2). Today reads library-wide totals,
+ *  while Explore and Health use the bounded entity list, backlinks, claims and markdown. */
 export interface GraphProjection {
   /** Library totals before the Explore limit and citation filter. Absent on pre-#585 disk snapshots. */
   sourceCount?: number;
   entityCount?: number;
+  connectionCount?: number;
   /** The sorted, capped entity list `entityLookup` returns for Explore. */
   entities: EntityHit[];
   /** entity rel-path → its raw node markdown (serves `readNode`: center predicates + Health thin/link scan). */
@@ -145,14 +144,29 @@ export async function computeGraphProjection(root: string, now: () => string = (
   // (subject merged away, so `claimsForEntity` never returns it) is an incoming backlink the live walk counts
   // — the projection must too, or it diverges on a large/merged vault. Reuses the raw content already read
   // above instead of a second walk (was a full third re-read of every entity/claim file — #505).
-  // Today counts links across the whole library, even to entities outside Explore's display limit.
-  // Invert once per file so covering every target doesn't require scanning every file per entity.
+  // Keep Explore's literal backlinks bounded. Today also needs links to entities beyond the cap
+  // and Connect's [[path|Display Name]] form. Resolve bare names/aliases only when unambiguous.
   const backlinks: Record<string, LinkHit[]> = {};
-  for (const e of parsedEntities) backlinks[e.rel] = [];
+  for (const e of entities) backlinks[e.rel] = [];
+  const paths = new Set(parsedEntities.map((e) => e.rel));
+  const byName = new Map<string, string | null>();
+  for (const e of parsedEntities) {
+    for (const name of [e.name, ...e.aliases]) {
+      const key = name.trim().toLowerCase();
+      if (!key) continue;
+      byName.set(key, byName.has(key) && byName.get(key) !== e.rel ? null : e.rel);
+    }
+  }
+  let connectionCount = 0;
   for (const { rel, md } of [...rawEntities, ...rawClaims]) {
+    const targets = new Set<string>();
     for (const to of new Set(extractWikilinks(md))) {
       if (to !== rel && Object.hasOwn(backlinks, to)) backlinks[to].push({ from: rel, to });
+      const target = to.split('|', 1)[0].trim().replaceAll('/', path.sep);
+      const resolved = target.includes(path.sep) ? target : byName.get(target.toLowerCase());
+      if (resolved && resolved !== rel && paths.has(resolved)) targets.add(resolved);
     }
+    connectionCount += targets.size; // one directed connection per pair, even if the prose repeats it
   }
 
   // Count source directories by their canonical marker, including sources with no claims. No body
@@ -168,7 +182,7 @@ export async function computeGraphProjection(root: string, now: () => string = (
     if (typeof md === 'string') sourceMd[dir] = md;
   }
 
-  return { sourceCount, entityCount: parsedEntities.length, entities, entityMd, backlinks, claims, sourceMd, builtAt: now() };
+  return { sourceCount, entityCount: parsedEntities.length, connectionCount, entities, entityMd, backlinks, claims, sourceMd, builtAt: now() };
 }
 
 /** Recursively list `.md` rel-paths under `root/dir` (skips dotdirs; a missing dir → []). Mirrors the

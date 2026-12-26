@@ -191,6 +191,10 @@ describe('todayHealthFromProjection (HealthProjection dimensions → counts)', (
 });
 
 describe('countConnections (graph backlinks → the Connections stat)', () => {
+  it('uses the library-wide count even when Explore has fewer literal backlinks', () => {
+    expect(countConnections({ connectionCount: 5, backlinks: {} } as GraphProjection)).toBe(5);
+  });
+
   it('sums every precomputed backlink across the graph', () => {
     const graph = { backlinks: { 'e/a.md': [{ from: 'b', to: 'a' }, { from: 'c', to: 'a' }], 'e/b.md': [{ from: 'c', to: 'b' }] } } as unknown as GraphProjection;
     expect(countConnections(graph)).toBe(3);

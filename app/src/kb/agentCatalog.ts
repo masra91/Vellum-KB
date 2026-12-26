@@ -19,9 +19,9 @@ export interface AgentCatalogEntry {
 export const AGENT_CATALOG: AgentCatalogEntry[] = [
   { key: 'archivist', label: stageDisplayName('archivist'), role: 'Keeps a copy of each source exactly as you captured it.', agentBacked: true },
   { key: 'decompose', label: stageDisplayName('decompose'), role: 'Identifies people, places, and concepts in each source.', agentBacked: true },
-  { key: 'connect', label: stageDisplayName('connect'), role: 'Matches mentions to entities in your library and links related entities.', agentBacked: true },
+  { key: 'connect', label: stageDisplayName('connect'), role: 'Recognizes when names refer to the same entity and links related entities.', agentBacked: true },
   { key: 'claims', label: stageDisplayName('claims'), role: 'Extracts claims from sources and flags uncertain ones for review.', agentBacked: true },
-  { key: 'compose', label: stageDisplayName('compose'), role: 'Writes about each entity using its claims and cites the sources.', agentBacked: true },
+  { key: 'compose', label: stageDisplayName('compose'), role: 'Describes each entity and cites the sources behind its claims.', agentBacked: true },
   { key: 'recall', label: 'Recall (Ask)', role: 'Answers your questions using evidence from your library.', agentBacked: true },
   { key: 'reflect', label: 'Reflect', role: 'Looks for missing links and information that may be out of date.', agentBacked: true },
 ];
