@@ -7,14 +7,18 @@ import { ReviewKindPill } from '../components/Pills';
 interface ReviewsViewProps {
   spaceId: string;
   reviews: ReviewRecord[];
+  disabled?: boolean;
   onResolved: (reviewId: string, auditEntryId: string) => void;
+  onError?: (message: string) => void;
   onOpenSource: (sourceId: string) => void;
 }
 
 export const ReviewsView: React.FC<ReviewsViewProps> = ({
   spaceId,
   reviews,
+  disabled = false,
   onResolved,
+  onError,
   onOpenSource,
 }) => {
   const [tab, setTab] = useState<'open' | 'resolved'>('open');
@@ -29,6 +33,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
   const shown = tab === 'open' ? openList : resolvedList;
 
   async function handleResolve(rev: ReviewRecord) {
+    if (disabled) return;
     const optionId = selectedOptions[rev.id] ?? rev.options[0]?.id;
     const why = (whyByReview[rev.id] ?? '').trim();
     if (!optionId) return;
@@ -48,12 +53,22 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
         note: noteByReview[rev.id]?.trim() || undefined,
         why,
       });
+      setWhyByReview((prev) => {
+        const next = { ...prev };
+        delete next[rev.id];
+        return next;
+      });
+      setNoteByReview((prev) => {
+        const next = { ...prev };
+        delete next[rev.id];
+        return next;
+      });
       onResolved(rev.id, res.auditEntryId);
     } catch (err) {
-      setErrorByReview((prev) => ({
-        ...prev,
-        [rev.id]: err instanceof Error ? err.message : 'Unable to resolve review.',
-      }));
+      const msg = err instanceof Error ? err.message : 'Unable to resolve review.';
+      // Preserve user draft rationale & note on error
+      setErrorByReview((prev) => ({ ...prev, [rev.id]: msg }));
+      onError?.(`Unable to record review decision: ${msg}`);
     } finally {
       setBusyId(null);
     }
@@ -222,7 +237,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
                       <button
                         type="button"
                         className="btn btn--ember"
-                        disabled={busyId === rev.id}
+                        disabled={disabled || busyId === rev.id}
                         onClick={() => void handleResolve(rev)}
                       >
                         {busyId === rev.id ? 'Recording decision…' : 'Record decision & log audit'}

@@ -25,6 +25,58 @@ interface GraphViewProps {
 const CANVAS_W = 1040;
 const CANVAS_H = 660;
 
+interface RectBox {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+function boxesOverlap(a: RectBox, b: RectBox): boolean {
+  return !(a.x2 < b.x1 || a.x1 > b.x2 || a.y2 < b.y1 || a.y1 > b.y2);
+}
+
+function placeEdgeLabel(
+  a: PositionedNode,
+  b: PositionedNode,
+  relation: string,
+  nodeAvoidBoxes: readonly RectBox[],
+): { x: number; y: number } {
+  const midX = (a.x + b.x) / 2;
+  const midY = (a.y + b.y) / 2;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy) || 1;
+  const nx = -dy / len;
+  const ny = dx / len;
+  const halfW = relation.length * 3.1 + 7;
+  const halfH = 8.5;
+
+  const candidates: Array<{ x: number; y: number }> = [
+    { x: midX + nx * 13, y: midY + ny * 13 },
+    { x: midX - nx * 13, y: midY - ny * 13 },
+    { x: midX, y: midY - 14 },
+    { x: midX + nx * 24, y: midY + ny * 24 },
+    { x: midX - nx * 24, y: midY - ny * 24 },
+    { x: midX, y: midY - 26 },
+    { x: midX, y: midY + 26 },
+  ];
+
+  for (const pt of candidates) {
+    const pillBox: RectBox = {
+      x1: pt.x - halfW,
+      y1: pt.y - halfH,
+      x2: pt.x + halfW,
+      y2: pt.y + halfH,
+    };
+    if (!nodeAvoidBoxes.some((box) => boxesOverlap(pillBox, box))) {
+      return pt;
+    }
+  }
+
+  return candidates[0]!;
+}
+
 export const GraphView: React.FC<GraphViewProps> = ({
   spaceId,
   graph,
@@ -34,11 +86,34 @@ export const GraphView: React.FC<GraphViewProps> = ({
   onSelectEntity,
   onOpenSource,
 }) => {
-  const [activeKinds, setActiveKinds] = useState<Set<string>>(() => new Set(ENTITY_KINDS));
+  const availableKinds = useMemo(() => {
+    const set = new Set<string>(ENTITY_KINDS);
+    for (const node of graph.nodes) {
+      if (node.kind) set.add(node.kind);
+    }
+    return Array.from(set);
+  }, [graph.nodes]);
+
+  const [activeKinds, setActiveKinds] = useState<Set<string>>(() => new Set(availableKinds));
   const [reviewFilter, setReviewFilter] = useState<'all' | 'reviewed' | 'unreviewed' | 'disputed'>('all');
   const [graphSearch, setGraphSearch] = useState('');
   const [showEdgeLabels, setShowEdgeLabels] = useState(false);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+
+  // Include any newly encountered custom entity kinds from the active graph
+  useEffect(() => {
+    setActiveKinds((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const k of availableKinds) {
+        if (!next.has(k)) {
+          next.add(k);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [availableKinds]);
 
   const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
   const [viewport, setViewport] = useState({ x: 0, y: 0, scale: 1 });
@@ -82,12 +157,19 @@ export const GraphView: React.FC<GraphViewProps> = ({
       setInspectorData(null);
       return;
     }
+    const controller = new AbortController();
     let active = true;
-    void vellumClient.getEntity(spaceId, selectedEntityId).then((res) => {
-      if (active) setInspectorData(res);
-    });
+    void vellumClient
+      .getEntity(spaceId, selectedEntityId, controller.signal)
+      .then((res) => {
+        if (active && !controller.signal.aborted) setInspectorData(res);
+      })
+      .catch(() => {
+        if (active && !controller.signal.aborted) setInspectorData(null);
+      });
     return () => {
       active = false;
+      controller.abort();
     };
   }, [spaceId, selectedEntityId]);
 
@@ -119,6 +201,30 @@ export const GraphView: React.FC<GraphViewProps> = ({
     () => graph.edges.filter((e) => visibleIdSet.has(e.from) && visibleIdSet.has(e.to)),
     [graph.edges, visibleIdSet],
   );
+
+  // Bounding boxes for visible nodes and their labels so edge relation pills avoid collisions
+  const nodeAvoidBoxes = useMemo<RectBox[]>(() => {
+    const boxes: RectBox[] = [];
+    for (const n of visibleNodes) {
+      // Node circle box
+      boxes.push({
+        x1: n.x - n.radius - 4,
+        y1: n.y - n.radius - 4,
+        x2: n.x + n.radius + 4,
+        y2: n.y + n.radius + 4,
+      });
+      // Label text box below node
+      const halfLabelW = Math.max(28, n.name.length * 3.4);
+      const labelY = n.y + n.radius + 14;
+      boxes.push({
+        x1: n.x - halfLabelW,
+        y1: labelY - 10,
+        x2: n.x + halfLabelW,
+        y2: labelY + 6,
+      });
+    }
+    return boxes;
+  }, [visibleNodes]);
 
   const searchLower = graphSearch.trim().toLowerCase();
   const searchMatches = useMemo(() => {
@@ -182,7 +288,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
       nextPos[n.id] = { x: n.x, y: n.y };
     }
     setPositions(nextPos);
-    setActiveKinds(new Set(ENTITY_KINDS));
+    setActiveKinds(new Set(availableKinds));
     setReviewFilter('all');
     setGraphSearch('');
     setViewport(computeFitViewport(baseLayout, CANVAS_W, CANVAS_H));
@@ -289,7 +395,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
               aria-label="Highlight nodes in graph"
             />
             <div className="chip-group" role="group" aria-label="Filter entity kinds">
-              {ENTITY_KINDS.map((kind) => {
+              {availableKinds.map((kind) => {
                 const st = getKindStyle(kind);
                 const swatch = theme === 'dark' ? st.colorDark : st.colorLight;
                 return (
@@ -374,8 +480,10 @@ export const GraphView: React.FC<GraphViewProps> = ({
                 const isConnected =
                   focusNodeId !== null && (edge.from === focusNodeId || edge.to === focusNodeId);
                 const isDimmed = focusNodeId !== null && !isConnected;
-                const midX = (a.x + b.x) / 2;
-                const midY = (a.y + b.y) / 2;
+                const showPill = showEdgeLabels || isConnected;
+                const pillPos = showPill
+                  ? placeEdgeLabel(a, b, edge.relation, nodeAvoidBoxes)
+                  : null;
 
                 return (
                   <g key={edge.id} className="graph-edge" style={{ opacity: isDimmed ? 0.16 : 1 }}>
@@ -393,15 +501,15 @@ export const GraphView: React.FC<GraphViewProps> = ({
                       }
                       strokeWidth={isConnected ? 2.4 : 1.3}
                     />
-                    {(showEdgeLabels || isConnected) && (
-                      <g transform={`translate(${midX}, ${midY})`}>
+                    {pillPos && (
+                      <g transform={`translate(${pillPos.x}, ${pillPos.y})`}>
                         <rect
                           x={-(edge.relation.length * 3.1 + 6)}
                           y={-8}
                           width={edge.relation.length * 6.2 + 12}
                           height={15}
                           rx={7}
-                          fill={theme === 'dark' ? 'rgba(21,36,46,0.88)' : 'rgba(251,247,236,0.9)'}
+                          fill={theme === 'dark' ? 'rgba(21,36,46,0.92)' : 'rgba(251,247,236,0.94)'}
                           stroke={isConnected ? 'var(--gold)' : 'var(--hair)'}
                           strokeWidth={0.8}
                         />
@@ -534,7 +642,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
 
         {/* Bottom-left Legend Pill */}
         <div className="graph-legend" aria-label="Graph legend">
-          {ENTITY_KINDS.map((kind) => {
+          {availableKinds.map((kind) => {
             const st = getKindStyle(kind);
             return (
               <span key={kind} className="graph-legend__item">

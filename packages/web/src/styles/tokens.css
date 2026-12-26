@@ -17,6 +17,10 @@
   --gold: #c9a35a;
   --gold-deep: #956f28;
   --ember: #c8743c; /* RESERVED strictly for "needs your decision" cues */
+  --ember-fill: #96491b; /* WCAG AA 6.01:1 with #fbf7ec button text */
+  --ember-fill-hover: #7f3d15; /* WCAG AA 7.60:1 */
+  --ember-btn-ink: #fbf7ec;
+  --ember-ink: #863f14; /* WCAG AA >= 5.36:1 on light tints & surfaces */
   --oxide: #a8432a; /* Error / dead-letter / disputed alert */
   --ink: #2b2f36;
   --ink-2: #464b52;
@@ -95,6 +99,10 @@
   --gold: #c9a35a;
   --gold-deep: #dfbf7a;
   --ember: #c8743c;
+  --ember-fill: #e59a63; /* WCAG AA 6.90:1 with #15242e dark ink */
+  --ember-fill-hover: #f0ae7b;
+  --ember-btn-ink: #15242e;
+  --ember-ink: #f3b07c; /* WCAG AA >= 5.47:1 on dark tints & surfaces */
   --oxide: #cf5238;
   --ink: #ece4d2;
   --ink-2: #cfc7b5;

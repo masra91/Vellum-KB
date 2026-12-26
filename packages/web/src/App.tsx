@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type {
-  AuditEntry,
+  AuditQueryResult,
   ClaimRecord,
   EntityRecord,
   GraphResponse,
@@ -45,6 +45,7 @@ import { SignInView } from './views/SignInView';
 import { SourcesView } from './views/SourcesView';
 
 interface SpaceBundle {
+  spaceId: string;
   overview: ViewerOverviewResponse;
   graph: GraphResponse;
   sources: SourceRecord[];
@@ -54,7 +55,7 @@ interface SpaceBundle {
   reviews: ReviewRecord[];
   queueStats: QueueStats;
   queueItems: WorkItem[];
-  audit: AuditEntry[];
+  auditResult: AuditQueryResult;
 }
 
 const VALID_VIEWS: AppViewId[] = [
@@ -85,6 +86,12 @@ function readHashRoute(): { view: AppViewId; tab?: EntitiesClaimsTab; entity?: s
   return { view, tab, entity };
 }
 
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException
+    ? err.name === 'AbortError'
+    : err instanceof Error && err.name === 'AbortError';
+}
+
 export const App: React.FC = () => {
   const initialRoute = readHashRoute();
   const [view, setView] = useState<AppViewId>(initialRoute.view);
@@ -101,15 +108,26 @@ export const App: React.FC = () => {
 
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [spaces, setSpaces] = useState<SpaceRecord[]>([]);
-  const [spaceId, setSpaceId] = useState<string>('personal-lab');
+  const [spaceId, setSpaceId] = useState<string>('');
   const [bundle, setBundle] = useState<SpaceBundle | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [addSourceOpen, setAddSourceOpen] = useState(false);
   const [readerSourceId, setReaderSourceId] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 800px)').matches
+      : false,
+  );
   const [markThinking, setMarkThinking] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+
+  const loadGenRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const sidebarRef = useRef<HTMLElement | null>(null);
+  const mobileMenuBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -117,62 +135,148 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 3600);
+    const t = setTimeout(() => setToast(null), 4000);
     return () => clearTimeout(t);
   }, [toast]);
 
-  const loadSpaceData = useCallback(async (targetSpaceId: string) => {
-    const [overview, graph, srcRes, entRes, clmRes, reviews, queueRes, auditRes] = await Promise.all([
-      vellumClient.getOverview(targetSpaceId),
-      vellumClient.getGraph(targetSpaceId),
-      vellumClient.listSources(targetSpaceId),
-      vellumClient.listEntities(targetSpaceId),
-      vellumClient.listClaims(targetSpaceId),
-      vellumClient.listReviews(targetSpaceId),
-      vellumClient.getQueue(targetSpaceId),
-      vellumClient.queryAudit({ spaceId: targetSpaceId, limit: 100 }),
-    ]);
-
-    setBundle({
-      overview,
-      graph,
-      sources: srcRes.sources,
-      sourcesWithheld: srcRes.withheldCount,
-      entities: entRes.entities,
-      claims: clmRes.claims,
-      reviews,
-      queueStats: queueRes.stats,
-      queueItems: queueRes.items,
-      audit: auditRes.entries,
-    });
+  // Track mobile viewport for sidebar inertness
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 800px)');
+    const onChange = (e: MediaQueryListEvent) => {
+      setIsMobileViewport(e.matches);
+      if (!e.matches) setMobileNavOpen(false);
+    };
+    setIsMobileViewport(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  // Bootstrap session + spaces + initial space bundle
+  // Apply inert property to closed mobile sidebar so Tab never focuses offscreen nav items
   useEffect(() => {
+    const el = sidebarRef.current;
+    if (!el) return;
+    const shouldBeInert = isMobileViewport && !mobileNavOpen;
+    (el as HTMLElement & { inert: boolean }).inert = shouldBeInert;
+    if (shouldBeInert) {
+      el.setAttribute('inert', '');
+    } else {
+      el.removeAttribute('inert');
+    }
+  }, [isMobileViewport, mobileNavOpen]);
+
+  // Escape closes mobile drawer and restores focus to mobile menu trigger
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setMobileNavOpen(false);
+        mobileMenuBtnRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileNavOpen]);
+
+  const loadSpaceData = useCallback(async (targetSpaceId: string) => {
+    if (!targetSpaceId) return;
+
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const gen = ++loadGenRef.current;
+
+    setLoadError(null);
+
+    try {
+      const [overview, graph, srcRes, entRes, clmRes, reviews, queueRes, auditResult] =
+        await Promise.all([
+          vellumClient.getOverview(targetSpaceId, controller.signal),
+          vellumClient.getGraph(targetSpaceId, controller.signal),
+          vellumClient.listSources(targetSpaceId, controller.signal),
+          vellumClient.listEntities(targetSpaceId, controller.signal),
+          vellumClient.listClaims(targetSpaceId, { signal: controller.signal }),
+          vellumClient.listReviews(targetSpaceId, undefined, controller.signal),
+          vellumClient.getQueue(targetSpaceId, undefined, controller.signal),
+          vellumClient.queryAudit({ spaceId: targetSpaceId, limit: 50 }, controller.signal),
+        ]);
+
+      if (gen !== loadGenRef.current || controller.signal.aborted) {
+        return;
+      }
+
+      setBundle({
+        spaceId: targetSpaceId,
+        overview,
+        graph,
+        sources: srcRes.sources,
+        sourcesWithheld: srcRes.withheldCount,
+        entities: entRes.entities,
+        claims: clmRes.claims,
+        reviews,
+        queueStats: queueRes.stats,
+        queueItems: queueRes.items,
+        auditResult,
+      });
+    } catch (err) {
+      if (gen !== loadGenRef.current || controller.signal.aborted || isAbortError(err)) {
+        return;
+      }
+      setLoadError(err instanceof Error ? err.message : 'Unable to load space data from server.');
+    }
+  }, []);
+
+  // Bootstrap session + spaces ONCE (space bundle is loaded by the single effect below)
+  useEffect(() => {
+    const controller = new AbortController();
     let active = true;
     void (async () => {
-      const sess = await vellumClient.initSession();
-      const spList = await vellumClient.listSpaces();
-      if (!active) return;
-      setSession(sess);
-      setSpaces(spList);
-      const firstId = spList.some((s) => s.spaceId === 'personal-lab')
-        ? 'personal-lab'
-        : (spList[0]?.spaceId ?? 'personal-lab');
-      setSpaceId(firstId);
-      await loadSpaceData(firstId);
+      try {
+        const sess = await vellumClient.initSession(controller.signal);
+        if (!active) return;
+
+        if (!sess.authenticated || !sess.principal) {
+          setSession(sess);
+          setSpaces([]);
+          setSpaceId('');
+          setBundle(null);
+          setView('signin');
+          return;
+        }
+
+        const spList = await vellumClient.listSpaces(controller.signal);
+        if (!active) return;
+
+        const firstId = spList.some((s) => s.spaceId === 'personal-lab')
+          ? 'personal-lab'
+          : (spList[0]?.spaceId ?? '');
+        setSpaces(spList);
+        setSpaceId(firstId);
+        setSession(sess);
+      } catch (err) {
+        if (!active || isAbortError(err)) return;
+        setLoadError(err instanceof Error ? err.message : 'Unable to initialize Vellum session.');
+      }
     })();
+
     return () => {
       active = false;
+      controller.abort();
     };
-  }, [loadSpaceData]);
+  }, []);
 
-  // Reload whenever spaceId changes
+  // Single deduplicated space loader: triggers once on initial auth+spaceId and whenever spaceId switches
   useEffect(() => {
-    if (!session) return;
+    if (!session?.authenticated || !spaceId) return;
+    setBundle(null);
     setSelectedEntityId(null);
+    setReaderSourceId(null);
     void loadSpaceData(spaceId);
-  }, [spaceId, session, loadSpaceData]);
+    return () => {
+      loadAbortRef.current?.abort();
+    };
+  }, [session?.authenticated, spaceId, loadSpaceData]);
 
   // Sync theme to document root & localStorage
   useEffect(() => {
@@ -200,17 +304,18 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
-  // Global ⌘K / Ctrl+K shortcut for instant Command Palette
+  // Global ⌘K / Ctrl+K shortcut for instant Command Palette (only when signed in with an active space)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        if (!session?.authenticated || !spaceId) return;
         e.preventDefault();
         setPaletteOpen((open) => !open);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [session?.authenticated, spaceId]);
 
   const navigate = useCallback((nextView: AppViewId, opts?: { tab?: EntitiesClaimsTab; entity?: string }) => {
     setView(nextView);
@@ -230,6 +335,49 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const handleSignOut = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+    const res = await vellumClient.logout();
+    if (!res.ok) {
+      const errMsg = res.error ?? 'Sign-out failed on the server.';
+      notify(errMsg);
+      return { ok: false, error: errMsg };
+    }
+
+    // Abort & invalidate any in-flight fetches and purge ALL cached private data
+    loadAbortRef.current?.abort();
+    loadAbortRef.current = null;
+    loadGenRef.current += 1;
+
+    setSpaces([]);
+    setSpaceId('');
+    setBundle(null);
+    setLoadError(null);
+    setSelectedEntityId(null);
+    setReaderSourceId(null);
+    setPaletteOpen(false);
+    setAddSourceOpen(false);
+    setMobileNavOpen(false);
+    setSearchSeed('');
+
+    setSession((prev) =>
+      prev
+        ? {
+            ...prev,
+            authenticated: false,
+            principal: null,
+            tokens: [],
+          }
+        : null,
+    );
+    navigate('signin');
+    notify(
+      res.mode === 'live'
+        ? 'Signed out and cleared local session state.'
+        : 'Signed out of standalone synthetic session.',
+    );
+    return { ok: true };
+  }, [navigate, notify]);
+
   const handleSelectSearchHit = useCallback(
     (hit: SearchHitItem) => {
       if (hit.kind === 'entity') {
@@ -244,10 +392,14 @@ export const App: React.FC = () => {
     [navigate],
   );
 
-  const openReviews = bundle?.reviews.filter((r) => r.status === 'open') ?? [];
-  const activeSpace = spaces.find((s) => s.spaceId === spaceId) ?? bundle?.overview.space;
-  const deadLetterCount = bundle?.queueStats.deadLetter ?? 0;
-  const activeQueueCount = (bundle?.queueStats.queued ?? 0) + (bundle?.queueStats.leased ?? 0);
+  const isAuthenticated = Boolean(session?.authenticated && session.principal);
+  const spaceReady = Boolean(isAuthenticated && bundle && bundle.spaceId === spaceId);
+  const openReviews = spaceReady && bundle ? bundle.reviews.filter((r) => r.status === 'open') : [];
+  const activeSpace = spaces.find((s) => s.spaceId === spaceId) ?? (spaceReady ? bundle?.overview.space : undefined);
+  const deadLetterCount = spaceReady ? (bundle?.queueStats.deadLetter ?? 0) : 0;
+  const activeQueueCount = spaceReady
+    ? (bundle?.queueStats.queued ?? 0) + (bundle?.queueStats.leased ?? 0)
+    : 0;
 
   const navItems: Array<{
     id: AppViewId;
@@ -283,27 +435,35 @@ export const App: React.FC = () => {
     { id: 'audit', label: 'Audit Explorer', icon: <IconAudit /> },
   ];
 
-  const initials = (session?.principal.displayName ?? 'Mason Allen')
-    .split(' ')
-    .map((p) => p[0])
-    .slice(0, 2)
-    .join('')
-    .toUpperCase();
+  const displayName = session?.principal?.displayName ?? 'Signed Out';
+  const initials = isAuthenticated
+    ? displayName
+        .split(' ')
+        .map((p) => p[0])
+        .slice(0, 2)
+        .join('')
+        .toUpperCase()
+    : 'SO';
 
   return (
     <div className="app-shell">
       {mobileNavOpen && (
         <div
           className="mobile-drawer-backdrop"
-          onClick={() => setMobileNavOpen(false)}
+          onClick={() => {
+            setMobileNavOpen(false);
+            mobileMenuBtnRef.current?.focus();
+          }}
           aria-hidden="true"
         />
       )}
 
       {/* Left Warm-Vellum Sidebar (248px desktop, slide-over drawer on mobile) */}
       <aside
+        ref={sidebarRef}
         className={`sidebar ${mobileNavOpen ? 'is-open' : ''}`}
         aria-label="Primary navigation"
+        aria-hidden={isMobileViewport && !mobileNavOpen ? true : undefined}
       >
         <div className="sidebar__wmark" aria-hidden="true">
           <LatticeMark size={136} depth={3} strokeWidths={[0.6, 0.55, 0.5]} crosshair core="none" />
@@ -313,7 +473,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="sidebar__brand-btn"
-            onClick={() => navigate('overview')}
+            onClick={() => navigate(isAuthenticated ? 'overview' : 'signin')}
           >
             <LatticeMark
               size={28}
@@ -331,7 +491,10 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="icon-btn sidebar__close-mobile"
-            onClick={() => setMobileNavOpen(false)}
+            onClick={() => {
+              setMobileNavOpen(false);
+              mobileMenuBtnRef.current?.focus();
+            }}
             aria-label="Close navigation menu"
           >
             <IconClose size={16} />
@@ -348,13 +511,18 @@ export const App: React.FC = () => {
               id="space-selector"
               className="space-picker__select"
               value={spaceId}
+              disabled={!isAuthenticated || spaces.length === 0}
               onChange={(e) => setSpaceId(e.target.value)}
             >
-              {spaces.map((sp) => (
-                <option key={sp.spaceId} value={sp.spaceId}>
-                  {sp.name}
-                </option>
-              ))}
+              {spaces.length === 0 ? (
+                <option value="">{isAuthenticated ? 'No spaces available' : 'Sign in required'}</option>
+              ) : (
+                spaces.map((sp) => (
+                  <option key={sp.spaceId} value={sp.spaceId}>
+                    {sp.name}
+                  </option>
+                ))
+              )}
             </select>
             <span className="space-picker__chevron" aria-hidden="true">
               <IconChevronDown size={14} />
@@ -369,7 +537,8 @@ export const App: React.FC = () => {
               key={item.id}
               type="button"
               className="nav-item"
-              aria-current={view === item.id ? 'page' : undefined}
+              disabled={!isAuthenticated}
+              aria-current={isAuthenticated && view === item.id ? 'page' : undefined}
               onClick={() => navigate(item.id)}
             >
               <span className="nav-item__icon">{item.icon}</span>
@@ -390,7 +559,11 @@ export const App: React.FC = () => {
               className={`status-dot ${session?.mode === 'live' ? 'status-dot--live' : 'status-dot--synthetic'}`}
             />
             <span>
-              {session?.mode === 'live' ? 'Live MCP Server' : 'Synthetic Study Mode'}
+              {session?.mode === 'live'
+                ? isAuthenticated
+                  ? 'Live MCP Server'
+                  : 'Live Server · Signed Out'
+                : 'Synthetic Study Mode'}
             </span>
           </div>
 
@@ -398,17 +571,17 @@ export const App: React.FC = () => {
             <button
               type="button"
               className="account-btn"
-              aria-current={view === 'signin' ? 'page' : undefined}
+              aria-current={view === 'signin' || !isAuthenticated ? 'page' : undefined}
               onClick={() => navigate('signin')}
             >
               <span className="account-avatar" aria-hidden="true">
                 {initials}
               </span>
               <span className="account-meta">
-                <span className="account-meta__name">
-                  {session?.principal.displayName ?? 'Mason Allen'}
+                <span className="account-meta__name">{displayName}</span>
+                <span className="account-meta__role">
+                  {isAuthenticated ? 'Sign-In & MCP Tokens' : 'Sign in required'}
                 </span>
-                <span className="account-meta__role">Sign-In &amp; MCP Tokens</span>
               </span>
             </button>
 
@@ -430,10 +603,12 @@ export const App: React.FC = () => {
         <header className="topbar">
           <div className="topbar__left">
             <button
+              ref={mobileMenuBtnRef}
               type="button"
               className="mobile-menu-btn"
               onClick={() => setMobileNavOpen(true)}
               aria-label="Open navigation menu"
+              aria-expanded={mobileNavOpen}
             >
               <IconMenu size={18} />
             </button>
@@ -441,12 +616,15 @@ export const App: React.FC = () => {
             <button
               type="button"
               className="search-trigger"
+              disabled={!spaceReady}
               onClick={() => setPaletteOpen(true)}
               aria-label="Open instant search command palette"
             >
               <IconSearch size={15} />
               <span className="search-trigger__placeholder">
-                Search entities, claims, sources…
+                {isAuthenticated
+                  ? 'Search entities, claims, sources…'
+                  : 'Sign in to search your spaces…'}
               </span>
               <span className="kbd-hint">⌘K</span>
             </button>
@@ -463,6 +641,7 @@ export const App: React.FC = () => {
             <button
               type="button"
               className="btn btn--primary btn--sm"
+              disabled={!spaceReady}
               onClick={() => setAddSourceOpen(true)}
             >
               <IconPlus size={14} />
@@ -471,11 +650,41 @@ export const App: React.FC = () => {
           </div>
         </header>
 
-        <main className={`main-content ${view === 'graph' ? 'main-content--wide' : ''}`}>
-          {!bundle || !session ? (
+        <main className={`main-content ${view === 'graph' && isAuthenticated ? 'main-content--wide' : ''}`}>
+          {loadError && (
+            <div
+              className="notice-banner notice-banner--ember"
+              role="alert"
+              style={{ marginBottom: 16, justifyContent: 'space-between', alignItems: 'center' }}
+            >
+              <span>{loadError}</span>
+              {spaceId && isAuthenticated && (
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  onClick={() => void loadSpaceData(spaceId)}
+                >
+                  Retry
+                </button>
+              )}
+            </div>
+          )}
+
+          {!session ? (
             <div className="empty-state" style={{ paddingTop: 96 }}>
               <LatticeMark size={40} depth={2} stroke="var(--viridian)" working />
               <p className="empty-state__title">Opening your study…</p>
+            </div>
+          ) : !isAuthenticated ? (
+            <SignInView session={session} onNotify={notify} onSignOut={handleSignOut} />
+          ) : view === 'signin' ? (
+            <SignInView session={session} onNotify={notify} onSignOut={handleSignOut} />
+          ) : !spaceReady || !bundle ? (
+            <div className="empty-state" style={{ paddingTop: 96 }}>
+              <LatticeMark size={40} depth={2} stroke="var(--viridian)" working />
+              <p className="empty-state__title">
+                {spaceId ? `Loading ${activeSpace?.name ?? spaceId}…` : 'No accessible spaces found'}
+              </p>
             </div>
           ) : (
             <>
@@ -485,7 +694,7 @@ export const App: React.FC = () => {
                   graph={bundle.graph}
                   openReviews={openReviews}
                   theme={theme}
-                  displayName={session.principal.displayName}
+                  displayName={session.principal!.displayName}
                   onNavigate={(v) => navigate(v)}
                   onSelectEntityInGraph={(id) => navigate('graph', { entity: id })}
                   onOpenAddSource={() => setAddSourceOpen(true)}
@@ -537,7 +746,9 @@ export const App: React.FC = () => {
                 <ReviewsView
                   spaceId={spaceId}
                   reviews={bundle.reviews}
+                  disabled={!spaceReady}
                   onOpenSource={(sid) => setReaderSourceId(sid)}
+                  onError={notify}
                   onResolved={(_revId, auditId) => {
                     void loadSpaceData(spaceId);
                     notify(`Decision recorded & logged to Audit Explorer (${auditId}).`);
@@ -550,6 +761,8 @@ export const App: React.FC = () => {
                   spaceId={spaceId}
                   stats={bundle.queueStats}
                   items={bundle.queueItems}
+                  disabled={!spaceReady}
+                  onError={notify}
                   onRequeued={(wrkId, auditId) => {
                     void loadSpaceData(spaceId);
                     notify(`Requeued ${wrkId} and logged audit entry ${auditId}.`);
@@ -557,9 +770,12 @@ export const App: React.FC = () => {
                 />
               )}
 
-              {view === 'audit' && <AuditView entries={bundle.audit} />}
-
-              {view === 'signin' && <SignInView session={session} onNotify={notify} />}
+              {view === 'audit' && (
+                <AuditView
+                  spaceId={spaceId}
+                  initialResult={bundle.auditResult}
+                />
+              )}
             </>
           )}
         </main>
@@ -567,7 +783,7 @@ export const App: React.FC = () => {
 
       {/* Global Overlays */}
       <CommandPalette
-        open={paletteOpen}
+        open={paletteOpen && spaceReady}
         spaceId={spaceId}
         spaceName={activeSpace?.name ?? spaceId}
         onClose={() => setPaletteOpen(false)}
@@ -579,19 +795,25 @@ export const App: React.FC = () => {
       />
 
       <AddSourceModal
-        open={addSourceOpen}
+        open={addSourceOpen && spaceReady}
         spaceId={spaceId}
         spaceName={activeSpace?.name ?? spaceId}
+        disabled={!spaceReady}
         onClose={() => setAddSourceOpen(false)}
-        onCreated={(title) => {
+        onError={notify}
+        onCreated={(title, workItemId) => {
           void loadSpaceData(spaceId);
-          notify(`Saved immutable source “${title}” & enqueued extraction.`);
+          notify(
+            workItemId
+              ? `Saved immutable source “${title}” & queued extraction (${workItemId}).`
+              : `Saved immutable source “${title}”.`,
+          );
         }}
       />
 
       <SourceReaderDrawer
         spaceId={spaceId}
-        sourceId={readerSourceId}
+        sourceId={spaceReady ? readerSourceId : null}
         onClose={() => setReaderSourceId(null)}
       />
 

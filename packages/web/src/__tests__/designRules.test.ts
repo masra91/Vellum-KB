@@ -106,4 +106,23 @@ describe('Vellum Human Viewer CSS & Security Design-Rule Guards', () => {
     }
     expect(hits).toEqual([]);
   });
+
+  it('enforces confidence-bar block rendering, palette focus-visible rings, accessible ember contrast, and proper pluralization', () => {
+    const componentsCss = fs.readFileSync(path.join(SRC_DIR, 'styles', 'components.css'), 'utf8');
+    const viewsCss = fs.readFileSync(path.join(SRC_DIR, 'styles', 'views.css'), 'utf8');
+    const tokensCss = fs.readFileSync(path.join(SRC_DIR, 'styles', 'tokens.css'), 'utf8');
+
+    expect(componentsCss).toMatch(/\.confidence-meter__fill[\s\S]*?display:\s*block;/);
+    expect(viewsCss).toMatch(/\.palette-input:focus-visible\s*\{[\s\S]*?outline:\s*2px solid/);
+    expect(tokensCss).toContain('--ember-fill: #96491b');
+    expect(tokensCss).toContain('--ember-ink: #863f14');
+
+    // Ensure "Entitys" typo does not exist in SearchView or CommandPalette
+    const searchView = fs.readFileSync(path.join(SRC_DIR, 'views', 'SearchView.tsx'), 'utf8');
+    const palette = fs.readFileSync(path.join(SRC_DIR, 'components', 'CommandPalette.tsx'), 'utf8');
+    expect(searchView).toContain("'Entities'");
+    expect(palette).toContain("'Entities'");
+    expect(searchView).toContain('.toFixed(1)}ms');
+    expect(palette).toContain('.toFixed(1)}ms');
+  });
 });

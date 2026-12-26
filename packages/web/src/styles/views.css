@@ -72,7 +72,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-.kpi-card__value--ember { color: var(--ember); }
+.kpi-card__value--ember { color: var(--ember-ink); }
 .kpi-card__value--oxide { color: var(--oxide); }
 .kpi-card__value--viridian { color: var(--viridian); }
 
@@ -479,7 +479,17 @@
   background: transparent;
   font-size: 0.98rem;
   color: var(--ink);
-  outline: none;
+  border-radius: 6px;
+}
+
+.palette-input:focus-visible {
+  outline: 2px solid var(--slate);
+  outline-offset: 2px;
+}
+
+.palette-panel :focus-visible {
+  outline: 2px solid var(--slate);
+  outline-offset: 2px;
 }
 
 .palette-filters {

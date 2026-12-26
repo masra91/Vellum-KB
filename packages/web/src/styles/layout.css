@@ -167,9 +167,14 @@
   transition: background var(--dur-quick) var(--e-out), color var(--dur-quick) var(--e-out);
 }
 
-.nav-item:hover {
+.nav-item:hover:not(:disabled) {
   background: var(--nav-hover-bg);
   color: var(--ink);
+}
+
+.nav-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .nav-item[aria-current='page'] {
@@ -213,7 +218,7 @@
 
 .nav-badge--ember {
   background: var(--tint-ember);
-  color: var(--ember);
+  color: var(--ember-ink);
 }
 
 .nav-badge--oxide {
@@ -431,9 +436,14 @@
   transition: border-color var(--dur-quick) var(--e-out), color var(--dur-quick) var(--e-out), box-shadow var(--dur-quick) var(--e-out);
 }
 
-.search-trigger:hover {
+.search-trigger:hover:not(:disabled) {
   border-color: var(--slate);
   color: var(--ink);
+}
+
+.search-trigger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .search-trigger__placeholder {

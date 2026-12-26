@@ -10,7 +10,9 @@ interface QueueViewProps {
   spaceId: string;
   stats: QueueStats;
   items: WorkItem[];
+  disabled?: boolean;
   onRequeued: (workItemId: string, auditEntryId: string) => void;
+  onError?: (message: string) => void;
 }
 
 const STATUS_CARDS: Array<{ key: WorkItemStatus; label: string; statField: keyof QueueStats; tone?: string }> = [
@@ -21,11 +23,19 @@ const STATUS_CARDS: Array<{ key: WorkItemStatus; label: string; statField: keyof
   { key: 'dead_letter', label: 'Dead Letter', statField: 'deadLetter', tone: 'oxide' },
 ];
 
-export const QueueView: React.FC<QueueViewProps> = ({ spaceId, stats, items, onRequeued }) => {
+export const QueueView: React.FC<QueueViewProps> = ({
+  spaceId,
+  stats,
+  items,
+  disabled = false,
+  onRequeued,
+  onError,
+}) => {
   const [statusFilter, setStatusFilter] = useState<WorkItemStatus | 'all'>('all');
   const [expandedErrors, setExpandedErrors] = useState<Record<string, boolean>>({ 'wrk-106': true });
   const [requeueTarget, setRequeueTarget] = useState<string | null>(null);
   const [requeueWhy, setRequeueWhy] = useState('');
+  const [requeueError, setRequeueError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -38,13 +48,24 @@ export const QueueView: React.FC<QueueViewProps> = ({ spaceId, stats, items, onR
   const filtered = statusFilter === 'all' ? items : items.filter((w) => w.status === statusFilter);
 
   async function submitRequeue(workItemId: string) {
-    if (!requeueWhy.trim()) return;
+    if (disabled) return;
+    if (!requeueWhy.trim()) {
+      setRequeueError('Please enter a rationale ("Why") before requeuing.');
+      return;
+    }
     setBusyId(workItemId);
+    setRequeueError(null);
     try {
       const res = await vellumClient.requeueWorkItem(spaceId, workItemId, requeueWhy.trim());
       setRequeueTarget(null);
       setRequeueWhy('');
+      setRequeueError(null);
       onRequeued(workItemId, res.auditEntryId);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to requeue work item.';
+      // Preserve requeueTarget & requeueWhy draft on failure
+      setRequeueError(msg);
+      onError?.(`Requeue failed: ${msg}`);
     } finally {
       setBusyId(null);
     }
@@ -138,11 +159,15 @@ export const QueueView: React.FC<QueueViewProps> = ({ spaceId, stats, items, onR
                     <button
                       type="button"
                       className="btn btn--viridian btn--sm"
+                      disabled={disabled}
                       onClick={() => {
+                        setRequeueError(null);
                         setRequeueTarget(isRequeuing ? null : item.id);
-                        setRequeueWhy(
-                          'Requeuing after reviewing dead-letter cause and confirming worker clearance.',
-                        );
+                        if (!isRequeuing) {
+                          setRequeueWhy(
+                            'Requeuing after reviewing dead-letter cause and confirming worker clearance.',
+                          );
+                        }
                       }}
                     >
                       <IconRefresh size={13} />
@@ -197,14 +222,26 @@ export const QueueView: React.FC<QueueViewProps> = ({ spaceId, stats, items, onR
                       placeholder="Describe what changed before retrying…"
                     />
                   </div>
+                  {requeueError && (
+                    <div className="notice-banner notice-banner--ember" role="alert">
+                      {requeueError}
+                    </div>
+                  )}
                   <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                    <button type="button" className="btn btn--sm" onClick={() => setRequeueTarget(null)}>
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      onClick={() => {
+                        setRequeueTarget(null);
+                        setRequeueError(null);
+                      }}
+                    >
                       Cancel
                     </button>
                     <button
                       type="button"
                       className="btn btn--primary btn--sm"
-                      disabled={!requeueWhy.trim() || busyId === item.id}
+                      disabled={disabled || !requeueWhy.trim() || busyId === item.id}
                       onClick={() => void submitRequeue(item.id)}
                     >
                       {busyId === item.id ? 'Requeuing…' : 'Confirm Requeue'}

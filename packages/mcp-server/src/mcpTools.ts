@@ -6,6 +6,7 @@ import {
   type ConnectionScope,
   type PrincipalContext,
   type SpaceStore,
+  type WorkItem,
 } from '@vellum/core';
 import { z } from 'zod';
 import { enforceAccess } from './authTypes.js';
@@ -97,85 +98,171 @@ const AuditActionValues = [
 ] as const satisfies readonly AuditAction[];
 const AuditActionSchema = z.enum(AuditActionValues);
 
-const ClaimQuoteSchema = z.object({
-  sourceId: z.string().min(1),
-  quote: z.string().min(1),
-  startOffset: z.number().int().min(0).optional(),
-  endOffset: z.number().int().min(0).optional(),
-});
+const NonBlankStringSchema = z.string().trim().min(1);
+const NonBlankWhySchema = z.string().trim().min(1, 'why must be a non-empty string');
+const ISO_TIMESTAMP_RE =
+  /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
+const IsoTimestampSchema = z
+  .string()
+  .trim()
+  .refine((val) => ISO_TIMESTAMP_RE.test(val) && !Number.isNaN(Date.parse(val)), {
+    message: 'Expected a valid ISO-8601 timestamp',
+  });
 
-const ReviewOptionSchema = z.object({
-  id: z.string().min(1),
-  label: z.string().min(1),
-  description: z.string().optional(),
-  effect: z.string().optional(),
-});
+const ClaimQuoteSchema = z
+  .object({
+    sourceId: z.string().min(1),
+    quote: z.string().min(1),
+    startOffset: z.number().int().min(0).optional(),
+    endOffset: z.number().int().min(0).optional(),
+  })
+  .strict();
 
-const WorkCommitEntitySchema = z.object({
-  id: z.string().min(1).optional(),
-  kind: z.string().min(1),
-  name: z.string().min(1),
-  aliases: z.array(z.string()).optional(),
-  summary: z.string().optional(),
-  tags: z.array(z.string()).optional(),
-  confidence: z.number().min(0).max(1),
-  derivedFrom: z.array(z.string().min(1)),
-});
+const ReviewOptionSchema = z
+  .object({
+    id: z.string().min(1),
+    label: z.string().min(1),
+    description: z.string().optional(),
+    effect: z.string().optional(),
+  })
+  .strict();
 
-const WorkCommitClaimSchema = z.object({
-  subjectEntityId: z.string().min(1),
-  statement: z.string().min(1),
-  status: ClaimStatusSchema,
-  confidence: z.number().min(0).max(1),
-  quotes: z.array(ClaimQuoteSchema).min(1),
-  relatedEntityIds: z.array(z.string().min(1)).optional(),
-  contradictsClaimIds: z.array(z.string().min(1)).optional(),
-});
+const WorkCommitEntitySchema = z
+  .object({
+    id: z.string().min(1).optional(),
+    kind: z.string().min(1),
+    name: z.string().min(1),
+    aliases: z.array(z.string()).optional(),
+    summary: z.string().optional(),
+    tags: z.array(z.string()).optional(),
+    confidence: z.number().min(0).max(1),
+    derivedFrom: z.array(z.string().min(1)),
+  })
+  .strict();
 
-const WorkCommitLinkSchema = z.object({
-  fromEntityId: z.string().min(1),
-  toEntityId: z.string().min(1),
-  relation: z.string().min(1),
-  reason: z.string().min(1),
-  sourceIds: z.array(z.string().min(1)),
-  confidence: z.number().min(0).max(1),
-});
+const WorkCommitClaimSchema = z
+  .object({
+    subjectEntityId: z.string().min(1),
+    statement: z.string().min(1),
+    status: ClaimStatusSchema,
+    confidence: z.number().min(0).max(1),
+    quotes: z.array(ClaimQuoteSchema).min(1),
+    relatedEntityIds: z.array(z.string().min(1)).optional(),
+    contradictsClaimIds: z.array(z.string().min(1)).optional(),
+  })
+  .strict();
 
-const WorkCommitReviewSchema = z.object({
-  kind: ReviewKindSchema,
-  question: z.string().min(1),
-  detail: z.string().min(1),
-  subjectIds: z.array(z.string().min(1)),
-  sourceIds: z.array(z.string().min(1)),
-  options: z.array(ReviewOptionSchema).min(1),
-});
+const WorkCommitLinkSchema = z
+  .object({
+    fromEntityId: z.string().min(1),
+    toEntityId: z.string().min(1),
+    relation: z.string().min(1),
+    reason: z.string().min(1),
+    sourceIds: z.array(z.string().min(1)),
+    confidence: z.number().min(0).max(1),
+  })
+  .strict();
 
-const FollowUpWorkSchema = z.object({
-  type: WorkItemTypeSchema,
-  inputRefs: z.array(z.string().min(1)),
-  payload: z.record(z.string(), z.unknown()).optional(),
-  priority: z.number().int().optional(),
-  dependsOn: z.array(z.string().min(1)).optional(),
-  instructionVersion: z.string().min(1).optional(),
-  maxAttempts: z.number().int().min(1).max(20).optional(),
-  idempotencyKey: z.string().min(1).optional(),
-  why: z.string().min(1),
-});
+const WorkCommitReviewSchema = z
+  .object({
+    kind: ReviewKindSchema,
+    question: z.string().min(1),
+    detail: z.string().min(1),
+    subjectIds: z.array(z.string().min(1)),
+    sourceIds: z.array(z.string().min(1)),
+    options: z.array(ReviewOptionSchema).min(1),
+  })
+  .strict();
 
-const AgentClaimedMetaSchema = z.object({
-  model: z.string().optional(),
-  effort: z.string().optional(),
-  agentProgram: z.string().optional(),
-  agentVersion: z.string().optional(),
-  toolsUsed: z.array(z.string()).optional(),
-  tokensUsed: z.number().int().min(0).optional(),
-});
+const FollowUpWorkSchema = z
+  .object({
+    type: WorkItemTypeSchema,
+    inputRefs: z.array(z.string().min(1)),
+    payload: z.record(z.string(), z.unknown()).optional(),
+    priority: z.number().int().optional(),
+    dependsOn: z.array(z.string().min(1)).optional(),
+    instructionVersion: z.string().min(1).optional(),
+    maxAttempts: z.number().int().min(1).max(20).optional(),
+    idempotencyKey: z.string().min(1).optional(),
+    why: NonBlankWhySchema,
+  })
+  .strict();
+
+const AgentClaimedMetaSchema = z
+  .object({
+    model: z.string().optional(),
+    effort: z.string().optional(),
+    agentProgram: z.string().optional(),
+    agentVersion: z.string().optional(),
+    toolsUsed: z.array(z.string()).optional(),
+    tokensUsed: z.number().int().min(0).optional(),
+  })
+  .strict();
+
+const INTERNAL_ERROR_SIGNATURE_RE =
+  /\b(ENOENT|EACCES|EPERM|EISDIR|ENOTDIR|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EADDRINUSE|EPIPE|SQLITE_[A-Z_]+|ERR_[A-Z_]+)\b|Cannot read propert|is not a function|is not defined|Maximum call stack/i;
+
+const SAFE_DOMAIN_ERROR_RE =
+  /not found|forbidden|not permitted|not allowed|denied|conflict|stale|lease|dead_letter|already resolved|etag|quote|verbatim|invalid|required|must be|sensitivity|withheld|expired|exhausted|duplicate|idempotency|not open|limit|unknown|cannot/i;
+
+/**
+ * Redacts credentials, bearer/basic tokens, JWTs, signed query parameters,
+ * local filesystem paths, and stack traces from arbitrary error text.
+ */
+export function redactSensitiveText(raw: string, maxLen = 300): string {
+  const firstLine = raw.split(/\r?\n/, 1)[0] ?? '';
+  const withoutInlineStack = firstLine
+    .replace(/\s+at\s+(?:[A-Za-z0-9_$.<>]+\s+)?\([^)]*\)/g, '')
+    .replace(/\s+at\s+(?:\/|[A-Za-z]:\\)\S+/g, '');
+
+  const redacted = withoutInlineStack
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [REDACTED]')
+    .replace(
+      /\b(AccountKey|SharedAccessSignature|sig|token|access_token|refresh_token|id_token|secret|client_secret|password|passwd|pwd|api[_-]?key|authorization|x-api-key|cookie|set-cookie)\s*([:=])\s*(?:"[^"]*"|'[^']*'|[^\s;,&'"]+)/gi,
+      '$1$2[REDACTED]',
+    )
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?\b/g, '[REDACTED_TOKEN]')
+    .replace(/\b(?:vellum_tok_|sk-|ghp_|gho_|xox[baprs]-)[A-Za-z0-9._-]+/gi, '[REDACTED_TOKEN]')
+    .replace(
+      /(?:file:\/\/\/[^\s:'",;)\]]+|(?:\/(?:app|Users|home|var|tmp|etc|opt|srv|usr|root|private|proc|sys|lib|mnt|Volumes)\/|[A-Za-z]:\\)[^\s:'",;)\]]+)/g,
+      '[PATH]',
+    );
+
+  const trimmed = redacted.trim();
+  if (!trimmed) return '';
+  return trimmed.length > maxLen ? `${trimmed.slice(0, Math.max(0, maxLen - 3))}...` : trimmed;
+}
+
+/**
+ * Returns a copy of a `WorkItem` with all recorded failure error messages redacted.
+ */
+export function sanitizeWorkItem<T extends WorkItem>(item: T): T {
+  return {
+    ...item,
+    errors: item.errors.map((entry) => ({
+      ...entry,
+      message: redactSensitiveText(entry.message) || 'Worker reported failure',
+    })),
+  };
+}
 
 /**
  * Sanitizes errors before returning them to MCP clients or HTTP callers.
- * Strips stack frames, local paths, and secret-like tokens.
+ * Strips stack frames, local paths, and secret-like tokens, falling back
+ * to a safe generic message for unexpected internal errors.
  */
 export function sanitizeErrorMessage(err: unknown): string {
+  if (
+    err instanceof TypeError ||
+    err instanceof ReferenceError ||
+    err instanceof RangeError ||
+    err instanceof SyntaxError ||
+    err instanceof EvalError ||
+    err instanceof URIError
+  ) {
+    return 'Internal server error';
+  }
+
   const raw =
     err instanceof Error
       ? err.message
@@ -183,15 +270,19 @@ export function sanitizeErrorMessage(err: unknown): string {
         ? err
         : 'Operation failed';
 
-  const firstLine = raw.split(/\r?\n/, 1)[0] ?? 'Operation failed';
-  const redacted = firstLine
-    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
-    .replace(/(AccountKey|SharedAccessSignature|sig|token|secret|password|authorization)\s*=\s*[^\s;&]+/gi, '$1=[REDACTED]')
-    .replace(/(?:\/Users\/|\/home\/|\/var\/|\/tmp\/|[A-Za-z]:\\)[^\s:'")]+/g, '[PATH]');
+  if (INTERNAL_ERROR_SIGNATURE_RE.test(raw)) {
+    return 'Internal server error';
+  }
 
-  const trimmed = redacted.trim();
-  if (!trimmed) return 'Operation failed';
-  return trimmed.length > 300 ? `${trimmed.slice(0, 297)}...` : trimmed;
+  const redacted = redactSensitiveText(raw);
+  if (!redacted) return 'Operation failed';
+
+  const hadRedactionOrMultiline = redacted !== raw.trim() || /[\r\n]/.test(raw);
+  if (hadRedactionOrMultiline && !SAFE_DOMAIN_ERROR_RE.test(redacted)) {
+    return 'Operation failed';
+  }
+
+  return redacted;
 }
 
 function okResult(data: unknown): CallToolResult {
@@ -270,13 +361,15 @@ export function registerVellumMcpTools(
     {
       title: 'Search Knowledge Base',
       description: 'Full-text search across entities, claims, and sources in a Vellum space.',
-      inputSchema: {
-        spaceId: z.string().min(1),
-        query: z.string().min(1),
-        kinds: z.array(z.enum(['entity', 'claim', 'source'])).optional(),
-        limit: z.number().int().min(1).max(200).optional(),
-        why: z.string().min(1).optional(),
-      },
+      inputSchema: z
+        .object({
+          spaceId: NonBlankStringSchema,
+          query: NonBlankStringSchema,
+          kinds: z.array(z.enum(['entity', 'claim', 'source'])).optional(),
+          limit: z.number().int().min(1).max(200).optional(),
+          why: NonBlankWhySchema.optional(),
+        })
+        .strict(),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async (args) =>
@@ -298,12 +391,14 @@ export function registerVellumMcpTools(
     {
       title: 'Retrieve Evidence Bundle',
       description: 'Return claims with verbatim fenced source quotes supporting a query.',
-      inputSchema: {
-        spaceId: z.string().min(1),
-        query: z.string().min(1),
-        limit: z.number().int().min(1).max(100).optional(),
-        why: z.string().min(1).optional(),
-      },
+      inputSchema: z
+        .object({
+          spaceId: NonBlankStringSchema,
+          query: NonBlankStringSchema,
+          limit: z.number().int().min(1).max(100).optional(),
+          why: NonBlankWhySchema.optional(),
+        })
+        .strict(),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async (args) =>
@@ -324,11 +419,13 @@ export function registerVellumMcpTools(
     {
       title: 'Get Entity Details',
       description: 'Fetch an entity by ID or name along with its claims and links.',
-      inputSchema: {
-        spaceId: z.string().min(1),
-        entityIdOrName: z.string().min(1),
-        why: z.string().min(1).optional(),
-      },
+      inputSchema: z
+        .object({
+          spaceId: NonBlankStringSchema,
+          entityIdOrName: NonBlankStringSchema,
+          why: NonBlankWhySchema.optional(),
+        })
+        .strict(),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async (args) =>
@@ -353,11 +450,13 @@ export function registerVellumMcpTools(
     {
       title: 'Get Entity Connections',
       description: 'List incoming and outgoing graph links for an entity.',
-      inputSchema: {
-        spaceId: z.string().min(1),
-        entityId: z.string().min(1),
-        why: z.string().min(1).optional(),
-      },
+      inputSchema: z
+        .object({
+          spaceId: NonBlankStringSchema,
+          entityId: NonBlankStringSchema,
+          why: NonBlankWhySchema.optional(),
+        })
+        .strict(),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async (args) =>
@@ -379,14 +478,16 @@ export function registerVellumMcpTools(
     {
       title: 'Get Fenced Source Passage',
       description: 'Read a bounded, fenced passage from an immutable raw source (requires explicit read_sources scope).',
-      inputSchema: {
-        spaceId: z.string().min(1),
-        sourceId: z.string().min(1),
-        quote: z.string().optional(),
-        startOffset: z.number().int().min(0).optional(),
-        maxChars: z.number().int().min(1).max(20_000).optional(),
-        why: z.string().min(1),
-      },
+      inputSchema: z
+        .object({
+          spaceId: NonBlankStringSchema,
+          sourceId: NonBlankStringSchema,
+          quote: z.string().optional(),
+          startOffset: z.number().int().min(0).optional(),
+          maxChars: z.number().int().min(1).max(20_000).optional(),
+          why: NonBlankWhySchema,
+        })
+        .strict(),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async (args) =>
@@ -421,11 +522,13 @@ export function registerVellumMcpTools(
     {
       title: 'List Recent Space Changes',
       description: 'List sources, entities, claims, and audit entries changed since an ISO-8601 timestamp.',
-      inputSchema: {
-        spaceId: z.string().min(1),
-        since: z.string().min(1),
-        why: z.string().min(1).optional(),
-      },
+      inputSchema: z
+        .object({
+          spaceId: NonBlankStringSchema,
+          since: IsoTimestampSchema,
+          why: NonBlankWhySchema.optional(),
+        })
+        .strict(),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async (args) =>
@@ -442,21 +545,25 @@ export function registerVellumMcpTools(
     {
       title: 'Verify Citations Against Immutable Sources',
       description: 'Deterministically verify that quotes exist verbatim in their cited sources.',
-      inputSchema: {
-        spaceId: z.string().min(1),
-        citations: z
-          .array(
-            z.object({
-              sourceId: z.string().min(1),
-              quote: z.string().min(1),
-              claimId: z.string().min(1).optional(),
-              entityId: z.string().min(1).optional(),
-            }),
-          )
-          .min(1)
-          .max(100),
-        why: z.string().min(1).optional(),
-      },
+      inputSchema: z
+        .object({
+          spaceId: NonBlankStringSchema,
+          citations: z
+            .array(
+              z
+                .object({
+                  sourceId: NonBlankStringSchema,
+                  quote: z.string().min(1),
+                  claimId: NonBlankStringSchema.optional(),
+                  entityId: NonBlankStringSchema.optional(),
+                })
+                .strict(),
+            )
+            .min(1)
+            .max(100),
+          why: NonBlankWhySchema.optional(),
+        })
+        .strict(),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async (args) =>
@@ -484,18 +591,20 @@ export function registerVellumMcpTools(
     {
       title: 'Add Immutable Source',
       description: 'Ingest a raw immutable source into a Vellum space and optionally enqueue extraction work.',
-      inputSchema: {
-        spaceId: z.string().min(1),
-        title: z.string().min(1).max(500),
-        content: z.string().min(1),
-        origin: z.string().optional(),
-        kind: SourceKindSchema.optional(),
-        sensitivity: SensitivitySchema.optional(),
-        authoredByAgent: z.boolean().optional(),
-        idempotencyKey: z.string().min(1).optional(),
-        why: z.string().min(1),
-        autoEnqueueExtract: z.boolean().optional(),
-      },
+      inputSchema: z
+        .object({
+          spaceId: NonBlankStringSchema,
+          title: z.string().trim().min(1).max(500),
+          content: z.string().min(1),
+          origin: z.string().optional(),
+          kind: SourceKindSchema.optional(),
+          sensitivity: SensitivitySchema.optional(),
+          authoredByAgent: z.boolean().optional(),
+          idempotencyKey: NonBlankStringSchema.optional(),
+          why: NonBlankWhySchema,
+          autoEnqueueExtract: z.boolean().optional(),
+        })
+        .strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
     async (args) =>
@@ -512,15 +621,17 @@ export function registerVellumMcpTools(
     {
       title: 'Propose Knowledge Directive',
       description: 'Propose a correction, disambiguation, consolidation, contradiction, or guidance directive for review.',
-      inputSchema: {
-        spaceId: z.string().min(1),
-        kind: DirectiveKindSchema,
-        targetId: z.string().min(1),
-        summary: z.string().min(1),
-        payload: z.record(z.string(), z.unknown()).default({}),
-        idempotencyKey: z.string().min(1).optional(),
-        why: z.string().min(1),
-      },
+      inputSchema: z
+        .object({
+          spaceId: NonBlankStringSchema,
+          kind: DirectiveKindSchema,
+          targetId: NonBlankStringSchema,
+          summary: NonBlankStringSchema,
+          payload: z.record(z.string(), z.unknown()).default({}),
+          idempotencyKey: NonBlankStringSchema.optional(),
+          why: NonBlankWhySchema,
+        })
+        .strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
     async (args) =>
@@ -537,10 +648,12 @@ export function registerVellumMcpTools(
     {
       title: 'List Reviews',
       description: 'List open, resolved, or dismissed human review items in a space.',
-      inputSchema: {
-        spaceId: z.string().min(1),
-        status: ReviewStatusSchema.optional(),
-      },
+      inputSchema: z
+        .object({
+          spaceId: NonBlankStringSchema,
+          status: ReviewStatusSchema.optional(),
+        })
+        .strict(),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async (args) =>
@@ -560,13 +673,15 @@ export function registerVellumMcpTools(
     {
       title: 'Resolve Review Item',
       description: 'Record a human or authorized decision resolving an open review item.',
-      inputSchema: {
-        spaceId: z.string().min(1),
-        reviewId: z.string().min(1),
-        optionId: z.string().min(1),
-        note: z.string().optional(),
-        why: z.string().min(1),
-      },
+      inputSchema: z
+        .object({
+          spaceId: NonBlankStringSchema,
+          reviewId: NonBlankStringSchema,
+          optionId: NonBlankStringSchema,
+          note: z.string().optional(),
+          why: NonBlankWhySchema,
+        })
+        .strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
     async (args) =>
@@ -592,19 +707,21 @@ export function registerVellumMcpTools(
     {
       title: 'Enqueue Work Item',
       description: 'Enqueue a new transactional work item into a space work queue.',
-      inputSchema: {
-        spaceId: z.string().min(1),
-        type: WorkItemTypeSchema,
-        inputRefs: z.array(z.string().min(1)),
-        payload: z.record(z.string(), z.unknown()).optional(),
-        priority: z.number().int().optional(),
-        dependsOn: z.array(z.string().min(1)).optional(),
-        parentWorkItemId: z.string().min(1).optional(),
-        instructionVersion: z.string().min(1).optional(),
-        maxAttempts: z.number().int().min(1).max(20).optional(),
-        idempotencyKey: z.string().min(1).optional(),
-        why: z.string().min(1),
-      },
+      inputSchema: z
+        .object({
+          spaceId: NonBlankStringSchema,
+          type: WorkItemTypeSchema,
+          inputRefs: z.array(NonBlankStringSchema),
+          payload: z.record(z.string(), z.unknown()).optional(),
+          priority: z.number().int().optional(),
+          dependsOn: z.array(NonBlankStringSchema).optional(),
+          parentWorkItemId: NonBlankStringSchema.optional(),
+          instructionVersion: NonBlankStringSchema.optional(),
+          maxAttempts: z.number().int().min(1).max(20).optional(),
+          idempotencyKey: NonBlankStringSchema.optional(),
+          why: NonBlankWhySchema,
+        })
+        .strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
     async (args) =>
@@ -612,7 +729,10 @@ export function registerVellumMcpTools(
         store,
         principal,
         { toolName: 'queue_enqueue', spaceId: args.spaceId, requiredScopes: ['queue_work', 'queue_admin'] },
-        () => store.enqueueWork(principal, args),
+        async () => {
+          const enqueued = await store.enqueueWork(principal, args);
+          return { ...enqueued, workItem: sanitizeWorkItem(enqueued.workItem) };
+        },
       ),
   );
 
@@ -621,12 +741,14 @@ export function registerVellumMcpTools(
     {
       title: 'Claim Queued Work Item',
       description: 'Atomically lease the highest-priority eligible work item and receive fenced source inputs.',
-      inputSchema: {
-        spaceId: z.string().min(1),
-        capabilities: z.array(WorkItemTypeSchema).optional(),
-        leaseSeconds: z.number().int().min(5).max(3600).optional(),
-        why: z.string().min(1).optional(),
-      },
+      inputSchema: z
+        .object({
+          spaceId: NonBlankStringSchema,
+          capabilities: z.array(WorkItemTypeSchema).optional(),
+          leaseSeconds: z.number().int().min(5).max(3600).optional(),
+          why: NonBlankWhySchema.optional(),
+        })
+        .strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
     async (args) =>
@@ -636,7 +758,9 @@ export function registerVellumMcpTools(
         { toolName: 'queue_claim', spaceId: args.spaceId, requiredScopes: ['queue_work'] },
         async () => {
           const claimed = await store.claimWork(principal, args);
-          return claimed ? { claimed: true, ...claimed } : { claimed: false, workItem: null };
+          return claimed
+            ? { claimed: true, ...claimed, workItem: sanitizeWorkItem(claimed.workItem) }
+            : { claimed: false, workItem: null };
         },
       ),
   );
@@ -646,13 +770,15 @@ export function registerVellumMcpTools(
     {
       title: 'Extend Work Item Lease',
       description: 'Extend the lease expiration of an actively leased work item.',
-      inputSchema: {
-        spaceId: z.string().min(1),
-        workItemId: z.string().min(1),
-        leaseToken: z.string().min(1),
-        extendSeconds: z.number().int().min(5).max(3600).optional(),
-        why: z.string().min(1).optional(),
-      },
+      inputSchema: z
+        .object({
+          spaceId: NonBlankStringSchema,
+          workItemId: NonBlankStringSchema,
+          leaseToken: NonBlankStringSchema,
+          extendSeconds: z.number().int().min(5).max(3600).optional(),
+          why: NonBlankWhySchema.optional(),
+        })
+        .strict(),
       annotations: { readOnlyHint: false, idempotentHint: true, openWorldHint: false },
     },
     async (args) =>
@@ -665,7 +791,7 @@ export function registerVellumMcpTools(
           requiredScopes: ['queue_work'],
           subjectIds: { workItemId: args.workItemId },
         },
-        () => store.heartbeatWork(principal, args),
+        async () => sanitizeWorkItem(await store.heartbeatWork(principal, args)),
       ),
   );
 
@@ -674,23 +800,27 @@ export function registerVellumMcpTools(
     {
       title: 'Commit Work Item Results',
       description: 'Atomically validate and commit extracted entities, claims, links, reviews, and follow-up work.',
-      inputSchema: {
-        spaceId: z.string().min(1),
-        workItemId: z.string().min(1),
-        leaseToken: z.string().min(1),
-        idempotencyKey: z.string().min(1),
-        expectedBaseSequence: z.number().int().min(0).optional(),
-        why: z.string().min(1),
-        result: z.object({
-          entities: z.array(WorkCommitEntitySchema).optional(),
-          claims: z.array(WorkCommitClaimSchema).optional(),
-          links: z.array(WorkCommitLinkSchema).optional(),
-          reviews: z.array(WorkCommitReviewSchema).optional(),
-          followUpWork: z.array(FollowUpWorkSchema).optional(),
-          summary: z.string().optional(),
-        }),
-        agentMeta: AgentClaimedMetaSchema.optional(),
-      },
+      inputSchema: z
+        .object({
+          spaceId: NonBlankStringSchema,
+          workItemId: NonBlankStringSchema,
+          leaseToken: NonBlankStringSchema,
+          idempotencyKey: NonBlankStringSchema,
+          expectedBaseSequence: z.number().int().min(0).optional(),
+          why: NonBlankWhySchema,
+          result: z
+            .object({
+              entities: z.array(WorkCommitEntitySchema).optional(),
+              claims: z.array(WorkCommitClaimSchema).optional(),
+              links: z.array(WorkCommitLinkSchema).optional(),
+              reviews: z.array(WorkCommitReviewSchema).optional(),
+              followUpWork: z.array(FollowUpWorkSchema).optional(),
+              summary: z.string().optional(),
+            })
+            .strict(),
+          agentMeta: AgentClaimedMetaSchema.optional(),
+        })
+        .strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
     async (args) =>
@@ -712,14 +842,16 @@ export function registerVellumMcpTools(
     {
       title: 'Fail Leased Work Item',
       description: 'Report failure for a leased work item, scheduling retry backoff or dead-lettering when exhausted.',
-      inputSchema: {
-        spaceId: z.string().min(1),
-        workItemId: z.string().min(1),
-        leaseToken: z.string().min(1),
-        error: z.string().min(1),
-        retryable: z.boolean(),
-        why: z.string().min(1).optional(),
-      },
+      inputSchema: z
+        .object({
+          spaceId: NonBlankStringSchema,
+          workItemId: NonBlankStringSchema,
+          leaseToken: NonBlankStringSchema,
+          error: NonBlankStringSchema,
+          retryable: z.boolean(),
+          why: NonBlankWhySchema.optional(),
+        })
+        .strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
     async (args) =>
@@ -732,7 +864,11 @@ export function registerVellumMcpTools(
           requiredScopes: ['queue_work'],
           subjectIds: { workItemId: args.workItemId },
         },
-        () => store.failWork(principal, args),
+        async () => {
+          const safeError = redactSensitiveText(args.error) || 'Worker reported failure';
+          const failed = await store.failWork(principal, { ...args, error: safeError });
+          return { ...failed, workItem: sanitizeWorkItem(failed.workItem) };
+        },
       ),
   );
 
@@ -741,11 +877,13 @@ export function registerVellumMcpTools(
     {
       title: 'Inspect Work Queue Status',
       description: 'Inspect queue counters and work items for a space.',
-      inputSchema: {
-        spaceId: z.string().min(1),
-        status: WorkItemStatusSchema.optional(),
-        includeItems: z.boolean().optional(),
-      },
+      inputSchema: z
+        .object({
+          spaceId: NonBlankStringSchema,
+          status: WorkItemStatusSchema.optional(),
+          includeItems: z.boolean().optional(),
+        })
+        .strict(),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async (args) =>
@@ -758,7 +896,7 @@ export function registerVellumMcpTools(
           const items =
             args.includeItems === false
               ? []
-              : await store.listWorkItems(principal, args.spaceId, args.status);
+              : (await store.listWorkItems(principal, args.spaceId, args.status)).map(sanitizeWorkItem);
           return { stats, items };
         },
       ),
@@ -769,11 +907,13 @@ export function registerVellumMcpTools(
     {
       title: 'Requeue Dead-Letter Work Item',
       description: 'Requeue a dead-lettered work item for retry (requires queue_admin scope).',
-      inputSchema: {
-        spaceId: z.string().min(1),
-        workItemId: z.string().min(1),
-        why: z.string().min(1),
-      },
+      inputSchema: z
+        .object({
+          spaceId: NonBlankStringSchema,
+          workItemId: NonBlankStringSchema,
+          why: NonBlankWhySchema,
+        })
+        .strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
     async (args) =>
@@ -786,7 +926,10 @@ export function registerVellumMcpTools(
           requiredScopes: ['queue_admin'],
           subjectIds: { workItemId: args.workItemId },
         },
-        () => store.requeueDeadLetter(principal, args.spaceId, args.workItemId, args.why),
+        async () => {
+          const requeued = await store.requeueDeadLetter(principal, args.spaceId, args.workItemId, args.why);
+          return { ...requeued, workItem: sanitizeWorkItem(requeued.workItem) };
+        },
       ),
   );
 
@@ -799,18 +942,20 @@ export function registerVellumMcpTools(
     {
       title: 'Query Append-Only Audit Trail',
       description: 'Query immutable audit entries for a space by action, principal, connection, subject, time, or text.',
-      inputSchema: {
-        spaceId: z.string().min(1),
-        action: AuditActionSchema.optional(),
-        principalId: z.string().min(1).optional(),
-        connectionId: z.string().min(1).optional(),
-        subjectId: z.string().min(1).optional(),
-        since: z.string().min(1).optional(),
-        until: z.string().min(1).optional(),
-        text: z.string().min(1).optional(),
-        limit: z.number().int().min(1).max(500).optional(),
-        cursor: z.string().min(1).optional(),
-      },
+      inputSchema: z
+        .object({
+          spaceId: NonBlankStringSchema,
+          action: AuditActionSchema.optional(),
+          principalId: NonBlankStringSchema.optional(),
+          connectionId: NonBlankStringSchema.optional(),
+          subjectId: NonBlankStringSchema.optional(),
+          since: IsoTimestampSchema.optional(),
+          until: IsoTimestampSchema.optional(),
+          text: NonBlankStringSchema.optional(),
+          limit: z.number().int().min(1).max(500).optional(),
+          cursor: NonBlankStringSchema.optional(),
+        })
+        .strict(),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async (args) =>

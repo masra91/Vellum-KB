@@ -217,8 +217,15 @@ async function main() {
     await nav.getByRole('button', { name: 'Knowledge Graph' }).click();
     await page.waitForSelector('.graph-svg');
     const closeInspectorBtn = page.getByRole('button', { name: 'Close entity inspector' });
+    await closeInspectorBtn.waitFor({ state: 'visible', timeout: 1500 }).catch(() => {});
     if (await closeInspectorBtn.isVisible()) {
       await closeInspectorBtn.click();
+    }
+    await page.locator('.graph-inspector').waitFor({ state: 'detached', timeout: 5000 });
+    await page.waitForTimeout(420);
+    const inspectorCount = await page.locator('.graph-inspector').count();
+    if (inspectorCount !== 0) {
+      throw new Error(`Expected .graph-inspector count to be 0 before shot 12, got ${inspectorCount}`);
     }
     await capture('12-graph-dark.png', 'Graph Dark');
 

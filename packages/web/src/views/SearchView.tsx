@@ -13,24 +13,70 @@ interface SearchViewProps {
 
 type KindFilter = 'all' | 'entity' | 'claim' | 'source';
 
+const KIND_LABELS: Record<KindFilter, string> = {
+  all: 'All kinds',
+  entity: 'Entities',
+  claim: 'Claims',
+  source: 'Sources',
+};
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException
+    ? err.name === 'AbortError'
+    : err instanceof Error && err.name === 'AbortError';
+}
+
 export const SearchView: React.FC<SearchViewProps> = ({ spaceId, initialQuery, onSelectHit }) => {
   const [query, setQuery] = useState(initialQuery);
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
   const [sensitivityFilter, setSensitivityFilter] = useState<SensitivityLabel | 'all'>('all');
   const [result, setResult] = useState<SearchResponse | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setQuery(initialQuery);
   }, [initialQuery]);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setResult(null);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    let active = true;
+    const timer = window.setTimeout(() => {
+      setLoading(true);
+      setError(null);
       const kinds = kindFilter === 'all' ? undefined : [kindFilter];
-      void vellumClient.search(spaceId, query, { kinds, limit: 60 }).then(setResult);
+      void vellumClient
+        .search(spaceId, trimmed, { kinds, limit: 60, signal: controller.signal })
+        .then((res) => {
+          if (!active || controller.signal.aborted) return;
+          setResult(res);
+        })
+        .catch((err) => {
+          if (!active || controller.signal.aborted || isAbortError(err)) return;
+          setResult(null);
+          setError(err instanceof Error ? err.message : 'Unable to execute search.');
+        })
+        .finally(() => {
+          if (active && !controller.signal.aborted) setLoading(false);
+        });
     }, 35);
-    return () => clearTimeout(timer);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [spaceId, query, kindFilter]);
 
+  const trimmedQuery = query.trim();
   const filteredHits = (result?.hits ?? []).filter((h) =>
     sensitivityFilter === 'all' ? true : h.sensitivity === sensitivityFilter,
   );
@@ -48,7 +94,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ spaceId, initialQuery, o
         {result && (
           <div className="page-header__actions">
             <span className="pill pill--mono pill--slate">
-              index seq #{result.indexSequence} · {result.elapsedMs}ms
+              index seq #{result.indexSequence} · {result.elapsedMs.toFixed(1)}ms
             </span>
           </div>
         )}
@@ -95,11 +141,17 @@ export const SearchView: React.FC<SearchViewProps> = ({ spaceId, initialQuery, o
               aria-pressed={kindFilter === k}
               onClick={() => setKindFilter(k)}
             >
-              {k === 'all' ? 'All kinds' : `${k.charAt(0).toUpperCase()}${k.slice(1)}s`}
+              {KIND_LABELS[k]}
             </button>
           ))}
         </div>
       </div>
+
+      {error && (
+        <div className="notice-banner notice-banner--ember" role="alert" style={{ marginBottom: 14 }}>
+          {error}
+        </div>
+      )}
 
       {result && result.withheldCount > 0 && (
         <div className="notice-banner" style={{ marginBottom: 14 }}>
@@ -110,11 +162,22 @@ export const SearchView: React.FC<SearchViewProps> = ({ spaceId, initialQuery, o
         </div>
       )}
 
-      {filteredHits.length === 0 ? (
+      {!trimmedQuery ? (
+        <div className="vellum-card empty-state">
+          <p className="empty-state__title">Enter a search query</p>
+          <p className="empty-state__desc">
+            Search across entities, verbatim-cited claims, and immutable sources. Try &ldquo;ferry&rdquo;, &ldquo;Cascadia&rdquo;, &ldquo;Substation 4&rdquo;, or &ldquo;glycol&rdquo;.
+          </p>
+        </div>
+      ) : loading && !result ? (
+        <div className="vellum-card empty-state">
+          <p className="empty-state__title">Searching study…</p>
+        </div>
+      ) : filteredHits.length === 0 ? (
         <div className="vellum-card empty-state">
           <p className="empty-state__title">No matching records found</p>
           <p className="empty-state__desc">
-            Try clearing a filter or searching for a person, system, or measurement like "Substation 4" or "glycol".
+            Try clearing a filter or searching for a person, system, or measurement like &ldquo;Substation 4&rdquo; or &ldquo;glycol&rdquo;.
           </p>
         </div>
       ) : (

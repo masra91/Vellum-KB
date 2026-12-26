@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { SearchHitItem, SearchResponse } from '@vellum/core';
 import { vellumClient } from '../api/client';
 import { splitHighlight } from '../lib/format';
+import { useFocusTrap } from '../lib/useFocusTrap';
 import { IconClose, IconSearch, IconShield } from './Icons';
 import { EntityKindPill, ReviewStatePill, SensitivityPill } from './Pills';
 
@@ -16,6 +17,19 @@ interface CommandPaletteProps {
 
 type KindOption = 'all' | 'entity' | 'claim' | 'source';
 
+const KIND_LABELS: Record<KindOption, string> = {
+  all: 'All types',
+  entity: 'Entities',
+  claim: 'Claims',
+  source: 'Sources',
+};
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException
+    ? err.name === 'AbortError'
+    : err instanceof Error && err.name === 'AbortError';
+}
+
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
   spaceId,
@@ -27,26 +41,59 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const [query, setQuery] = useState('');
   const [kindFilter, setKindFilter] = useState<KindOption>('all');
   const [result, setResult] = useState<SearchResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const panelRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  useFocusTrap(open, panelRef, inputRef);
 
   useEffect(() => {
     if (!open) return;
     setSelectedIdx(0);
-    const timer = setTimeout(() => inputRef.current?.focus(), 10);
-    return () => clearTimeout(timer);
+    setError(null);
   }, [open]);
 
   useEffect(() => {
     if (!open) return;
-    const handle = setTimeout(() => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setResult(null);
+      setError(null);
+      setLoading(false);
+      setSelectedIdx(0);
+      return;
+    }
+
+    const controller = new AbortController();
+    let active = true;
+    const handle = window.setTimeout(() => {
+      setLoading(true);
+      setError(null);
       const kinds = kindFilter === 'all' ? undefined : [kindFilter];
-      void vellumClient.search(spaceId, query, { kinds, limit: 16 }).then((res) => {
-        setResult(res);
-        setSelectedIdx(0);
-      });
+      void vellumClient
+        .search(spaceId, trimmed, { kinds, limit: 16, signal: controller.signal })
+        .then((res) => {
+          if (!active || controller.signal.aborted) return;
+          setResult(res);
+          setSelectedIdx(0);
+        })
+        .catch((err) => {
+          if (!active || controller.signal.aborted || isAbortError(err)) return;
+          setResult(null);
+          setError(err instanceof Error ? err.message : 'Search failed.');
+        })
+        .finally(() => {
+          if (active && !controller.signal.aborted) setLoading(false);
+        });
     }, 35);
-    return () => clearTimeout(handle);
+
+    return () => {
+      active = false;
+      window.clearTimeout(handle);
+      controller.abort();
+    };
   }, [open, spaceId, query, kindFilter]);
 
   useEffect(() => {
@@ -55,13 +102,22 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       if (e.key === 'Escape') {
         e.preventDefault();
         onClose();
-      } else if (e.key === 'ArrowDown') {
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const isInInput = target === inputRef.current;
+      const isInOption = Boolean(target?.closest('[role="option"]'));
+      if (!isInInput && !isInOption) {
+        return;
+      }
+
+      if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setSelectedIdx((i) => Math.min((result?.hits.length ?? 1) - 1, i + 1));
+        setSelectedIdx((i) => Math.min(Math.max(0, (result?.hits.length ?? 1) - 1), i + 1));
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         setSelectedIdx((i) => Math.max(0, i - 1));
-      } else if (e.key === 'Enter' && result && result.hits[selectedIdx]) {
+      } else if (e.key === 'Enter' && isInInput && result && result.hits[selectedIdx]) {
         e.preventDefault();
         onSelectHit(result.hits[selectedIdx]);
         onClose();
@@ -73,6 +129,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   if (!open) return null;
 
+  const trimmedQuery = query.trim();
   const hits = result?.hits ?? [];
 
   return (
@@ -85,7 +142,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="palette-panel">
+      <div ref={panelRef} className="palette-panel" tabIndex={-1}>
         <div className="palette-input-row">
           <IconSearch size={18} />
           <input
@@ -112,16 +169,24 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 aria-pressed={kindFilter === k}
                 onClick={() => setKindFilter(k)}
               >
-                {k === 'all' ? 'All types' : `${k.charAt(0).toUpperCase()}${k.slice(1)}s`}
+                {KIND_LABELS[k]}
               </button>
             ))}
           </div>
           {result && (
             <span className="font-mono" style={{ fontSize: '0.72rem', color: 'var(--stone)' }}>
-              {result.hits.length} hits · {result.elapsedMs}ms
+              {result.hits.length} {result.hits.length === 1 ? 'hit' : 'hits'} · {result.elapsedMs.toFixed(1)}ms
             </span>
           )}
         </div>
+
+        {error && (
+          <div style={{ padding: '10px 12px 0' }}>
+            <div className="notice-banner notice-banner--ember" role="alert" style={{ padding: '8px 12px', fontSize: '0.78rem' }}>
+              {error}
+            </div>
+          </div>
+        )}
 
         {result && result.withheldCount > 0 && (
           <div style={{ padding: '8px 12px 0' }}>
@@ -136,11 +201,22 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         )}
 
         <div className="palette-results" role="listbox" aria-label="Search results">
-          {hits.length === 0 ? (
+          {!trimmedQuery ? (
+            <div className="empty-state" style={{ padding: '28px 16px' }}>
+              <p className="empty-state__title">Start typing to search {spaceName}</p>
+              <p className="empty-state__desc">
+                Try searching for &ldquo;ferry&rdquo;, &ldquo;Cascadia&rdquo;, &ldquo;Substation 4&rdquo;, or &ldquo;Ed25519&rdquo;.
+              </p>
+            </div>
+          ) : loading && !result ? (
+            <div className="empty-state" style={{ padding: '28px 16px' }}>
+              <p className="empty-state__title">Searching…</p>
+            </div>
+          ) : hits.length === 0 ? (
             <div className="empty-state" style={{ padding: '28px 16px' }}>
               <p className="empty-state__title">No matching records</p>
               <p className="empty-state__desc">
-                Try searching for "Cascadia", "Substation 4", "Ed25519", or "1.9 MW".
+                Try another keyword or clear a kind filter.
               </p>
             </div>
           ) : (

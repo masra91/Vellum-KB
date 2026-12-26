@@ -137,15 +137,16 @@
 }
 
 .btn--ember {
-  background: var(--ember);
-  border-color: var(--ember);
-  color: #fbf7ec;
+  background: var(--ember-fill);
+  border-color: var(--ember-fill);
+  color: var(--ember-btn-ink);
+  font-weight: 600;
 }
 
 .btn--ember:hover:not(:disabled) {
-  filter: brightness(0.94);
-  color: #fbf7ec;
-  border-color: var(--ember);
+  background: var(--ember-fill-hover);
+  border-color: var(--ember-fill-hover);
+  color: var(--ember-btn-ink);
 }
 
 .btn--danger {
@@ -299,7 +300,7 @@
 .pill--viridian { background: var(--tint-viridian); color: var(--viridian); border-color: rgba(47, 107, 91, 0.22); }
 .pill--sprout { background: var(--tint-sprout); color: var(--viridian); border-color: rgba(62, 158, 130, 0.28); }
 .pill--gold { background: var(--tint-gold); color: var(--gold-deep); border-color: rgba(201, 163, 90, 0.32); }
-.pill--ember { background: var(--tint-ember); color: var(--ember); border-color: rgba(200, 116, 60, 0.34); }
+.pill--ember { background: var(--tint-ember); color: var(--ember-ink); border-color: rgba(200, 116, 60, 0.38); }
 .pill--oxide { background: var(--tint-oxide); color: var(--oxide); border-color: rgba(168, 67, 42, 0.3); }
 .pill--deep { background: var(--tint-deep); color: var(--deep); border-color: rgba(30, 53, 87, 0.2); }
 .pill--stone { background: var(--tint-stone); color: var(--stone); border-color: rgba(106, 100, 86, 0.2); }
@@ -400,6 +401,7 @@
 }
 
 .confidence-meter__track {
+  display: inline-block;
   width: 52px;
   height: 5px;
   border-radius: var(--r-pill);
@@ -407,7 +409,9 @@
   overflow: hidden;
 }
 
-.confidence-meter__fill {
+.confidence-meter__fill,
+.confidence-bar__fill {
+  display: block;
   height: 100%;
   border-radius: var(--r-pill);
   background: var(--viridian);

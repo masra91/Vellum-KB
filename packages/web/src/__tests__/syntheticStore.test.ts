@@ -148,4 +148,16 @@ describe('Synthetic Study Store & Mutations', () => {
     const logout = await client.logout();
     expect(logout.ok).toBe(true);
   });
+
+  it('supports server-compatible Audit Explorer pagination (cursor/nextCursor) and since/until filtering', () => {
+    const store = createSyntheticStore();
+    const page1 = store.queryAudit({ spaceId: 'personal-lab', limit: 5 });
+    expect(page1.entries).toHaveLength(5);
+    expect(page1.totalMatched).toBeGreaterThan(5);
+    expect(page1.nextCursor).toBe('5');
+
+    const page2 = store.queryAudit({ spaceId: 'personal-lab', limit: 5, cursor: page1.nextCursor });
+    expect(page2.entries).toHaveLength(5);
+    expect(page2.entries[0]?.id).not.toBe(page1.entries[0]?.id);
+  });
 });

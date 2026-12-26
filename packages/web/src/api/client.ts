@@ -7,6 +7,7 @@ import type {
   EntityRecord,
   GraphResponse,
   LinkRecord,
+  PrincipalContext,
   QueueStats,
   ReviewRecord,
   SearchResponse,
@@ -18,14 +19,95 @@ import type {
 } from '@vellum/core';
 import {
   createSyntheticStore,
+  type FederatedProviderStatus,
   type SessionInfo,
   type SyntheticStore,
+  type TokenSummaryDTO,
 } from '../data/syntheticFallback';
 
 export type ClientMode = 'live' | 'synthetic';
 
+export class ApiHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'ApiHttpError';
+    this.status = status;
+  }
+}
+
 export function getAuthLoginUrl(provider: 'microsoft' | 'google' | 'apple'): string {
   return `/auth/login/${encodeURIComponent(provider)}`;
+}
+
+const ALL_FEDERATED_PROVIDERS: ReadonlyArray<{
+  provider: 'microsoft' | 'google' | 'apple';
+  label: string;
+  primary?: boolean;
+}> = [
+  { provider: 'microsoft', label: 'Microsoft', primary: true },
+  { provider: 'google', label: 'Google' },
+  { provider: 'apple', label: 'Apple' },
+];
+
+function buildProviderStatuses(enabledProviders: readonly string[]): FederatedProviderStatus[] {
+  const enabledSet = new Set(enabledProviders.map((p) => p.toLowerCase()));
+  return ALL_FEDERATED_PROVIDERS.map((entry) => {
+    const configured = enabledSet.has(entry.provider);
+    return {
+      provider: entry.provider,
+      label: entry.label,
+      configured,
+      primary: entry.primary,
+      statusNote: configured ? 'Enabled on server' : 'Not configured on server',
+    };
+  });
+}
+
+function isExplicitDemoQuery(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return new URLSearchParams(window.location.search).get('demo') === '1';
+  } catch {
+    return false;
+  }
+}
+
+function combineSignals(timeoutMs: number, externalSignal?: AbortSignal): {
+  signal: AbortSignal;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new DOMException('Request timed out', 'AbortError')), timeoutMs);
+
+  const onExternalAbort = () => {
+    controller.abort(externalSignal?.reason ?? new DOMException('Aborted', 'AbortError'));
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      onExternalAbort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+    },
+  };
+}
+
+export interface VellumApiClientOptions {
+  syntheticStore?: SyntheticStore;
+  fetchImpl?: typeof fetch;
+  forceDemo?: boolean;
 }
 
 export class VellumApiClient {
@@ -33,9 +115,19 @@ export class VellumApiClient {
   private probed = false;
   private csrfToken: string | null = null;
   private synthetic: SyntheticStore;
+  private fetchImpl: typeof fetch;
+  private forceDemo: boolean | undefined;
 
-  constructor(syntheticStore?: SyntheticStore) {
-    this.synthetic = syntheticStore ?? createSyntheticStore();
+  constructor(syntheticStoreOrOpts?: SyntheticStore | VellumApiClientOptions) {
+    if (syntheticStoreOrOpts && 'listSpaces' in syntheticStoreOrOpts) {
+      this.synthetic = syntheticStoreOrOpts;
+      this.fetchImpl = (...args) => fetch(...args);
+    } else {
+      const opts = syntheticStoreOrOpts ?? {};
+      this.synthetic = opts.syntheticStore ?? createSyntheticStore();
+      this.fetchImpl = opts.fetchImpl ?? ((...args) => fetch(...args));
+      this.forceDemo = opts.forceDemo;
+    }
   }
 
   getMode(): ClientMode {
@@ -46,134 +138,238 @@ export class VellumApiClient {
     return this.csrfToken;
   }
 
-  private async ensureCsrfToken(): Promise<string | null> {
+  private async ensureCsrfToken(signal?: AbortSignal): Promise<string | null> {
     if (this.mode !== 'live') return null;
     if (this.csrfToken) return this.csrfToken;
     try {
-      const res = await this.fetchJson<{ csrfToken?: string }>('/auth/csrf', undefined, 1500);
+      const res = await this.fetchJson<{ csrfToken?: string }>('/auth/csrf', undefined, 1500, signal);
       if (res?.csrfToken) {
         this.csrfToken = res.csrfToken;
         return this.csrfToken;
       }
     } catch {
-      // Gracefully ignore when CSRF endpoint is unavailable
+      // CSRF endpoint may be absent in local-dev synthetic server mode
     }
     return null;
   }
 
-  private async fetchJson<T>(url: string, init?: RequestInit, timeoutMs = 2200): Promise<T> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+  private async fetchJson<T>(
+    url: string,
+    init?: RequestInit,
+    timeoutMs = 5000,
+    externalSignal?: AbortSignal,
+  ): Promise<T> {
+    const { signal, cleanup } = combineSignals(timeoutMs, externalSignal);
     const method = (init?.method ?? 'GET').toUpperCase();
-    const isMutation = method === 'POST' || method === 'PUT' || method === 'DELETE';
+    const isMutation = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
 
     const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
       ...((init?.headers as Record<string, string> | undefined) ?? {}),
     };
+    if (isMutation || init?.body !== undefined) {
+      headers['Content-Type'] = headers['Content-Type'] ?? 'application/json';
+    }
 
     if (isMutation && this.mode === 'live') {
-      const token = await this.ensureCsrfToken();
+      const token = await this.ensureCsrfToken(externalSignal);
       if (token) {
         headers['X-CSRF-Token'] = token;
       }
     }
 
     try {
-      const res = await fetch(url, {
+      const res = await this.fetchImpl(url, {
         ...init,
         credentials: 'same-origin',
         headers,
-        signal: controller.signal,
+        signal,
       });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
       const contentType = res.headers.get('content-type') ?? '';
+      const text = await res.text();
+
+      if (!res.ok) {
+        let serverMessage = `HTTP ${res.status}`;
+        if (contentType.includes('application/json') && text) {
+          try {
+            const parsed = JSON.parse(text) as { error?: string; message?: string };
+            const detail = parsed.error || parsed.message;
+            if (detail) serverMessage = `HTTP ${res.status}: ${detail}`;
+          } catch {
+            // keep default status message
+          }
+        }
+        throw new ApiHttpError(res.status, serverMessage);
+      }
+
       if (!contentType.includes('application/json')) {
         throw new Error('Non-JSON response (standalone static mode)');
       }
-      const text = await res.text();
       return (text ? JSON.parse(text) : {}) as T;
     } finally {
-      clearTimeout(timer);
+      cleanup();
     }
   }
 
-  async initSession(): Promise<SessionInfo> {
+  private async fetchEnabledProviders(signal?: AbortSignal): Promise<string[] | null> {
+    try {
+      const data = await this.fetchJson<{ enabledProviders?: string[]; providers?: Array<string | { provider: string; configured?: boolean }> }>(
+        '/auth/providers',
+        undefined,
+        2000,
+        signal,
+      );
+      if (Array.isArray(data?.enabledProviders)) {
+        return data.enabledProviders;
+      }
+      if (Array.isArray(data?.providers)) {
+        return data.providers
+          .map((p) => (typeof p === 'string' ? p : p.configured ? p.provider : ''))
+          .filter(Boolean);
+      }
+    } catch {
+      // Fall back to session.enabledProviders when /auth/providers is not served
+    }
+    return null;
+  }
+
+  async initSession(signal?: AbortSignal): Promise<SessionInfo> {
+    if (this.forceDemo === true || (this.forceDemo === undefined && isExplicitDemoQuery())) {
+      this.probed = true;
+      this.mode = 'synthetic';
+      return this.synthetic.getSession();
+    }
+
     if (!this.probed) {
       this.probed = true;
       try {
-        const data = await this.fetchJson<Partial<SessionInfo> & { principal?: SessionInfo['principal'] }>(
-          '/api/auth/session',
-          undefined,
-          1200,
-        );
-        if (data && data.principal) {
+        const health = await this.fetchJson<{ ok?: boolean }>('/health', undefined, 1500, signal);
+        if (health && health.ok === true) {
           this.mode = 'live';
-          void this.ensureCsrfToken();
-          const fallback = this.synthetic.getSession();
-          return {
-            authenticated: true,
-            mode: 'live',
-            allowlistMode: 'single-user-fail-closed',
-            principal: data.principal,
-            providers: data.providers ?? fallback.providers,
-            tokens: data.tokens ?? fallback.tokens,
-          };
+        } else {
+          this.mode = 'synthetic';
         }
-      } catch {
-        this.mode = 'synthetic';
+      } catch (err) {
+        if (err instanceof ApiHttpError) {
+          // Server responded with an HTTP status — it is a live server, NOT standalone preview
+          this.mode = 'live';
+        } else {
+          // Network error or non-JSON static preview response -> standalone synthetic mode
+          this.mode = 'synthetic';
+        }
       }
     }
-    return this.synthetic.getSession();
+
+    if (this.mode === 'synthetic') {
+      return this.synthetic.getSession();
+    }
+
+    const providersPromise = this.fetchEnabledProviders(signal);
+
+    try {
+      const data = await this.fetchJson<{
+        authenticated?: boolean;
+        principal?: PrincipalContext;
+        enabledProviders?: string[];
+        providers?: FederatedProviderStatus[];
+        tokens?: TokenSummaryDTO[];
+      }>('/api/auth/session', undefined, 3000, signal);
+
+      const enabledFromEndpoint = await providersPromise;
+      const enabledList = enabledFromEndpoint ?? data.enabledProviders ?? [];
+      const providers =
+        enabledFromEndpoint !== null
+          ? buildProviderStatuses(enabledList)
+          : data.providers ?? buildProviderStatuses(enabledList);
+
+      if (data.authenticated === false || !data.principal) {
+        this.csrfToken = null;
+        return {
+          authenticated: false,
+          mode: 'live',
+          allowlistMode: 'single-user-fail-closed',
+          principal: null,
+          providers,
+          tokens: [],
+        };
+      }
+
+      void this.ensureCsrfToken(signal);
+      return {
+        authenticated: true,
+        mode: 'live',
+        allowlistMode: 'single-user-fail-closed',
+        principal: data.principal,
+        providers,
+        tokens: Array.isArray(data.tokens) ? data.tokens : [],
+      };
+    } catch (err) {
+      if (err instanceof ApiHttpError && err.status === 401) {
+        const enabledFromEndpoint = await providersPromise;
+        this.csrfToken = null;
+        return {
+          authenticated: false,
+          mode: 'live',
+          allowlistMode: 'single-user-fail-closed',
+          principal: null,
+          providers: buildProviderStatuses(enabledFromEndpoint ?? []),
+          tokens: [],
+        };
+      }
+      // Never silently switch a live client into synthetic mode on HTTP/server errors
+      throw err;
+    }
   }
 
-  async logout(): Promise<{ ok: boolean; mode: ClientMode }> {
+  async logout(): Promise<{ ok: boolean; mode: ClientMode; error?: string }> {
     if (this.mode === 'live') {
       try {
-        await this.fetchJson('/auth/logout', { method: 'POST' }, 2000);
+        await this.fetchJson('/auth/logout', { method: 'POST', body: '{}' }, 3000);
         this.csrfToken = null;
         return { ok: true, mode: 'live' };
-      } catch {
-        return { ok: false, mode: 'live' };
+      } catch (err) {
+        return {
+          ok: false,
+          mode: 'live',
+          error: err instanceof Error ? err.message : 'Unable to sign out.',
+        };
       }
     }
     return { ok: true, mode: 'synthetic' };
   }
 
-  async listSpaces(): Promise<SpaceRecord[]> {
+  async listSpaces(signal?: AbortSignal): Promise<SpaceRecord[]> {
     if (this.mode === 'live') {
-      try {
-        const res = await this.fetchJson<{ spaces?: SpaceRecord[] } | SpaceRecord[]>('/api/spaces');
-        return Array.isArray(res) ? res : (res.spaces ?? []);
-      } catch {
-        this.mode = 'synthetic';
-      }
+      const res = await this.fetchJson<{ spaces?: SpaceRecord[] } | SpaceRecord[]>(
+        '/api/spaces',
+        undefined,
+        5000,
+        signal,
+      );
+      return Array.isArray(res) ? res : (res.spaces ?? []);
     }
     return this.synthetic.listSpaces();
   }
 
-  async getOverview(spaceId: string): Promise<ViewerOverviewResponse> {
+  async getOverview(spaceId: string, signal?: AbortSignal): Promise<ViewerOverviewResponse> {
     if (this.mode === 'live') {
-      try {
-        return await this.fetchJson<ViewerOverviewResponse>(
-          `/api/spaces/${encodeURIComponent(spaceId)}/overview`,
-        );
-      } catch {
-        this.mode = 'synthetic';
-      }
+      return await this.fetchJson<ViewerOverviewResponse>(
+        `/api/spaces/${encodeURIComponent(spaceId)}/overview`,
+        undefined,
+        5000,
+        signal,
+      );
     }
     return this.synthetic.getOverview(spaceId);
   }
 
-  async getGraph(spaceId: string): Promise<GraphResponse> {
+  async getGraph(spaceId: string, signal?: AbortSignal): Promise<GraphResponse> {
     if (this.mode === 'live') {
-      try {
-        return await this.fetchJson<GraphResponse>(`/api/spaces/${encodeURIComponent(spaceId)}/graph`);
-      } catch {
-        this.mode = 'synthetic';
-      }
+      return await this.fetchJson<GraphResponse>(
+        `/api/spaces/${encodeURIComponent(spaceId)}/graph`,
+        undefined,
+        5000,
+        signal,
+      );
     }
     return this.synthetic.getGraph(spaceId);
   }
@@ -181,32 +377,33 @@ export class VellumApiClient {
   async search(
     spaceId: string,
     query: string,
-    opts?: { kinds?: Array<'entity' | 'claim' | 'source'>; limit?: number },
+    opts?: { kinds?: Array<'entity' | 'claim' | 'source'>; limit?: number; signal?: AbortSignal },
   ): Promise<SearchResponse> {
     if (this.mode === 'live') {
-      try {
-        const params = new URLSearchParams({ q: query });
-        if (opts?.kinds?.length) params.set('kinds', opts.kinds.join(','));
-        if (opts?.limit) params.set('limit', String(opts.limit));
-        return await this.fetchJson<SearchResponse>(
-          `/api/spaces/${encodeURIComponent(spaceId)}/search?${params.toString()}`,
-        );
-      } catch {
-        this.mode = 'synthetic';
-      }
+      const params = new URLSearchParams({ q: query });
+      if (opts?.kinds?.length) params.set('kinds', opts.kinds.join(','));
+      if (opts?.limit) params.set('limit', String(opts.limit));
+      return await this.fetchJson<SearchResponse>(
+        `/api/spaces/${encodeURIComponent(spaceId)}/search?${params.toString()}`,
+        undefined,
+        5000,
+        opts?.signal,
+      );
     }
     return this.synthetic.search(spaceId, query, opts);
   }
 
-  async listSources(spaceId: string): Promise<{ sources: SourceRecord[]; withheldCount: number }> {
+  async listSources(
+    spaceId: string,
+    signal?: AbortSignal,
+  ): Promise<{ sources: SourceRecord[]; withheldCount: number }> {
     if (this.mode === 'live') {
-      try {
-        return await this.fetchJson<{ sources: SourceRecord[]; withheldCount: number }>(
-          `/api/spaces/${encodeURIComponent(spaceId)}/sources`,
-        );
-      } catch {
-        this.mode = 'synthetic';
-      }
+      return await this.fetchJson<{ sources: SourceRecord[]; withheldCount: number }>(
+        `/api/spaces/${encodeURIComponent(spaceId)}/sources`,
+        undefined,
+        5000,
+        signal,
+      );
     }
     return this.synthetic.listSources(spaceId);
   }
@@ -214,42 +411,42 @@ export class VellumApiClient {
   async getSource(
     spaceId: string,
     sourceId: string,
+    signal?: AbortSignal,
   ): Promise<{ source: SourceRecord; rawContent: string } | null> {
     if (this.mode === 'live') {
-      try {
-        return await this.fetchJson<{ source: SourceRecord; rawContent: string }>(
-          `/api/spaces/${encodeURIComponent(spaceId)}/sources/${encodeURIComponent(sourceId)}`,
-        );
-      } catch {
-        this.mode = 'synthetic';
-      }
+      return await this.fetchJson<{ source: SourceRecord; rawContent: string }>(
+        `/api/spaces/${encodeURIComponent(spaceId)}/sources/${encodeURIComponent(sourceId)}`,
+        undefined,
+        5000,
+        signal,
+      );
     }
     return this.synthetic.getSource(spaceId, sourceId);
   }
 
   async addSource(input: AddSourceInput): Promise<AddSourceResult> {
     if (this.mode === 'live') {
-      try {
-        return await this.fetchJson<AddSourceResult>(
-          `/api/spaces/${encodeURIComponent(input.spaceId)}/sources`,
-          { method: 'POST', body: JSON.stringify(input) },
-        );
-      } catch {
-        this.mode = 'synthetic';
-      }
+      const { spaceId, ...body } = input;
+      return await this.fetchJson<AddSourceResult>(
+        `/api/spaces/${encodeURIComponent(spaceId)}/sources`,
+        { method: 'POST', body: JSON.stringify(body) },
+        8000,
+      );
     }
     return this.synthetic.addSource(input);
   }
 
-  async listEntities(spaceId: string): Promise<{ entities: EntityRecord[]; withheldCount: number }> {
+  async listEntities(
+    spaceId: string,
+    signal?: AbortSignal,
+  ): Promise<{ entities: EntityRecord[]; withheldCount: number }> {
     if (this.mode === 'live') {
-      try {
-        return await this.fetchJson<{ entities: EntityRecord[]; withheldCount: number }>(
-          `/api/spaces/${encodeURIComponent(spaceId)}/entities`,
-        );
-      } catch {
-        this.mode = 'synthetic';
-      }
+      return await this.fetchJson<{ entities: EntityRecord[]; withheldCount: number }>(
+        `/api/spaces/${encodeURIComponent(spaceId)}/entities`,
+        undefined,
+        5000,
+        signal,
+      );
     }
     return this.synthetic.listEntities(spaceId);
   }
@@ -257,50 +454,52 @@ export class VellumApiClient {
   async getEntity(
     spaceId: string,
     entityId: string,
+    signal?: AbortSignal,
   ): Promise<{ entity: EntityRecord; claims: ClaimRecord[]; links: LinkRecord[] } | null> {
     if (this.mode === 'live') {
-      try {
-        return await this.fetchJson<{ entity: EntityRecord; claims: ClaimRecord[]; links: LinkRecord[] }>(
-          `/api/spaces/${encodeURIComponent(spaceId)}/entities/${encodeURIComponent(entityId)}`,
-        );
-      } catch {
-        this.mode = 'synthetic';
-      }
+      return await this.fetchJson<{ entity: EntityRecord; claims: ClaimRecord[]; links: LinkRecord[] }>(
+        `/api/spaces/${encodeURIComponent(spaceId)}/entities/${encodeURIComponent(entityId)}`,
+        undefined,
+        5000,
+        signal,
+      );
     }
     return this.synthetic.getEntity(spaceId, entityId);
   }
 
   async listClaims(
     spaceId: string,
-    opts?: { entityId?: string; reviewState?: ClaimRecord['reviewState'] },
+    opts?: { entityId?: string; reviewState?: ClaimRecord['reviewState']; signal?: AbortSignal },
   ): Promise<{ claims: ClaimRecord[]; withheldCount: number }> {
     if (this.mode === 'live') {
-      try {
-        const params = new URLSearchParams();
-        if (opts?.entityId) params.set('entityId', opts.entityId);
-        if (opts?.reviewState) params.set('reviewState', opts.reviewState);
-        const qs = params.toString();
-        return await this.fetchJson<{ claims: ClaimRecord[]; withheldCount: number }>(
-          `/api/spaces/${encodeURIComponent(spaceId)}/claims${qs ? `?${qs}` : ''}`,
-        );
-      } catch {
-        this.mode = 'synthetic';
-      }
+      const params = new URLSearchParams();
+      if (opts?.entityId) params.set('entityId', opts.entityId);
+      if (opts?.reviewState) params.set('reviewState', opts.reviewState);
+      const qs = params.toString();
+      return await this.fetchJson<{ claims: ClaimRecord[]; withheldCount: number }>(
+        `/api/spaces/${encodeURIComponent(spaceId)}/claims${qs ? `?${qs}` : ''}`,
+        undefined,
+        5000,
+        opts?.signal,
+      );
     }
     return this.synthetic.listClaims(spaceId, opts);
   }
 
-  async listReviews(spaceId: string, status?: ReviewRecord['status']): Promise<ReviewRecord[]> {
+  async listReviews(
+    spaceId: string,
+    status?: ReviewRecord['status'],
+    signal?: AbortSignal,
+  ): Promise<ReviewRecord[]> {
     if (this.mode === 'live') {
-      try {
-        const qs = status ? `?status=${encodeURIComponent(status)}` : '';
-        const res = await this.fetchJson<{ reviews: ReviewRecord[] }>(
-          `/api/spaces/${encodeURIComponent(spaceId)}/reviews${qs}`,
-        );
-        return res.reviews;
-      } catch {
-        this.mode = 'synthetic';
-      }
+      const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+      const res = await this.fetchJson<{ reviews: ReviewRecord[] }>(
+        `/api/spaces/${encodeURIComponent(spaceId)}/reviews${qs}`,
+        undefined,
+        5000,
+        signal,
+      );
+      return res.reviews;
     }
     return this.synthetic.listReviews(spaceId, status);
   }
@@ -311,28 +510,28 @@ export class VellumApiClient {
     payload: { optionId: string; note?: string; why: string },
   ): Promise<{ review: ReviewRecord; auditEntryId: string }> {
     if (this.mode === 'live') {
-      try {
-        return await this.fetchJson<{ review: ReviewRecord; auditEntryId: string }>(
-          `/api/spaces/${encodeURIComponent(spaceId)}/reviews/${encodeURIComponent(reviewId)}/resolve`,
-          { method: 'POST', body: JSON.stringify(payload) },
-        );
-      } catch {
-        this.mode = 'synthetic';
-      }
+      return await this.fetchJson<{ review: ReviewRecord; auditEntryId: string }>(
+        `/api/spaces/${encodeURIComponent(spaceId)}/reviews/${encodeURIComponent(reviewId)}/resolve`,
+        { method: 'POST', body: JSON.stringify(payload) },
+        8000,
+      );
     }
     return this.synthetic.resolveReview(spaceId, reviewId, payload);
   }
 
-  async getQueue(spaceId: string, status?: WorkItemStatus): Promise<{ stats: QueueStats; items: WorkItem[] }> {
+  async getQueue(
+    spaceId: string,
+    status?: WorkItemStatus,
+    signal?: AbortSignal,
+  ): Promise<{ stats: QueueStats; items: WorkItem[] }> {
     if (this.mode === 'live') {
-      try {
-        const qs = status ? `?status=${encodeURIComponent(status)}` : '';
-        return await this.fetchJson<{ stats: QueueStats; items: WorkItem[] }>(
-          `/api/spaces/${encodeURIComponent(spaceId)}/queue${qs}`,
-        );
-      } catch {
-        this.mode = 'synthetic';
-      }
+      const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+      return await this.fetchJson<{ stats: QueueStats; items: WorkItem[] }>(
+        `/api/spaces/${encodeURIComponent(spaceId)}/queue${qs}`,
+        undefined,
+        5000,
+        signal,
+      );
     }
     return this.synthetic.getQueue(spaceId, status);
   }
@@ -343,34 +542,34 @@ export class VellumApiClient {
     why: string,
   ): Promise<{ workItem: WorkItem; auditEntryId: string }> {
     if (this.mode === 'live') {
-      try {
-        return await this.fetchJson<{ workItem: WorkItem; auditEntryId: string }>(
-          `/api/spaces/${encodeURIComponent(spaceId)}/queue/${encodeURIComponent(workItemId)}/requeue`,
-          { method: 'POST', body: JSON.stringify({ why }) },
-        );
-      } catch {
-        this.mode = 'synthetic';
-      }
+      return await this.fetchJson<{ workItem: WorkItem; auditEntryId: string }>(
+        `/api/spaces/${encodeURIComponent(spaceId)}/queue/${encodeURIComponent(workItemId)}/requeue`,
+        { method: 'POST', body: JSON.stringify({ why }) },
+        8000,
+      );
     }
     return this.synthetic.requeueWorkItem(spaceId, workItemId, why);
   }
 
-  async queryAudit(filter: AuditQueryFilter): Promise<AuditQueryResult> {
+  async queryAudit(filter: AuditQueryFilter, signal?: AbortSignal): Promise<AuditQueryResult> {
     if (this.mode === 'live') {
-      try {
-        const params = new URLSearchParams();
-        if (filter.action) params.set('action', filter.action);
-        if (filter.connectionId) params.set('connectionId', filter.connectionId);
-        if (filter.text) params.set('text', filter.text);
-        if (filter.subjectId) params.set('subjectId', filter.subjectId);
-        if (filter.limit) params.set('limit', String(filter.limit));
-        const qs = params.toString();
-        return await this.fetchJson<AuditQueryResult>(
-          `/api/spaces/${encodeURIComponent(filter.spaceId)}/audit${qs ? `?${qs}` : ''}`,
-        );
-      } catch {
-        this.mode = 'synthetic';
-      }
+      const params = new URLSearchParams();
+      if (filter.action) params.set('action', filter.action);
+      if (filter.principalId) params.set('principalId', filter.principalId);
+      if (filter.connectionId) params.set('connectionId', filter.connectionId);
+      if (filter.text?.trim()) params.set('text', filter.text.trim());
+      if (filter.subjectId?.trim()) params.set('subjectId', filter.subjectId.trim());
+      if (filter.since) params.set('since', filter.since);
+      if (filter.until) params.set('until', filter.until);
+      if (filter.limit) params.set('limit', String(filter.limit));
+      if (filter.cursor) params.set('cursor', filter.cursor);
+      const qs = params.toString();
+      return await this.fetchJson<AuditQueryResult>(
+        `/api/spaces/${encodeURIComponent(filter.spaceId)}/audit${qs ? `?${qs}` : ''}`,
+        undefined,
+        5000,
+        signal,
+      );
     }
     return this.synthetic.queryAudit(filter);
   }
