@@ -1,17 +1,16 @@
 // Explore view — "the knowledge, navigable" (SPEC-0039 EXPLORE). A read-only, in-app view over the
 // evergreen `entities/` graph: a focused entity centered with its directly-linked (1-hop) neighbors,
 // each click-to-re-center, with the center's claims inline so exploration leads back to reading
-// (EXPLORE-4). Built in "The Line" instrument language (design-system.css primitives) — distinct from
-// Obsidian's generic graph (EXPLORE-10). Thin DOM over the typed IPC; the neighborhood assembly is pure
-// + node-tested in `kb/explorePanel`. v1 renders a DOM neighborhood (not a force-directed canvas) — the
-// thinnest valuable slice (EXPLORE-2); whole-graph + timeline are deferred to v2.
+// (EXPLORE-4). Uses Vellum v3 graph and focus rail styling (SPEC-0060, EXPLORE-10).
+// Thin DOM over the typed IPC; the neighborhood assembly is pure
+// + node-tested in `kb/explorePanel`. The SVG graph shares the view with the selected entity’s details.
 //
 // Interactions: search-to-focus + re-center + breadcrumb (EXPLORE-6); typed, confidence-bearing edges
 // with a speculative distinction (EXPLORE-5); **filter** the neighborhood by entity kind / edge type /
 // "hide speculative" (EXPLORE-9, client-side over the loaded bounded neighborhood); **expand-in-place**
 // a neighbor's own links without changing focus (EXPLORE-7, lazy-fetched + cached). The expand reveal
 // uses a CSS animation that degrades to instant under prefers-reduced-motion (EXPLORE-13), the same
-// reduced-motion discipline as the rest of The Line.
+// reduced-motion discipline as the rest of Vellum.
 import { esc, emptyState } from '../html';
 import { renderLoadError, renderWarming, reportLoadFailure, paintSkeleton } from '../loadGuard';
 import { NAVIGATE_EVENT, consumePendingFocus, setTopbarContext, type NavigateDetail } from '../nav';

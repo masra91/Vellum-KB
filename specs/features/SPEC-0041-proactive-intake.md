@@ -168,7 +168,7 @@ single-flight/promotion; the SPEC-0008 Ingest spine; and the SPEC-0028 connector
 | INTAKE-3   | must     | Every pulled item flows through the **SPEC-0008 Ingest spine** (archive immutable primary source + commit **before** processing → classify → catalog → enqueue Enrich); INTAKE is an **arrival surface**, not a new pipeline, and does not reimplement preservation | none-yet | INGEST-1,2,6; LIFE-2 |
 | INTAKE-4   | must     | A **connector registry** records each subscription as a per-vault job `{id, type, schedule, enabled, config}` with a typed per-template `config` block; the Principal enables/disables and sets cadence | none-yet | JOBS-1,14; VISION-11 |
 | INTAKE-5   | must     | **Connector set v1 (Slice 1)** ships **RSS/Atom** (public, no-auth) and **M365 mail** (internal-tenant, reusing the SPEC-0028 M365 OAuth-MCP substrate); **M365 calendar is Slice 2** (mutable-event semantics); the connector core is **generic** so further templates are additive | none-yet | RESEARCH-16; VISION-7 |
-| INTAKE-6   | must     | **BYOA / no stored secrets:** INTAKE authenticates exactly as RESEARCH-9 (M365 MCP OAuth, owned by the main process, never in the renderer, redacted in logs; RSS is unauthenticated public). **KB-App stores no credentials.** A connector that cannot authenticate without app-managed secrets **does not ship** | none-yet | RESEARCH-9; AUTO-11; PRIN-19 |
+| INTAKE-6   | must     | **BYOA / no stored secrets:** INTAKE authenticates exactly as RESEARCH-9 (M365 MCP OAuth, owned by the main process, never in the renderer, redacted in logs; RSS is unauthenticated public). **Vellum stores no credentials.** A connector that cannot authenticate without app-managed secrets **does not ship** | none-yet | RESEARCH-9; AUTO-11; PRIN-19 |
 | INTAKE-7   | must     | **Read-only w.r.t. the world** (AUTO-6): INTAKE only **reads/polls** feeds; it **MUST NOT** mutate the remote — no mark-as-read, no delete, no send, no RSVP, no ack. The **only** state it keeps is its own **local** cursor + dedup ledger | none-yet | AUTO-6; RESEARCH-10 |
 | INTAKE-8   | must     | **Recurring-item dedup / idempotency:** a durable per-connector **cursor + dedup ledger** keyed on the feed's **stable external item ID** (RSS GUID / RFC-5322 Message-ID / Graph item id), **content-hash fallback**; a previously-ingested item is **never re-archived**. Ledger lives in the connector's per-job journal (`.kb/jobs/<job>/journal.jsonl`), versioned on `staging`, **never promoted** | none-yet | JOBS-7; INGEST(open-q: dedup) |
 | INTAKE-9   | must     | **Connector-default classification:** each connector carries default **scope + sensitivity** (SCOPE-14), applied to its items as a high-confidence signal at ingestion; conservative default `internal`; **uncertain → Review** | none-yet | SCOPE-8,9,14; INGEST-4 |
@@ -240,7 +240,7 @@ substrate** (do not fold). Distinguished by source kind (primary vs secondary) +
 substrate. **M365 calendar is deferred** because mutable-event-snapshot semantics (events
 move/cancel → new source vs. update vs. contradiction) add real complexity that would muddy a
 clean v1. **Raw IMAP/CalDAV need username+password or app-passwords → an app-managed secret
-store, which RESEARCH-9/AUTO-11 forbid** ("KB-App stores no secrets"); they ship only if/when a
+store, which RESEARCH-9/AUTO-11 forbid** ("Vellum stores no secrets"); they ship only if/when a
 BYOA-compatible auth path exists (e.g. OAuth-IMAP via the provider).
 
 **F3 — Recurring-item dedup.** → **RECOMMEND: durable per-connector cursor + stable-external-ID

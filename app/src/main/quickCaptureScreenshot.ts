@@ -73,7 +73,7 @@ export async function consumeScreenshotHandle(handle: string): Promise<Uint8Arra
 }
 
 /** Best-effort Screen-Recording TCC state (QCAP-13). Non-darwin → unsupported; anything other than a
- *  clear `granted` → denied (the sheet shows the brass steer + degrades), never a false green. */
+ *  clear `granted` → denied (the sheet offers Settings and paste), never a false green. */
 function screenRecordingStatus(): 'granted' | 'denied' | 'unsupported' {
   if (process.platform !== 'darwin') return 'unsupported';
   try {

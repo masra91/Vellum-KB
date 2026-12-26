@@ -1,9 +1,5 @@
-// Control Panel · Sources — the unified Sources management view (SPEC-0027 PANEL-4: INTAKE-14 feed
-// connectors + WATCH-9 watched folders, ONE surface). Built on the WS2 design-system primitives
-// (shell/design-system.css `viz-*`), reusing the shared manage-view strip layout (`rdesk-*`, token-
-// based + generic) for visual consistency with Researchers/Jobs. Both halves are live: Feeds manage
-// INTAKE connectors; Watched folders manage WATCH folders (DEV-5's backend). Degrades gracefully — a
-// section whose IPC fails still renders the other (PANEL-9), never a broken canvas.
+// Connectors (SPEC-0027 PANEL-4, SPEC-0060 VUX-4) presents feeds on Vellum v3 cards.
+// Settings hosts watched folders. The shared controls below manage intake connections.
 import { esc, emptyState } from '../html';
 import { withTimeout, renderLoadError, paintSkeleton } from '../loadGuard';
 import type { ViewHandle } from '../viewLifecycle';
@@ -75,7 +71,7 @@ function segmented(cls: string, label: string, options: readonly { value: string
   return `<div class="rdesk-seg"><span class="rdesk-seg-label viz-signage">${esc(label)}</span><span class="viz-seg ${esc(cls)}" role="radiogroup" aria-label="${esc(label)}">${opts}</span></div>`;
 }
 
-/** A labeled instrument field (caption + input) on the WS2 EditableField primitive. */
+/** A labeled field (caption + input) on the WS2 EditableField primitive. */
 function field(label: string, cls: string, value: string, placeholder: string): string {
   return `<label class="rdesk-field viz-field"><span class="rdesk-field-label viz-field__label viz-signage">${esc(label)}</span><input type="text" class="${esc(cls)} rdesk-input viz-field__input viz-body viz-focusable" value="${esc(value)}" placeholder="${esc(placeholder)}" /></label>`;
 }

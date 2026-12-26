@@ -1,10 +1,7 @@
-/* Shell chrome — FIXED-LIGHT Vellum cream (SPEC-0057 brand §3: "the app skin is fixed-light; surfaces
-   don't invert; the cream study is the product"). This SUPERSEDES #214's OS-dark-mode tracking
-   (Principal-confirmed 06-28): no dark default, no prefers-color-scheme override — the shell is always
-   cream, matching the --viz-* foundation so chrome + panels read as ONE cream surface. Values mirror the
-   design-system tokens (--viz-field/--viz-panel/--viz-ink/--viz-rule/--viz-accent/--viz-oxide). */
+/* Shell chrome mirrors Vellum’s design-system tokens (SPEC-0057). The cream study is
+   the default. Settings can opt into the night study via data-theme="dark". */
 :root {
-  color-scheme: light; /* fixed-light — never auto-dark */
+  color-scheme: light; /* light unless explicitly overridden */
   --bg: #f4efe3;        /* Vellum cream — matches --viz-field */
   --card: #fbf7ec;      /* Linen — matches --viz-panel */
   --fg: #2b2f36;        /* Slate Ink — matches --viz-ink */
@@ -16,7 +13,7 @@
 }
 
 /* Dark "night-study" shell mirror (brand/DARK-MODE-ADDENDUM.md) — OPT-IN only, when the app sets
-   `data-theme="dark"` on the root (Settings toggle, separate dev-paired PR). Light above stays the
+   `data-theme="dark"` on the root (Settings toggle). Light above stays the
    default. Mirrors the dark --viz-* foundation 1:1 so chrome + panels stay ONE dark surface; the
    hover wash flips to a light film so it reads on the dark ground. (`auto` = noted fast-follow.) */
 :root[data-theme='dark'] {
@@ -544,8 +541,8 @@ dl.settings dd {
    Settings view — VELLUM v3 (SPEC-0060 VUX-1). The global-app preferences, migrated off --viz-* onto the
    warm-vellum tokens. Scoped under `.settings-v2`. Each section stays a raised card (now v3 linen +
    hairline + shadow); Spectral heads, mono data, a tokenized Copilot status dot (sprout=ready /
-   gold=caution, #184). Reclaimed centered column. NO ember (settings aren't decisions). Light-only (§2).
-   (Watched-folders fold in from Connectors as an immediate follow-on slice — kept in Connectors for now.) */
+   gold=caution, #184). Reclaimed centered column. NO ember (settings aren't decisions).
+   Watched folders are part of these library settings. */
 .settings-v2 { max-width: 52rem; margin: 0 auto; padding: 1rem 0.5rem 2.5rem; display: flex; flex-direction: column; gap: 1.1rem; }
 .settings-v2 .card {
   background: var(--linen);
@@ -588,10 +585,10 @@ dl.settings dd {
 
 /* ════════════════════════════════════════════════════════════════════════════════════════════════
    Reviews view — VELLUM v3 (SPEC-0060 VUX-1/VUX-13). The "needs you" queue (SPEC-0018 REVIEW-10), on
-   the warm-vellum tokens (retires --viz-*). Reviews is the ONE surface where EMBER is correct — an open
+   the warm-vellum tokens (retires --viz-*). Reviews uses Ember because an open
    review IS a "needs your decision" cue, so each card wears an ember wash + border; the kicker rides
    gold-deep/ember. errors=oxide, caution=gold. The empty state stays calm (no ember). Reading-measure
-   column. VUX-13: a warming skeleton (loom status + shimmer), never a 2s blank. Light-only (§2). */
+   column. VUX-13: a warming skeleton (loom status + shimmer), never a 2s blank. */
 .reviews-v2 { max-width: 47rem; margin: 0 auto; padding: 0.5rem 0.25rem 3rem; }
 .reviews-v2 .reviews-title { font-family: var(--voice); font-weight: 500; font-size: 1.6rem; color: var(--ink); letter-spacing: 0.01em; line-height: 1.15; margin: 0; }
 .reviews-v2 .reviews-sub { font-family: var(--ui); font-size: 0.85rem; color: var(--stone); margin: 0.3rem 0 0; }
@@ -700,7 +697,7 @@ button:disabled {
    bar with the Quick/Considered effort toggle — the "recall settings live on Ask" IA-lock (VUX-19).
    Colour discipline: viridian = the answer/recall identity · slate = interactive (cites, focus) ·
    gold = highlight · oxide ONLY on a true answer error · NO ember (Ask is read, not a decision).
-   Light is the fixed default; v3 dark is deferred (SPEC-0060 §2). Plex-Mono for all ids/refs/times. */
+   IBM Plex Mono for all ids/refs/times. */
 .ask-view { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 
 /* ── Header: the conversation's identity + actions ─────────────────────────────────────────────── */
@@ -862,7 +859,7 @@ button:disabled {
    (contested/disputed claims + speculative/low-confidence edges — NOT ember; ember stays decision-only),
    faint = idle nodes. The ambient crystalline FIELD + its drift keep the shared motion utilities
    (--viz-field-gradient / --viz-dur-* / viz-drift) — no v3 equivalents exist; they're pure motion, not
-   colour. Light-only (§2). Markup: views/exploreView.ts (.explore-* rail + .exp-* SVG graph). */
+   colour. Markup: views/exploreView.ts (.explore-* rail + .exp-* SVG graph). */
 /* Ambient crystalline field (SPEC-0057 / brand §6) — a faint signature-gradient wash drifting slowly
    behind the view, echoing the Explore mockup's node-field. Very low opacity so it never fights content;
    pointer-events:none; seated behind via a local stacking context. Reduced-motion freezes it (@media below). */
@@ -891,7 +888,7 @@ button:disabled {
 .explore-crumb--current { color: var(--ink); cursor: default; }
 .explore-crumb-sep { color: var(--faint); }
 
-/* The focused entity — a flat instrument card on the spine, lit by the interactive accent (the focal
+/* The focused entity — a card in the focus rail, lit by the interactive accent (the focal
    point you're exploring around). #415: focus = `--slate` (slate-blue emphasis), not ember
    (reserved for "needs your decision") and not sprout (active work) — focus is "where you are". */
 .explore-center { padding: 0.6rem 0 0.8rem 0.9rem; border-left: 2px solid var(--slate); margin-bottom: 1.1rem; }
@@ -960,7 +957,7 @@ button:disabled {
 .explore-neighbor--speculative .explore-rel { color: var(--gold); }
 .explore-neighbor--speculative .explore-conf { color: var(--gold); }
 .explore-neighbor--speculative .explore-recenter:hover { opacity: 1; }
-/* Filter bar (EXPLORE-9) — chips in The Line's instrument language (no native <select>, EXPLORE-10):
+/* Filter bar (EXPLORE-9) — Vellum filter chips (no native <select>, EXPLORE-10):
    a pressed chip reads "engaged" via the accent spine + ink, an unpressed one stays muted/outlined.
    #415: the interactive hover + the selected (`.is-on`) state both ride `--slate` (not ember); the
    chip label stays `--ink` (AA) and the hue rides the border + inset spine (≥3:1 graphic, #184). */
@@ -1061,9 +1058,8 @@ button:disabled {
   .exp-rail { flex: 0 0 auto; border-left: 0; border-top: 0.5px solid var(--hair); }
 }
 
-/* --- Health view: structural-lint instrument panel (SPEC-0035 HEALTH; DL-2 anatomy) ---
-   Three gauge groups hung off the shared spine; severity = hue on a graphic (tick + count chip),
-   never on the entity-name text (#184): brass = attention (issues), patina = settled (clean). */
+/* --- Health view: structural-lint summary (SPEC-0035 HEALTH) ---
+   Indicate severity on the glyph or count chip. Keep entity names in ink (#184). */
 /* SPEC-0060 VUX-1 — Health migrated to the v3 warm-vellum token system (retires --viz-*; consumes the
    merged design-system.css set: --ink/--stone/--hair/--linen/--slate/--sprout/--gold-deep/--oxide/--mono).
    Shared `.viz-*` utility CLASSES (card/surface/voice/body/numeric) stay — only the tokens migrate. */
@@ -1131,7 +1127,7 @@ button:disabled {
    surface reclaims the full column (no clamp). Motion: a live agent flies the continuous LOOM mark; a
    resting one a calm dot. Colour discipline: viridian = the agent identity · sprout = active · slate =
    interactive · gold = caution (stale model) · oxide = true error · NO ember (agent activity is never a
-   decision). Light is the fixed default (v3 dark deferred, §2). Plex-Mono for ids/models/pointers. */
+   decision). IBM Plex Mono for ids/models/pointers. */
 .agents-hub { max-width: 64rem; margin: 0 auto; padding: 0.25rem 0; }
 .ag-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 1.1rem; flex-wrap: wrap; margin-bottom: 0.4rem; }
 .ag-top h1 { font-family: var(--voice); font-weight: 500; font-size: 1.6rem; letter-spacing: 0.01em; color: var(--ink); margin: 0; }
@@ -1225,9 +1221,6 @@ button:disabled {
   color: var(--viz-idle);
 }
 
-/* WS2: the Jobs view reads in "The Line" instrument language — flat ruled strips composing the shared
-   design-system primitives (Button / SegmentedControl / ConfirmInline; design-system.css). NO card
-   chrome (§6); the spine + arm switch light patina when a job is enabled. */
 /* v3 (SPEC-0060 VUX-1): the Schedules section reads as v3 cards (.job.ag-card in a wide grid), on the
    warm-vellum tokens. The arm switch is a calm pill — viridian dot when enabled. All wiring + the
    PANEL-7 confirm gate (.viz-confirm) + segmented controls (.viz-seg) are unchanged. */
@@ -1318,14 +1311,11 @@ select {
 select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 option { background: var(--card); color: var(--fg); }
 
-/* 4. Researchers — "The Field Desk" (SPEC-0028; design researchers-manage.md). Flat instrument strips
-   on a ruled spine, built on the shared design system (design-system.css: --viz-* tokens, type-roles,
-   primitives). NO card chrome / radius / shadow on structure (§6). Clearance = temperature; armed =
-   clearance-lit rail; typed report (found/nothing/failed/paused). */
+/* 4. Researchers — "The Field Desk" (SPEC-0028, design researchers-manage.md). */
 /* v3 (SPEC-0060 VUX-1): the Researchers desk reads as v3 cards (.rdesk-strip.ag-card in a wide grid),
    on the warm-vellum tokens. Clearance = an EXPOSURE temperature ramp (local=viridian inward → tenant=
-   gold → public-web=gold-deep, the STRONGEST caution): the prior KEEP-ember on public-web is RETIRED
-   (ember is decision-only; egress exposure is a caution → gold family). All wiring + the PANEL-7 confirm
+   gold → public-web=gold-deep, the STRONGEST caution): this applies to the armed card and dot.
+   The shared segmented control retains its original swatches. All wiring + the PANEL-7 confirm
    gate (.viz-confirm) + segmented controls (.viz-seg) + editable fields (.viz-field) are unchanged. */
 .rdesk { padding: 0.25rem 0; }
 .rdesk-sub { color: var(--stone); margin: 0.25rem 0 1rem; max-width: 60ch; }
@@ -1420,7 +1410,7 @@ option { background: var(--card); color: var(--fg); }
 .rdesk-workiq-status[data-tone='error'] .rdesk-workiq-dot { background: var(--viz-oxide); }
 .rdesk-workiq-status[data-tone='busy'] .rdesk-workiq-dot,
 .rdesk-workiq-status[data-tone='idle'] .rdesk-workiq-dot { background: var(--viz-sprout); animation: viz-breathe var(--dur-breathe) ease-in-out infinite; } /* active install/check transient → --viz-sprout (was ember) */
-/* idle (Checking…) is the calmer transient — ember dot but a muted text, distinct from active install. */
+/* Checking keeps the pulse but uses a neutral dot. Active installation uses Sprout. */
 .rdesk-workiq-status[data-tone='idle'] .rdesk-workiq-dot { background: var(--viz-idle); }
 .rdesk-workiq-detail { font-size: 0.72rem; color: var(--viz-ink-muted); }
 .rdesk-workiq-detail[hidden], .rdesk-workiq-action[hidden] { display: none; }
@@ -1467,7 +1457,7 @@ option { background: var(--card); color: var(--fg); }
    onto the warm-vellum tokens. A reclaimed reading column of flat-ruled glyph-tile entries (substance
    shipped in #462/#470/#481 — this is the token + material delta). Colour: the glyph tile carries the
    event-kind hue (#184, hue-on-tile, label stays ink); failure=oxide; NO ember (a log of past events
-   is not a decision — slate=interactive, sprout=active). Light-only (§2). */
+   is not a decision — slate=interactive, sprout=active). */
 .activity-view { max-width: 61rem; margin: 0 auto; padding: 0.5rem 0.25rem 2.5rem; }
 .activity-title { font-family: var(--voice); font-weight: 500; font-size: 1.6rem; color: var(--ink); letter-spacing: 0.01em; margin: 0; }
 .activity-feed, .lineage-timeline, .lineage-decisions ul { list-style: none; padding: 0; margin: 0.5rem 0 0; display: flex; flex-direction: column; gap: 0.4rem; }
@@ -1583,8 +1573,7 @@ option { background: var(--card); color: var(--fg); }
    a calm, glanceable state-of-the-library from one maintained projection. Migrated to the v3 token system
    (VUX-1 — no `--viz-*` token refs here; the shared .viz-* type/material utility classes stay). The Line
    becomes the slim flow-strip (VUX-10, Status dissolved); the continuous loom mark signals live work
-   (VUX-6); ember is rationed to the "needs you" cards. Light-only this cut (v3 dark deferred, §2); a small
-   survival block keeps bare-ground hero text legible under the #478 toggle. Markup: views/todayView.ts. == */
+   (VUX-6); ember is rationed to the "needs you" cards. Markup: views/todayView.ts. == */
 .today { max-width: 61rem; margin: 0 auto; padding: 0.4rem 0.2rem 1.5rem; }
 
 /* Greeting hero — Spectral salutation + calm subtitle, with the live clock opposite (no CTA; top-bar Quick-add). */

@@ -45,7 +45,7 @@ export const STATION_STATE_CLASS: Record<StageState, string> = {
 
 /** One station on the spine — its own liveness merged with its funnel gauge-rail (§2/§6). */
 /** VIZ-12 — the two pending segments as a % of the rail track height (0–100, together ≤ 100). The
- *  ember `active` base + the still `queued` cap; the empty remainder reads as calm headroom. */
+ *  `active` base + the still `queued` cap; the empty remainder reads as calm headroom. */
 export interface PendingBar {
   activePct: number;
   queuedPct: number;
@@ -84,7 +84,7 @@ export interface StationModel {
   inProgress: number;
   /** VIZ-12 bar-fill geometry (DEV-6 owns this): the two pending segments as a % of the rail track,
    *  scaled so the station with the most pending across all six reads full (relative backlog — "where's
-   *  it piling up" at a glance). Ember (`active`) is the base, queued stacks above. Per #336 design. */
+   *  it piling up" at a glance). The active segment sits below the queued segment. Per #336 design. */
   pendingBar: PendingBar;
   setAside: number;
   currentItem?: string;
@@ -282,8 +282,7 @@ export function buildStations(v: PipelineStatusView): StationModel[] {
 
 // ── Carriages (§2 in-flight; VIZ-2 the "pizza tracker" stepper) ───────────────────────────────────
 
-/** One stepper cell's role, by position vs the carriage's current station (drives the fill: done =
- *  patina, current = ember/lit, pending = `·`). */
+/** One stepper cell's role, by position vs the carriage's current station (complete, active or pending). */
 export type CellRole = 'done' | 'current' | 'pending';
 
 /** The six stepper cells for an item at `stage` — `stageIndex` before its current = done, the current

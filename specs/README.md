@@ -1,6 +1,6 @@
 # Living Specs
 
-This folder is the **source of intent** for KB-App. The code, tests, and UI are
+This folder is the **source of intent** for Vellum. The code, tests, and UI are
 downstream of what's written here. If a spec and the code disagree, that is a bug
 in one of them — and the spec is where we decide which.
 

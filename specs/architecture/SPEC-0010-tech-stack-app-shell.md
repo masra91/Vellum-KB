@@ -97,10 +97,10 @@ Start with the desktop app in **`app/`**. When the Obsidian plugin and shared mo
 arrive, evolve to npm/pnpm **workspaces** (`packages/desktop`, `packages/plugin`,
 `packages/shared`). Incremental (PRIN-18); avoid premature monorepo overhead.
 
-> **This repo (`KB-App`) is the *app source*, not a KB.** A KB is a separate,
+> **This repo contains Vellum's *app source*.** A KB is a separate,
 > user-chosen **vault directory** (its own git repo) created at setup (SPEC-0009). The
 > app must never treat its own source repo as a KB. For development we point the app at a
-> throwaway vault **outside** this repo (never at `KB-App/`).
+> throwaway vault **outside** this repo.
 
 ## 3. Requirements
 

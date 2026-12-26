@@ -15,17 +15,17 @@ supersedes: null
 
 > The product's name, mark, and finished surfaces — so a shipped, signed build (SPEC-0055) *feels*
 > like a real product, not a dev tool. **Co-designed with the Principal**; this spec holds the
-> structure + decisions and lists the asset slots; the identity itself is decided in §2 as we go.
+> ratified identity in §2 and lists the assets each surface needs.
 
 ## 1. Scope (the brand surfaces)
 - **Name** — the product name + how it reads in UI, About, installer, repo.
 - **Logomark / app icon** — the full macOS icon set (`.icns`, all sizes incl. retina), favicon-equivalents.
-- **Color + type identity** — tied to the existing design-system tokens (SPEC-0033 WS2 `--viz-*`:
-  warm cream / brass / ember / slate "instrument" language) — evolve it into a brand, don't start fresh
-  unless we decide to.
+- **Color + type identity** — follow the Vellum palette and type roles in §2. See
+  [SPEC-0060 §3](../design/SPEC-0060-vellum-ux-v3.md#3-the-language-cross-cutting) for their use
+  across the desktop app.
 - **App chrome** — window/titlebar treatment, About panel, empty-state art.
 - **Distribution art** — DMG background + layout, installer presentation.
-- **App metadata** — `productName`, bundle id (`com.<brand>.app`, ties SPEC-0034 signing), copyright.
+- **App metadata** — `productName`, bundle id (`com.vellum.app`, ties SPEC-0034 signing), copyright.
 - **Repo/landing visuals** — README header / simple landing (light touch).
 
 ## 2. Identity — RESOLVED (Principal, 2026-06-27): **Vellum**

@@ -16,11 +16,8 @@ import { createVisibilityPoll, type VisibilityPoll } from '../visibilityPoll';
 import { subscribeProjectionChanged } from '../projectionPush';
 import type { ViewHandle } from '../viewLifecycle';
 
-// UX v2 (SPEC-0058): the Reviews "needs you" queue, lifted off the legacy `.card`/`--border` chrome onto
-// the v2 material. `reviews-v2` scopes every override to this surface. Reviews is the ONE peripheral screen
-// where EMBER is correct (DL-2 contract / language §4): an open review IS a "needs your decision" cue — each
-// item wears an ember spine. The empty state stays calm (no ember, no 🎉 — a quiet v2 `.viz-empty`). Heads
-// = Spectral (no 🔍), data = mono, copy = Inter sentence case.
+// The reviews-v2 class scopes the v3 styles. An open review needs a decision, so the card
+// uses an Ember wash and glyph. The empty state stays neutral (SPEC-0060 VUX-8).
 const V2 = 'reviews-v2 viz-surface';
 const V2_HEAD = `<h1 class="reviews-title viz-voice">Reviews</h1>`;
 import type { ReviewSummary, Projection, SetAsideView, PipelineControlRequest } from '../../kb/types';

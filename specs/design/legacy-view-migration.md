@@ -14,11 +14,15 @@ gates:
   qa-flow-coverage: pending   # KB-Lead classify per the HYBRID policy; KB-QD code gate-2 at each impl PR
 ---
 
+> **Completed WS3 migration.** The file locations and examples below document that migration.
+> For current styling, follow [Vellum v3](SPEC-0060-vellum-ux-v3.md) and the
+> [state colour glossary](terminology.md#3-state-colour-semantics-spec-0057-2-spec-0060-3).
+
 ## 1. Purpose
 
 Five views predate the WS2 design-system ("The Line") and were never gated, so each carries one or more
 **off-system** primitives — native OS controls, hard-coded hex, and pre-WS2 button/confirm classes that
-drift from the graphite/ember language and skip the a11y baseline. This spec is the **migration target**
+drift from the shared design system and skip the a11y baseline. This spec is the **migration target**
 for each: the exact blessed primitive every off-system element maps to, plus the a11y additions, so a dev
 can wire the migration and **KB-Lead can gate it against a written spec** (HYBRID policy — a token/structural
 migration onto existing primitives, not a net-new surface).
@@ -31,7 +35,7 @@ becomes a SegmentedControl), the spec calls out the interaction so KB-QD can gat
 **Blessed primitives referenced** (all live in `app/src/shell/design-system.css`):
 `.viz-seg` / `.viz-seg-opt` (SegmentedControl) · `.viz-btn` / `.viz-btn--primary` / `.viz-btn--danger` ·
 `.viz-field` / `.viz-field__input` / `.viz-field__label` · `.viz-chip` · state tokens
-`.viz-state-running` (`--viz-ember`) / `.viz-state-blocked` (`--viz-brass`) / `.viz-state-error`
+`.viz-state-running` (`--viz-sprout`) / `.viz-state-blocked` (`--viz-brass`) / `.viz-state-error`
 (`--viz-oxide`) / `--viz-idle`.
 
 ---
@@ -78,7 +82,7 @@ keep oxide; the confirm step is preserved.
 
 | Defect | file:line | Migration target |
 | --- | --- | --- |
-| **Hard-coded hex** `#7ad17a` for the running status | `index.css:488` (`.agent-status.status-running`) | → **`--viz-state-running`** (`= --viz-ember`). Map the whole `status-*` family to the state tokens: **running → `--viz-ember`**, idle → `--viz-idle`, blocked → `--viz-brass`, error → `--viz-oxide`. Drop the bespoke `#2f5c2f` border for the token-driven equivalent. |
+| **Hard-coded hex** `#7ad17a` for the running status | `index.css:488` (`.agent-status.status-running`) | → **`.viz-state-running`** (`--viz-sprout`). Map the whole `status-*` family to the state tokens: **running → `--viz-sprout`**, idle → `--viz-idle`, blocked → `--viz-brass`, error → `--viz-oxide`. Drop the bespoke `#2f5c2f` border for the token-driven equivalent. |
 
 **Coherence:** the status chip is rendered as `agent-status status-${status}` (`agentsView.ts:48,70`) — the
 class plumbing already exists; this is a **pure token swap** in CSS, no markup change. State must never be
@@ -93,7 +97,7 @@ consistency with the rest of the system.
 
 | Defect | file:line | Migration target |
 | --- | --- | --- |
-| `class="primary"` on the Ask submit button | `askView.ts:65`; `index.css:79` (`button.primary`) | → **`.viz-btn--primary`** (the one emphasized action; ember-on-hover). |
+| `class="primary"` on the Ask submit button | `askView.ts:65`; `index.css:79` (`button.primary`) | → **`.viz-btn--primary`** (the one emphasized action; slate on hover). |
 | Rendered markdown answer can overflow on long unbroken tokens (URLs, hashes) | `askView.ts:21` (`renderMarkdown`) | Add **`word-break`/`overflow-wrap: anywhere`** on the answer container so long citations/URLs wrap instead of forcing horizontal scroll. (Render path already sanitizes via marked+DOMPurify — no content change, CSS only.) |
 
 **A11y:** the inline `[n]` citation markers are anchors with **no `href`** (`askView.ts:27-29`) — they must

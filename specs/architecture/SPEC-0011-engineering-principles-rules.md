@@ -13,7 +13,7 @@ supersedes: null
 
 # Engineering Principles & Rules
 
-> How we **build** KB-App. Distinct from [SPEC-0002 Knowledge System Principles]
+> How we **build** Vellum. Distinct from [SPEC-0002 Knowledge System Principles]
 > (which are the *product's* values); these bind the *engineering*. A **living
 > document** — we add principles (E-n) and rules (ENG-n) over time. Rules here are
 > **active and binding now**, and summarized in the repo `CLAUDE.md` so they apply

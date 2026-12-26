@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 //
-// SPEC-0039 EXPLORE / SPEC-0058 STATE-13 — the UX v2 Explore view (happy-dom; IPC mocked). Asserts the
+// SPEC-0039 EXPLORE / SPEC-0058 STATE-13 — the Vellum Explore view (happy-dom; IPC mocked). Asserts the
 // radial graph (center + neighbor nodes), the right rail (focused entity + claims), click-to-re-center,
-// the projection `status` states (warming/error/empty), partial-data isolation, and the instrument-
-// language composition (no native <select>). Data comes from the maintained `kb:exploreProjection`
+// the projection `status` states (warming/error/empty), partial-data isolation, and the shared
+// filter controls (no native <select>). Data comes from the maintained `kb:exploreProjection`
 // envelope (STATE-2) — one read, no live walk.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';

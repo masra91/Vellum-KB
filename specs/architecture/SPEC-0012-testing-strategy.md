@@ -13,7 +13,7 @@ supersedes: null
 
 # Testing Strategy
 
-> How we test KB-App: three levels (unit / component / e2e), a static-analysis gate,
+> How we test Vellum: three levels (unit / component / e2e), a static-analysis gate,
 > a **fast local loop** and a **thorough cross-platform CI gate** — the harness that
 > lets every spec's `Verify:` graduate from `none-yet` to `test:`.
 

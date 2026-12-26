@@ -8,7 +8,7 @@ owners: [KB-Design-Lead, KB-Lead, Principal]
 created: 2026-06-02
 updated: 2026-06-02
 related: [SPEC-0034, SPEC-0033, SPEC-0009, SPEC-0017]
-design-system: pipeline-visualization.md   # reuses "The Line" shared _design-system (DESIGN-7)
+design-system: SPEC-0060-vellum-ux-v3.md
 gates:
   ai-patterns: approved      # GATE 1 — KB-AI-Detector (distinctiveness) — 2026-06-02
   qa-flow-coverage: approved # GATE 2 — KB-Quality-Driver (all key flows) — 2026-06-02
@@ -17,11 +17,11 @@ stage: First-run
 
 # macOS Folder-Permission UX — Visual Design ("Asking for the keys")
 
-> A **small** SPEC-0033 surface (MACOS-2/6/7). KB-App's vault often lives in a macOS-protected
+> A **small** SPEC-0033 surface (MACOS-2/6/7). Vellum's library often lives in a macOS-protected
 > location (Documents / Desktop / iCloud Drive); the app needs TCC permission to read+write it.
 > macOS shows its **own, non-restylable** system dialog — so this design is the **in-app framing
 > around it**: a pre-prompt that explains *why* before the OS asks, and a non-dead-end **recovery**
-> when access is denied. Built on the shared `_design-system` ("The Line") for one coherent app.
+> when access is denied. See [the v3 permission gate](vux-old-ui-retirement-523.md) for the current styling.
 > Implements the **ruled behavior** (KB-Lead, relayed via PM): *on deny → warn + steer to System
 > Settings → Privacy; iCloud → detect-warn-only (v1)*. (SPEC-0034 is the parent — now **locked on
 > main** via #159 `5d435fc`; this design matches the ruled behavior.)
@@ -46,7 +46,7 @@ FIRST-RUN, vault is in a protected location
         │
         ▼
 ┌─ PRE-PROMPT (in-app, our voice) ───────────────────────────────┐
-│ ⌖  KB-App needs access to your vault folder                     │
+│ ⌖  Vellum needs access to your library folder                   │
 │    To read and write your notes in                              │
 │    ~/Documents/MyVault, macOS will ask next — choose **Allow**. │
 │                                              [ Continue ]       │   → triggers the OS TCC dialog
@@ -56,17 +56,17 @@ FIRST-RUN, vault is in a protected location
         │
         └── Denied / dismissed ──▶
 ┌─ BLOCKED (in-app recovery — brass, actionable) ────────────────┐
-│ ⚠  KB-App can't reach your vault folder                         │
+│ ⚠  Vellum can't reach your library folder                       │
 │    Access to ~/Documents/MyVault is turned off, so your notes   │
 │    can't be read or written until you allow it.                 │
 │                                                                 │
 │    To fix: System Settings → Privacy & Security →               │
-│    Files and Folders → enable **KB-App**.                       │
+│    Files and Folders → enable **Vellum**.                       │
 │                          [ Open System Settings ]   [ Retry ]   │
 └────────────────────────────────────────────────────────────────┘
 
 iCloud vault detected (any time) → a quiet inline note, non-blocking:
-│ ☁ Your vault is in iCloud Drive — files may sync/evict; KB-App reads them on demand. │
+│ ☁ Your library is in iCloud Drive — files may sync or be offloaded. Vellum reads them on demand. │
 ```
 
 - **Pre-prompt** — a single calm panel in the app's voice: *what* it needs, *which exact folder*
@@ -92,25 +92,18 @@ iCloud vault detected (any time) → a quiet inline note, non-blocking:
 - **iCloud detect-warn (v1)** — a quiet, **non-blocking** inline note when the vault is under iCloud
   Drive (sync/eviction nuance). Detect + warn only — no gating in v1.
 
-## 3. Visual language (reused from "The Line" `_design-system`)
+## 3. Visual language (SPEC-0060)
 
-No new language — this is app chrome, so it must read as **the same instrument**, not a generic OS
-permission modal:
-- **Tokens / type / primitives** from the shared `design-system.css`: graphite field, `--viz-ink`
-  body, signage for the heading, flat-ink **no card chrome** (a ruled panel, not a floating
-  shadowed modal), `--viz-ember` focus rings, the resolved **path in mono** (`--viz-numeric`).
-- **State color (per the system's semantics):** the **blocked state is `--viz-brass`** — *waiting
-  on your action* (grant access), **not `--viz-oxide`** (oxide is reserved for the *broken* alarm;
-  a not-yet-granted permission is expected setup, not a failure). The iCloud note is `--viz-ink-muted`
-  (quiet info). The pre-prompt is neutral graphite/ink. State is never color-alone — each carries a
-  glyph (`⌖` ask / `⚠` blocked / `☁` iCloud).
-- **Motion:** effectively none (this isn't a live surface) — panels appear instantly; reduced-motion
-  is a no-op. Calm.
+- Use a Linen panel with a hairline border, a sentence-case Spectral heading, Inter body text
+  and the exact folder path in IBM Plex Mono. Continue and Retry are Viridian primary actions.
+- The blocked state uses a `--gold-deep` rule and warning glyph. A missing grant is a setup
+  step. Keep the explanation in ink and the iCloud note in `--stone`.
+- Pair every state with a glyph (`⌖` ask / `⚠` blocked / `☁` iCloud) and text. Panels appear instantly.
 
 ### Anti-generic-AI (GATE 1 / DESIGN-3)
 | Generic tell | What we do |
 | --- | --- |
-| A centered card-with-shadow modal, indigo "Allow" button | A flat **ruled panel** in the app surface, ember focus, no card chrome |
+| Indigo "Allow" button | Linen panel, Spectral heading and Viridian primary action |
 | Generic "Enable permissions to continue" with a spinner | Names the **exact folder** (mono) + **exact Settings path**, our voice |
 | Dead-end "Permission denied" toast | A **brass, actionable** recovery: deep-link to Settings + Retry |
 | Scary red error for a denied permission | **Brass** (needs-you action), not oxide — it's setup, not a crash |

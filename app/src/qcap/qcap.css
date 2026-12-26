@@ -63,7 +63,7 @@
 }
 
 /* QCAP-13 §3b: the screenshot icon-button cluster — spare ghost glyphs at the head's trailing edge,
-   secondary to the field (muted --viz-ink-muted at rest, accent on hover/focus = interactive). Never a toolbar. */
+   secondary to the field (--stone at rest, --viridian on hover/focus). Never a toolbar. */
 .qcap-shots {
   display: flex;
   align-items: center;
@@ -96,7 +96,7 @@
 
 /* QCAP-9 steer-to-Settings affordance: a quiet text button, never a loud blocking banner — a denied
    permission is "waiting on YOU," actionable, NOT an error/crash. It's an ACTION, so it takes the
-   interactive `--viz-accent` (#415; AA-text-safe), not `--viz-oxide` (error). Mirrors the SPEC-0034
+   interactive `--viridian` (#415). Mirrors the SPEC-0034
    vault-permission steer (specs/design/macos-permission.md §3/§6). Underline-on-hover marks it actionable. */
 .qcap-ax {
   border: 0;
@@ -156,8 +156,7 @@
   border-left: 2px solid var(--hair);
 }
 
-/* Save acknowledge — the rule takes the signature sprout heat as the billet enters the line (active
-   commit motion → sprout; ember reserved for "decide"). Pairs with the viridian `preserved` tick. */
+/* Save acknowledge — a Sprout sweep pairs with the Viridian `preserved` label. */
 .qcap-field.is-saving .qcap-input {
   border-color: var(--sprout);
   animation: qcap-save-sweep var(--viz-dur-index, 220ms) ease-out 1;
@@ -176,8 +175,8 @@
   border-color: var(--oxide);
 }
 
-/* QCAP-12: the pinned command-bar footer. A 1px --hair hairline along its TOP (the footer rail of
-   the instrument — mirrors the §2 top sprout "live" hairline at the head), flat (no shadow); the 8px grid gap
+/* QCAP-12: the pinned command-bar footer. A 1px --hair hairline along its TOP (echoing
+   the Sprout line at the top of the sheet), flat (no shadow); the 8px grid gap
    sits above it, 8px padding below the rule. `flex: none`-equivalent: as the grid's last `auto` row it
    never grows, so Save/Cancel stay on-screen even when the field scrolls under it. */
 .qcap-row {

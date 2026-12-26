@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 //
-// SPEC-0058 STATE-7 — the UX v2 Today command-center home (happy-dom; IPC mocked). Asserts the surface
+// SPEC-0058 STATE-7 — the Vellum Today home (happy-dom; IPC mocked). Asserts the surface
 // renders from ONE maintained `kb:getTodayProjection` read (no live scan), the `status` faces
-// (warming/error/thrown), the greeting comma rule, The Line station-state language, the four stats, the
+// (warming/error/thrown), the greeting comma rule, the pipeline strip, the four stats, the
 // activity feed (with ref highlighting), the ONE ember "needs you" surface + its calm rest state, the
 // health glance, the deep-link navigation (kb:navigate), and per-row partial-data isolation (ENG-15/16).
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -172,7 +172,7 @@ describe('Today v2 — command-center home (SPEC-0058 STATE-7)', () => {
   });
 
   // VUX-CONFORM #524 §3/§8 — a card title is not signage; the shared .viz-signage uppercase
-  // treatment is the instrument tell (Researchers/Jobs) and must not leak onto v3 card titles.
+  // treatment belongs to legacy controls and must not leak onto v3 card titles.
   it('decision + health-row titles are sentence-case (no viz-signage uppercase, VUX-CONFORM #524)', async () => {
     const c = await mount();
     const decideTitle = c.querySelector('.today-decide-tx b');

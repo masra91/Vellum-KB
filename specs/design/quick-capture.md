@@ -16,89 +16,53 @@ stage: Ingest
 
 # Quick Capture — Visual Design ("the intake slot")
 
-> The design for SPEC-0038's global capture surface — summoned from anywhere by `⌥Space` or the
-> menubar. It is the **most-summoned surface in the app**, so it carries the most identity risk: a
-> capture sheet is the textbook generic-AI shape (a rounded card on a dimmed scrim, a chat-style box,
-> a filled-blue **Send**). This design refuses that. QCAP is **the intake mouth of "The Line"** — a
-> flat, ruled, graphite **instrument slot** you drop a raw thought into; the line **ember-acknowledges**
-> it and the slot vanishes. Built on the shared `_design-system.md` language. Implementation aligns to
-> this; DEV-1's hotkey/agent/INGEST plumbing is **not gated** on it (parallel).
+> Quick Capture opens from `⌥Space` or the menu bar. Its compact sheet uses the same
+> Vellum surfaces as Capture. See [SPEC-0060](SPEC-0060-vellum-ux-v3.md) and
+> [the v3 migration](vux-old-ui-retirement-523.md).
 
-Three things to design (KB-Lead's scope): **(§3) the floating capture sheet**, **(§4) the menubar
-presence**, **(§5) the non-modal "saved" confirm.**
+## 1. The concept — keyboard-first capture
 
-## 1. The concept — the intake slot, not a capture box
+Summon the sheet, type or paste a thought, and press `⏎`. A brief Sprout sweep and the
+word `preserved` confirm the save before the sheet returns focus to the previous app.
 
-SPEC-0032 made the pipeline a **refinery line** that refines raw capture into knowledge. QCAP is
-**where raw material enters that line** — the intake. So the sheet is not a "note dialog"; it's the
-**loading slot of an instrument**: a flat graphite panel, a single ruled intake field, and — the
-signature move — when you commit, the line's **ember heat** runs the rule (the billet entered) and the
-slot closes. The whole interaction is **keyboard-first and sub-second**: summon, type/paste, `⏎`, gone.
+## 2. Form & placement
 
-What this is **not** (the anti-generic guardrail, GATE 1): no rounded card / drop-shadow material; no
-dimmed-purple scrim; no chat bubble; no filled-indigo **Send** button; no avatar/sparkle/“AI” chrome.
-The sheet looks like a **panel on a precision instrument**, not a webapp modal.
-
-## 2. Form & placement (the floating sheet as instrument, not card)
-
-- **Frameless panel.** A borderless OS panel (no title bar / traffic lights — it's an `LSUIElement`
-  accessory), so the **instrument fills the whole surface**. The window *is* the slot.
-- **Compact command-bar proportions.** A fixed, narrow sheet (~`520px` wide, height grows with content
-  from a single input row) — reads as a *tool you summon*, like a command palette, not a document.
+- **Frameless panel.** The sheet fills the window, with no title bar or traffic lights.
+- **Compact proportions.** The 520 × 200 px sheet keeps its controls visible while the field scrolls.
 - **Anchored high-center.** Appears in the **upper third** of the focused screen (command-bar
   convention) — close to where the eye/menubar is, never centered like a blocking modal.
-- **Flat-ink edge, not card chrome.** Ground is `--viz-field` (graphite). Edge definition is a **1px
-  `--viz-rule` border + a single 2px `--viz-ember` hairline along the TOP** (the "live line" — the
-  instrument is powered) — **not** a soft drop shadow. A faint scrim is allowed only as the lightest
-  possible separation (≤8% black), never the dimming-modal treatment.
-- `.viz-surface` provides the ground + type roles + the reduced-motion reset.
+- **Edge.** A 1px `--hair` border surrounds the `--vellum` ground. A 2px `--sprout` line at
+  the top shows that the sheet is listening.
 
-## 3. The capture field (the hero — an EditableField at instrument scale)
+## 3. The capture field
 
-The sheet is **mostly one field**. It composes the WS2 **EditableField `multiline`** primitive at hero
-scale — the same `--viz-field` ground, `--viz-rule` rule, **ember rule on focus** — so capture reads in
-the same language as everything else, just bigger and barer.
-
-- **One intake field, autofocused.** On summon, focus is **already in the field** (zero clicks). It
-  grows from one row; `--viz-font-body` (IBM Plex Sans), comfortable reading size.
-- **A whisper of signage, not a form.** A single small `--viz-font-signage` tick in the corner — the
-  word `CAPTURE` or just the `⌥Space` glyph — and the submit hint in `--viz-font-numeric` mono:
-  `⏎ save · esc dismiss`. No labels, no field chrome, no placeholder paragraph. The slot is obvious.
+- **One autofocused field.** Use Spectral on Linen, with a hairline border and a Slate focus ring.
+- **Labels.** A small Inter `Capture` label and a mono `⏎ save · ⇧⏎ newline · esc dismiss`
+  hint keep the field prominent.
 - **Clipboard pre-fill = a "loaded" state (QCAP-7).** When the sheet opens pre-filled from the
-  clipboard, the prefilled text sits in the field with a **left `--viz-rule` tick + a tiny mono
+  clipboard, the prefilled text sits in the field with a **left `--hair` tick + a small
   `clipboard` tag** so it's legible that this is *loaded* material you can edit/clear, not text you
   typed. Clearing it (or typing) drops the tag. One gesture: summon → `⏎` saves the clipboard.
 - **Submit is the keystroke, not a button.** `⏎` submits; the design is keyboard-first. A single
   **`ghost` Button** (`⏎ save`) appears at the trailing edge for discoverability/mouse users — ghost,
   not a filled primary, so the keystroke stays the protagonist. `⇧⏎` = newline.
 - **Empty input creates nothing, and `⏎` is a frictionless cancel (no junk in the KB).** When the field
-  is empty or whitespace-only: **no source is created** and **no ember-acknowledge fires** (nothing was
+  is empty or whitespace-only: **no source is created** and **no save confirmation appears** (nothing was
   preserved, so the §5 confirm stays silent). `⏎` on an empty field is a **frictionless cancel** — it
   dismisses the sheet and restores focus, same as `Esc` (so `⏎` always means "I'm done here": it saves
   *and* dismisses when there's content, just dismisses when there isn't — one consistent keystroke). An
   accidental summon therefore never writes an empty source into the user's vault (KB-QD invariant, #249
   gate-2; implemented + tested in #251).
 
-## 3a. The command bar — a sticky instrument footer (QCAP-12)
+## 3a. The command bar — a pinned footer (QCAP-12)
 
-The submit affordances (`⏎ save` ghost button + the `⏎ save · esc dismiss` hint + the live status note)
-form a **command bar** that must be **always on-screen** — it can never scroll off, even when pasted/typed
-content overflows the compact ~200px window. Today it can: the sheet is `height: 100vh` (`qcap.css:10`,
-filling the fixed `SHEET_HEIGHT` window — `quickCaptureElectron.ts:11-12`) and `.qcap-row` (`qcap.css:71`,
-markup `qcapSheet.ts:28`, `#qcapSave` at `:31`) is a **plain flex child**, so the `flex: 1` field
-(`qcap.css:32`) grows and squeezes/clips the action row below the fold — the user loses save/cancel. That
-contradicts the command-bar intent (§2): the actions are the instrument's **fixed footer rail**, not the
-tail of a scrolling document.
+The `⏎ save` button, shortcut hint and live status note stay on screen even when the
+content overflows the compact window. The `.qcap-sheet` grid uses `auto 1fr auto` for
+header, field and footer. Only the field shrinks (`min-height: 0`) and scrolls internally
+(`overflow-y: auto`), keeping the command bar pinned.
 
-- **The field flexes and scrolls; the command bar is its own fixed band.** Recommended structure: make
-  `.qcap-sheet` a **grid `auto 1fr auto`** (head / field / command-bar) so the action row is a fixed band
-  that never moves and the field is the only region that gives — textarea **scrolls internally**
-  (`overflow-y: auto`; field `min-height: 0` so it shrinks below content). Equivalent flex expression: keep
-  the flex column but set the field `flex: 1 1 auto` **+ `min-height: 0`** and the command bar **`flex: none`**
-  (a `position: sticky; bottom: 0` footer over the surface bg also pins it). All three keep the bar on the
-  bottom edge; the **grid is the clearest** "the command bar is its own band" (KB-Lead's steer).
-- **A ruled footer, flat (no shadow).** The command bar gets a **1px `--viz-rule` hairline along its TOP**
-  (the footer rail of the instrument — mirrors the §2 top ember hairline at the head), with the existing
+- **A ruled footer, flat (no shadow).** The command bar gets a **1px `--hair` hairline along its TOP**
+  (echoing the top Sprout hairline in §2), with the existing
   `8px` rhythm above it. When the field scrolls under it, the rule is the clean visual anchor — never a
   drop-shadow or a floating-toolbar treatment.
 - **Save = confirm, Esc = cancel — both always reachable.** Keyboard-first stays the protagonist (`⏎`
@@ -106,31 +70,27 @@ tail of a scrolling document.
   hint) are now **guaranteed visible** for mouse/discoverability users. The button keeps its WS2 disabled
   state on an empty field (§3). No new control — this is the existing `.qcap-row` promoted to a pinned,
   ruled footer.
-- **Reduced-motion / contrast unaffected** — purely structural; the ember/oxide/patina state treatments
+- **Reduced-motion / contrast unaffected** — purely structural; the Sprout/Oxide/Viridian state treatments
   (§5) ride on the field rule exactly as before.
 
 ## 3b. Screenshot capture — an alternate intake source (QCAP-13)
 
 A second way to *load the slot*: capture a screenshot straight into the field, alongside type / paste /
-clipboard. The sheet is text/clipboard-only today (`qcapSheet.ts:76` payload `{ kind: 'text', text }`; no
-capture affordance). Three modes — **Full screen · Region · Window** — map to the macOS `screencapture`
-path **`-x` / `-i` / `-w`** respectively (DEV-1 plumbs the spawn + permission). This stays an **instrument**,
-not a generic camera widget.
+clipboard. Three modes — **Full screen · Region · Window** — map to the macOS `screencapture`
+path **`-x` / `-i` / `-w`** respectively.
 
-- **A spare icon-button cluster, not a toolbar.** Three **ghost icon-buttons** (`.viz-btn--ghost`,
+- **A spare icon-button cluster, not a toolbar.** Three **ghost icon-buttons** (`.qcap-shot`,
   icon-only) grouped at the **trailing edge of the `.qcap-head`** (next to the source tag) — thin,
-  instrument-line template glyphs (a full-frame rect → `-x`, a crop/region rect → `-i`, a window rect →
+  line glyphs (a full-frame rect → `-x`, a crop/region rect → `-i`, a window rect →
   `-w`), **never** a 📷/camera emoji or a filled "Capture" button. They're secondary to the field: muted
-  `--viz-ink-muted` ink at rest, ember on hover/focus (the `.viz-focusable` ring), keyboard intake stays hero.
+  `--stone` at rest, Viridian on hover and a Slate outline on focus.
 - **Captured image = a "loaded" state, tagged by source.** A screenshot loads into the slot the same way
   clipboard/selection do (§3, QCAP-7): the field enters `is-loaded` with a **`screenshot` source tag** —
-  the identical `.viz-chip` + left `--viz-rule` tick pattern as `clipboard` / `selection` (one consistent
+  the identical `.qcap-cliptag` + left `--hair` tick pattern as `clipboard` / `selection` (one consistent
   "this is loaded material" language). `⏎` saves it in one gesture.
-- **Permission UX reuses the QCAP-9 brass semantic.** Screen-Recording TCC not yet granted → the cluster
-  shows the **same quiet brass steer** as the selection-capture affordance (`selection capture off — enable`
-  → Settings · Privacy · Screen Recording): **`--viz-brass` (needs-you), NOT `--viz-oxide`** — a denied
-  permission is *waiting on you*, not a crash (the locked semantic, `macos-permission.md §3/§6`; ratified
-  on PR #258). Denied → **graceful degrade to paste-an-image** (the clipboard path still loads an image),
+- **Permission UX (QCAP-9).** When Screen Recording permission is missing, show a
+  Viridian link to System Settings, matching the selection-capture action.
+  Denied → **graceful degrade to paste-an-image** (the clipboard path still loads an image),
   never a dead end. Each button carries an explicit `aria-label` (`Capture full screen` / `Capture a
   region` / `Capture a window`) — icon-only buttons need an accessible name.
 - **Scope note.** QCAP-13 brings **image-via-screenshot** into the QCAP slot (text · clipboard · selection
@@ -139,72 +99,51 @@ not a generic camera widget.
 
 ## 4. The menubar presence (always-there, quietly alive — QCAP-3)
 
-- **The mark, not a generic glyph.** The menubar item is the **app's instrument mark** (the same
-  identity as the line), monochrome template icon per macOS convention — never a generic ✎/＋/speech
-  bubble.
-- **"Capture is alive" = a quiet ember.** The icon carries the instrument state: at rest it's the
-  template ink; when the background agent is **live + healthy** a **single ember pip** (or an ember-tinted
-  accent on the mark) signals the line is powered and listening — the one place the always-on agent
-  shows it's alive (QCAP-3), echoing the sheet's top ember hairline. Degraded/permission-denied
-  (QCAP-9) shows the mark in `--viz-brass` (a caution tick), never silently normal.
-- **Minimal menu.** Click the item → it **opens the same sheet** (primary action). The dropdown is
-  spare, instrument-plain: `Capture  ⌥Space` · a muted `last saved <ago>` line (trust signal) ·
-  `Settings…` · `Quit`. No marketing, no nav — it's a control, not a launcher.
-- **Window-restore item (QCAP-11) follows the same convention.** The tray "Show KB-App" restore
-  (plumbing — DEV-1, `quickCaptureElectron.ts:132`) is a plain menu item labeled **`Show KB-App`** in the
-  same spare instrument voice (no icon, no badge) — sits above `Settings…`. Label convention only; no other
-  visual from design.
+- **Mark.** Use Vellum’s monochrome fractal-lattice glyph as a macOS template image.
+  The system chooses the ink for the menu bar. The sheet and menu carry the status cues.
+- **Menu.** The status readout precedes the actions. `Quick Capture` opens the same sheet as
+  the shortcut. If selection capture needs permission, offer `Enable selection capture…`.
+- **Window restore (QCAP-11).** Use the plain menu label **`Show Vellum`**.
 
-## 5. The "saved" confirm — the ember acknowledge (non-modal — QCAP-10)
+## 5. Save confirmation (non-modal — QCAP-10)
 
-The fire-and-forget moment. It must feel **safe** (the thought is preserved) without a blocking dialog,
-and it must be **fast** (the sheet auto-dismisses). The signature treatment:
-
-- **The line takes it.** On `⏎`, the field's rule **sweeps `--viz-ember` left→right once** (the billet
-  entered the line — the app's signature heat, reusing the `--viz-ember` + `--viz-dur-index` 220ms
-  index motion), and a brief `--viz-patina` (settled/preserved) signage flick reads **`preserved`**
-  (patina = the same "settled/promoted" hue the pipeline uses for committed material).
+- **Saved.** On `⏎` the field shows a single 220ms Sprout sweep and a brief Viridian
+  `preserved` label.
 - **Then it's gone.** The sheet **auto-dismisses ~350–500ms** after the acknowledge and **restores
   focus** to the prior app (QCAP-2). The whole confirm→dismiss is sub-second; you never wait.
 - **Never a dialog/toast-with-a-button.** No "Saved ✓ [OK]", no center-screen toast card. The confirm
-  is the instrument's own rule lighting + the one-word patina tick, in-surface.
-- **Failure (rare) is distinct & holds.** If preservation fails, the rule goes `--viz-oxide` (border/
+  is the Sprout sweep and the one-word Viridian label.
+- **Failure (rare) is distinct & holds.** If preservation fails, the rule goes `--oxide` (border/
   glyph, text stays ink per the §2 contrast contract) with a held `couldn't save — ⏎ retry` — it does
   **not** auto-dismiss (the one case the sheet stays, so a lost capture is impossible to miss).
 
-## 6. Color, type, motion (inherited from `_design-system.md`)
+## 6. Color, type and motion
 
-- **Color** — `--viz-field` ground, `--viz-ink` text, `--viz-ink-muted` for the hints/tags,
-  `--viz-rule` for structure, **`--viz-ember`** for the live hairline + the save sweep,
-  **`--viz-patina`** for `preserved`, `--viz-brass`/`--viz-oxide` for degraded/failed. Dark default +
-  the light "draughting paper" override come free from the tokens.
-- **Type** — `--viz-font-body` for the captured text (it's prose); `--viz-font-signage` for the
-  `CAPTURE` tick; `--viz-font-numeric` for the `⌥Space` / `⏎ save` / `last saved` hints (mono, tabular).
-- **Motion** — summon: a fast **120–160ms** fade+rise (faster than the standard index hop — this is
-  summoned constantly, it must feel instant). Save: the `--viz-ember` rule sweep (`--viz-dur-index`).
-  **Reduced-motion**: summon is instant, the save sweep becomes an instant ember rule + the `preserved`
-  text (the confirm still reads via hue + word, nothing lost — the §5 reduced-motion parity rule).
+- **Color** — cream study by default, with the night-study option. Use `--ink` for text,
+  `--stone` for hints and tags, `--hair` for structure and `--oxide` for a failed save.
+- **Type** — Spectral for captured prose, Inter for labels and IBM Plex Mono for shortcuts.
+- **Reduced motion** — replace the sweep with a static Sprout border. Keep the `preserved`
+  label and the announcement.
 
 ## 7. Accessibility
 
 - **Keyboard is the surface.** Autofocus into the field on summon; `⏎` save, `⇧⏎` newline, `Esc`
   cancel + **restore focus to the prior app** (QCAP-2). No pointer ever required.
 - **Confirm is announced, not just lit.** The `preserved` / `couldn't save` state is an
-  `aria-live="assertive"` region so a non-visual user hears the fire-and-forget result — the ember
+  `aria-live="assertive"` region so a non-visual user hears the fire-and-forget result — the Sprout
   sweep is reinforcement, never the sole signal (color-independent, per DESIGN-4 / the §2 contract).
-- **Focus ring** is the ember `.viz-focusable` ring (≥3:1), never framework indigo.
-- **The menubar "alive" state** is reinforced by the menu's `last saved <ago>` text + a tooltip, so the
-  ember pip isn't the only indicator of liveness.
+- **Focus** — use a Slate outline for screenshot actions and a visible ring on the field.
+- **Menu bar** — provide status in the menu text and tooltip alongside the monochrome glyph.
 
 ## 8. Key flows covered (GATE 2 / KB-QD)
 
-1. **Summon → type → save → gone** — `⌥Space` → autofocused field → type → `⏎` → ember acknowledge +
+1. **Summon → type → save → gone** — `⌥Space` → autofocused field → type → `⏎` → Sprout sweep +
    `preserved` → auto-dismiss + focus restored. (QCAP-1/2/10)
 2. **One-gesture clipboard capture** — `⌥Space` (sheet opens clipboard-loaded, tagged) → `⏎`. (QCAP-7)
 3. **Cancel** — `⌥Space` → `Esc` → sheet gone, nothing saved, focus restored.
 4. **Menubar entry** — click the menubar mark → same sheet; the mark shows capture is alive. (QCAP-3)
 5. **Save failed** — the rare case: oxide rule + held `couldn't save — ⏎ retry`, no auto-dismiss. (QCAP-10)
-6. **Degraded permission** — brass menubar mark; capture still works via menubar-click. (QCAP-9)
+6. **Degraded permission** — Settings link in the sheet; capture still works via menubar-click. (QCAP-9)
 7. **Empty `⏎` = frictionless cancel** — `⌥Space` → `⏎` on an empty/whitespace field → no source, no
    acknowledge; the sheet dismisses + restores focus (same as `Esc`). §3. No empty source ever reaches
    the vault. (KB-QD #249 gate-2 invariant; impl/tested in #251)
@@ -213,7 +152,7 @@ and it must be **fast** (the sheet auto-dismisses). The signature treatment:
    scroll off. (QCAP-12, §3a)
 9. **Screenshot → save** — click Region (or Full screen / Window) → `screencapture` → image loads as a
    tagged `screenshot` "loaded" state → `⏎` saves. (QCAP-13, §3b)
-10. **Screen-Recording denied** — the screenshot cluster shows the **brass** steer (Settings · Privacy ·
+10. **Screen-Recording denied** — the screenshot cluster shows the **Viridian** link (Settings · Privacy ·
     Screen Recording) and **degrades to paste-an-image**; capture still works, never a dead end. (QCAP-13/9, §3b)
 
 ## 9. Out of scope (deferred to SPEC-0038 later slices / other specs)
@@ -221,8 +160,7 @@ and it must be **fast** (the sheet auto-dismisses). The signature treatment:
 - **Arbitrary file-drop / rich payloads** — RICHIN. QCAP's bounded intake sources are text · clipboard ·
   selection (Slice 2) · screenshot (QCAP-13, §3b); general attachment is out of scope here.
 - **Windows/Linux surfaces** — Slice 3+; the visual language ports, the platform chrome differs.
-- **Migrating the in-app SPEC-0013 capture view** onto this language — desirable, but its own pass; out
-  of scope here (QCAP is the global surface).
+- **Changes to the in-app Capture view** — covered by SPEC-0013.
 - **Hotkey-config UI in Settings** (QCAP-6) — lives in the Settings surface; a conflict-warning
   affordance there reuses ConfirmInline/EditableField, designed when that surface is touched.
 
@@ -230,8 +168,6 @@ and it must be **fast** (the sheet auto-dismisses). The signature treatment:
 
 - [ ] **Screen anchor** — upper-third of the *focused* display vs. anchored under the menubar item when
       menubar-summoned? (Lean: upper-third always, for hotkey-summon consistency; DEV/UX call.)
-- [ ] **"Alive" pip vs. tinted mark** — a discrete ember pip on the menubar icon, or an ember-tinted
-      accent within the mark? (macOS template-icon constraints decide — DEV-1 call at wiring.)
 - [ ] **`preserved` dwell** — exact auto-dismiss delay (350–500ms) to tune so it reads as confirmed
       without ever feeling like a wait. (Settle at impl; KB-QD verifies it never blocks.)
 
