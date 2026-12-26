@@ -79,17 +79,44 @@ export async function retry<T>(fn: () => Promise<T>) {
     }
 }
 
-export async function immutable(container: ContainerClient, path: string, data: Buffer) {
+export async function immutable(
+  container: ContainerClient,
+  path: string,
+  data: Buffer,
+  contentType?: string,
+) {
   const blob = container.getBlockBlobClient(path);
   try {
-    await blob.upload(data, data.length, { conditions: { ifNoneMatch: '*' } });
+    await blob.upload(data, data.length, {
+      conditions: { ifNoneMatch: '*' },
+      blobHTTPHeaders: contentType ? { blobContentType: contentType } : undefined,
+      metadata: contentType ? { contentType, sha256: digest(data) } : undefined,
+    });
   } catch (e) {
     if (![409, 412].includes(status(e) ?? 0)) throw e;
     check((await blob.downloadToBuffer()).equals(data), 'Immutable blob mismatch');
   }
 }
+// Page text can easily exceed a Table string property's 64 KiB limit. Keep
+// large anchors as offsets into the integrity-checked text, including in receipts.
+type StoredSource = SourceRecord & {
+  pageRanges?: [page: number, start: number, end: number, section?: string][];
+};
+export function compactPages(source: SourceRecord, text: string): StoredSource {
+  if (!source.pages) return source;
+  let end = 0;
+  const pageRanges: NonNullable<StoredSource['pageRanges']> = [];
+  for (const { page, text: part, section } of source.pages) {
+    const start = text.indexOf(part, end);
+    check(start >= 0, 'Page text does not match extracted text');
+    end = start + part.length;
+    pageRanges.push(section === undefined ? [page, start, end] : [page, start, end, section]);
+  }
+  if (JSON.stringify(source.pages).length < 24000) return source;
+  return { ...source, pages: undefined, pageRanges };
+}
 type Records = {
-  source: SourceRecord;
+  source: StoredSource;
   entity: EntityRecord;
   claim: ClaimRecord;
   link: LinkRecord;
@@ -107,6 +134,8 @@ export type Stored = {
   sensitivity: SensitivityLabel;
   etag: string;
   rowKey: string;
+  textHash?: string;
+  textStage?: string;
 };
 export type Actor = { principalId: string; connectionId: string };
 export const system = { principalId: 'system', connectionId: 'maintenance' };
@@ -206,6 +235,23 @@ export class Tx {
   async load(...kinds: Kind[]) {
     return this.loadSince(undefined, ...kinds);
   }
+  async loadSource(sourceId: string) {
+    const row = await findRow(this.db.table, this.pk, key('source', segment(sourceId)));
+    if (row) this.rows.set(row.rowKey, row);
+    return this.visibleSource(sourceId);
+  }
+  visibleSource(sourceId: string) {
+    const source = this.get('source', sourceId);
+    if (
+      source &&
+      source.id === sourceId &&
+      source.tenantId === this.tenantId &&
+      source.spaceId === this.spaceId &&
+      validLabel(source.sensitivity) &&
+      source.sensitivity === this.row('source', sourceId)?.sensitivity
+    )
+      return source;
+  }
   async loadSince(sequence: number | undefined, ...kinds: Kind[]) {
     if (sequence !== undefined && sequence === this.head.headSequence) return;
     const delta = sequence === undefined ? '' : ' and sequence gt ' + sequence;
@@ -238,12 +284,25 @@ export class Tx {
     check(this.visible(k, i), 'Missing or restricted ' + k);
     this.level = highest(this.level, this.row(k, i)!.sensitivity);
   }
-  put<K extends Kind>(k: K, i: string, value: Records[K], sensitivity = this.level) {
+  put<K extends Kind>(
+    k: K,
+    i: string,
+    value: Records[K],
+    sensitivity = this.level,
+    text?: { textHash: string; textStage?: string },
+  ) {
     const rowKey = key(k, i),
       old = this.rows.get(rowKey);
     const data = JSON.stringify(value);
     check(data.length <= 32000, 'Table property exceeds 64 KiB. Reduce the item size.');
-    const row = { partitionKey: this.pk, rowKey, data, sequence: this.head.headSequence, sensitivity };
+    const row = {
+      partitionKey: this.pk,
+      rowKey,
+      data,
+      sequence: this.head.headSequence,
+      sensitivity,
+      ...(k === 'source' && old?.textHash ? { textHash: old.textHash, textStage: old.textStage } : text),
+    };
     if (old) {
       check(k !== 'audit' && k !== 'receipt', 'Append-only row');
       this.tx.updateEntity(row, 'Replace', { etag: old.etag });
@@ -255,11 +314,76 @@ export class Tx {
     this.require('source', s.id);
     return this.indexContent(s);
   }
-  async indexContent(s: SourceRecord) {
-    check(s.blobRef === this.prefix + 'sources/' + segment(s.id) + '/raw.txt', 'Invalid source');
-    const data = await this.db.container.getBlobClient(s.blobRef).downloadToBuffer();
+  async withPages(s: StoredSource, raw?: string): Promise<SourceRecord> {
+    if (!s.pageRanges) return s;
+    const { pageRanges, ...source } = s;
+    const text = raw ?? (await this.raw(s));
+    return {
+      ...source,
+      pages: pageRanges.map(([page, start, end, section]) => ({
+        page,
+        section,
+        text: text.slice(start, end),
+      })),
+    };
+  }
+  async sourceViews(rows: StoredSource[], readSources: boolean) {
+    const sources: SourceRecord[] = [];
+    for (const row of rows) {
+      if (readSources) sources.push(await this.withPages(row));
+      else {
+        const { pages, pageRanges, ...metadata } = row;
+        sources.push({ ...metadata, preview: '' });
+      }
+    }
+    return sources;
+  }
+  sourcePath(s: SourceRecord) {
+    check(s.tenantId === this.tenantId && s.spaceId === this.spaceId, 'Invalid source');
+    return this.prefix + 'sources/' + segment(s.id) + '/';
+  }
+  async original(s: SourceRecord) {
+    const path = this.sourcePath(s) + (s.originalBlobRef ? 'original' : 'raw.txt');
+    check(s.blobRef === path && (s.originalBlobRef ?? path) === path, 'Invalid source');
+    const data = await this.db.container.getBlobClient(path).downloadToBuffer();
     check(digest(data) === s.contentHash, 'Source integrity failure');
+    return data;
+  }
+  async indexContent(s: SourceRecord) {
+    const base = this.sourcePath(s);
+    if (!s.originalBlobRef && (!s.textBlobRef || s.textBlobRef === base + 'raw.txt'))
+      return (await this.original(s)).toString();
+    // Never decode a binary original as a passage while OCR is pending.
+    if (!s.textBlobRef && s.extractionStatus !== 'ready') return '';
+    check(s.textBlobRef === base + 'text.txt', 'Invalid text reference');
+    const row = this.row('source', s.id)!;
+    const blob = this.db.container.getBlobClient(s.textBlobRef);
+    let data: Buffer;
+    try {
+      data = await blob.downloadToBuffer();
+    } catch (error) {
+      if (status(error) !== 404 || !row.textStage) throw error;
+      // Readers can repair a crash between the winning OCR EGT and publication.
+      data = await this.publishText(s, row.textStage);
+    }
+    check(digest(data) === row.textHash, 'Text integrity failure');
     return data.toString();
+  }
+  async publishText(s: SourceRecord, staged: string, artifact?: Buffer) {
+    const prefix = this.prefix + 'staging/';
+    check(
+      staged.startsWith(prefix) &&
+        segment(staged.slice(prefix.length)) &&
+        s.textBlobRef === this.sourcePath(s) + 'text.txt',
+      'Invalid staged text reference',
+    );
+    const bytes = artifact ?? (await this.db.container.getBlobClient(staged).downloadToBuffer());
+    const result = JSON.parse(bytes.toString()).extractedText;
+    check(result?.sourceId === s.id && typeof result.text === 'string', 'Invalid staged text');
+    const data = Buffer.from(result.text);
+    check(digest(data) === this.row('source', s.id)?.textHash, 'Staged text integrity failure');
+    await immutable(this.db.container, s.textBlobRef, data, 'text/plain');
+    return data;
   }
   bump() {
     this.head.updatedAt = this.now;
