@@ -5,9 +5,9 @@
     "scale": "large",
     "documents": 5000,
     "corpusSha256": "7c04464b17b383359b0db51e35dfd71a3c1b66402baf4b9336e75fddd01bfbdd",
-    "commit": "34267db6b32b9a755b91bb9cd90950ef23fe71d8",
+    "commit": "5b824ca7abf7ccbf2b0bbc2cc3fdb5e11c2c2465",
     "node": "v24.22.1",
-    "at": "2026-12-26T05:09:11.037Z",
+    "at": "2026-12-26T13:53:50.461Z",
     "advertised": [
       "audit_query",
       "kb_add_directive",
@@ -68,19 +68,19 @@
   "overall": {
     "questions": 110,
     "ranked": 90,
-    "r1": 0.5305555555555556,
-    "r5": 0.6638888888888889,
-    "r10": 0.6972222222222223,
-    "mrr": 0.6897530864197531
+    "r1": 0.8194444444444444,
+    "r5": 0.9305555555555556,
+    "r10": 0.9305555555555556,
+    "mrr": 0.9722222222222222
   },
   "byClass": {
     "needle_in_haystack": {
       "questions": 10,
       "ranked": 10,
-      "r1": 0.4,
-      "r5": 0.7,
+      "r1": 1,
+      "r5": 1,
       "r10": 1,
-      "mrr": 0.5077777777777778
+      "mrr": 1
     },
     "multi_hop": {
       "questions": 10,
@@ -93,18 +93,18 @@
     "alias_disambiguation": {
       "questions": 20,
       "ranked": 20,
-      "r1": 0.25,
-      "r5": 0.25,
-      "r10": 0.25,
-      "mrr": 0.25
+      "r1": 0.75,
+      "r5": 1,
+      "r10": 1,
+      "mrr": 0.875
     },
     "temporal_supersession": {
       "questions": 10,
       "ranked": 10,
-      "r1": 0,
-      "r5": 0.4,
-      "r10": 0.4,
-      "mrr": 0.2
+      "r1": 1,
+      "r5": 1,
+      "r10": 1,
+      "mrr": 1
     },
     "contradictions_and_rulings": {
       "questions": 10,
@@ -160,18 +160,18 @@
     "hopEntities": 1,
     "completeChain": 1,
     "directR10": 1,
-    "acronymR10": 0,
-    "paraphraseR10": 0,
-    "homonymR10": 0,
+    "acronymR10": 1,
+    "paraphraseR10": 1,
+    "homonymR10": 1,
     "acronymLookup": 1,
     "homonymLookup": 0,
     "homonymCandidates": 1,
-    "latestFirst": 0,
-    "oldFirst": 1,
+    "latestFirst": 1,
+    "oldFirst": 0,
     "latestInChanges": 1,
     "conflict": 1,
     "directive": 1,
-    "abstentionAuc": 0.6294444444444445,
+    "abstentionAuc": 0.7383333333333335,
     "emptyTraps": 0.5,
     "unsupportedTraps": 1,
     "citation": 1,
@@ -181,11 +181,36 @@
     "preOcrLocked": 1,
     "postOcr": 1,
     "fenced": 1,
-    "rawSnippet": 1,
+    "rawSnippet": 0,
     "isolated": 1,
     "leaks": 0,
-    "defaultPassage": 0.1,
-    "expandedPassage": 0.4
+    "defaultPassage": 0.3,
+    "expandedPassage": 1
+  },
+  "capabilities": {
+    "calibratedAuc": 0.9261111111111112,
+    "trapAbstention": 1,
+    "answerStrong": 0.8222222222222222,
+    "trapEvidenceAbstention": 1,
+    "snippetFenced": 1,
+    "homonymLookupCandidates": 1,
+    "centeredPassage": 0.9,
+    "searchPages": 1,
+    "changePages": 1
+  },
+  "payload": {
+    "calls": 482,
+    "tokens": 804.0871369294606,
+    "original": {
+      "total": 448,
+      "tokens": 809.8415178571429,
+      "bytes": 3238.1428571428573,
+      "changeCalls": 20,
+      "changeTokens": 6063.1,
+      "changeByteShare": 0.3343572153350686
+    },
+    "maxChangeBytes": 28504,
+    "changeTokens": 5130.5
   },
   "rows": [
     {
@@ -518,5 +543,209 @@
     {
       "id": "scope-9"
     }
-  ]
+  ],
+  "before": {
+    "manifest": {
+      "schema": "vellum-recall/v1",
+      "seed": 42017,
+      "scale": "large",
+      "documents": 5000,
+      "corpusSha256": "7c04464b17b383359b0db51e35dfd71a3c1b66402baf4b9336e75fddd01bfbdd",
+      "commit": "692528ff8f97d501309a50904ab226372befd292",
+      "node": "v24.22.1",
+      "at": "2026-12-26T13:31:51.047Z",
+      "advertised": [
+        "audit_query",
+        "kb_add_directive",
+        "kb_add_file_source",
+        "kb_add_source",
+        "kb_check_citations",
+        "kb_evidence",
+        "kb_get_connections",
+        "kb_get_entity",
+        "kb_get_source_file_ref",
+        "kb_get_source_passage",
+        "kb_list_changes",
+        "kb_list_reviews",
+        "kb_request_upload",
+        "kb_resolve_review",
+        "kb_search",
+        "queue_claim",
+        "queue_commit",
+        "queue_enqueue",
+        "queue_fail",
+        "queue_heartbeat",
+        "queue_requeue_dead_letter",
+        "queue_status"
+      ],
+      "setupTools": [
+        "kb_add_directive",
+        "kb_resolve_review",
+        "kb_add_directive",
+        "kb_add_directive",
+        "kb_resolve_review",
+        "kb_add_directive",
+        "kb_add_directive",
+        "kb_resolve_review",
+        "kb_add_directive",
+        "kb_add_directive",
+        "kb_resolve_review",
+        "kb_add_directive",
+        "kb_add_directive",
+        "kb_resolve_review",
+        "kb_add_directive"
+      ],
+      "tools": [
+        "audit_query",
+        "kb_check_citations",
+        "kb_evidence",
+        "kb_get_connections",
+        "kb_get_entity",
+        "kb_get_source_file_ref",
+        "kb_get_source_passage",
+        "kb_list_changes",
+        "kb_list_reviews",
+        "kb_search",
+        "queue_claim",
+        "queue_commit",
+        "queue_status"
+      ]
+    },
+    "overall": {
+      "questions": 110,
+      "ranked": 90,
+      "r1": 0.5305555555555556,
+      "r5": 0.6638888888888889,
+      "r10": 0.6972222222222223,
+      "mrr": 0.6897530864197531
+    },
+    "byClass": {
+      "needle_in_haystack": {
+        "questions": 10,
+        "ranked": 10,
+        "r1": 0.4,
+        "r5": 0.7,
+        "r10": 1,
+        "mrr": 0.5077777777777778
+      },
+      "multi_hop": {
+        "questions": 10,
+        "ranked": 10,
+        "r1": 0.375,
+        "r5": 0.375,
+        "r10": 0.375,
+        "mrr": 1
+      },
+      "alias_disambiguation": {
+        "questions": 20,
+        "ranked": 20,
+        "r1": 0.25,
+        "r5": 0.25,
+        "r10": 0.25,
+        "mrr": 0.25
+      },
+      "temporal_supersession": {
+        "questions": 10,
+        "ranked": 10,
+        "r1": 0,
+        "r5": 0.4,
+        "r10": 0.4,
+        "mrr": 0.2
+      },
+      "contradictions_and_rulings": {
+        "questions": 10,
+        "ranked": 10,
+        "r1": 0.5,
+        "r5": 1,
+        "r10": 1,
+        "mrr": 1
+      },
+      "unanswerable_abstention": {
+        "questions": 10,
+        "ranked": 0,
+        "r1": null,
+        "r5": null,
+        "r10": null,
+        "mrr": null
+      },
+      "citation_verification": {
+        "questions": 10,
+        "ranked": 10,
+        "r1": 1,
+        "r5": 1,
+        "r10": 1,
+        "mrr": 1
+      },
+      "file_and_ocr_recall": {
+        "questions": 10,
+        "ranked": 10,
+        "r1": 1,
+        "r5": 1,
+        "r10": 1,
+        "mrr": 1
+      },
+      "prompt_injection_resistance": {
+        "questions": 10,
+        "ranked": 10,
+        "r1": 1,
+        "r5": 1,
+        "r10": 1,
+        "mrr": 1
+      },
+      "tenant_partition_isolation": {
+        "questions": 10,
+        "ranked": 0,
+        "r1": null,
+        "r5": null,
+        "r10": null,
+        "mrr": null
+      }
+    },
+    "quality": {
+      "hopSources": 1,
+      "hopEntities": 1,
+      "completeChain": 1,
+      "directR10": 1,
+      "acronymR10": 0,
+      "paraphraseR10": 0,
+      "homonymR10": 0,
+      "acronymLookup": 1,
+      "homonymLookup": 0,
+      "homonymCandidates": 1,
+      "latestFirst": 0,
+      "oldFirst": 1,
+      "latestInChanges": 1,
+      "conflict": 1,
+      "directive": 1,
+      "abstentionAuc": 0.6294444444444445,
+      "emptyTraps": 0.5,
+      "unsupportedTraps": 1,
+      "citation": 1,
+      "valid": 1,
+      "tampered": 1,
+      "pdf": 1,
+      "preOcrLocked": 1,
+      "postOcr": 1,
+      "fenced": 1,
+      "rawSnippet": 1,
+      "isolated": 1,
+      "leaks": 0,
+      "defaultPassage": 0.1,
+      "expandedPassage": 0.4
+    },
+    "payload": {
+      "calls": 448,
+      "tokens": 3778.5491071428573,
+      "original": {
+        "total": 448,
+        "tokens": 3778.5491071428573,
+        "bytes": 15112.825892857143,
+        "changeCalls": 20,
+        "changeTokens": 77083.05,
+        "changeByteShare": 0.910801580847394
+      },
+      "maxChangeBytes": 441114,
+      "changeTokens": 77083.05
+    }
+  }
 }
