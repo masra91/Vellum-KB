@@ -35,6 +35,14 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
 
   const panelRef = useRef<HTMLFormElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useFocusTrap(open, panelRef, titleInputRef);
 
@@ -70,6 +78,7 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
         why: why.trim(),
         autoEnqueueExtract: autoEnqueue,
       });
+      if (!mountedRef.current) return;
       setTitle('');
       setOrigin('');
       setContent('');
@@ -78,12 +87,13 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
       onCreated(savedTitle, result.workItemId);
       onClose();
     } catch (err) {
+      if (!mountedRef.current) return;
       const msg = err instanceof Error ? err.message : 'Unable to save source.';
       // Preserve all user form drafts on failure and display clear error feedback
       setError(msg);
       onError?.(`Failed to save source: ${msg}`);
     } finally {
-      setSubmitting(false);
+      if (mountedRef.current) setSubmitting(false);
     }
   }
 

@@ -283,6 +283,7 @@ it('redacts worker errors before storage and on legacy reads', async () => {
   const w = await lease();
   const error = [
     'Timeout Bearer SECRET_TOKEN apiKey=SECRET password: "SECRET phrase" secret=SECRET',
+    '{"access_token":"SECRET_JSON_TOKEN","AccountKey":"SECRET_ACCT_KEY"} at /workspace/worker/config.json',
     'https://blob.test/path?sig=SECRET&sv=1',
     '    at privateWorker (/Users/dev/worker.ts:13:2)',
     '/home/dev/service.js:15:2',
@@ -293,7 +294,7 @@ it('redacts worker errors before storage and on legacy reads', async () => {
   expect(stored.errors).toEqual(workItem.errors);
   expect(stored.errors[0]!.message).toHaveLength(500);
   expect(stored.errors[0]!.message).toContain('Timeout');
-  expect(stored.errors[0]!.message).not.toMatch(/SECRET|privateWorker|\/Users|\/home/);
+  expect(stored.errors[0]!.message).not.toMatch(/SECRET|privateWorker|\/Users|\/home|\/workspace/);
   stored.errors[0]!.message = error;
   expect(JSON.stringify(await store.listWorkItems(p, spaceId))).not.toContain('SECRET');
   expect(JSON.stringify(await store.requeueDeadLetter(p, spaceId, w.id, why))).not.toContain('SECRET');

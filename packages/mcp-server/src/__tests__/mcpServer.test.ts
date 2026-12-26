@@ -1162,7 +1162,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
   });
 
   describe('Security remediation regression tests', () => {
-    it('tightens sanitizeErrorMessage and redactSensitiveText so /app/dist/service.js, apiKey=EXAMPLE, and password: EXAMPLE never leak', () => {
+    it('tightens sanitizeErrorMessage and redactSensitiveText so /app/dist/service.js, apiKey=EXAMPLE, and password: EXAMPLE never leak', async () => {
       const leakErr = new Error(
         'Crash in /app/dist/service.js with apiKey=EXAMPLE and password: EXAMPLE and sig=abc123token\n    at run (/app/dist/service.js:42:9)',
       );
@@ -1178,19 +1178,35 @@ describe('@vellum/mcp-server live HTTP integration', () => {
         'Internal server error',
       );
 
-      // redactSensitiveText preserves non-secret context while scrubbing secrets & paths
+      // redactSensitiveText preserves non-secret context while scrubbing secrets & paths (incl. quoted JSON & arbitrary paths)
       const redactedWorkerErr = redactSensitiveText(
-        'Upstream failed at /app/dist/service.js: Bearer tok_live_999 apiKey=EXAMPLE password: EXAMPLE token=xyz secret=s1 sig=sig999\n    at worker (/Users/dev/worker.ts:12:4)',
+        'Upstream failed at /app/dist/service.js and /workspace/worker/config.json: {"access_token":"TOK_JSON_1","AccountKey":"ACCT_KEY_2"} Bearer tok_live_999 apiKey=EXAMPLE password: EXAMPLE token=xyz secret=s1 sig=sig999\n    at worker (/Users/dev/worker.ts:12:4)',
       );
       expect(redactedWorkerErr).toContain('Upstream failed');
       expect(redactedWorkerErr).not.toContain('/app/dist/service.js');
+      expect(redactedWorkerErr).not.toContain('/workspace/worker/config.json');
       expect(redactedWorkerErr).not.toContain('/Users/dev/worker.ts');
+      expect(redactedWorkerErr).not.toContain('TOK_JSON_1');
+      expect(redactedWorkerErr).not.toContain('ACCT_KEY_2');
       expect(redactedWorkerErr).not.toContain('tok_live_999');
       expect(redactedWorkerErr).not.toContain('EXAMPLE');
       expect(redactedWorkerErr).not.toContain('xyz');
       expect(redactedWorkerErr).not.toContain('s1');
       expect(redactedWorkerErr).not.toContain('sig999');
       expect(redactedWorkerErr).not.toContain('at worker');
+
+      // Scheme mismatch: https:// Origin on an http:// listener MUST return 403
+      const parsedUrl = new URL(server.url);
+      const schemeMismatch = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/sources`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${WORKER_TOKEN}`,
+          'Content-Type': 'application/json',
+          Origin: `https://${parsedUrl.host}`,
+        },
+        body: JSON.stringify({}),
+      });
+      expect(schemeMismatch.status).toBe(403);
     });
 
     it('redacts secrets and paths in queue_fail.error before storage and in MCP/REST workItem.errors responses', async () => {

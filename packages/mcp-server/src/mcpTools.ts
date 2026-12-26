@@ -218,13 +218,13 @@ export function redactSensitiveText(raw: string, maxLen = 300): string {
   const redacted = withoutInlineStack
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [REDACTED]')
     .replace(
-      /\b(AccountKey|SharedAccessSignature|sig|token|access_token|refresh_token|id_token|secret|client_secret|password|passwd|pwd|api[_-]?key|authorization|x-api-key|cookie|set-cookie)\s*([:=])\s*(?:"[^"]*"|'[^']*'|[^\s;,&'"]+)/gi,
-      '$1$2[REDACTED]',
+      /(["']?)\b(AccountKey|SharedAccessSignature|sig|token|access[_-]?token|refresh[_-]?token|id[_-]?token|secret|client[_-]?secret|password|passwd|pwd|api[_-]?key|authorization|x-api-key|cookie|set-cookie)\b\1\s*([:=])\s*(?:"[^"]*"|'[^']*'|[^\s;,&'"}\]]+)/gi,
+      '$1$2$1$3[REDACTED]',
     )
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?\b/g, '[REDACTED_TOKEN]')
     .replace(/\b(?:vellum_tok_|sk-|ghp_|gho_|xox[baprs]-)[A-Za-z0-9._-]+/gi, '[REDACTED_TOKEN]')
     .replace(
-      /(?:file:\/\/\/[^\s:'",;)\]]+|(?:\/(?:app|Users|home|var|tmp|etc|opt|srv|usr|root|private|proc|sys|lib|mnt|Volumes)\/|[A-Za-z]:\\)[^\s:'",;)\]]+)/g,
+      /(?:file:\/\/\/[^\s:'"`,;)\]}]+|(?<![:/])\/(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,10}(?::\d+)*|[A-Za-z]:\\(?:[^\s:'"`,;)\]}]+\\)*[^\s:'"`,;)\]}]+\.[A-Za-z0-9]{1,10}(?::\d+)*)/g,
       '[PATH]',
     );
 

@@ -123,11 +123,26 @@ export const App: React.FC = () => {
   );
   const [markThinking, setMarkThinking] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [sessionGen, setSessionGen] = useState(0);
 
   const loadGenRef = useRef(0);
+  const sessionGenRef = useRef(0);
+  const activeSpaceRef = useRef('');
   const loadAbortRef = useRef<AbortController | null>(null);
   const sidebarRef = useRef<HTMLElement | null>(null);
   const mobileMenuBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    activeSpaceRef.current = spaceId;
+  }, [spaceId]);
+
+  const isCurrentSessionAndSpace = useCallback((expectedSessionGen: number, expectedSpaceId: string) => {
+    return (
+      sessionGenRef.current === expectedSessionGen &&
+      activeSpaceRef.current === expectedSpaceId &&
+      Boolean(expectedSpaceId)
+    );
+  }, []);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -347,6 +362,9 @@ export const App: React.FC = () => {
     loadAbortRef.current?.abort();
     loadAbortRef.current = null;
     loadGenRef.current += 1;
+    sessionGenRef.current += 1;
+    activeSpaceRef.current = '';
+    setSessionGen(sessionGenRef.current);
 
     setSpaces([]);
     setSpaceId('');
@@ -744,12 +762,17 @@ export const App: React.FC = () => {
 
               {view === 'reviews' && (
                 <ReviewsView
+                  key={`${sessionGen}:${spaceId}`}
                   spaceId={spaceId}
                   reviews={bundle.reviews}
                   disabled={!spaceReady}
                   onOpenSource={(sid) => setReaderSourceId(sid)}
-                  onError={notify}
+                  onError={(msg) => {
+                    if (!isCurrentSessionAndSpace(sessionGen, spaceId)) return;
+                    notify(msg);
+                  }}
                   onResolved={(_revId, auditId) => {
+                    if (!isCurrentSessionAndSpace(sessionGen, spaceId)) return;
                     void loadSpaceData(spaceId);
                     notify(`Decision recorded & logged to Audit Explorer (${auditId}).`);
                   }}
@@ -758,12 +781,17 @@ export const App: React.FC = () => {
 
               {view === 'queue' && (
                 <QueueView
+                  key={`${sessionGen}:${spaceId}`}
                   spaceId={spaceId}
                   stats={bundle.queueStats}
                   items={bundle.queueItems}
                   disabled={!spaceReady}
-                  onError={notify}
+                  onError={(msg) => {
+                    if (!isCurrentSessionAndSpace(sessionGen, spaceId)) return;
+                    notify(msg);
+                  }}
                   onRequeued={(wrkId, auditId) => {
+                    if (!isCurrentSessionAndSpace(sessionGen, spaceId)) return;
                     void loadSpaceData(spaceId);
                     notify(`Requeued ${wrkId} and logged audit entry ${auditId}.`);
                   }}
@@ -772,6 +800,7 @@ export const App: React.FC = () => {
 
               {view === 'audit' && (
                 <AuditView
+                  key={`${sessionGen}:${spaceId}`}
                   spaceId={spaceId}
                   initialResult={bundle.auditResult}
                 />
@@ -783,6 +812,7 @@ export const App: React.FC = () => {
 
       {/* Global Overlays */}
       <CommandPalette
+        key={`palette:${sessionGen}:${spaceId}`}
         open={paletteOpen && spaceReady}
         spaceId={spaceId}
         spaceName={activeSpace?.name ?? spaceId}
@@ -795,13 +825,18 @@ export const App: React.FC = () => {
       />
 
       <AddSourceModal
+        key={`add-source:${sessionGen}:${spaceId}`}
         open={addSourceOpen && spaceReady}
         spaceId={spaceId}
         spaceName={activeSpace?.name ?? spaceId}
         disabled={!spaceReady}
         onClose={() => setAddSourceOpen(false)}
-        onError={notify}
+        onError={(msg) => {
+          if (!isCurrentSessionAndSpace(sessionGen, spaceId)) return;
+          notify(msg);
+        }}
         onCreated={(title, workItemId) => {
+          if (!isCurrentSessionAndSpace(sessionGen, spaceId)) return;
           void loadSpaceData(spaceId);
           notify(
             workItemId
@@ -812,6 +847,7 @@ export const App: React.FC = () => {
       />
 
       <SourceReaderDrawer
+        key={`source-reader:${sessionGen}:${spaceId}`}
         spaceId={spaceId}
         sourceId={spaceReady ? readerSourceId : null}
         onClose={() => setReaderSourceId(null)}

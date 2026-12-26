@@ -10,6 +10,7 @@ try {
     auth: authResolver,
     mode: 'live',
     storageBackend: 'azure',
+    expectedOrigin: origin,
     staticDir: fileURLToPath(new URL('../packages/web/dist', import.meta.url)),
   });
   // M1 provides a generic Bearer challenge. Supply the canonical MCP discovery

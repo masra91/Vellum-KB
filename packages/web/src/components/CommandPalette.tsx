@@ -50,6 +50,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   useFocusTrap(open, panelRef, inputRef);
 
   useEffect(() => {
+    setResult(null);
+    setError(null);
+    setSelectedIdx(0);
+  }, [spaceId]);
+
+  useEffect(() => {
     if (!open) return;
     setSelectedIdx(0);
     setError(null);
@@ -68,6 +74,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
     const controller = new AbortController();
     let active = true;
+    setResult(null);
     const handle = window.setTimeout(() => {
       setLoading(true);
       setError(null);

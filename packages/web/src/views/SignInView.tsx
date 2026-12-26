@@ -129,7 +129,7 @@ export const SignInView: React.FC<SignInViewProps> = ({ session, onNotify, onSig
             <div className="notice-banner notice-banner--ember" role="status">
               <IconShield size={15} />
               <span>
-                Your browser is currently signed out (HTTP 401 from <code className="font-mono">/api/auth/session</code>). Choose an enabled provider below to sign in.
+                Your browser is currently signed out. Choose an enabled provider below to sign in.
               </span>
             </div>
           )}

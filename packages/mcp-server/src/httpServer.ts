@@ -30,6 +30,8 @@ export interface VellumServerOptions {
   storageBackend?: string;
   maxBodyBytes?: number;
   staticDir?: string;
+  /** Canonical expected browser Origin (e.g. from VELLUM_ORIGIN behind TLS termination). */
+  expectedOrigin?: string;
   /** Return direct JSON responses on stateless POST /mcp (default true). */
   mcpJsonResponse?: boolean;
   serverVersion?: string;
@@ -234,16 +236,10 @@ function assertJsonContentType(req: IncomingMessage): void {
   }
 }
 
-function validateSameOriginIfPresent(req: IncomingMessage): void {
+function validateSameOriginIfPresent(req: IncomingMessage, configuredOrigin?: string): void {
   const rawOrigin = req.headers.origin;
   const origin = Array.isArray(rawOrigin) ? rawOrigin[0] : rawOrigin;
   if (!origin) return;
-
-  const rawHost = req.headers.host;
-  const hostHeader = Array.isArray(rawHost) ? rawHost[0] : rawHost;
-  if (!hostHeader) {
-    throw new HttpError(403, 'Forbidden: Origin header could not be verified against Host');
-  }
 
   let parsedOrigin: URL;
   try {
@@ -252,7 +248,30 @@ function validateSameOriginIfPresent(req: IncomingMessage): void {
     throw new HttpError(403, 'Forbidden: invalid Origin header');
   }
 
-  if (parsedOrigin.host.toLowerCase() !== hostHeader.toLowerCase()) {
+  if (configuredOrigin) {
+    let expected: URL;
+    try {
+      expected = new URL(configuredOrigin);
+    } catch {
+      throw new HttpError(403, 'Forbidden: Origin header could not be verified');
+    }
+    if (parsedOrigin.origin.toLowerCase() !== expected.origin.toLowerCase()) {
+      throw new HttpError(403, 'Forbidden: cross-origin mutation rejected');
+    }
+    return;
+  }
+
+  const rawHost = req.headers.host;
+  const hostHeader = Array.isArray(rawHost) ? rawHost[0] : rawHost;
+  if (!hostHeader) {
+    throw new HttpError(403, 'Forbidden: Origin header could not be verified against Host');
+  }
+
+  const isTls = Boolean((req.socket as { encrypted?: boolean } | undefined)?.encrypted);
+  const expectedScheme = isTls ? 'https:' : 'http:';
+  const expectedOrigin = `${expectedScheme}//${hostHeader.toLowerCase()}`;
+
+  if (parsedOrigin.origin.toLowerCase() !== expectedOrigin) {
     throw new HttpError(403, 'Forbidden: cross-origin mutation rejected');
   }
 }
@@ -378,7 +397,7 @@ async function handleMcpRequest(
 
   if (method === 'POST' || method === 'DELETE') {
     if (options.mode === 'local-synthetic' || options.mode === 'synthetic') {
-      validateSameOriginIfPresent(req);
+      validateSameOriginIfPresent(req, options.expectedOrigin);
     }
   }
 
@@ -426,7 +445,7 @@ async function handleApiRequest(
 
   const method = (req.method ?? 'GET').toUpperCase();
   if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
-    validateSameOriginIfPresent(req);
+    validateSameOriginIfPresent(req, options.expectedOrigin);
   }
   const pathname = url.pathname;
   const { store, auth } = options;
