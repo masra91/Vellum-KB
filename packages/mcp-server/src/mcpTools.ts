@@ -15,7 +15,7 @@ import {
   type WorkItem,
 } from '@vellum/core';
 import { z } from 'zod';
-import { isIsoTimestamp, hasReservedKey } from './validation.js';
+import { isIsoTimestamp, hasReservedKey, passageQuerySchema } from './validation.js';
 import { rejectedUpload } from './fileUpload.js';
 import { FileTokens, filePrincipal, uploadLimit } from './fileTokens.js';
 import { enforceAccess } from './authTypes.js';
@@ -536,7 +536,7 @@ export function registerVellumMcpTools(
           spaceId: NonBlankStringSchema,
           sourceId: NonBlankStringSchema,
           quote: z.string().optional(),
-          query: NonBlankStringSchema.max(4096).optional(),
+          query: passageQuerySchema,
           startOffset: z.number().int().min(0).optional(),
           maxChars: z.number().int().min(1).max(20_000).optional(),
           why: NonBlankWhySchema,

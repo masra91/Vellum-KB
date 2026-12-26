@@ -383,18 +383,16 @@ describe('file transport boundaries', () => {
   });
 
   it('rejects invalid metadata, spoofed payloads, traversal and unsupported MIME types', async () => {
-    for (const extra of [
+    const invalid: Record<string, string>[] = [
       { 'X-Vellum-Filename': '../in.txt' },
       { 'X-Vellum-Filename': 'a\\b.txt' },
       { 'X-Vellum-Why': '' },
       { 'X-Vellum-Sensitivity': 'unknown' },
       { 'Content-Type': 'application/pdf' },
       { 'Content-Type': 'image/png' },
-      { 'Content-Type': 'image/svg+xml' },
-      { 'Content-Type': 'application/javascript' },
-      { 'Content-Type': 'application/zip' },
-      { 'Content-Type': 'application/octet-stream' },
-    ]) {
+    ];
+    const unsupported = ['image/svg+xml', 'application/javascript', 'application/zip', 'application/octet-stream'];
+    for (const extra of [...invalid, ...unsupported.map(type => ({ 'Content-Type': type }))]) {
       const result = await fetch(lab.url + upload, {
         method: 'POST',
         body: 'invalid',
@@ -404,7 +402,7 @@ describe('file transport boundaries', () => {
           ...extra,
         },
       });
-      expect([400, 415]).toContain(result.status);
+      expect(result.status).toBe(unsupported.includes(extra['Content-Type'] ?? '') ? 415 : 400);
     }
     expect((await lab.store.listSources(principals.alpha, spaceId)).sources).toHaveLength(0);
   });
@@ -545,6 +543,7 @@ describe('scoped capabilities and live authorization', () => {
     }
     const target = { kind: 'download' as const, spaceId, sourceId };
     expect(new FileTokens(secret).verify(download.fileToken, target)).toMatchObject({
+      displayName: 'File transfer',
       tenantId: principals.alpha.tenantId,
       principalId: principals.alpha.principalId,
       connectionId: principals.alpha.connectionId,
@@ -649,5 +648,69 @@ describe('scoped capabilities and live authorization', () => {
     } finally {
       await server.close();
     }
+  });
+});
+
+describe('file transport contracts', () => {
+  it.each(['blocked', 'deleted'] as const)('withholds %s originals even if a store returns their bytes', async (status) => {
+    const { source } = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', file);
+    const original = await lab.store.getSourceFile(principals.alpha, spaceId, source.id, why);
+    const record = await lab.store.getSource(principals.alpha, spaceId, source.id);
+    expect(original).toBeTruthy();
+    expect(record).toBeTruthy();
+    const unavailable = { ...source, status };
+    vi.spyOn(lab.store, 'getSourceFile').mockResolvedValue({ ...original!, source: unavailable });
+    vi.spyOn(lab.store, 'getSource').mockResolvedValue({ ...record!, source: unavailable });
+    expect(await lab.invoke('alpha', 'kb_get_source_file_ref', { sourceId: source.id, why }, 'denied'))
+      .toEqual({ code: 'TOOL_ERROR', error: 'Source file not found' });
+    const response = await lab.request('alpha', path(source.id) + '?disposition=inline');
+    expect(response.status).toBe(404);
+    expect(response.headers.get('x-frame-options')).toBe('DENY');
+    expect(response.headers.has('content-disposition')).toBe(false);
+    expect(await response.json()).toEqual({ error: 'Source file not found' });
+  });
+
+  it('honors form metadata over raw-upload defaults and distinguishes duplicate parts', async () => {
+    const boundary = 'b'.repeat(70);
+    const part = (name: string, value: string) =>
+      '--' + boundary + '\r\nContent-Disposition: form-data; name="' + name + '"\r\n\r\n' + value + '\r\n';
+    const reason = part('why', why);
+    const text = '--' + boundary + '\r\nContent-Disposition: form-data; name="file"; filename="notes.txt"\r\n' +
+      'Content-Type: text/plain\r\n\r\nField notes\r\n';
+    const send = (extra: string) => fetch(lab.url + upload, {
+      method: 'POST',
+      headers: {
+        ...lab.headers('alpha'), 'Content-Type': 'multipart/form-data; boundary="' + boundary + '"',
+        'X-Vellum-Title': 'Raw title', 'X-Vellum-Auto-Enqueue': 'true',
+      },
+      body: reason + text + part('title', 'Form title') + part('autoEnqueue', 'false') + extra + '--' + boundary + '--',
+    });
+    const response = await send('');
+    expect(response.status).toBe(201);
+    const result = await response.json() as AddFileSourceResult;
+    expect(result.source.title).toBe('Form title');
+    expect(result.workItemId).toBeUndefined();
+    expect((await lab.store.getQueueStats(principals.alpha, spaceId)).queued).toBe(0);
+    for (const [extra, message] of [[reason, 'Invalid duplicate form field'], [text, 'Invalid duplicate file part']] as const) {
+      const invalid = await send(extra);
+      expect(invalid.status).toBe(400);
+      expect(await invalid.json()).toEqual({ error: message });
+    }
+  });
+
+  it('requires exactly one transfer credential and keeps attachments outside the inline policy', async () => {
+    const { source } = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', file);
+    const { downloadUrl, fileToken } = await lab.invoke<DownloadRef>('alpha', 'kb_get_source_file_ref', {
+      sourceId: source.id, why,
+    });
+    const headers = { 'X-Vellum-File-Token': fileToken };
+    const duplicate = await fetch(downloadUrl + '?fileToken=' + fileToken, { headers });
+    expect(duplicate.status).toBe(401);
+    expect(duplicate.headers.get('www-authenticate')).toBe('Bearer');
+    const attachment = await fetch(downloadUrl, { headers });
+    expect(attachment.status).toBe(200);
+    expect(attachment.headers.get('x-frame-options')).toBe('DENY');
+    expect(attachment.headers.has('content-security-policy')).toBe(false);
+    expect(await attachment.text()).toBe('Ferry log');
   });
 });
