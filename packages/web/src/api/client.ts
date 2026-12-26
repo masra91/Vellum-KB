@@ -82,7 +82,7 @@ function combineSignals(timeoutMs: number, externalSignal?: AbortSignal): {
   cleanup: () => void;
 } {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new DOMException('Request timed out', 'AbortError')), timeoutMs);
+  const timer = setTimeout(() => controller.abort(new DOMException('Request timed out', 'TimeoutError')), timeoutMs);
 
   const onExternalAbort = () => {
     controller.abort(externalSignal?.reason ?? new DOMException('Aborted', 'AbortError'));
@@ -116,6 +116,7 @@ export interface VellumApiClientOptions {
 export class VellumApiClient {
   private mode: ClientMode = 'synthetic';
   private probed = false;
+  private sessionGeneration = 0;
   private csrfToken: string | null = null;
   private cookieSession = false;
   private standalonePreview: boolean;
@@ -149,11 +150,20 @@ export class VellumApiClient {
     return this.csrfToken;
   }
 
+  private checkSession(generation: number, signal?: AbortSignal): void {
+    signal?.throwIfAborted();
+    if (generation !== this.sessionGeneration) {
+      throw new DOMException('Session changed', 'AbortError');
+    }
+  }
+
   private async ensureCsrfToken(signal?: AbortSignal, required = false): Promise<string | null> {
     if (this.mode !== 'live') return null;
     if (this.csrfToken) return this.csrfToken;
+    const generation = this.sessionGeneration;
     try {
       const res = await this.fetchJson<{ csrfToken?: string }>('/auth/csrf', undefined, 1500, signal);
+      this.checkSession(generation, signal);
       if (res?.csrfToken) {
         this.csrfToken = res.csrfToken;
         return this.csrfToken;
@@ -172,6 +182,7 @@ export class VellumApiClient {
     timeoutMs = 5000,
     externalSignal?: AbortSignal,
   ): Promise<T> {
+    const generation = this.sessionGeneration;
     const method = (init?.method ?? 'GET').toUpperCase();
     const isMutation = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
 
@@ -193,6 +204,7 @@ export class VellumApiClient {
 
     const { signal, cleanup } = combineSignals(timeoutMs, externalSignal);
     try {
+      this.checkSession(generation, signal);
       const res = await this.fetchImpl(url, {
         ...init,
         credentials: 'same-origin',
@@ -200,7 +212,13 @@ export class VellumApiClient {
         signal,
       });
       const contentType = res.headers.get('content-type') ?? '';
-      const text = await res.text();
+      const text = await res.text().catch((cause: unknown) => {
+        this.checkSession(generation, signal);
+        // Response headers already establish that this is a live server.
+        if (!res.ok) return '';
+        throw new Error('Unable to read the server response.', { cause });
+      });
+      this.checkSession(generation, signal);
 
       if (!res.ok) {
         let serverMessage = `HTTP ${res.status}`;
@@ -251,6 +269,10 @@ export class VellumApiClient {
   }
 
   async initSession(signal?: AbortSignal): Promise<SessionInfo> {
+    signal?.throwIfAborted();
+    const generation = ++this.sessionGeneration;
+    this.csrfToken = null;
+    this.cookieSession = false;
     if (this.forceDemo === true || (this.forceDemo === undefined && isExplicitDemoQuery())) {
       this.standalonePreview = true;
       this.probed = true;
@@ -260,22 +282,20 @@ export class VellumApiClient {
     if (!this.probed) {
       try {
         const health = await this.fetchJson<{ ok?: boolean }>('/health', undefined, 1500, signal);
-        signal?.throwIfAborted();
-        if (health && health.ok === true) {
-          this.mode = 'live';
-        } else {
-          this.mode = 'synthetic';
-        }
+        this.checkSession(generation, signal);
+        if (health?.ok !== true) throw new Error('Unexpected health response from the server.');
+        this.mode = 'live';
       } catch (err) {
         // A cancelled React mount must not lock the next mount into demo mode.
-        signal?.throwIfAborted();
+        this.checkSession(generation, signal);
         if (err instanceof ApiHttpError) {
-          // Server responded with an HTTP status — it is a live server, NOT standalone preview
+          // An HTTP status establishes that the server is reachable.
           this.mode = 'live';
-        } else {
-          // Network error or non-JSON static preview response -> standalone synthetic mode
+        } else if (err instanceof StaticPreviewResponse || err instanceof TypeError) {
           this.standalonePreview ||= err instanceof StaticPreviewResponse;
           this.mode = 'synthetic';
+        } else {
+          throw err;
         }
       }
       this.probed = true;
@@ -284,7 +304,7 @@ export class VellumApiClient {
     if (this.mode === 'synthetic') {
       if (!this.store) {
         const { createSyntheticStore } = await import('../data/syntheticFallback');
-        signal?.throwIfAborted();
+        this.checkSession(generation, signal);
         this.store ??= createSyntheticStore();
       }
       return this.synthetic.getSession();
@@ -302,6 +322,7 @@ export class VellumApiClient {
       }>('/api/auth/session', undefined, 3000, signal);
 
       const enabledFromEndpoint = await providersPromise;
+      this.checkSession(generation, signal);
       const enabledList = enabledFromEndpoint ?? data.enabledProviders ?? [];
       const providers =
         enabledFromEndpoint !== null
@@ -333,6 +354,7 @@ export class VellumApiClient {
     } catch (err) {
       if (err instanceof ApiHttpError && err.status === 401) {
         const enabledFromEndpoint = await providersPromise;
+        this.checkSession(generation, signal);
         this.csrfToken = null;
         return {
           authenticated: false,
@@ -352,7 +374,9 @@ export class VellumApiClient {
     if (this.mode === 'live') {
       try {
         await this.fetchJson('/auth/logout', { method: 'POST', body: '{}' }, 3000);
+        this.sessionGeneration++;
         this.csrfToken = null;
+        this.cookieSession = false;
         return { ok: true, mode: 'live' };
       } catch (err) {
         return {
@@ -362,6 +386,7 @@ export class VellumApiClient {
         };
       }
     }
+    this.sessionGeneration++;
     this.store?.releaseOriginals();
     this.store = undefined;
     return { ok: true, mode: 'synthetic' };

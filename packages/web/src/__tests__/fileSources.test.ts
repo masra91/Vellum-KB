@@ -142,3 +142,49 @@ describe('Standalone study originals', () => {
     expect(store.getOverview(spaceId)).toEqual(before);
   });
 });
+
+describe('Study isolation and extraction queues', () => {
+  it('isolates a new original, its work and its audit from other spaces and studies', async () => {
+    const store = createSyntheticStore();
+    const other = createSyntheticStore();
+    const target = 'harbor-research';
+    const before = store.getOverview(spaceId);
+    const file = new File(['Basin survey'], 'basin.txt');
+    const result = await store.uploadFileSource({ ...input, spaceId: target, why: '  ' + why + '  ', file });
+    const { id } = result.source;
+    expect(result.source.spaceId).toBe(target);
+    expect(store.getOverview(spaceId)).toEqual(before);
+    expect(other.getSource(target, id)).toBeNull();
+    expect(store.getQueue(target, 'queued').items).toContainEqual(expect.objectContaining({
+      id: result.workItemId, type: 'extract_source', inputRefs: [id], payload: { extractEntities: true, extractClaims: true },
+    }));
+    expect(store.getQueue(target, 'done').items.some(item => item.id === result.workItemId)).toBe(false);
+    expect(store.queryAudit({ spaceId: target, subjectId: id }).entries).toMatchObject([{ why }]);
+    const url = store.getSourceFileUrl(target, id);
+    try {
+      expect(store.getSourceFileUrl(target, id)).toBe(url);
+    } finally {
+      store.releaseOriginals();
+    }
+    expect(() => store.getSourceFileUrl(target, id)).toThrow(/unavailable/);
+    await expect(fetch(url)).rejects.toThrow();
+  });
+
+  it('keeps OCR work separate from unqueued notes and reports exact pagination boundaries', () => {
+    const store = createSyntheticStore();
+    const before = store.getQueue(spaceId);
+    expect(before.items).toContainEqual(expect.objectContaining({
+      type: 'extract_text', payload: expect.objectContaining({ extractionHint: 'ocr' }),
+    }));
+    const content = 'Café survey 🌊';
+    const { source, workItemId } = store.addSource({
+      spaceId, title: 'SurveyTestRecord', content, why, autoEnqueueExtract: false,
+    });
+    expect(workItemId).toBeUndefined();
+    expect(store.getQueue(spaceId)).toEqual(before);
+    expect(store.search(spaceId, 'SurveyTestRecord', { kinds: ['source'], limit: 1 })).toMatchObject({
+      hits: [{ id: source.id }], totalMatched: 1, hasMore: false, abstentionRecommended: true,
+    });
+    expect(source.byteLength).toBe(new TextEncoder().encode(content).length);
+  });
+});
