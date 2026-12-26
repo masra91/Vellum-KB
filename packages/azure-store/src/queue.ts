@@ -277,8 +277,8 @@ function extraction(tx: Tx, w: WorkItem, result: WorkCommitExtractedTextInput) {
       check(
         page &&
           Number.isSafeInteger(page.page) &&
-          page.page > 0 &&
-          page.page >= previous &&
+          page.page > previous &&
+          (source.pageCount === undefined || page.page <= source.pageCount) &&
           typeof page.text === 'string' &&
           (page.section === undefined || typeof page.section === 'string'),
         'Invalid page anchor',

@@ -27,7 +27,7 @@ export interface FileExtraction {
 }
 
 export function sanitizeUploadFilename(raw: string): string {
-  if (typeof raw !== 'string' || raw.length > 8192 || /[\/\\\p{Cc}]|\.\./u.test(raw))
+  if (typeof raw !== 'string' || raw.length > 8192 || /[\/\\\uff0f\uff3c\p{Cc}\p{Cf}]|\.\./u.test(raw))
     throw new Error('Invalid upload filename');
   // Keep the header ASCII-only. Retain a short extension when shortening long names.
   const clean = raw
@@ -41,7 +41,7 @@ export function sanitizeUploadFilename(raw: string): string {
 }
 
 const signatures: Record<string, (data: Buffer) => boolean> = {
-  'application/pdf': (b) => b.subarray(0, 5).toString('latin1') === '%PDF-',
+  'application/pdf': (b) => /^%PDF-\d\.\d/.test(b.subarray(0, 8).toString('latin1')),
   'image/png': (b) => b.subarray(0, 8).toString('hex') === '89504e470d0a1a0a',
   'image/jpeg': (b) => b.subarray(0, 3).toString('hex') === 'ffd8ff',
   'image/webp': (b) =>
@@ -82,6 +82,7 @@ function checkText(bytes: Buffer, mimeType: string) {
   ) {
     throw new Error('Invalid active content in text file');
   }
+  if (mimeType === 'application/json') jsonText(text);
 }
 
 export function validateFileUpload(input: {

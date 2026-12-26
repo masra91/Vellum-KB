@@ -632,8 +632,20 @@ describe('scoped capabilities and live authorization', () => {
       expect((await send({ ...csrf, Origin: 'https://elsewhere.example' })).status).toBe(403);
       const accepted = await send({ ...same, ...csrf });
       expect(accepted.status).toBe(201);
-      expect(await accepted.json()).toMatchObject({ source: { status: 'pending_review' } });
+      const uploaded = (await accepted.json()) as AddFileSourceResult;
+      expect(uploaded).toMatchObject({ source: { status: 'pending_review' } });
       expect((await lab.store.getQueueStats(principals.alpha, spaceId)).queued).toBe(0);
+
+      // Owner rejecting the untrusted upload blocks direct REST file downloads too.
+      const reviews = await lab.store.listReviews(principals.alpha, spaceId, 'open');
+      const rev = reviews.find((r) => r.sourceIds.includes(uploaded.source.id))!;
+      await lab.store.resolveReview(principals.alpha, {
+        spaceId,
+        reviewId: rev.id,
+        optionId: 'reject',
+        why: 'Reject untrusted file',
+      });
+      expect((await lab.request('alpha', path(uploaded.source.id))).status).toBe(404);
     } finally {
       await server.close();
     }

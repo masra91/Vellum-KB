@@ -46,8 +46,11 @@ describe('upload validation and deterministic parsers', () => {
   });
 
   it('cleans a safe basename, preserves its extension and never interpolates header delimiters', () => {
-    for (const name of ['', '   ', '..', '.', 'x..pdf', 'x/y', 'x\\y', 'a\0b', 'a\nb', '\tbad', 'x\x7f'])
+    for (const name of ['', '   ', '..', '.', 'x..pdf', 'x/y', 'x\\y', 'a\0b', 'a\nb', '\tbad', 'x\x7f', 'x\u202ey', 'x／y', 'x＼y'])
       expect(() => sanitizeUploadFilename(name)).toThrow();
+    expect(() =>
+      validateFileUpload({ filename: 'bad.pdf', mimeType: 'application/pdf', bytes: Buffer.from('%PDF-xx') }),
+    ).toThrow();
     expect(sanitizeUploadFilename('q'.repeat(300) + '.pdf')).toMatch(/^q{1,176}\.pdf$/);
     expect(buildSafeContentDisposition('a"b;e.html', 'text/html', true)).toBe('attachment; filename="a_b_e.html"');
     for (const mime of [...ALLOWED_FILE_MIMES, 'application/octet-stream', 'image/svg+xml', 'toString']) {
@@ -398,5 +401,39 @@ describe('immutable originals and transactional OCR', () => {
     expect((await store.checkCitations(p, spaceId, [{ sourceId, quote: text }]))[0]!.valid).toBe(true);
     expect((await store.queryAudit(p, { spaceId, action: 'kb.source.extract_text' })).entries).toHaveLength(1);
     expect(Buffer.from((await store.getSourceFile(p, spaceId, sourceId))!.bytes)).toEqual(wiringScan());
+  });
+
+  it('requires extract_text work type and bounded text size when committing extractedText', async () => {
+    const added = await store.addFileSource(p, { ...png(), autoEnqueue: false });
+    await store.enqueueWork(p, { spaceId, inputRefs: [added.source.id], type: 'custom', why });
+    const customClaim = (await store.claimWork(p, { spaceId, capabilities: ['custom'] }))!;
+    await expect(
+      store.commitWork(p, {
+        spaceId,
+        workItemId: customClaim.workItem.id,
+        leaseToken: customClaim.workItem.leaseToken!,
+        why,
+        idempotencyKey: 'wrong-work-type',
+        result: { extractedText: { sourceId: added.source.id, text: 'OCR on custom work' } },
+      }),
+    ).rejects.toThrow(/extraction work item type/i);
+
+    const ocrClaim = (await store.claimWork(p, { spaceId, capabilities: ['extract_text'] }))!;
+    const targetSourceId = ocrClaim.workItem.inputRefs[0]!;
+    await expect(
+      store.commitWork(p, {
+        spaceId,
+        workItemId: ocrClaim.workItem.id,
+        leaseToken: ocrClaim.workItem.leaseToken!,
+        why,
+        idempotencyKey: 'oversized-ocr',
+        result: {
+          extractedText: {
+            sourceId: targetSourceId,
+            text: 'x'.repeat(MAX_FILE_UPLOAD_BYTES + 1),
+          },
+        },
+      }),
+    ).rejects.toThrow(/Invalid extracted text/);
   });
 });

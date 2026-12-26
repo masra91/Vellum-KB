@@ -267,6 +267,7 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   const connection = op.principal.connectionId;
   const floor = d.label(item.id)!;
   if (extracted) {
+    if (item.type !== 'extract_text') throw new Error('Invalid extraction work item type');
     const { sourceId, text, pages, method = 'agent_ocr', confidence } = extracted;
     const { source } = d.sources.get(sourceId)!;
     if (

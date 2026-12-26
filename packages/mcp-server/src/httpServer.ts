@@ -150,7 +150,8 @@ function mapDomainErrorToStatus(err: unknown): number {
   if (/not found|^Dead letter unavailable$/i.test(msg)) return 404;
   if (/forbidden|not permitted|not allowed|denied|sensitivity ceiling/i.test(msg)) return 403;
   if (/conflict|stale|lease|dead_letter|already resolved|etag/i.test(msg)) return 409;
-  if (/invalid|required|must be/i.test(msg)) return 400;
+  if (/unsupported file mime/i.test(msg)) return 415;
+  if (/invalid|required|must be|unsupported|unsafe|signature/i.test(msg)) return 400;
   return 500;
 }
 
@@ -561,6 +562,8 @@ async function handleFileRequest(
     file.source.tenantId !== principal.tenantId ||
     file.source.spaceId !== spaceId ||
     file.source.id !== target.sourceId ||
+    file.source.status === 'blocked' ||
+    file.source.status === 'deleted' ||
     !SENSITIVITY_LABELS.includes(file.source.sensitivity) ||
     !canPrincipalReadSensitivity(principal, file.source.sensitivity)
   )

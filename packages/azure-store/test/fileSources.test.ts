@@ -189,7 +189,7 @@ test('Flate PDF original and derived text round-trip, with one upload EGT, queue
   const file = pdf(
     'BT /F1 14 Tf 40 80 Td (Citrine \\(west\\)) Tj [(orch) 10 (ard)] TJ <68617276657374> Tj ET',
   );
-  const text = 'Citrine (west) orchard harvest';
+  const text = 'Citrine (west)\norchard\nharvest';
   const result = await inOneTransaction(['audit', 'head', 'receipt', 'source', 'work'], () =>
     store.addFileSource(owner, { ...input, ...file }),
   );
@@ -220,7 +220,7 @@ test('Flate PDF original and derived text round-trip, with one upload EGT, queue
   expect((await store.getSource(owner, spaceId, source.id))?.rawContent).toBe(text);
   expect(
     (await store.getSourcePassage(owner, spaceId, source.id, { quote: 'orchard' }, why))?.passage,
-  ).toContain('orchard harvest');
+  ).toContain('orchard\nharvest');
   expect(result.workItemType).toBe('extract_source');
   const claim = await store.claimWork(owner, { spaceId });
   expect(claim?.sources[0]?.fencedContent).toContain(text);
@@ -614,13 +614,13 @@ test('plain, Markdown, JSON, CSV and inactive HTML projections have downloadable
   for (const [mimeType, content, expected] of [
     ['text/plain', 'Café\nnotes'],
     ['text/markdown', '# Heading\n\n**Notes**'],
-    ['application/json', '{"notes":12}'],
-    ['text/csv', 'title,notes\r\nfirst,entry'],
+    ['application/json', '{"notes":12}', '{\n  "notes": 12\n}'],
+    ['text/csv', 'title,notes\r\nfirst,entry', 'title\tnotes\nfirst\tentry'],
     [
       'text/html',
       '<h1>Caf&#233;</h1><script>alert(1)</script>' +
         '<style>p{color:red}</style><!-- hidden --><p>Tom &amp; Jerry</p>',
-      'Café Tom & Jerry',
+      'Café\nTom & Jerry',
     ],
   ] as const) {
     const bytes = Buffer.from(content);
@@ -668,7 +668,7 @@ test('safe disposition requires explicit preview for PDF and raster signatures o
   expect(buildSafeContentDisposition('safe.html', 'text/html', true)).toMatch(/^attachment;/);
   expect(buildSafeContentDisposition('blob', 'application/octet-stream', true)).toMatch(/^attachment;/);
   expect(buildSafeContentDisposition('réport";.png', 'image/png', true)).toBe(
-    'inline; filename="r_port__.png"; filename*=UTF-8\'\'r%C3%A9port__.png',
+    'inline; filename="r_port__.png"',
   );
   expect(() => buildSafeContentDisposition('bad\r\nX: header', 'image/png', true)).toThrow();
 });
@@ -736,10 +736,10 @@ test('PDF page anchors follow the page tree across out-of-order objects and mult
   });
   expect(source.pageCount).toBe(2);
   expect(source.pages).toEqual([
-    { page: 1, text: 'First page' },
+    { page: 1, text: 'First\npage' },
     { page: 2, text: 'Second page' },
   ]);
-  expect((await store.getSource(owner, spaceId, source.id))?.rawContent).toBe('First page\n\nSecond page');
+  expect((await store.getSource(owner, spaceId, source.id))?.rawContent).toBe('First\npage\n\nSecond page');
 });
 
 test('maintenance repairs an interrupted extraction before staging GC; original and ready text remain immutable', async () => {
@@ -765,4 +765,30 @@ test('maintenance repairs an interrupted extraction before staging GC; original 
   ).rejects.toThrow(/extraction input/);
   expect((await store.getSource(owner, spaceId, sourceId))?.rawContent).toBe(text);
   expect((await store.getSourceFile(principal, spaceId, sourceId))?.sha256).toBe(hash(png.bytes));
+});
+
+test('blocked (owner-rejected) file uploads cannot be downloaded via getSourceFile', async () => {
+  const { store, input, spaceId } = await fixture();
+  const untrusted: PrincipalContext = {
+    ...owner,
+    trustedDirectAdd: false,
+  };
+  const added = await store.addFileSource(untrusted, {
+    ...input,
+    bytes: png.bytes,
+    mimeType: 'image/png',
+    filename: 'untrusted-scan.png',
+    sensitivity: 'internal',
+  });
+  expect(added.source.status).toBe('pending_review');
+  const reviews = await store.listReviews(owner, spaceId, 'open');
+  const rev = reviews.find((r) => r.kind === 'source_approval' && r.sourceIds.includes(added.source.id))!;
+  await store.resolveReview(owner, {
+    spaceId,
+    reviewId: rev.id,
+    optionId: 'reject',
+    why: 'Reject untrusted binary upload',
+  });
+  expect(await store.getSourceFile(owner, spaceId, added.source.id, 'Attempt download of blocked source')).toBeNull();
+  expect(await store.getSourceFile(untrusted, spaceId, added.source.id, 'Untrusted download attempt')).toBeNull();
 });

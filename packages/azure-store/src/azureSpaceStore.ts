@@ -395,7 +395,7 @@ export class AzureSpaceStore implements SpaceStore {
   ): Promise<SourceFileDownload | null> {
     return this.run(p, s, 'kb.source.download_file', reason, 'read_sources', [], async (t) => {
       const source = await t.loadSource(i);
-      if (!source) {
+      if (!source || source.status === 'blocked' || source.status === 'deleted') {
         t.level = 'embargoed';
         t.outcome = 'rejected';
         return null;

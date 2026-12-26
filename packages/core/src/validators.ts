@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { CommitWorkInput, SensitivityLabel, SourceRecord } from './contracts.js';
 import { SENSITIVITY_LABELS } from './contracts.js';
 import { canPrincipalReadSensitivity } from './sensitivity.js';
+import { MAX_FILE_UPLOAD_BYTES } from './fileSources.js';
 
 export interface SourceContent {
   source: SourceRecord;
@@ -69,7 +70,8 @@ export function validateCommitResult(
     if (!record.originalBlobRef || !record.textBlobRef || !SENSITIVITY_LABELS.includes(record.sensitivity))
       throw new Error('Invalid file source for extraction');
     assertText(extracted.text, 'Extracted text');
-    if (extracted.text.includes('\0')) throw new Error('Invalid extracted text');
+    if (extracted.text.includes('\0') || Buffer.byteLength(extracted.text, 'utf8') > MAX_FILE_UPLOAD_BYTES)
+      throw new Error('Invalid extracted text');
     if (extracted.confidence !== undefined) confidence(extracted.confidence);
     if (extracted.method !== undefined && !['agent_ocr', 'backend_parser'].includes(extracted.method))
       throw new Error('Invalid extraction method');
