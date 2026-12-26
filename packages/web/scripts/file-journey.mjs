@@ -142,6 +142,8 @@ export async function fileJourney(page, liveUploadUrl) {
   await page.keyboard.press('End');
   const frame = dialog.locator('iframe');
   await expect(frame).toBeVisible();
+  // A viewport-centered native viewer can crop the document in a narrow iframe.
+  await expect.poll(() => frame.evaluate((el) => el.clientWidth / document.documentElement.clientWidth)).toBeGreaterThan(0.95);
   await expect(frame).toHaveAttribute('title', /PDF preview/);
   await expect(frame).toHaveAttribute('src', liveUploadUrl ? /\/file\?disposition=inline$/ : /^blob:/);
   await expect(dialog.getByRole('link', { name: 'Open PDF in a new tab' })).toBeVisible();
