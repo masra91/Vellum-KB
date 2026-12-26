@@ -282,7 +282,9 @@ it('redacts worker errors before storage and on legacy reads', async () => {
   await enqueue();
   const w = await lease();
   const error = [
-    'Timeout Bearer SECRET_TOKEN apiKey=SECRET password: "SECRET phrase" secret=SECRET',
+    'Timeout\tat privateWorker (/Users/dev/worker.ts:13:2)',
+    'Timeout Bearer SECRET_TOKEN apiKey=SECRET password:\u00a0SECRET_NBSP secret=SECRET',
+    'Error {"password":\n  "SECRET_MULTILINE"}',
     '{"access_token":"SECRET_JSON_TOKEN","AccountKey":"SECRET_ACCT_KEY"} open:/workspace/worker/config.json',
     'Nested ' + JSON.stringify({ message: JSON.stringify({ access_token: 'SECRET_NESTED_1', AccountKey: 'SECRET_NESTED_2' }) }),
     JSON.stringify({ access_token: 'part"SECRET_SUFFIX' }),
@@ -301,12 +303,13 @@ it('redacts worker errors before storage and on legacy reads', async () => {
   expect(JSON.stringify(await store.listWorkItems(p, spaceId))).not.toContain('SECRET');
   expect(JSON.stringify(await store.requeueDeadLetter(p, spaceId, w.id, why))).not.toContain('SECRET');
 
-  // Linear-time scaling guard on adversarial backslash and whitespace runs (no ReDoS)
-  const t0 = performance.now();
+  // Linear-time scaling guard using real wall-clock hrtime (unaffected by vi.useFakeTimers)
+  const startNs = process.hrtime.bigint();
   await store.failWork(p, {
     ...(await lease().then(proof)),
     error: `non-secret ${'\\'.repeat(16_000)} ${' '.repeat(16_000)} done`,
     retryable: false,
   });
-  expect(performance.now() - t0).toBeLessThan(100);
+  const elapsedMs = Number(process.hrtime.bigint() - startNs) / 1e6;
+  expect(elapsedMs).toBeLessThan(100);
 });

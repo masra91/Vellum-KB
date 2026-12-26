@@ -10,31 +10,39 @@ const SECRET_KEY_RE =
 const ABS_PATH_RE =
   /(?:file:\/\/\/[^\s:'"`,;)\]}]+|(?<!:\/\/)(?<!\/)\/(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,10}(?::\d+)*|[A-Za-z]:\\(?:[^\s:'"`,;)\]}]+\\)*[^\s:'"`,;)\]}]+\.[A-Za-z0-9]{1,10}(?::\d+)*)/g;
 
+function isWs(ch: string | undefined): boolean {
+  return ch !== undefined && /\s/.test(ch);
+}
+
 /**
- * Single-pass O(n) stack-frame stripper (no `\s+at\s+` backtracking on long whitespace runs).
+ * Single-pass O(n) stack-frame stripper (handles spaces, tabs, NBSP without `\s+at\s+` backtracking).
  */
 function stripStackFrames(input: string): string {
   const keptLines: string[] = [];
   for (const rawLine of input.split(/\r?\n/)) {
     const trimmedStart = rawLine.trimStart();
-    if (trimmedStart.startsWith('at ') || trimmedStart.startsWith('at\t')) continue;
+    if (trimmedStart.startsWith('at') && isWs(trimmedStart[2])) continue;
 
-    // Strip inline ` at fn (/path:1:2)` or ` at /path:1:2` suffix in linear time.
+    // Strip inline `<ws>at<ws>fn (/path:1:2)` or `<ws>at<ws>/path:1:2` suffix in linear time.
     let line = rawLine;
-    let searchFrom = 0;
+    let searchFrom = 1;
     while (searchFrom < line.length) {
-      const idx = line.indexOf(' at ', searchFrom);
+      const idx = line.indexOf('at', searchFrom);
       if (idx === -1) break;
-      const rest = line.slice(idx + 4).trimStart();
-      if (
-        rest.startsWith('/') ||
-        /^[A-Za-z]:\\/.test(rest) ||
-        /^(?:[A-Za-z0-9_$.<>]+\s+)?\([^)]*\)/.test(rest)
-      ) {
-        line = line.slice(0, idx);
-        break;
+      if (isWs(line[idx - 1]) && isWs(line[idx + 2])) {
+        const rest = line.slice(idx + 3).trimStart();
+        if (
+          rest.startsWith('/') ||
+          /^[A-Za-z]:\\/.test(rest) ||
+          /^(?:[A-Za-z0-9_$.<>]+\s+)?\([^)]*\)/.test(rest)
+        ) {
+          let cut = idx - 1;
+          while (cut > 0 && isWs(line[cut - 1])) cut -= 1;
+          line = line.slice(0, cut);
+          break;
+        }
       }
-      searchFrom = idx + 4;
+      searchFrom = idx + 2;
     }
     keptLines.push(line);
   }
@@ -56,20 +64,19 @@ function redactSecretAssignments(input: string, replacement: string): string {
     const keyEnd = keyStart + match[0].length;
     if (keyStart < cursor) continue;
 
-    // After the keyword, allow optional backslash-escaped closing quote, then optional spaces, then `:` or `=`.
+    // After the keyword, allow optional backslash-escaped closing quote, then any whitespace, then `:` or `=`.
     let p = keyEnd;
     let closeBs = 0;
     while (p + closeBs < input.length && input[p + closeBs] === '\\') closeBs += 1;
     if (input[p + closeBs] === '"' || input[p + closeBs] === "'") {
       p += closeBs + 1;
     }
-    while (p < input.length && (input[p] === ' ' || input[p] === '\t')) p += 1;
+    while (p < input.length && isWs(input[p])) p += 1;
     if (input[p] !== ':' && input[p] !== '=') {
-      // Not a key=value / key:value assignment — continue linearly.
       continue;
     }
     p += 1;
-    while (p < input.length && (input[p] === ' ' || input[p] === '\t')) p += 1;
+    while (p < input.length && isWs(input[p])) p += 1;
 
     // Only on a confirmed match, step backward across optional opening quote + its backslashes.
     let start = keyStart;
