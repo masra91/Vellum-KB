@@ -14,11 +14,16 @@ import type {
 } from './contracts.js';
 import { SqliteFtsIndex } from './ftsIndex.js';
 import { canPrincipalReadSensitivity, mostRestrictive } from './sensitivity.js';
+import { sanitizeAuditEntry } from './workErrors.js';
 import { newUlid } from './ulid.js';
 import { assertText, payloadSha256, type SourceContent } from './validators.js';
 
 export type AuditInput = Omit<AuditEntry, 'id' | 'sequence' | 'ts'> & { ts?: string };
 export const now = () => new Date().toISOString();
+
+export function auditFacts({ serverSeen, connectionId, principalId }: AuditInput) {
+  return { ...serverSeen, connectionId, principalId };
+}
 
 export class Partition {
   readonly index = new SqliteFtsIndex();
@@ -67,7 +72,15 @@ export class Partition {
 
   append(input: AuditInput, id = newUlid()) {
     assertText(input.why, 'Audit why');
-    const entry = structuredClone({ ...input, id, ts: input.ts ?? now(), sequence: this.audit.length + 1 });
+    const entry = structuredClone(
+      sanitizeAuditEntry({
+        ...input,
+        id,
+        ts: input.ts ?? now(),
+        sequence: this.audit.length + 1,
+        serverSeen: { ...auditFacts(input), headSequence: this.space.headSequence },
+      }),
+    );
     this.audit.push(entry);
     return entry;
   }
@@ -183,7 +196,7 @@ export class Operation {
         connectionId,
         principalId,
         outcome,
-        serverSeen: { connectionId, principalId, headSequence: this.data.space.headSequence, ...serverSeen },
+        serverSeen,
         ...(agentClaimed && { agentClaimed }),
       },
       id,

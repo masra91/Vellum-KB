@@ -75,22 +75,12 @@ export function createLocalDevAuthResolver(
   principal?: PrincipalContext,
   enabledProviders: Array<FederatedAuthProvider> = [],
 ): AuthResolver {
-  const effectivePrincipal: PrincipalContext = principal
-    ? {
-        ...principal,
-        allowedSpaces: [...principal.allowedSpaces],
-        scopes: [...principal.scopes],
-      }
-    : {
-        ...DEFAULT_LOCAL_DEV_PRINCIPAL,
-        allowedSpaces: [...DEFAULT_LOCAL_DEV_PRINCIPAL.allowedSpaces],
-        scopes: [...DEFAULT_LOCAL_DEV_PRINCIPAL.scopes],
-      };
+  const effectivePrincipal = structuredClone(principal ?? DEFAULT_LOCAL_DEV_PRINCIPAL);
   const providers = [...enabledProviders];
 
   return {
     async resolveRequest(): Promise<AuthResolution> {
-      return { ok: true, principal: effectivePrincipal };
+      return { ok: true, principal: structuredClone(effectivePrincipal) };
     },
     getEnabledProviders(): Array<FederatedAuthProvider> {
       return [...providers];
@@ -139,11 +129,7 @@ export function createStaticBearerAuthResolver(
     if (!rawToken) continue;
     entries.push({
       digest: sha256Buffer(rawToken),
-      principal: {
-        ...principal,
-        allowedSpaces: [...principal.allowedSpaces],
-        scopes: [...principal.scopes],
-      },
+      principal: structuredClone(principal),
     });
   }
 
@@ -178,7 +164,7 @@ export function createStaticBearerAuthResolver(
         };
       }
 
-      return { ok: true, principal: matched };
+      return { ok: true, principal: structuredClone(matched) };
     },
     getEnabledProviders(): Array<FederatedAuthProvider> {
       return [...providers];
