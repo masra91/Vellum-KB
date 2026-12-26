@@ -1,27 +1,22 @@
-/* === Vellum Design System — "The Line" instrument language ===================================== */
-/* The SHARED, surface-agnostic visual foundation (SPEC-0033 DESIGN-7; DESIGN-VIZ §3/§4/§5/§6).
-   ONE source of truth that BOTH SPEC-0032 "The Line" (pipeline viz) and SPEC-0028 "The Field Desk"
-   (researchers) import — tokens + bundled-font type roles + flat-ink primitives + motion tokens +
-   state-semantics conventions. Surface-specific components (carriages, gauge-rails, researcher strips,
-   clearance ladders, …) are built ON these, in their own surface files — NOT here (the boundary rule:
-   reused by a 2nd surface → here; this-view's composition → the surface file).
+/* === Vellum Design System (SPEC-0057, SPEC-0060) =========================================== */
+/* Shared tokens, type, components and motion. The WS2 controls still use --viz-* names.
+   New surfaces use the Vellum v3 roles below. Keep view-specific layout in the surface files.
 
-   Bundled faces (SPEC-0057 Vellum §4): @fontsource Inter (interface) / Spectral (voice) / IBM Plex Mono
+   Bundled faces (SPEC-0057 §2, brand guidelines §4): @fontsource Inter (interface) / Spectral (voice) / IBM Plex Mono
    (data) (self-hosted, imported in renderer.ts — pinned, OFL, no CDN). The §4 fallback stacks below mean
    a load miss degrades gracefully without collapsing the identity. */
 
-/* 1. Color tokens (§3) — Vellum brand palette (SPEC-0057 / brand/BRAND-GUIDELINES.md). The app skin is
-   FIXED-LIGHT: the cream study IS the product; surfaces don't invert (no dark default, no
-   prefers-color-scheme override — brand §3). Role-named so the whole system re-themes by token with zero
-   call-site churn. State hues color fills / glyphs / borders / large+display text ONLY (all ≥3:1 on cream);
-   small body text stays --viz-ink (~11:1). oxide/ember/gold (<4.5:1) MUST NOT color normal-size text.
+/* 1. Color tokens — Vellum brand palette (SPEC-0057 / brand/BRAND-GUIDELINES.md).
+   The cream study is the default. The night study overrides the same roles below.
+   State hues belong on fills, glyphs, borders and large text.
+   Small body text stays --viz-ink (~11:1). oxide/ember/gold (<4.5:1) MUST NOT color normal-size text.
    SEMANTIC MIGRATION (COMPLETE — the corrective sweep that #403-406 punted): --viz-ember is now reserved
    for "needs your decision" ONLY (Vellum UX v2 §4). Every former "active work" / interactive / focus / error
    ember site was repointed: active/in-progress → --viz-sprout · interactive (hover/focus/selected) →
    --viz-accent · true error → --viz-oxide. The ONLY surviving --viz-ember sites are decision cues and the
    explicitly KEEP-ember clearance "public-web egress" temperature (grep for "KEEP-ember"). */
 :root {
-  --viz-field: #f4efe3;     /* Vellum cream — the canvas/ground (fixed-light: the study) */
+  --viz-field: #f4efe3;     /* Vellum cream — default light ground */
   --viz-panel: #fbf7ec;     /* Linen — a raised panel over the canvas (rethemes adopt) */
   --viz-rule: #e0d6be;      /* Hairline — spine, ticks, registration marks */
   --viz-idle: #6a6456;      /* Stone — at-rest / neutral */
@@ -121,7 +116,7 @@
 .viz-numeric { font-family: var(--viz-font-numeric); font-variant-numeric: tabular-nums; } /* fixed-width so rolling counts never reflow */
 .viz-body { font-family: var(--viz-font-body); }
 
-/* Flat-ink instrument primitives (§6 guardrails) — ruled structure, NO card chrome, accent focus. */
+/* WS2 utilities for ruled layouts and Slate focus rings. */
 .viz-surface { background: var(--viz-field); color: var(--viz-ink); font-family: var(--viz-font-body); }
 .viz-ruled { border: 0; border-top: 1px solid var(--viz-rule); }   /* a structural rule, not a card edge */
 .viz-spine { border-left: 2px solid var(--viz-rule); }             /* the spine stations/strips hang off */
@@ -203,7 +198,7 @@
 /* Component primitives (WS2 / DESIGN-SYS §3–§6) — the four canonical, surface-agnostic controls the
    feature surfaces COMPOSE (Researchers/Jobs/Reviews/…) instead of re-deriving inline or reaching for
    the generic look. Promoted from the proven Field-Desk inline controls (.rdesk-*) into one source of
-   truth, in "The Line" instrument language. Anatomy/variants/states/a11y per specs/design/_design-system.md.
+   truth for existing WS2 callers. Anatomy/variants/states/a11y per specs/design/_design-system.md.
    Surface-specific ASSEMBLY (the strip layout, the ladder's labelling, the spine) stays in surface files. */
 
 /* --- Button variants (§3) — intent modifiers on the .viz-btn base above. ---------------------- */
@@ -320,11 +315,9 @@
 }
 
 /* ==============================================================================================
-   VELLUM v3 (SPEC-0060) — the single cross-cutting language token system. The unprefixed warm-vellum
-   palette carried from the `vellum-v3.html` prototype; this is the DESTINATION that retires the
-   instrument-panel `--viz-*` names (VUX-1) — the shell adopts it now, views migrate one-per-PR. Values
-   are identical to the warm --viz-* set (one language, two name-sets during migration), kept literal so
-   the v3 layer stands on its own. Light is the fixed default (dark deferred per SPEC-0060 §2).
+   VELLUM v3 (SPEC-0060) — the single cross-cutting language token system. The unprefixed palette
+   comes from the `vellum-v3.html` prototype. The light values stand on their own. The night study
+   shares the corresponding dark --viz-* values where possible (VUX-DARK #521).
    ============================================================================================== */
 :root {
   --vellum: #f4efe3; --linen: #fbf7ec; --parchment: #ece4d2; /* grounds */

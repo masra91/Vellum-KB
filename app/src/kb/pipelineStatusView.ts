@@ -120,8 +120,8 @@ export interface ConversionCounts {
 }
 
 /** One in-flight item (SPEC-0032 VIZ-2) — a "carriage" on the Line: a live source/block at its
- *  current `stage`. `active` marks the one(s) the stage is currently draining (only those ember-
- *  breathe, VIZ-6); the rest are queued behind. `sinceTs` is the drain-start dwell, precise for
+ *  current `stage`. `active` marks the one(s) the stage is currently draining (only these
+ *  pulse, VIZ-6). The rest are queued behind. `sinceTs` is the drain-start dwell, precise for
  *  active carriages, omitted for queued (DEV-4: dwell is only rendered on the active one). */
 export interface InFlightItem {
   itemId: string;

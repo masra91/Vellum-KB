@@ -36,7 +36,7 @@ describe('Agents view (SPEC-0027 PANEL-3 · v3)', () => {
     vi.restoreAllMocks();
   });
 
-  it('lists librarians as v3 cards with state, model, and instruction pointer', async () => {
+  it('shows role, state and model without exposing legacy instruction paths anywhere on the cards', async () => {
     setApi(vi.fn(async () => AGENTS));
     mountAgents(root).show?.();
     await tick();
@@ -47,7 +47,8 @@ describe('Agents view (SPEC-0027 PANEL-3 · v3)', () => {
     expect(decompose.querySelector('.ag-kind')?.textContent).toBe('Extracts candidates.');
     expect(decompose.querySelector('.ag-state')?.textContent).toContain('Running');
     expect(decompose.textContent).toContain('Copilot (default)');
-    expect(decompose.textContent).toContain('kb/decomposeAgent.ts');
+    expect(root.querySelector('.ag-foot')).toBeNull();
+    expect(root.innerHTML).not.toMatch(/kb\/\w+\.ts/);
     expect(root.querySelector('.ag-card[data-key="reflect"] .ag-state')?.textContent).toContain('Idle');
   });
 
@@ -62,8 +63,6 @@ describe('Agents view (SPEC-0027 PANEL-3 · v3)', () => {
     expect(root.querySelector('.load-retry')).toBeTruthy();
   });
 
-  // #406/BRAND-7: componentized onto the shared branded primitive (compact — a sub-panel inside the
-  // Agents hub, not a full-page empty), copy preserved verbatim.
   it('shows the branded compact empty state when there are no agents', async () => {
     setApi(vi.fn(async () => []));
     mountAgents(root).show?.();
@@ -72,7 +71,7 @@ describe('Agents view (SPEC-0027 PANEL-3 · v3)', () => {
     const empty = root.querySelector('.viz-empty');
     expect(empty).not.toBeNull();
     expect(empty?.classList.contains('viz-empty--compact')).toBe(true);
-    expect(empty?.querySelector('.viz-empty__title')?.textContent).toBe('No librarians to show — open a library.');
+    expect(empty?.querySelector('.viz-empty__title')?.textContent).toBe('No Librarians available.');
   });
 
   // SPEC-0060 VUX-1 — the v3 card language: status-first state pill (running flies the LOOM mark, idle a
@@ -155,7 +154,7 @@ describe('Agents view (SPEC-0027 PANEL-3 · v3)', () => {
       expect(detail.hidden).toBe(false);
       expect(chev.getAttribute('aria-expanded')).toBe('true');
       expect(detail.textContent).toContain('Extracts candidates.'); // role
-      expect(detail.textContent).toContain('kb/decomposeAgent.ts'); // instructions
+      expect(detail.textContent).not.toMatch(/Instructions|kb\/decomposeAgent\.ts/);
       expect(detail.textContent).toContain('available yet'); // the disclosed past-runs placeholder
       chev.click();
       expect(detail.hidden).toBe(true);

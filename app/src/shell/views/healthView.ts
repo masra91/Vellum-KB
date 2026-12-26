@@ -201,9 +201,8 @@ function rows(p: HealthProjection): string {
   return p.dimensions.map(dimensionRow).join('');
 }
 
-/** Honest about what's wired: relink / find-homes / dismiss act now; merge + content repair are later. */
 function footnote(): string {
-  return `<p class="health-footnote viz-body">Relink, find homes, and dismiss apply directly. Merging duplicates and content repair land in a later slice.</p>`;
+  return `<p class="health-footnote viz-body">Relink and Find homes update your library. Dismiss hides a finding without changing the entity.</p>`;
 }
 
 /** Set a row's status slot to a calm WORKING (loom) state and disable its action buttons (DL-1: loom =

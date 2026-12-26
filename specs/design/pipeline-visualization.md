@@ -16,10 +16,12 @@ stage: Cross-cutting
 
 # Pipeline Visualization — Visual Design ("The Line")
 
-> The design language for the SPEC-0032 surface. Authored per SPEC-0033: it documents
-> **structure · color · theme · typography · motion · visual language** and the **key user
-> flows** it covers, then passes the two gates before check-in. Implementation is downstream
-> (a dev builds against this); this is the pixels and the rationale, not the code.
+> **Historical design for the retired Status view.** Sections 1–8 record “The Line”
+> as reviewed for SPEC-0032, including its original palette, typography and motion. For current
+> work use [Vellum’s identity](../features/SPEC-0057-brand-identity.md) and
+> [SPEC-0060 §§3–4](SPEC-0060-vellum-ux-v3.md). Today shows the live flow, Health carries
+> diagnostics and Reviews handles decisions. Active work uses Sprout, focus uses Slate
+> and Ember is reserved for decisions. The §9 addendum covers the current home for set-aside items.
 
 ## 1. The concept — a refinery line, not a dashboard
 
@@ -32,9 +34,7 @@ the line, getting cut, linked, and stamped at each station, and emerges as **pro
 archival) knowledge. You watch your billet ride the line. The funnel is the line seen end-on: the
 stream narrows as candidates dedup into entities.
 
-This earns the app a recognizable identity: **an engineered instrument panel**, warm where work
-is happening and cool where it rests. Idle is calm graphite; active work glows **ember**. Your eye
-goes straight to the heat.
+The original **instrument panel** used graphite at rest and Ember for active work.
 
 ### What this is deliberately NOT (anti-generic-AI — GATE 1 / VIZ-8 / DESIGN-3)
 
@@ -125,7 +125,7 @@ It reads at a glance and is the same structure under both lenses (VIZ-5).
 the bottleneck," answered at a glance by the Line + gauges; "follow my capture" is the per-item
 moment you opt into by watching a carriage or pivoting. (Resolves SPEC-0032 §9 "primary lens".)
 
-## 3. Color & theme
+## 3. Color & theme (original Status design)
 
 Semantic, not decorative. State maps to temperature: **work is warm, rest is cool.** Tokens are
 named by role so dark/light and future surfaces stay coherent (DESIGN-7).
@@ -163,7 +163,7 @@ named by role so dark/light and future surfaces stay coherent (DESIGN-7).
 - **Theme** follows the app shell's existing dark/light setting (SPEC-0017); both palettes above
   are first-class, not an afterthought.
 
-## 4. Typography
+## 4. Typography (original Status design)
 
 | Role | Typeface (named — bundle it) | Treatment |
 | --- | --- | --- |

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 //
 // SPEC-0028 RESEARCH-15/17 — "The Field Desk" Researchers Manage view, component tier (happy-dom).
-// IPC mocked; we assert the rendered instrument strips, the §6 anti-generic guardrails (custom
+// IPC mocked; we assert the rendered researcher cards, the §6 anti-generic guardrails (custom
 // clearance ladder + segmented selectors + tiles, NO native <select>), the risky-change confirm gate,
 // the typed dispatch report (found/nothing/failed/paused), add-from-tile, and escaping.
 import { describe, it, expect, beforeEach, vi } from 'vitest';
@@ -299,7 +299,7 @@ describe('Field Desk — WS2: composes the shared design-system primitives (DESI
     c.querySelector<HTMLButtonElement>('.researcher-run')!.click();
     const run = c.querySelector<HTMLButtonElement>('.researcher-run')!;
     c.querySelector<HTMLButtonElement>('.researcher-confirm-go')!.click(); // dispatch starts
-    expect(run.classList.contains('viz-btn--busy')).toBe(true); // ember breathe while in-flight
+    expect(run.classList.contains('viz-btn--busy')).toBe(true); // Sprout pulse while in flight
     await flush(); // dispatch resolves → re-render; the fresh run button is no longer busy
     expect(c.querySelector('.researcher-run')?.classList.contains('viz-btn--busy')).toBe(false);
   });

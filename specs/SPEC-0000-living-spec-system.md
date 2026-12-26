@@ -18,7 +18,7 @@ supersedes: null
 
 ## 1. Intent (the why / JTBD)
 
-We (a human + an AI architect) are building KB-App incrementally over a long
+We (a human + an AI architect) are building Vellum incrementally over a long
 period. We need a way to answer, at any moment, "does what we built still match
 what we intended, and is it covered?" — without re-reading the entire codebase
 from memory.

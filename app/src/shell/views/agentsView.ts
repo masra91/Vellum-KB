@@ -67,9 +67,7 @@ async function render(container: HTMLElement): Promise<void> {
   }
   const catalog = await catalogPromise;
   if (agents.length === 0) {
-    // #406/BRAND-7: componentized onto the shared primitive (compact — a sub-panel inside the Agents
-    // hub's sectioned layout, not a full-page empty). Copy preserved verbatim.
-    container.innerHTML = emptyState({ title: 'No librarians to show — open a library.', compact: true });
+    container.innerHTML = emptyState({ title: 'No Librarians available.', compact: true });
     return;
   }
   container.innerHTML = `${modelControlHtml(catalog)}<div class="ag-grid">${agents.map((a) => agentCard(a, catalog)).join('')}</div>`;
@@ -174,9 +172,6 @@ function agentCard(a: AgentView, catalog: ModelCatalogView | null): string {
         ${statePill(a.status)}
         ${drillChevronHtml(a.label)}
       </div>
-      <div class="ag-foot">
-        <span class="ag-last"><span class="path">${esc(a.instructions)}</span></span>
-      </div>
       ${modelDisclosure(a, catalog)}
       ${agentDetailHtml(a)}
     </article>`;
@@ -192,7 +187,6 @@ function agentDetailHtml(a: AgentView): string {
       ${detailRowHtml('Role', a.role)}
       ${detailRowHtml('Status', a.status === 'running' ? 'Running' : 'Idle')}
       ${detailRowHtml('Model', a.model)}
-      ${detailRowHtml('Instructions', a.instructions)}
     </div>
     ${pastRunsPlaceholderHtml()}
   </div>`;

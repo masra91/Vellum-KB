@@ -1,7 +1,7 @@
 ---
 design: DESIGN-SYS
 implements: SPEC-0033
-title: Design System — Shared Primitives ("The Line" instrument kit)
+title: Design System — Shared Vellum Primitives
 type: design
 status: active   # both SPEC-0033 gates cleared 2026-06-06 → merged #223; implemented #225, migrations #226/#227
 owners: [KB-Design-Lead, KB-Lead, Principal]
@@ -14,62 +14,39 @@ gates:
 stage: Cross-cutting
 ---
 
-# Design System — Shared Primitives ("The Line" instrument kit)
+# Design System — Shared Vellum Primitives
 
-> The **surface-agnostic component layer** of the visual language. SPEC-0033 DESIGN-7 says a shared
-> design system *emerges from the per-surface specs over time*; this spec makes the first four
-> primitives **deliberate and canonical** — promoting patterns already proven on **"The Line"**
-> (SPEC-0032) and **"The Field Desk"** (SPEC-0028) into one documented kit, so feature surfaces
-> **compose** them instead of re-inventing (or falling back to the generic look). This is the **pixels
-> + rationale + a11y contract** for each primitive; the implementation (a dev hoisting the CSS/markup
-> into the shared layer + migrating callers) is downstream WS2 dev work.
-
-This spec is the **WS2 deliverable** of the Principal app-review (KB-Lead's 4-WS dispatch, 2026-06-06).
-**WS2 gates WS3** (researcher config editors compose `EditableField` + `SegmentedControl`).
+> The WS2 components below originated in “The Line” and “The Field Desk”. Their interaction
+> and accessibility contracts still apply to callers using `.viz-*`. For new surfaces follow
+> [Vellum v3](SPEC-0060-vellum-ux-v3.md) and the [brand identity](../features/SPEC-0057-brand-identity.md).
 
 ## 1. Intent (the why / JTBD)
 
-The app currently carries **two visual languages**:
+WS2 extracted four shared controls from the original per-view implementations. Reuse their
+interaction patterns so that focus, pending states and confirmation behave consistently across views.
+The migration map in §8 records the original rollout.
 
-- **The legacy generic look** — `index.css` `--bg/--card/--accent` (indigo `#6c8cff`), `.card` chrome,
-  `button.primary` (the blue pill), native `<select>`, `.field input`. Reads as a generic AI/SaaS app.
-- **"The Line" instrument language** — `design-system.css` (`--viz-*` tokens, bundled type roles, flat
-  ruled ink, ember heat, clearance temperatures). Distinct, deliberate, already shipped on two surfaces.
+## 2. The foundation
 
-The instrument language proved itself, but its **interactive controls were built inline** inside each
-surface (`.rdesk-arm`, `.rdesk-rung`, `.rdesk-seg-opt`, `.rdesk-input`, `.rdesk-confirm`). The next
-surfaces (Jobs, Reviews, the rest of the Control Panel) still wear the legacy chrome. Without a shared
-kit, every new surface either re-derives the instrument controls (drift) or reaches for the generic
-defaults (regression to the AI look — exactly what SPEC-0033 GATE 1 exists to stop).
+[design-system.css](../../app/src/shell/design-system.css) defines the v3 roles and the
+`--viz-*` equivalents still used by shared controls. Light (cream study) is the default.
+The optional dark theme (night study) preserves the same roles.
 
-**WS2 fixes the fork:** four canonical primitives, in the instrument language, that every surface
-composes. The legacy `--bg/--card/--accent` vocabulary is **deprecated on app chrome** as surfaces
-migrate (the tokens stay only where genuinely needed; the goal is no new generic controls).
+- **Colour** — Vellum ground, Linen surfaces, Slate Ink text and hairline borders. Sprout
+  (`--viz-sprout`) marks active work, Viridian (`--viz-patina`) settled work and Slate
+  (`--viz-accent`) focus and selection. Reserve Ember for decisions. See
+  [terminology §3](terminology.md) for the full table.
+- **Type** — Spectral for voice and headings, Inter for interface and body, IBM Plex Mono
+  for tabular data. The shared `--viz-font-signage` and `--viz-font-body` roles both resolve to Inter.
+- **Motion** — shared controls use `--dur-breathe` and `--dur-state`. Under
+  `prefers-reduced-motion`, glyphs, labels and fills preserve meaning without animation.
+- **Shared controls** — `.viz-focusable` uses a Slate outline. The older `.viz-ruled`
+  and `.viz-spine` utilities still provide structure where used.
 
-## 2. The foundation (already shipped — this spec builds ON it)
-
-`app/src/shell/design-system.css` is the **token + utility floor** (SPEC-0033 DESIGN-7; documented as
-DESIGN-VIZ §3–§6 on "The Line"). This spec does **not** redefine it — primitives reference these:
-
-- **Color (§3)** — `--viz-field` (ground), `--viz-rule` (structure), `--viz-ink` / `--viz-ink-muted`
-  (text), `--viz-idle` (at-rest), and the **state/clearance hues**: `--viz-ember` (active heat),
-  `--viz-patina` (settled/promoted/local), `--viz-brass` (blocked/waiting/tenant),
-  `--viz-oxide` (error/set-aside). Dark default + light ("draughting paper") override.
-- **Type roles (§4)** — `--viz-font-signage` (Saira Condensed, uppercase labels), `--viz-font-numeric`
-  (IBM Plex Mono, tabular figures), `--viz-font-body` (IBM Plex Sans). Utilities `.viz-signage`,
-  `.viz-numeric`, `.viz-body`.
-- **Motion (§5)** — `--viz-dur-index/breathe/odometer/state`, `--viz-ease-index/state`, the single
-  `@keyframes viz-breathe` (opacity-only), and the **one** `prefers-reduced-motion` reset that zeroes
-  all viz animation/transition (full functional parity — state still reads via glyph + hue + fill).
-- **Flat-ink guardrails (§6)** — `.viz-no-chrome` (no radius/shadow/card bg), `.viz-ruled` / `.viz-spine`
-  (structure is a *rule*, not a card edge), `.viz-focusable` (ember focus ring, **never** framework
-  indigo). Plus existing bases `.viz-btn` and `.viz-chip`.
-
-**The contrast contract (§3, non-negotiable, inherited by every primitive):** state hues color
-**fills / glyphs / borders / large+display text only** (all ≥3:1). **Small body text (< ~18px) stays
-`--viz-ink`** (≈14:1). In particular **`--viz-oxide` (3.96:1) must never color normal-size text** —
-error/danger reads via an oxide *border or glyph* while the text stays ink. This is the rule that let
-the typed report show a distinct "failed" without dropping below AA (KB-Design-Lead #184).
+**Contrast contract (#184, required for every primitive).** Check both themes. Keep normal
+body text in ink (minimum 4.5:1). Reserve state hues for fills, glyphs, borders and large
+text (minimum 3:1 where they convey information). Pair colour with a second cue. Show
+errors with an Oxide border or glyph while the small label stays in ink.
 
 ## 3. Primitive: **Button**
 
@@ -86,24 +63,23 @@ ground. No gradient, no drop shadow, no filled-indigo default.
 
 | Variant | Use | Resting | Hover/active |
 | --- | --- | --- | --- |
-| `default` | the common action | ink label, `--viz-rule` border, transparent | border + label → `--viz-ember` |
-| `primary` | the one emphasized action in a group | ink label, `--viz-ink-muted` border | ember border + ember label |
+| `default` | the common action | ink label, `--viz-rule` border, transparent | border + label → `--viz-accent` |
+| `primary` | the one emphasized action in a group | ink label, `--viz-ink-muted` border | slate border + slate label |
 | `danger` | irreversible / destructive | ink label, **`--viz-oxide` border** (text stays ink — contract §2) | label → oxide on hover |
-| `ghost` | low-emphasis / inline (was `button.link`) | `--viz-ink-muted` label, no border | ember label, no fill |
-| `clearance-tinted` | **surface-composed, not a shared Button variant yet** — Researchers tints arm/Run via `.rdesk-*` in its surface CSS. Promote to a shared `.viz-btn--clearance` (mirroring `.viz-seg-opt--clearance`) when a **2nd** surface needs clearance-colored buttons. | label/border take the strip's clearance hue (`patina`/`brass`/`ember`) | intensify |
+| `ghost` | low-emphasis / inline (was `button.link`) | `--viz-ink-muted` label, no border | slate label, no fill |
+| `clearance-tinted` | **surface-composed, not a shared Button variant yet** — Researchers tints arm/Run via `.rdesk-*` in its surface CSS. Promote to a shared `.viz-btn--clearance` (mirroring `.viz-seg-opt--clearance`) when a **2nd** surface needs clearance-colored buttons. | label/border take the card’s clearance hue (Viridian / Gold / deep gold) | intensify |
 
 - **Sizes** — `sm` (0.62rem signage, dense instrument rows), `md` (0.72rem, default). No `lg`; the
   language is dense, not chunky.
-- **States** — `:hover` (hue tint, never a fill swap), `:focus-visible` (`.viz-focusable` ember ring),
+- **States** — `:hover` (hue tint, never a fill swap), `:focus-visible` (`.viz-focusable` slate ring),
   `:disabled` (`opacity: 0.5; cursor: default`), and a **busy/dispatching** state that applies the
-  `viz-breathe` ember pulse (opacity-only) to signal in-flight work (e.g. `.rdesk-run` while dispatching).
-- **Motion** — hue transitions over `--viz-dur-state`; busy uses `--viz-dur-breathe`. Reduced-motion:
-  both become instant (busy still reads via the ember hue + a static label, no pulse).
+  `viz-breathe` sprout pulse (opacity-only) to signal in-flight work (e.g. `.rdesk-run` while dispatching).
+- **Motion** — hue transitions over `--dur-state`. Busy uses `--dur-breathe`. Reduced-motion:
+  both become instant (busy still reads via the sprout hue + a static label, no pulse).
 - **A11y** — a real `<button>`; label is the accessible name (icon-only buttons require `aria-label`);
-  ember focus ring meets ≥3:1 against ground; hit target ≥ the row height with adequate padding; the
+  slate focus ring meets ≥3:1 against ground; hit target ≥ the row height with adequate padding; the
   `danger` hue is **never the sole signal** (verb-explicit label, e.g. "Delete", + oxide border).
-- **Distinctiveness** — uppercase signage caps + flat ruled border + ember-on-hover is the instrument
-  tell; it is explicitly **not** the filled-indigo pill of the generic AI app.
+- **Vellum v3** — use sentence case for interface labels and Viridian for primary actions.
 
 ## 4. Primitive: **SegmentedControl**
 
@@ -122,12 +98,12 @@ toggle). The active segment fills; the rest stay ghosted (`--viz-idle` label).
 | Variant | Active fill | Semantics |
 | --- | --- | --- |
 | `neutral` | `--viz-rule` fill, `--viz-ink` label | a plain bounded choice (schedule cadence, autonomy) — steering, not risky |
-| `clearance` | the **temperature** of the active rung (`patina` → `brass` → `ember`) | egress exposure — the ladder; hue = consequence |
+| `clearance` | the original WS2 rung colours (`patina` → `brass` → `ember`) | egress exposure — the ladder; hue = consequence |
 
 - **Ordering is meaningful** — segments read left→right as least→most (exposure, frequency,
   autonomy). The active fill is a *position on a scale*, not a highlighted menu item.
 - **States** — resting (ghosted), `aria-checked` (filled in variant hue), `:hover` non-active
-  (`--viz-ink-muted` border + ink label), `:focus-visible` (ember ring), disabled group dims to 0.5.
+  (`--viz-ink-muted` border + ink label), `:focus-visible` (slate ring), disabled group dims to 0.5.
 - **Motion** — the fill crossfades over `--viz-dur-state`; reduced-motion → instant.
 - **A11y** — proper `radiogroup`/`radio` semantics with roving tabindex and arrow-key traversal; a
   visible **signage label** precedes the group (`.rdesk-*-label` pattern); the active state reads via
@@ -181,7 +157,7 @@ rest* and edits without a modal. Promotes `.rdesk-prompt` (textarea), `.rdesk-in
 
 **Anatomy** — a small **signage label** above/beside the value; the value in the role-appropriate face
 (**numeric → `--viz-font-numeric` tabular**, text → body); a **bottom-rule** affordance
-(`border-bottom: 1px --viz-rule`, no boxed input chrome) that lights ember on focus; an optional unit
+(`border-bottom: 1px --viz-rule`, no boxed input chrome) that lights slate on focus; an optional unit
 caption (e.g. `calls / pass`) and an inline save (`primary` Button, appears on dirty).
 
 **Types:**
@@ -197,7 +173,7 @@ caption (e.g. `calls / pass`) and an inline save (`primary` Button, appears on d
   schedule, scope, timeout — *how it works*) lives in **neutral `--viz-ink`** and saves with **no
   consequence-confirm**. It is **never** painted in a clearance/state hue, so a steering dial is never
   misread as an egress/safety control. (Risky changes are a Button + ConfirmInline, not a field.)
-- **States** — resting (value legible, rule at `--viz-rule`), `:focus-within` (ember bottom-rule),
+- **States** — resting (value legible, rule at `--viz-rule`), `:focus-within` (slate bottom-rule),
   dirty (save Button appears), saving (save Button busy-breathes), invalid (oxide **bottom-rule** +
   message; text stays ink — contract §2), disabled (0.5).
 - **Validation** — bounds enforced inline (numeric `min`/`max`); the invalid state shows the reason,
@@ -205,10 +181,10 @@ caption (e.g. `calls / pass`) and an inline save (`primary` Button, appears on d
 - **Motion** — focus rule + save reveal over `--viz-dur-state`; reduced-motion → instant.
 - **A11y** — a real labelled form control (`<label for>` / wrapping label, not a loose input); the unit
   caption is associated via `aria-describedby`; numeric uses `inputmode="numeric"`; focus order is
-  natural; the bottom-rule focus state is reinforced by the ember `.viz-focusable` ring (not rule-only).
+  natural; the bottom-rule focus state is reinforced by the slate `.viz-focusable` ring (not rule-only).
 - **Distinctiveness** — a value that **reads as a legible setting at rest and edits in place on a single
   bottom-rule**, not a boxed input sitting in a generic settings row/card. No filled input wells, no
-  framework form chrome; the rule lights ember on focus. The setting *is* the readout — you see the value
+  framework form chrome; the rule lights slate on focus. The setting *is* the readout — you see the value
   spatially (signage label + tabular figures) without opening a form.
 
 ## 7. The composition boundary (shared vs surface)
@@ -220,7 +196,7 @@ researcher strip layout, the clearance **ladder's labelling**, gauge rails — c
 **stay in their surface files** (`theLine.css`, the researchers view). A primitive must not encode any
 one surface's layout.
 
-## 8. Migration map (the WS2 → migration PRs the kit unblocks)
+## 8. Original WS2 migration map
 
 The kit's value is realized when surfaces drop bespoke/legacy controls for it. Targets, in priority:
 

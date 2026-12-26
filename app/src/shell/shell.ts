@@ -19,7 +19,7 @@ import {
   VIEW_CONNECTORS,
   VIEW_SETTINGS,
 } from './views';
-import { esc, baseName } from './html';
+import { esc } from './html';
 import { navIcon } from './icons';
 import { latticeMotif } from './latticeMotif';
 import { NAVIGATE_EVENT, TOPBAR_CONTEXT_EVENT, type NavigateDetail, type TopbarContextDetail } from './nav';
@@ -132,6 +132,8 @@ let badgePoll: VisibilityPoll | null = null;
 export function mountShell(root: HTMLElement, vaultPath: string, name: string, todayPrefetch?: Promise<TodayProjectionView>): void {
   badgePoll?.stop(); // #509: stop the PRIOR shell's badge poll before this (re)mount starts a new one
   badgePoll = null;
+  // The library config comes from disk and older files can have a missing or malformed name.
+  const libraryName = (typeof name === 'string' ? name.trim() : '') || 'My Library';
 
   const mounts: Record<string, MountFn> = {
     // #512 PERF-R6: hand Today the read the caller may have already kicked off concurrently with
@@ -176,7 +178,7 @@ export function mountShell(root: HTMLElement, vaultPath: string, name: string, t
           ${SIDEBAR_WMARK}
           <div class="user" title="You — your library identity">
             <span class="user-ini" aria-hidden="true">${navIcon('person')}</span>
-            <div class="user-id"><b>You</b><span title="${esc(baseName(vaultPath))}">${esc(baseName(vaultPath))}</span></div>
+            <div class="user-id"><b>You</b><span title="${esc(vaultPath)}">${esc(libraryName)}</span></div>
           </div>
         </nav>
         <main class="content" id="viewHost"></main>

@@ -23,7 +23,7 @@ const POSTURE_LABEL: Record<string, string> = { guarded: 'Guarded', autonomous: 
 
 // Mounted as the **Schedules** section (nested under Librarians) of the Agents hub (SPEC-0053 WS-E):
 // the hub owns the "Schedules" group header/naming, so this section drops its own page-title h1.
-const HEADER = `<p class="job-sub viz-body">Recurring background tasks that keep your library healthy. Changes apply without a restart.</p>`;
+const HEADER = `<p class="job-sub viz-body">Recurring work by your Librarians keeps your library healthy. Changes apply without a restart.</p>`;
 
 export function mountJobs(container: HTMLElement): ViewHandle {
   paintSkeleton(container, HEADER, 'cards');
@@ -76,9 +76,7 @@ async function render(container: HTMLElement): Promise<void> {
     const jobs = await withTimeout(window.kbApi.listJobs());
 
     if (jobs.length === 0) {
-      // #406/BRAND-7: componentized onto the shared primitive (compact — a sub-panel inside the
-      // Agents hub's sectioned layout, not a full-page empty). Copy preserved verbatim.
-      container.innerHTML = `<div class="jobs-view viz-surface">${HEADER}${emptyState({ title: 'No jobs available — open a library to manage its jobs.', compact: true })}</div>`;
+      container.innerHTML = `<div class="jobs-view viz-surface">${HEADER}${emptyState({ title: 'No schedules available.', compact: true })}</div>`;
       return;
     }
 

@@ -1,12 +1,9 @@
 // Capture view (SPEC-0013) in the navigation shell (SPEC-0017 SHELL-3), Rich Ingestion (SPEC-0040 RICHIN),
-// rendered at Vellum UX v2 (SPEC-0058 STATE content view — KB-Design-Lead-2's render contract). This slice
-// is a VISUAL rewrite: a centered, airy composer on the textured cream ground (a raised `.viz-card`), with
-// the data/IPC spine UNCHANGED (rich paste → Markdown, multi-file drag, pasted images, size-aware manifest,
-// soft large-capture caution → `kb:capture`). STATE-1: input-only, no live vault scan on mount.
+// uses the Vellum v3 composer (SPEC-0060). Rich paste → Markdown, multi-file drag, pasted images,
+// size-aware manifest and large-capture caution feed `kb:capture`. STATE-1: no live scan on mount.
 //
-// Colour discipline (DL-2): NO ember anywhere (Capture is input, no decision) — `--viz-accent` is the only
-// interactive hue (focus ring + the dropzone drag-over wash, DL-2's ruling), `--viz-sprout` = queued/
-// processing/captured-✓, `--viz-oxide` only on a true capture error. #184: hue rides a glyph, never text.
+// Slate for focus and drag-over, Sprout for processing, Gold for caution and Oxide for errors.
+// Capture takes input and needs no decision cue. #184: colour the glyph and keep the label in ink.
 import { esc } from '../html';
 import { mountPermissionGate } from '../permissionGate';
 import { interpretPaste } from '../../kb/richText';
@@ -323,7 +320,7 @@ export function mountCapture(container: HTMLElement, vaultPathArg: string, name:
   };
   dz.addEventListener('dragover', (e) => {
     stop(e);
-    dz.classList.add('over'); // CSS: --viz-accent wash (interactive affordance, DL-2's ruling — not ember/sprout)
+    dz.classList.add('over'); // CSS: --slate wash (interactive affordance, DL-2's ruling — not ember/sprout)
   });
   dz.addEventListener('dragleave', (e) => {
     stop(e);

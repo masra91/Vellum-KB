@@ -1,31 +1,29 @@
 // The librarian/stage agent catalog (SPEC-0027 PANEL-3) — the Principal-facing list of agents the
-// Control Panel's Agents view observes. v1 is **observe-only** (status + key config: model +
-// instruction pointer); full agent authoring (editing prompts, per-agent model, new agents) is
+// Control Panel's Agents view observes. Each card shows role, status and model. Agent authoring is
 // deferred (PANEL §6). Static metadata here; the live bits (resolved model, running/idle status)
 // are filled by the main-process helper, which knows the env-requested model + whether the pipeline
 // is active. Kept in sync with the pipeline's stage wiring + `resolveJobBehavior`.
 import type { AgentView } from './types';
+import { stageDisplayName } from './stageLabels';
 
 /** Static metadata for one librarian/stage agent (PANEL-3). */
 export interface AgentCatalogEntry {
   key: string;
   label: string;
   role: string;
-  /** Pointer to where the agent's behavior/instructions live (a module today; an editable file later). */
-  instructions: string;
   /** Whether the agent runs a model (Copilot) vs. deterministic logic — drives the displayed model. */
   agentBacked: boolean;
 }
 
 /** The librarian/stage agents, in pipeline order (PANEL-3). Recall + Reflect follow the Enrich stages. */
 export const AGENT_CATALOG: AgentCatalogEntry[] = [
-  { key: 'archivist', label: 'Archivist', role: 'Routes and archives each captured source verbatim.', instructions: 'kb/copilotAgent.ts', agentBacked: true },
-  { key: 'decompose', label: 'Decompose', role: 'Extracts candidate entities from each source.', instructions: 'kb/decomposeAgent.ts', agentBacked: true },
-  { key: 'connect', label: 'Connect', role: 'Resolves candidates into canonical entities and links them.', instructions: 'kb/connectAgent.ts', agentBacked: true },
-  { key: 'claims', label: 'Claims', role: 'Derives claims for entities and raises reviews when unsure.', instructions: 'kb/claimsAgent.ts', agentBacked: true },
-  { key: 'compose', label: 'Compose', role: 'Writes grounded, cited prose for each entity from its claims.', instructions: 'kb/composeAgent.ts', agentBacked: true },
-  { key: 'recall', label: 'Recall (Ask)', role: 'Answers grounded questions over your library on demand.', instructions: 'kb/recallAgent.ts', agentBacked: true },
-  { key: 'reflect', label: 'Reflect', role: 'Periodic rumination — surfaces missed structure, links, and stale topics.', instructions: 'kb/reflectAgent.ts', agentBacked: true },
+  { key: 'archivist', label: stageDisplayName('archivist'), role: 'Keeps a copy of each source exactly as you captured it.', agentBacked: true },
+  { key: 'decompose', label: stageDisplayName('decompose'), role: 'Identifies people, places, and concepts in each source.', agentBacked: true },
+  { key: 'connect', label: stageDisplayName('connect'), role: 'Recognizes when names refer to the same entity and links related entities.', agentBacked: true },
+  { key: 'claims', label: stageDisplayName('claims'), role: 'Extracts claims from sources and flags uncertain ones for review.', agentBacked: true },
+  { key: 'compose', label: stageDisplayName('compose'), role: 'Describes each entity and cites the sources behind its claims.', agentBacked: true },
+  { key: 'recall', label: 'Recall (Ask)', role: 'Answers your questions using evidence from your library.', agentBacked: true },
+  { key: 'reflect', label: 'Reflect', role: 'Looks for missing links and information that may be out of date.', agentBacked: true },
 ];
 
 /** Live context the view-model needs (PANEL-3 / SPEC-0048): a per-agent resolver for the model that
@@ -56,7 +54,8 @@ export function buildAgentViews(catalog: AgentCatalogEntry[], ctx: AgentLiveCont
       role: a.role,
       model: a.agentBacked ? (resolved && resolved.length > 0 ? resolved : 'Copilot (default)') : 'deterministic',
       configuredModel: ctx.configuredModels?.[a.key],
-      instructions: a.instructions,
+      // Keep the IPC field descriptive until Librarians have editable instructions.
+      instructions: a.role,
       status: ctx.pipelineActive ? 'running' : 'idle',
     };
   });

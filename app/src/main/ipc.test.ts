@@ -14,6 +14,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { dialog } from 'electron';
 import { makeTempDir, rmTempDir } from '../../test/tempVault';
 import type { AppState, CreateKbResult, InstanceSettings } from '../kb/types';
 
@@ -160,6 +161,7 @@ describe('SETUP-2 — the picked folder becomes the vault root', () => {
   it('kb:pickFolder returns the folder the Principal chose', async () => {
     state.dialogResult = { canceled: false, filePaths: [vaultDir] };
     expect(await invoke<string | null>('kb:pickFolder')).toBe(vaultDir);
+    expect(dialog.showOpenDialog).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Choose a folder for your Vellum library' }));
   });
 
   it('kb:pickFolder returns null when the chooser is canceled', async () => {
@@ -192,6 +194,16 @@ describe('SETUP-2 — the picked folder becomes the vault root', () => {
 });
 
 describe('MACOS-7 — folder-permission IPC ("Asking for the keys")', () => {
+  it('explains library access in each macOS folder prompt', async () => {
+    const { default: config } = await import('../../forge.config');
+    for (const folder of ['Documents', 'Desktop', 'Downloads']) {
+      expect(config.packagerConfig?.extendInfo).toHaveProperty(
+        `NS${folder}FolderUsageDescription`,
+        expect.stringMatching(new RegExp(`Vellum.*your library.*${folder}`)),
+      );
+    }
+  });
+
   it('kb:probeVaultAccess writes+removes a hidden probe marker; succeeds on an accessible vault (leaves no trace)', async () => {
     await invoke<CreateKbResult>('kb:create', { path: vaultDir, name: 'KB', initGitIfNeeded: true });
     const res = await invoke<{ ok: boolean; denied: boolean }>('kb:probeVaultAccess', vaultDir);

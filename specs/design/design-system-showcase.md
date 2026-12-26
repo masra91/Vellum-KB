@@ -54,6 +54,9 @@ that must stay covered.
 
 ## 3. The render matrix (the canonical coverage the snapshot pins)
 
+This snapshot documents the WS2 primitives. Its clearance samples retain the legacy rung
+colours. Use [Vellum v3](SPEC-0060-vellum-ux-v3.md) for current product surfaces.
+
 Every cell below is a required render. States that are interaction-only (`:hover`, `:focus-visible`,
 busy) are forced via a class/data-attr the executor toggles, so they're captured statically.
 
@@ -72,7 +75,7 @@ busy) are forced via a class/data-attr the executor toggles, so they're captured
 
 **EditableField** (§6):
 - types: `text · numeric(tabular, EFFORT) · multiline · duration`
-- states per type: `resting · focus-within(ember rule) · dirty(save shown) · invalid(oxide rule, ink text) · disabled`
+- states per type: `resting · focus-within(slate rule) · dirty(save shown) · invalid(oxide rule, ink text) · disabled`
 
 ## 4. Guardrails (so the gallery stays a faithful mirror)
 

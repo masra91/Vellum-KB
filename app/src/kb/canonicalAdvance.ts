@@ -10,10 +10,10 @@ import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import simpleGit from 'simple-git';
 import { Mutex } from './stageLock';
-import { ulid } from './ulid';
+import { isUlid, ulid } from './ulid';
 import { ensureGitIdentity } from './vault';
 import { noopDevLog, type DevLog } from './devlog';
-import { reconcileStaleIndexLock, hasLiveIndexHolder, withCanonicalIndexLock } from './canonicalLockHeal';
+import { reconcileStaleIndexLock, hasLiveIndexHolder, isPidAlive, withCanonicalIndexLock } from './canonicalLockHeal';
 
 // #518 BUG-8: Full Replay purges + resets the canonical tree, but only STOPS the stage sweep timers —
 // it never AWAITS an item whose OFF-lock prepare() (cognition + write + commit-to-workbranch) was
@@ -58,46 +58,37 @@ export const WORKTREE_GIT_TIMEOUT_MS = 20_000;
 /** A simple-git handle whose every command is time-bounded: simple-git kills the child if it goes
  *  `timeoutMs` with no output (a stalled fetch, a credential/editor prompt, a hung hook), so a
  *  blocked git op REJECTS instead of hanging forever. `timeoutMs` is overridable so callers under
- *  the canonical-writer lock can tune it and tests can drive the timeout fast (#163). */
-export function boundedGit(dir: string, timeoutMs: number = WORKTREE_GIT_TIMEOUT_MS): ReturnType<typeof simpleGit> {
-  return simpleGit(dir, { timeout: { block: timeoutMs } });
+ *  the canonical-writer lock can tune it and tests can drive the timeout fast (#163). Pass a
+ *  shared deadline to bound a whole sequence even when individual children keep emitting output. */
+export function boundedGit(dir: string, timeoutMs: number = WORKTREE_GIT_TIMEOUT_MS, deadline?: AbortSignal): ReturnType<typeof simpleGit> {
+  return simpleGit(dir, { timeout: { block: timeoutMs }, abort: deadline });
 }
 
-/** The stages that create EPHEMERAL per-item worktrees via {@link withEphemeralWorktree} (named
- *  `<stage>-<ULID>`). `connect` is included for when its cap migration lands (today it uses a fixed
- *  worktree). This is an explicit ALLOWLIST, NOT a `-<ULID>$` shape match — a shape match would also
- *  hit a persistent `job-<id>` worktree whose id is 26 chars (a ULID, which `isSafeJobId` permits) or
- *  the `staging` worktree, and reaping one of those is latent data loss. The allowlist fails safe: an
- *  unrecognized worktree (incl. a future persistent type) is left ALONE rather than destroyed; the
- *  cost is only that a NEW ephemeral stage must be added here to be reaped (a recoverable leak, not
- *  data loss). (KB-QD #151 gate; allowlist > denylist for a destructive guard.) */
-const EPHEMERAL_STAGES = ['archive', 'claims', 'connect', 'decompose', 'consolidation'] as const;
-const EPHEMERAL_WT_NAME = new RegExp(`^(${EPHEMERAL_STAGES.join('|')})-[0-9A-Za-z]{26}$`);
+// Both directory and orphan-ref sweeps require a known ephemeral stage AND a ULID. Job IDs
+// can themselves be ULIDs, and arbitrary user branches may also contain "-work-" (#151, #588).
+const EPHEMERAL_STAGES = new Set(['archive', 'claims', 'compose', 'connect', 'decompose', 'consolidation']);
+const activeBranches = new Set<string>();
+const EPHEMERAL_OWNER = `kb-ephemeral:${process.pid}`;
 
-/** True iff `name` is an ephemeral per-item worktree dir safe to reap — i.e. `<known-stage>-<ULID>`.
- *  The persistent `staging` + `job-<id>` worktrees never match (they are not stage prefixes). */
-function isReapableEphemeralWorktree(name: string): boolean {
-  return EPHEMERAL_WT_NAME.test(name);
+function ephemeralBranch(name: string): string | undefined {
+  const [stage, id, ...extra] = name.split('-');
+  if (!EPHEMERAL_STAGES.has(stage) || !id || !isUlid(id) || extra.length) return;
+  return `kb/${stage}-work-${id}`;
 }
 
-/**
- * Run `fn` against a FRESH, isolated git worktree for ONE in-flight item (ORCH-17/20): a unique
- * work branch `kb/<stage>-work-<ulid>` checked out off `checkpoint`, torn down afterward. This is
- * what lets a stage run cap>1 items concurrently — each prepares in its own worktree+branch instead
- * of clobbering a single shared one. The teardown is best-effort + prune-guarded so a crash mid-item
- * can't leak a worktree (a `worktree prune` on the next call reaps any orphan).
- */
-/**
- * Reap stale ephemeral work branches (`kb/*-work-<ulid>`) left behind by a failed teardown (a rare
- * `branch -D` that was swallowed). Runs AFTER `worktree prune`, so an orphan branch whose worktree
- * dir is already gone is now deletable; a branch still checked out in a LIVE worktree (a concurrent
- * in-flight item) refuses `-D` and is skipped — so this is safe to run on every call (QA #59 note).
- */
-async function pruneStaleWorktreeBranches(git: ReturnType<typeof simpleGit>): Promise<void> {
-  const out = await git.raw('for-each-ref', '--format=%(refname:short)', 'refs/heads/kb/').catch(() => '');
-  for (const branch of out.split('\n').map((s) => s.trim()).filter((b) => /-work-[^/]+$/.test(b))) {
-    await git.raw('branch', '-D', branch).catch(() => {}); // skips branches still checked out in a live worktree
+/** Only sweep orphan refs. Git also refuses branch -D for a checked-out branch, but avoid
+ *  even attempting the deletion, including the window between branch creation and checkout. */
+async function pruneStaleWorktreeBranches(git: ReturnType<typeof simpleGit>): Promise<number> {
+  const refs = await git.raw('for-each-ref', '--format=%(if)%(worktreepath)%(then)%(else)%(refname)%(end)', 'refs/heads/kb/').catch(() => '');
+  let removed = 0;
+  for (const line of refs.split('\n')) {
+    const match = /^refs\/heads\/kb\/([^-]+)-work-([A-Za-z0-9]+)$/.exec(line);
+    if (!match) continue;
+    const branch = ephemeralBranch(`${match[1]}-${match[2]}`);
+    if (!branch || activeBranches.has(branch)) continue;
+    await git.raw('branch', '-D', branch).then(() => { removed++; }).catch(() => {});
   }
+  return removed;
 }
 
 /**
@@ -120,11 +111,11 @@ const sparseCheckoutSetupLock = new Mutex();
  * and gets the full checkout (the safe default, unchanged).
  */
 async function checkoutWorktree(git: ReturnType<typeof simpleGit>, wt: string, workBranch: string, checkpoint: string, sparsePaths?: readonly string[]): Promise<void> {
-  if (!sparsePaths || sparsePaths.length === 0) {
-    await git.raw('worktree', 'add', '--force', '-B', workBranch, wt, checkpoint);
-    return;
-  }
-  await git.raw('worktree', 'add', '--force', '--no-checkout', '-B', workBranch, wt, checkpoint);
+  // Git installs the owner lock during add, so another process reconciling the same vault
+  // can distinguish this live checkout from one whose owner crashed.
+  const sparse = sparsePaths && sparsePaths.length > 0;
+  await git.raw('worktree', 'add', '--lock', '--reason', EPHEMERAL_OWNER, ...(sparse ? ['--no-checkout'] : []), '-b', workBranch, wt, checkpoint);
+  if (!sparse) return;
   const wtGit = boundedGit(wt);
   await sparseCheckoutSetupLock.run(async () => {
     await wtGit.raw('sparse-checkout', 'init', '--cone');
@@ -146,11 +137,13 @@ export async function withEphemeralWorktree<T>(
   const wt = path.join(root, '.kb', 'cache', 'worktrees', `${stage}-${id}`);
   const git = boundedGit(root);
   await ensureGitIdentity(git);
-  await git.raw('worktree', 'prune'); // reap any orphan worktree dir from a prior crash before adding
-  await pruneStaleWorktreeBranches(git); // …then reap orphan work branches a failed teardown left
+  await pruneStaleWorktreeBranches(git);
   await fs.mkdir(path.dirname(wt), { recursive: true });
-  await checkoutWorktree(git, wt, workBranch, checkpoint, sparsePaths);
+  await fs.mkdir(wt); // reserve this new directory exclusively before assuming cleanup ownership
+  activeBranches.add(workBranch);
   try {
+    // Even a failed add (e.g. a post-checkout hook) can leave a complete checkout + branch.
+    await checkoutWorktree(git, wt, workBranch, checkpoint, sparsePaths);
     const result = await fn({ wt, workBranch });
     // #508 item 2 hardening (QA follow-up on #551): every current `sparsePaths` caller ends `fn` with
     // `git add -A` + commit, so a CLEAN tree is the invariant once `fn` returns. If anything is still
@@ -171,61 +164,70 @@ export async function withEphemeralWorktree<T>(
     }
     return result;
   } finally {
-    // #135 cascade — cleanup-on-failure MUST NOT leak the worktree dir. `worktree remove --force`
-    // can fail (concurrent git state, a half-broken admin entry); when it does, fall back to a raw
-    // `fs.rm` of the dir so the ephemeral worktree never accumulates — then `prune` reconciles the
-    // now-missing dir's admin entry. (A leaked dir is what `worktree prune` can't reap, so it would
-    // pile up and degrade every later add.) All best-effort + time-bounded so teardown can't hang.
-    await git.raw('worktree', 'remove', '--force', wt).catch(() => {});
-    await fs.rm(wt, { recursive: true, force: true }).catch(() => {});
+    // This path was reserved by this invocation. Even a partial checkout or aborted sparse
+    // setup must unwind before returning. Target only its admin entry (no repo-wide prune).
+    await git.raw('worktree', 'unlock', wt).catch(() => {});
+    await git.raw('worktree', 'remove', '--force', wt).catch(async () => {
+      await fs.rm(wt, { recursive: true, force: true }).catch(() => {});
+      await git.raw('worktree', 'remove', '--force', wt).catch(() => {});
+    });
     await git.raw('branch', '-D', workBranch).catch(() => {});
-    await git.raw('worktree', 'prune').catch(() => {});
+    activeBranches.delete(workBranch);
   }
 }
 
-/**
- * Reap LEAKED ephemeral per-item worktrees + their work branches under `<root>/.kb/cache/worktrees/`
- * (#135 cascade recovery). An ephemeral `<stage>-<ULID>` worktree must never outlive the item that
- * created it — but a crash or kill mid-item (e.g. the #135 poison-loop being force-stopped while
- * worktrees were live) leaves the dir + its git admin entry behind, and `worktree prune` will NOT
- * reap it (the dir still exists). They then accumulate, and because every `worktree add` first runs
- * {@link pruneStaleWorktreeBranches} (one `git branch -D` per leaked `kb/*-work-*` branch), each new
- * item gets slower as the leak grows — eventually starving the pipeline / the IPC event loop so the
- * Jobs UI reads as hung. Run this at a QUIESCENT point (boot / staging provision) where no ephemeral
- * worktree is legitimately in flight, so removing them all is safe.
- *
- * NEVER touches the persistent `staging` or per-job `job-<id>` worktrees (only `<stage>-<ULID>` names
- * match {@link EPHEMERAL_WT_NAME}). Best-effort + time-bounded so a broken entry can't hang boot:
- * `worktree remove --force` then a raw `fs.rm` fallback (the dir is what prune can't reap), then one
- * `worktree prune` to reconcile admin entries, then delete the now-orphan `kb/*-work-*` branches.
- */
+/** NUL-delimited porcelain avoids quoting paths. A bare "locked" field (no reason) is
+ *  still a lock. Callers use absolute, real paths to match Git's registrations. */
+export async function registeredWorktrees(git: ReturnType<typeof simpleGit>) {
+  const listing = await git.raw('worktree', 'list', '--porcelain', '-z');
+  const entries = new Map<string, { branch?: string; lock?: string }>();
+  for (const record of listing.split('\0\0')) {
+    const [location, ...fields] = record.split('\0');
+    if (!location.startsWith('worktree ')) continue;
+    entries.set(path.normalize(location.slice('worktree '.length)), {
+      branch: fields.find((f) => f.startsWith('branch '))?.slice('branch '.length),
+      lock: fields.find((f) => f.startsWith('locked')),
+    });
+  }
+  return entries;
+}
+
+/** Startup recovery (#135, #588). Runs before stage start. Match BOTH the registered path and
+ *  branch, including entries whose checkout has vanished. Leave user locks, live owners and
+ *  unrelated checkouts untouched. Pre-#588 checkouts have no owner lock. */
 export async function reapEphemeralWorktrees(root: string, log: DevLog = noopDevLog): Promise<{ worktrees: number; branches: number }> {
-  root = path.resolve(root);
   const git = boundedGit(root);
-  const wtRoot = path.join(root, '.kb', 'cache', 'worktrees');
-  // Missing worktrees dir → no dirs to reap, but leaked work BRANCHES can still exist (and are the
-  // O(leaked-N)-per-add churn), so fall through to the branch sweep rather than returning early.
-  const entries = await fs.readdir(wtRoot, { withFileTypes: true }).catch(() => [] as import('node:fs').Dirent[]);
+  const wtRoot = path.join(await fs.realpath(root), '.kb', 'cache', 'worktrees');
+  const entries = await fs.readdir(wtRoot, { withFileTypes: true }).catch(() => []);
+  const registered = await registeredWorktrees(git);
   let worktrees = 0;
-  for (const e of entries) {
-    if (!e.isDirectory() || !isReapableEphemeralWorktree(e.name)) continue; // skip `staging`, `job-<id>`, files
-    const wt = path.join(wtRoot, e.name);
-    await git.raw('worktree', 'remove', '--force', wt).catch(() => {});
-    await fs.rm(wt, { recursive: true, force: true }).catch(() => {}); // fallback when remove failed
-    worktrees++;
+  for (const [wt, registration] of registered) {
+    if (path.dirname(wt) !== wtRoot) continue;
+    const branch = ephemeralBranch(path.basename(wt));
+    if (!branch || activeBranches.has(branch) || registration.branch !== `refs/heads/${branch}`) continue;
+    if (registration.lock) {
+      const pid = /^locked kb-ephemeral:([0-9]+)$/.exec(registration.lock)?.[1];
+      if (!pid || isPidAlive(Number(pid))) continue;
+      await git.raw('worktree', 'unlock', wt).catch(() => {});
+    }
+    await git.raw('worktree', 'remove', '--force', wt).then(() => { worktrees++; })
+      .catch((err) => log.warn('worktree.reap-failed', { wt, err }));
   }
-  await git.raw('worktree', 'prune').catch(() => {});
-  // Delete leaked ephemeral work branches (skips any still checked out in a LIVE worktree).
-  const refs = await git.raw('for-each-ref', '--format=%(refname:short)', 'refs/heads/kb/').catch(() => '');
-  let branches = 0;
-  for (const b of refs.split('\n').map((s) => s.trim()).filter((s) => /-work-[^/]+$/.test(s))) {
-    await git
-      .raw('branch', '-D', b)
-      .then(() => {
-        branches++;
-      })
-      .catch(() => {});
+  // Broken admin entries (#135): only use the raw fallback for a dangling .git pointer.
+  // Never rm a locked/registered checkout, plain user directory, or separate Git repo.
+  for (const entry of entries) {
+    const branch = ephemeralBranch(entry.name);
+    const wt = path.join(wtRoot, entry.name);
+    if (!branch || !entry.isDirectory() || registered.has(wt) || activeBranches.has(branch)) continue;
+    if (await fs.realpath(wt).catch(() => null) !== wt) continue;
+    const pointer = await fs.readFile(path.join(wt, '.git'), 'utf8').catch(() => '');
+    if (!pointer.startsWith('gitdir: ')) continue;
+    const admin = path.resolve(wt, pointer.slice('gitdir: '.length).trim());
+    const missing = await fs.stat(admin).then(() => false, (err) => err.code === 'ENOENT');
+    if (missing) await fs.rm(wt, { recursive: true, force: true }).then(() => { worktrees++; })
+      .catch((err) => log.warn('worktree.reap-failed', { wt, err }));
   }
+  const branches = await pruneStaleWorktreeBranches(git);
   if (worktrees > 0 || branches > 0) log.info('worktree.reaped-leaked', { worktrees, branches });
   return { worktrees, branches };
 }
@@ -252,21 +254,24 @@ export type AdvanceOutcome = 'advanced' | 'collision';
  * Runs in the canonical worktree (`root`), which is clean + on the canonical branch (stages commit
  * in their own disposable worktrees, never here).
  */
-export async function advanceOrCollide(root: string, workBranch: string, base: string, timeoutMs?: number, healLog?: DevLog): Promise<AdvanceOutcome> {
+export async function advanceOrCollide(root: string, workBranch: string, base: string, timeoutMs?: number, healLog?: DevLog, deadline?: AbortSignal): Promise<AdvanceOutcome> {
   // Time-bounded (#163): this runs UNDER the canonical-writer lock, so a git op that blocks
   // indefinitely (root-repo `index.lock` from a zombie git, a credential/editor prompt, a stalled
   // network) would hold the lock forever and wedge the whole pipeline silently. A bounded client
   // turns that into a thrown error → the section's `finally` releases the lock → the stuck-section
   // watchdog (#170) surfaces it, instead of a permanent silent deadlock.
   const effectiveTimeout = timeoutMs ?? WORKTREE_GIT_TIMEOUT_MS;
-  const git = boundedGit(root, effectiveTimeout);
+  const git = boundedGit(root, effectiveTimeout, deadline ?? AbortSignal.timeout(effectiveTimeout));
   const head = (await git.revparse(['HEAD'])).trim();
   // ORCH-27 acquire-finds-stale: heal a STALE root `index.lock` left by a crashed / boundedGit-timed-out
   // prior op BEFORE we attempt the index-touching op — otherwise that orphaned lock makes every future
   // ff/cherry-pick fatal (the #256 wedge). The heal NEVER clears a LIVE lock (triple-gate); a genuinely
   // live one is kept and our bounded op below fails + surfaces rather than hanging. This is what makes
   // the systemic-wedge back-off (refined ORCH-26) actually RESUME within a session, not just on restart.
-  await reconcileStaleIndexLock(root, { isLiveInProcHolder: () => hasLiveIndexHolder(root), log: healLog });
+  const lock = await reconcileStaleIndexLock(root, { isLiveInProcHolder: () => hasLiveIndexHolder(root), log: healLog });
+  // Don't overwrite a live holder's sidecar with our PID. A subsequent link retry could then
+  // mistake the other writer's lock for a self-leak and delete it.
+  if (lock.action === 'keep') throw new Error(`canonicalAdvance: index.lock held: ${lock.reason}`);
   // Each index-touching op runs as the registered live holder (writes the sidecar so a crash mid-op is
   // identifiable + clears it on clean success; ORCH-27 gate-1/2).
   if (head === base) {
@@ -282,7 +287,9 @@ export async function advanceOrCollide(root: string, workBranch: string, base: s
     // abort would leave the sole canonical worktree mid-cherry-pick (dirty) — surface it, never
     // swallow, so the stage stops rather than advancing on a corrupt tree (QA #45 note).
     try {
-      await withCanonicalIndexLock(root, 'advance:abort', effectiveTimeout, () => git.raw('cherry-pick', '--abort'));
+      // Cleanup needs its own bounded client if the original section signal has expired.
+      const cleanup = boundedGit(root, effectiveTimeout, AbortSignal.timeout(effectiveTimeout));
+      await withCanonicalIndexLock(root, 'advance:abort', effectiveTimeout, () => cleanup.raw('cherry-pick', '--abort'));
     } catch (abortErr) {
       throw new Error(
         `canonicalAdvance: cherry-pick conflict could not be aborted — canonical worktree may be left dirty: ${abortErr instanceof Error ? abortErr.message : String(abortErr)}`,

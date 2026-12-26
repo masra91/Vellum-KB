@@ -4,18 +4,18 @@
 // (`buildHealthReport`) from the precomputed in-memory snapshot must be BYTE-IDENTICAL to serving them
 // from the live `makeReadOnlyTools` vault walk — only without the per-mount filesystem cost. So the core
 // test computes the projection from a real seeded git vault, then asserts the projection-backed assembly
-// deep-equals the live-tools assembly. A second test proves the O(N²) backlink scan is done ONCE at
+// deep-equals the live-tools assembly. A second test proves the backlink scan is done ONCE at
 // compute time (precomputed), not on the render path.
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { buildRecallVault, type RecallVault } from '../../test/recallVault';
-import { rmTempDir } from '../../test/tempVault';
+import { makeTempDir, rmTempDir } from '../../test/tempVault';
 import { makeReadOnlyTools } from './recallTools';
 import { computeGraphProjection, makeProjectionTools } from './graphProjection';
 import { buildNeighborhood, listExploreEntities } from './explorePanel';
 import { buildHealthReport } from './healthPanel';
-import { renderEntityNode, type EntityNode } from './connectDoc';
+import { applyLinksBlock, renderEntityNode, type EntityNode } from './connectDoc';
 import { renderClaimMd } from './claimDoc';
 import type { ClaimDecision } from './claims';
 import { ulid } from './ulid';
@@ -62,7 +62,45 @@ describe('graph projection — projection-backed reads equal the live vault walk
   });
 });
 
-describe('graph projection — the O(N²) backlink scan is PRECOMPUTED, not on the render path', () => {
+describe('graph projection — backlinks are precomputed off the render path', () => {
+  it('includes entities beyond the Explore limit and counts each resolved pair once (#585)', async () => {
+    const root = await makeTempDir();
+    try {
+      await fs.mkdir(path.join(root, 'entities'));
+      const target = 'entities/2000.md';
+      for (let i = 0; i <= 2000; i++) {
+        const links = i === 0 ? `[[${target}]] [[${target}]] [[entities/0.md]] [[entities/missing.md]] [[Ambiguous]]` : '';
+        const name = i === 1 || i === 2 ? 'Ambiguous' : `Entity ${i}`;
+        const md = `---\nid: E${i}\nkind: concept\nname: ${name}\nconfidence: ${i === 2000 ? 0.1 : 0.9}\n---\n${links}`;
+        await fs.writeFile(path.join(root, 'entities', `${i}.md`), md);
+      }
+      const graph = await computeGraphProjection(root);
+      expect(graph.entityCount).toBe(2001);
+      expect(graph.entities).toHaveLength(2000);
+      expect(graph.entities.some((e) => e.rel === target)).toBe(false);
+      expect(graph.connectionCount).toBe(1);
+      expect(Object.keys(graph.backlinks)).toHaveLength(2000);
+    } finally {
+      await rmTempDir(root);
+    }
+  });
+
+  it('counts Connect display links and bare names once per pair, keeping literal backlinks intact (#585)', async () => {
+    const v = await buildRecallVault();
+    try {
+      const ada = path.join(v.root, v.adaRel);
+      const engine = path.join(v.root, v.engineRel);
+      const md = applyLinksBlock(await fs.readFile(ada, 'utf8'), [{ targetRel: v.engineRel, name: 'Analytical Engine' }]);
+      await fs.writeFile(ada, md);
+      await fs.writeFile(engine, applyLinksBlock(await fs.readFile(engine, 'utf8'), []) + '\n[[Ada]] and [[Ada Lovelace]]');
+      const graph = await computeGraphProjection(v.root);
+      expect(graph.connectionCount).toBe(2);
+      expect(graph.backlinks[v.engineRel]).toEqual([]);
+    } finally {
+      await rmTempDir(v.root);
+    }
+  });
+
   it('computeGraphProjection inverts links into per-entity backlinks (the live per-mount scan, done once)', async () => {
     const v = await buildRecallVault();
     try {

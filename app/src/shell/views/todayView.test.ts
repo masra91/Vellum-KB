@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 //
-// SPEC-0058 STATE-7 — the UX v2 Today command-center home (happy-dom; IPC mocked). Asserts the surface
+// SPEC-0058 STATE-7 — the Vellum Today home (happy-dom; IPC mocked). Asserts the surface
 // renders from ONE maintained `kb:getTodayProjection` read (no live scan), the `status` faces
-// (warming/error/thrown), the greeting comma rule, The Line station-state language, the four stats, the
+// (warming/error/thrown), the greeting comma rule, the pipeline strip, the four stats, the
 // activity feed (with ref highlighting), the ONE ember "needs you" surface + its calm rest state, the
 // health glance, the deep-link navigation (kb:navigate), and per-row partial-data isolation (ENG-15/16).
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -172,7 +172,7 @@ describe('Today v2 — command-center home (SPEC-0058 STATE-7)', () => {
   });
 
   // VUX-CONFORM #524 §3/§8 — a card title is not signage; the shared .viz-signage uppercase
-  // treatment is the instrument tell (Researchers/Jobs) and must not leak onto v3 card titles.
+  // treatment belongs to legacy controls and must not leak onto v3 card titles.
   it('decision + health-row titles are sentence-case (no viz-signage uppercase, VUX-CONFORM #524)', async () => {
     const c = await mount();
     const decideTitle = c.querySelector('.today-decide-tx b');
@@ -229,6 +229,30 @@ describe('Today v2 — command-center home (SPEC-0058 STATE-7)', () => {
   });
 
   describe('#510 lifecycle — data that changed while hidden repaints fresh on show()', () => {
+    it('repaints all four counters on a Today push while visible and unsubscribes on hide (#585)', async () => {
+      const unsubscribe = vi.fn();
+      const subscribe = vi.fn<KbApi['onProjectionChanged']>(() => unsubscribe);
+      window.kbApi.onProjectionChanged = subscribe;
+      const c = document.createElement('div');
+      document.body.appendChild(c);
+      const handle = mountToday(c);
+      handle.show?.();
+      await flush();
+      const values = () => Array.from(c.querySelectorAll('.today-stat-v'), (el) => el.textContent);
+      expect(values()).toEqual(['214', '1,847', '392', '1,204']);
+      const push = subscribe.mock.calls[0][0];
+      push({ store: 'graph', builtAt: 't1' });
+      expect(getTodayProjection).toHaveBeenCalledTimes(1); // wait for the matching composite
+      const stats = projection().stats.map((stat, i) => ({ ...stat, value: [1, 3, 7, 9][i] }));
+      getTodayProjection.mockResolvedValueOnce(ready({ stats }));
+      push({ store: 'today', builtAt: 't2' });
+      await flush();
+      expect(getTodayProjection).toHaveBeenCalledTimes(2);
+      expect(values()).toEqual(['1', '3', '7', '9']);
+      handle.hide?.();
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+    });
+
     it('hide() stops the live clock + warming re-poll; a later show() re-reads and repaints the LATEST data, not what was cached at hide time', async () => {
       const c = document.createElement('div');
       document.body.appendChild(c);

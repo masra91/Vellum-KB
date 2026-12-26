@@ -214,7 +214,8 @@ describe('v3 shell chrome (SPEC-0060 — top bar, brand-diamond motion, "you" ca
   });
 
   it('renders the brand-diamond motion mark (looms by default) and the "you" identity card', async () => {
-    mountShell(root, '/vault-folder/Atlas', 'KB');
+    const folder = '/Documents/"Research" & drafts/kb-walkthrough-vault-123';
+    mountShell(root, folder, '  Atlas & <Research>  ');
     await tick();
     const dmk = root.querySelector('.brand-mark.dmk');
     expect(dmk).not.toBeNull();
@@ -222,7 +223,17 @@ describe('v3 shell chrome (SPEC-0060 — top bar, brand-diamond motion, "you" ca
     const user = root.querySelector('.user');
     expect(user).not.toBeNull();
     expect(user!.querySelector('.user-id b')?.textContent).toBe('You');
-    expect(user!.querySelector('.user-id span')?.textContent).toBe('Atlas'); // vault basename
+    const label = user!.querySelector('.user-id span');
+    expect(label?.textContent).toBe('Atlas & <Research>');
+    expect(label?.getAttribute('title')).toBe(folder);
+    expect(user!.textContent).not.toContain('kb-walkthrough-vault');
+  });
+
+  it.each(['   ', null, 42])('uses the default library name for a blank or invalid configured name (%j)', (name) => {
+    mountShell(root, '/Documents/raw-folder', name as string);
+    const label = root.querySelector('.user-id span');
+    expect(label?.textContent).toBe('My Library');
+    expect(label?.getAttribute('title')).toBe('/Documents/raw-folder');
   });
 
   it('the contextual filter slot is filled by setTopbarContext and cleared on view change (VUX-3)', async () => {

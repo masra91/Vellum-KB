@@ -158,8 +158,8 @@ export function electronQuickCaptureDeps(hooks: ElectronQcapHooks): QuickCapture
             } as Electron.MenuItemConstructorOptions,
           ]
         : []),
-      // QCAP-11: restore the main window from the menubar so the LSUIElement accessory is never a
-      // one-way trap. Plain instrument-voice label (design §4) — no icon/badge. onShowMainWindow
+      // QCAP-11: restore the main window from the menu bar. Use the plain “Show Vellum”
+      // label without an icon or badge (design §4). onShowMainWindow
       // creates the window if none exists; omitted in tests/headless → the item is simply absent.
       ...(hooks.onShowMainWindow
         ? [{ label: 'Show Vellum', click: () => hooks.onShowMainWindow?.() } as Electron.MenuItemConstructorOptions]

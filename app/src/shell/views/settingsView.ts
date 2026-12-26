@@ -654,7 +654,7 @@ function wireRecall(container: HTMLElement, settings: InstanceSettings): void {
  *  adaptive controller is backed off below its healthy reference (a recent rate-limit reduced the live
  *  ceiling), show an ink-muted "effective N of M — easing off rate limits" caption (NOT brass — it's
  *  transient self-healing the user can't act on, so informational, per the VIZ-10 cry-wolf rule), with
- *  an ember-breathe dot while actively in the cooldown. Absent otherwise (never announces "not
+ *  a pulsing Sprout dot while actively in the cooldown. Absent otherwise (never announces "not
  *  throttled"). A snapshot at mount (like the model picker's "runs as:"); ENG-16: any failure is silent. */
 async function renderScaleRuntime(container: HTMLElement): Promise<void> {
   const el = container.querySelector<HTMLElement>('#scale-throttle');

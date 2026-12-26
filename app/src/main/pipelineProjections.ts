@@ -11,9 +11,9 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createStatusSnapshotStore, type StatusSnapshotStore } from './statusSnapshot';
 import { createProjectionStore, type ProjectionStore, type Projection } from './projectionStore';
-import { computeGraphProjection, type GraphProjection } from '../kb/graphProjection';
+import { computeGraphProjection, makeProjectionTools, type GraphProjection } from '../kb/graphProjection';
 // SPEC-0058 Today: the maintained command-center projection composes the other maintained reads.
-import { makeReadOnlyTools } from '../kb/recallTools'; // for the Today Health walk (buildHealthReport takes RecallTools)
+import { makeReadOnlyTools } from '../kb/recallTools';
 import { assembleTodayProjection, type TodaySources } from '../kb/todayProjection';
 import type { TodayProjection, TodayStation } from '../kb/types';
 import { buildStations } from '../kb/lineStations'; // "one Line, one truth" — byte-identical Status stations
@@ -419,7 +419,12 @@ const graphStore: ProjectionStore<GraphProjection> = createProjectionStore<Graph
     if (active) void saveGraphProjection(active.vaultPath, graph).catch(() => {});
   },
   onError: (err) => getActivePipeline()?.log.child({ scope: 'graph' }).warn('graph.projection-refresh-failed', { err }),
-  onUpdate: (projection) => pushProjectionChanged('graph', projection.builtAt),
+  onUpdate: (projection) => {
+    pushProjectionChanged('graph', projection.builtAt);
+    // Today subscribes to its own composite. Refresh it on first graph readiness and subsequent
+    // changes so the renderer re-reads only after the new counters are available.
+    void refreshTodayProjection();
+  },
 });
 
 /** The render-path graph read (SPEC-0058 STATE-2): the background-maintained last-known-good projection,
@@ -437,8 +442,8 @@ export function refreshGraphProjection(): Promise<void> {
 
 // ── SPEC-0058 Today: the maintained command-center HOME projection ─────────────────────────────────
 // "Today" is the v2 home — a calm one-glance state-of-the-library. It is a COMPOSITE of the reads the
-// other surfaces already maintain: the pipeline status (conversion stats + the Line ribbon + in-flight),
-// the graph projection (Connections), the review queue + open contradictions (the needs-you decisions),
+// other surfaces already maintain: the pipeline status (the Line ribbon + in-flight),
+// the graph projection (all four library totals), the review queue + open contradictions (the needs-you decisions),
 // the activity feed, and Health (dangling/orphans/thin). Like every v2 surface it is a maintained
 // projection (SPEC-0058 STATE-1/7) — the render path reads the INSTANT last-known-good snapshot, never
 // a live vault scan. The expensive parts (the Health walk + the activity-index rebuild) run here on the
@@ -471,38 +476,37 @@ async function gatherSource<T>(label: string, fn: () => Promise<T>, fallback: T)
   }
 }
 
-/** The Today compute (background cadence): compose the maintained projections + the two background
- *  scans (health, activity) into the full Today projection. Reads the EVERGREEN vault root for health
- *  (STATE-7, like the rest of recall). Null when no KB is open. Every individual source is gathered
- *  defensively (graceful-degrade) and the pure `assembleTodayProjection` tolerates null/empty sources. */
+/** Compose Today off the render path. A missing graph means warming, not an empty library. */
 async function computeTodayProjection(): Promise<TodayProjection | null> {
   const a = getActivePipeline();
   if (!a) return null;
   const nowMs = Date.now();
-  // Instant maintained reads (no scan) — the snapshots the status/graph/review stores already keep warm.
-  const status = statusStore.current(); // PipelineStatusView | null (instant, envelope already unwrapped)
-  const graph = graphProjectionForActive()?.data ?? null;
-  const openReviews = reviewProjectionForActive()?.data?.length ?? 0;
-  // Background scans (off the render path). DEV-2's Health re-point will later derive these off the graph
-  // projection, retiring the walk here; the composite shape is unchanged when it does.
   const activity = await gatherSource<ActivityFeedEntry[]>(
     'activity',
     async () => buildFeed((await loadActivityIndex(a.stagingWt)).events),
     [],
   );
+  const contradictions = await gatherSource('contradictions', async () => (await readContradictionDirectives(a.stagingWt)).size, 0);
+  // Graph-triggered refreshes coalesce with an in-flight Today build. Use the warm graph for Health
+  // to avoid an extra vault walk on each push. A persisted snapshot lacks the markdown Health needs.
+  const snapshot = graphProjectionForActive();
+  if (!snapshot || snapshot.data.sourceCount == null) return null;
+  const tools = snapshot.stale ? makeReadOnlyTools(a.vaultPath) : makeProjectionTools(snapshot.data);
   const health = await gatherSource(
     'health',
-    async () => toHealthProjection(await buildHealthReport(makeReadOnlyTools(a.vaultPath)), new Date(nowMs).toISOString()),
+    async () => toHealthProjection(await buildHealthReport(tools), new Date(nowMs).toISOString()),
     null,
   );
-  const contradictions = await gatherSource('contradictions', async () => (await readContradictionDirectives(a.stagingWt)).size, 0);
+  // Read the latest totals at publication even if the graph changed during the background work.
+  const graph = graphProjectionForActive()?.data;
+  if (!graph || getActivePipeline() !== a) return null;
+  const status = statusStore.current();
   const sources: TodaySources = {
-    status,
     graph,
     health,
     activity,
     stations: status ? buildStations(status).map(toTodayStation) : ([] as TodayStation[]),
-    openReviews,
+    openReviews: reviewProjectionForActive()?.data?.length ?? 0,
     contradictions,
     inFlight: status?.inFlight?.length ?? 0,
     lastComposedAgoMs: lastComposedAgoFrom(activity, nowMs),
