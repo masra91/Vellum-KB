@@ -3,12 +3,31 @@ import type {
   AuditEntry,
   ClaimRecord,
   ClaimStatus,
+  ExtractionStatus,
   ReviewRecord,
   SensitivityLabel,
   SourceStatus,
   WorkItemStatus,
 } from '@vellum/core';
 import { getKindStyle } from '../lib/format';
+import { EXTRACTION_LABELS } from '../lib/sourceFiles';
+
+const extractionStyles: Record<ExtractionStatus, [string, string]> = {
+  ready: ['viridian', '✓'],
+  needs_ocr: ['gold', '◷'],
+  pending_extraction: ['slate', '○'],
+  failed: ['oxide', '!'],
+};
+
+export const ExtractionStatusPill: React.FC<{ status: ExtractionStatus }> = ({ status }) => {
+  const [tone, glyph] = extractionStyles[status];
+  return (
+    <span className={`pill pill--${tone}`} data-extraction={status}>
+      <span aria-hidden="true">{glyph}</span>
+      {EXTRACTION_LABELS[status]}
+    </span>
+  );
+};
 
 export const SensitivityPill: React.FC<{ value: SensitivityLabel }> = ({ value }) => {
   const tone =

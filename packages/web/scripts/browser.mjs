@@ -30,6 +30,9 @@ function findFallbackChromiumExecutable() {
 }
 
 export async function launchChromium() {
+  if (process.env.VELLUM_CHROMIUM_PATH) {
+    return chromium.launch({ headless: true, executablePath: process.env.VELLUM_CHROMIUM_PATH });
+  }
   try {
     return await chromium.launch({ headless: true });
   } catch (error) {
@@ -122,4 +125,43 @@ export async function assertViewerLayout(page, label, reduced = false) {
     return found;
   }, reduced);
   if (issues.length) throw new Error(`${label}: ${issues.join(', ')}`);
+}
+
+export async function withPreviewServer(run) {
+  const { preview } = await import('vite');
+  const server = await preview({
+    root: WEB_DIR,
+    preview: { host: '127.0.0.1', port: Number(process.env.VELLUM_PREVIEW_PORT || 4178), strictPort: true },
+  });
+  try {
+    return await run(server.resolvedUrls.local[0].replace(/\/$/, ''));
+  } finally {
+    await server.close();
+  }
+}
+
+function fixture(name, mimeType, title) {
+  return { name, mimeType, title, buffer: fs.readFileSync(path.join(WEB_DIR, 'src/data/files', name)) };
+}
+
+export const scan = fixture('berth-wiring-scan.png', 'image/png', 'Berth 04 · Wiring survey');
+export const spec = fixture('glass-pier-berth-spec.pdf', 'application/pdf', 'Glass Pier · Berth specification');
+
+export async function dropFile(page, file, checkDrag = false) {
+  const dataTransfer = await page.evaluateHandle(({ name, mimeType, bytes }) => {
+    const transfer = new DataTransfer();
+    const content = Uint8Array.from(atob(bytes), (char) => char.charCodeAt(0));
+    transfer.items.add(new File([content], name, { type: mimeType }));
+    return transfer;
+  }, { name: file.name, mimeType: file.mimeType, bytes: file.buffer.toString('base64') });
+  try {
+    const zone = page.locator('.file-drop');
+    await zone.dispatchEvent('dragover', { dataTransfer });
+    await page.locator('.file-drop.is-dragging').waitFor();
+    if (checkDrag) await assertViewerLayout(page, 'highlighted dropzone');
+    await zone.dispatchEvent('drop', { dataTransfer });
+    await page.locator('.selected-file').getByText(file.name, { exact: true }).waitFor();
+  } finally {
+    await dataTransfer.dispose();
+  }
 }

@@ -1,4 +1,5 @@
 import type {
+  AddFileSourceResult,
   AddSourceInput,
   AddSourceResult,
   AuditEntry,
@@ -21,6 +22,8 @@ import type {
   WorkItem,
   WorkItemStatus,
 } from '@vellum/core';
+import { fileMime, fileProblem, isRasterImage, type UploadFileInput } from '../lib/sourceFiles';
+import { demoFiles, extractDemoText } from './demoFiles';
 
 export interface FederatedProviderStatus {
   provider: 'microsoft' | 'google' | 'apple';
@@ -3081,7 +3084,9 @@ export function createSyntheticStore() {
   };
 
   function getDataset(spaceId: string): SpaceDataset {
-    return datasets.get(spaceId) ?? datasets.get('personal-lab')!;
+    const dataset = datasets.get(spaceId);
+    if (!dataset) throw new Error('Study space unavailable.');
+    return dataset;
   }
 
   function computeQueueStats(ds: SpaceDataset): QueueStats {
@@ -3116,20 +3121,126 @@ export function createSyntheticStore() {
   function appendAudit(
     ds: SpaceDataset,
     entry: Omit<AuditEntry, 'tenantId' | 'spaceId' | 'id' | 'sequence' | 'ts'>,
+    ts = new Date().toISOString(),
   ): AuditEntry {
     ds.space.headSequence += 1;
     ds.space.indexSequence = ds.space.headSequence;
-    ds.space.updatedAt = new Date().toISOString();
+    ds.space.updatedAt = ts;
     const created: AuditEntry = {
       tenantId: TENANT,
       spaceId: ds.space.spaceId,
       id: `aud-${ds.space.headSequence}`,
       sequence: ds.space.headSequence,
-      ts: new Date().toISOString(),
+      ts,
       ...entry,
     };
     ds.audit.unshift(created);
     return created;
+  }
+
+  function enqueue(ds: SpaceDataset, source: SourceRecord, type: 'extract_text' | 'extract_source'): string {
+    const id = `wrk-${++idCounter}`;
+    ds.workItems.unshift({
+      tenantId: TENANT,
+      spaceId: source.spaceId,
+      id,
+      type,
+      status: 'queued',
+      priority: 85,
+      depth: 0,
+      inputRefs: [source.id],
+      instructionVersion: 'v1.4.2',
+      payload: type === 'extract_text' ? {
+        sourceId: source.id,
+        sha256: source.contentHash,
+        mimeType: source.mimeType,
+        originalFilename: source.originalFilename,
+        byteSize: source.byteLength,
+        extractionHint: 'ocr',
+      } : { extractEntities: true, extractClaims: true },
+      dependsOn: [],
+      baseSequence: ds.space.headSequence,
+      attempt: 0,
+      maxAttempts: 3,
+      availableAt: source.createdAt,
+      etag: `etag-${ds.space.headSequence + 1}-new`,
+      createdBy: OWNER,
+      createdAt: source.createdAt,
+      updatedAt: source.createdAt,
+      errors: [],
+    });
+    return id;
+  }
+
+  // One immutable Blob and at most one URL per file for this in-memory study.
+  const originals = new Map<string, { blob: Blob; url?: string }>();
+
+  function storeFile(
+    input: UploadFileInput, bytes: Uint8Array<ArrayBuffer>, hash: string, createdAt: string,
+  ): AddFileSourceResult {
+    const ds = getDataset(input.spaceId);
+    const mimeType = fileMime(input.file);
+    const { text, pages } = extractDemoText(bytes, mimeType);
+    const id = `src-${++idCounter}`;
+    const base = `${TENANT}/${input.spaceId}/sources/${id}`;
+    const ready = Boolean(text.trim());
+    const source: SourceRecord = {
+      tenantId: TENANT,
+      spaceId: input.spaceId,
+      id,
+      title: input.title?.trim() || input.file.name,
+      kind: 'document',
+      origin: input.file.name,
+      sensitivity: input.sensitivity,
+      status: 'accepted',
+      authoredByAgent: false,
+      addedBy: OWNER,
+      connectionId: 'web-owner-session',
+      contentHash: hash,
+      byteLength: bytes.byteLength,
+      blobRef: base + '/original',
+      originalBlobRef: base + '/original',
+      textBlobRef: ready ? base + '/text.txt' : undefined,
+      originalFilename: input.file.name,
+      mimeType,
+      extractionStatus: ready ? 'ready' : 'needs_ocr',
+      extractionMethod: !ready ? 'none' : pages ? 'pdf_text_layer' : 'backend_parser',
+      pages,
+      pageCount: pages?.length,
+      preview: text.trim().slice(0, 180).replace(/\n+/g, ' · '),
+      createdAt,
+    };
+    const safeType = isRasterImage(mimeType) || mimeType === 'application/pdf' ? mimeType : 'application/octet-stream';
+    originals.set(base + '/original', { blob: new Blob([bytes], { type: safeType }) });
+    ds.sources.unshift(source);
+    ds.rawContents[id] = text;
+    const workItemType = input.autoEnqueue === false ? undefined : ready ? 'extract_source' : 'extract_text';
+    const workItemId = workItemType && enqueue(ds, source, workItemType);
+    const audit = appendAudit(ds, {
+      action: 'kb.source.upload_file',
+      principalId: OWNER,
+      connectionId: source.connectionId,
+      why: input.why.trim(),
+      subjectIds: { sourceId: id, workItemId },
+      outcome: 'ok',
+      serverSeen: {
+        mimeType, sha256: hash, byteSize: bytes.length, sensitivity: source.sensitivity,
+        extractionStatus: source.extractionStatus, originalFilename: source.originalFilename,
+      },
+    }, createdAt);
+    return { source, workItemId, workItemType, idempotentReplay: false, auditEntryId: audit.id };
+  }
+
+  for (const [index, seed] of demoFiles.entries()) {
+    const bytes = Uint8Array.from(atob(seed.data.split(',')[1]), (char) => char.charCodeAt(0));
+    storeFile({
+      spaceId: 'personal-lab',
+      file: new File([bytes], seed.name, { type: seed.mime }),
+      title: seed.title,
+      sensitivity: 'internal',
+      why: seed.why,
+      autoEnqueue: isRasterImage(seed.mime),
+    }, bytes, seed.hash, makeIso(0.2 - index * 0.1));
   }
 
   return {
@@ -3299,6 +3410,31 @@ export function createSyntheticStore() {
       return { source, rawContent: ds.rawContents[sourceId] ?? source.preview };
     },
 
+    async uploadFileSource(input: UploadFileInput): Promise<AddFileSourceResult> {
+      const issue = fileProblem(input.file);
+      if (issue) throw new Error(issue);
+      if (!input.why.trim()) throw new Error('An audit rationale is required.');
+      const bytes = new Uint8Array(await input.file.arrayBuffer());
+      const digest = await crypto.subtle.digest('SHA-256', bytes);
+      const hash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+      return storeFile(input, bytes, hash, new Date().toISOString());
+    },
+
+    getSourceFileUrl(spaceId: string, sourceId: string, inline = false): string {
+      const source = getDataset(spaceId).sources.find((s) => s.id === sourceId);
+      const original = source?.originalBlobRef && originals.get(source.originalBlobRef);
+      if (!original) throw new Error('Original file unavailable.');
+      if (inline && original.blob.type === 'application/octet-stream') throw new Error('Download only.');
+      return original.url ??= URL.createObjectURL(original.blob);
+    },
+
+    releaseOriginals(): void {
+      for (const original of originals.values()) {
+        if (original.url) URL.revokeObjectURL(original.url);
+      }
+      originals.clear();
+    },
+
     addSource(input: AddSourceInput): AddSourceResult {
       const ds = getDataset(input.spaceId);
       idCounter += 1;
@@ -3325,33 +3461,7 @@ export function createSyntheticStore() {
       ds.sources.unshift(source);
       ds.rawContents[sourceId] = input.content;
 
-      let workItemId: string | undefined;
-      if (input.autoEnqueueExtract !== false) {
-        idCounter += 1;
-        workItemId = `wrk-${idCounter}`;
-        ds.workItems.unshift({
-          tenantId: TENANT,
-          spaceId: ds.space.spaceId,
-          id: workItemId,
-          type: 'extract_source',
-          status: 'queued',
-          priority: 85,
-          depth: 0,
-          inputRefs: [sourceId],
-          instructionVersion: 'v1.4.2',
-          payload: { extractEntities: true, extractClaims: true },
-          dependsOn: [],
-          baseSequence: ds.space.headSequence,
-          attempt: 0,
-          maxAttempts: 3,
-          availableAt: now,
-          etag: `etag-${ds.space.headSequence + 1}-new`,
-          createdBy: OWNER,
-          createdAt: now,
-          updatedAt: now,
-          errors: [],
-        });
-      }
+      const workItemId = input.autoEnqueueExtract === false ? undefined : enqueue(ds, source, 'extract_source');
 
       const auditEntry = appendAudit(ds, {
         action: 'kb.source.add',

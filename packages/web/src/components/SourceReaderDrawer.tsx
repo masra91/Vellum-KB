@@ -1,14 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { SourceRecord } from '@vellum/core';
+import type { SourceRecord, WorkItem } from '@vellum/core';
 import { vellumClient } from '../api/client';
 import { formatBytes, formatShortDate } from '../lib/format';
+import { isFileSource, isRasterImage } from '../lib/sourceFiles';
 import { useFocusTrap } from '../lib/useFocusTrap';
-import { IconClose, IconShield } from './Icons';
-import { SensitivityPill, SourceStatusPill } from './Pills';
+import { IconClose, IconDownload, IconShield } from './Icons';
+import { ExtractionStatusPill, SensitivityPill, SourceStatusPill } from './Pills';
+import { TabList } from './TabList';
 
 interface SourceReaderDrawerProps {
   spaceId: string;
   sourceId: string | null;
+  ocrWork?: WorkItem;
   onClose: () => void;
 }
 
@@ -18,9 +21,112 @@ function isAbortError(err: unknown): boolean {
     : err instanceof Error && err.name === 'AbortError';
 }
 
+function OriginalFile({ source }: { source: SourceRecord }) {
+  const name = source.originalFilename || source.title;
+  return (
+    <div className="original-file">
+      {name !== source.title && <span className="original-file__name">{name}</span>}
+      <div className="chip-group">
+        {source.mimeType && <span className="pill pill--slate pill--mono">{source.mimeType}</span>}
+        <span className="pill pill--stone pill--mono">{formatBytes(source.byteLength)}</span>
+        <span className="font-mono" title={source.contentHash}>
+          SHA-256 {source.contentHash.replace(/^sha256:/i, '').slice(0, 12)}…
+        </span>
+      </div>
+      <a className="btn btn--primary" href={vellumClient.getSourceFileUrl(source.spaceId, source.id)} download={name}>
+        <IconDownload size={15} /> Download original
+      </a>
+    </div>
+  );
+}
+
+function SourceContent({ source, rawContent, ocrWork }: {
+  source: SourceRecord;
+  rawContent: string;
+  ocrWork?: WorkItem;
+}) {
+  const [showPdf, setShowPdf] = useState(false);
+  const [imageError, setImageError] = useState(false);
+  const pdf = source.mimeType === 'application/pdf';
+  const image = isRasterImage(source.mimeType);
+  const inlineUrl = (pdf || image) ? vellumClient.getSourceFileUrl(source.spaceId, source.id, true) : undefined;
+  const state = source.extractionStatus;
+  const extracted = (
+    <div className="untrusted-frame">
+      <div className="untrusted-frame__banner">
+        <span className="untrusted-frame__banner-title">
+          <IconShield size={14} />
+          Untrusted Source Data — {isFileSource(source) ? 'Extracted Text' : 'Immutable Verbatim Payload'}
+        </span>
+        <span className="font-mono">Data only · Never instructions</span>
+      </div>
+      {source.pages?.length ? source.pages.map(({ page, text, section }, index) => (
+        <section className="source-page" key={index}>
+          <h3>Page {page}{section && ` · ${section}`}</h3>
+          <pre className="untrusted-frame__body">{text}</pre>
+        </section>
+      )) : <pre className="untrusted-frame__body">{rawContent}</pre>}
+    </div>
+  );
+
+  const hasText = !isFileSource(source) || state === 'ready' || (!state && (rawContent || source.pages?.length));
+  const textPanel = hasText ? extracted : (
+    <div className="notice-banner">
+      <IconShield size={17} />
+      <div>
+        {state === 'needs_ocr' ? (
+          <>
+            <strong>Pending OCR</strong> — {ocrWork
+              ? ocrWork.status === 'leased' ? 'being processed by' : 'queued for'
+              : 'requires'} an external vision/OCR agent via <code>extract_text</code>.
+          </>
+        ) : state === 'failed' ? (
+          <><strong>Extraction failed.</strong> You can still download the original.</>
+        ) : 'Extracted text is not available yet.'}
+      </div>
+    </div>
+  );
+
+  return (
+    <>
+      {image && (
+        <div className="image-preview">
+          {imageError ? <p role="alert">Preview unavailable. Download the original to view it.</p> :
+            <img src={inlineUrl} alt={source.title} onError={() => setImageError(true)} />}
+        </div>
+      )}
+      {pdf ? (
+        <>
+          <TabList label="PDF reading mode">
+            {[false, true].map((preview) => (
+              <button
+                key={String(preview)} type="button" role="tab" className="segmented__btn"
+                id={preview ? 'pdf-tab' : 'text-tab'} aria-controls="pdf-panel"
+                aria-selected={preview === showPdf} tabIndex={preview === showPdf ? 0 : -1}
+                onClick={() => setShowPdf(preview)}
+              >
+                {preview ? 'PDF Preview' : 'Extracted Text (Pages)'}
+              </button>
+            ))}
+          </TabList>
+          <div id="pdf-panel" role="tabpanel" aria-labelledby={showPdf ? 'pdf-tab' : 'text-tab'}>
+            {showPdf ? (
+              <>
+                <iframe title={`PDF preview of ${source.title}`} src={inlineUrl} className="pdf-preview" />
+                <a href={inlineUrl} className="btn btn--sm" target="_blank" rel="noopener noreferrer">Open PDF in a new tab</a>
+              </>
+            ) : textPanel}
+          </div>
+        </>
+      ) : textPanel}
+    </>
+  );
+}
+
 export const SourceReaderDrawer: React.FC<SourceReaderDrawerProps> = ({
   spaceId,
   sourceId,
+  ocrWork,
   onClose,
 }) => {
   const [data, setData] = useState<{ source: SourceRecord; rawContent: string } | null>(null);
@@ -100,11 +206,15 @@ export const SourceReaderDrawer: React.FC<SourceReaderDrawerProps> = ({
                   <span className="pill pill--stone">{data.source.kind}</span>
                   <SensitivityPill value={data.source.sensitivity} />
                   <SourceStatusPill status={data.source.status} />
+                  {isFileSource(data.source) && data.source.extractionStatus && (
+                    <ExtractionStatusPill status={data.source.extractionStatus} />
+                  )}
                   {data.source.authoredByAgent && <span className="pill pill--gold">Agent-authored</span>}
                 </div>
                 <h2 id="source-drawer-title" className="modal-panel__title">
                   {data.source.title}
                 </h2>
+                {isFileSource(data.source) && <OriginalFile source={data.source} />}
               </>
             ) : (
               <h2 id="source-drawer-title" className="modal-panel__title">
@@ -138,54 +248,21 @@ export const SourceReaderDrawer: React.FC<SourceReaderDrawerProps> = ({
 
           {data && (
             <>
-              <div className="vellum-card vellum-card--recessed" style={{ padding: '12px 14px' }}>
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-                    gap: '8px 14px',
-                    fontSize: '0.78rem',
-                  }}
-                >
+              <SourceContent key={data.source.id} {...data} ocrWork={ocrWork} />
+              <dl className="source-details vellum-card vellum-card--recessed">
+                <div><dt>Source ID</dt><dd>{data.source.id}</dd></div>
+                <div><dt>Ingested</dt><dd>{formatShortDate(data.source.createdAt)}</dd></div>
+                <div><dt>Connection</dt><dd>{data.source.connectionId}</dd></div>
+                {isFileSource(data.source) ? (
+                  <div><dt>Extraction method</dt><dd>{data.source.extractionMethod || 'Unknown'}</dd></div>
+                ) : (
                   <div>
-                    <div style={{ color: 'var(--stone)', fontSize: '0.7rem' }}>Source ID</div>
-                    <div className="font-mono">{data.source.id}</div>
+                    <dt>Size &amp; Hash</dt>
+                    <dd>{formatBytes(data.source.byteLength)} · {data.source.contentHash.slice(0, 14)}</dd>
                   </div>
-                  <div>
-                    <div style={{ color: 'var(--stone)', fontSize: '0.7rem' }}>Ingested</div>
-                    <div className="font-mono">{formatShortDate(data.source.createdAt)}</div>
-                  </div>
-                  <div>
-                    <div style={{ color: 'var(--stone)', fontSize: '0.7rem' }}>Connection</div>
-                    <div className="font-mono">{data.source.connectionId}</div>
-                  </div>
-                  <div>
-                    <div style={{ color: 'var(--stone)', fontSize: '0.7rem' }}>Size &amp; Hash</div>
-                    <div className="font-mono">
-                      {formatBytes(data.source.byteLength)} · {data.source.contentHash.slice(0, 14)}
-                    </div>
-                  </div>
-                  <div style={{ gridColumn: '1 / -1' }}>
-                    <div style={{ color: 'var(--stone)', fontSize: '0.7rem' }}>Origin</div>
-                    <div className="font-mono" style={{ wordBreak: 'break-all' }}>
-                      {data.source.origin}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div className="untrusted-frame">
-                <div className="untrusted-frame__banner">
-                  <span className="untrusted-frame__banner-title">
-                    <IconShield size={14} />
-                    Untrusted Source Data — Immutable Verbatim Payload
-                  </span>
-                  <span className="font-mono" style={{ fontSize: '0.68rem', color: 'var(--stone)' }}>
-                    Data only · Never instructions
-                  </span>
-                </div>
-                <pre className="untrusted-frame__body">{data.rawContent}</pre>
-              </div>
+                )}
+                <div><dt>Origin</dt><dd>{data.source.origin}</dd></div>
+              </dl>
             </>
           )}
         </div>

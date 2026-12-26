@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import type { SensitivityLabel, SourceKind, SourceRecord, SourceStatus } from '@vellum/core';
 import { formatBytes, formatShortDate } from '../lib/format';
+import { EXTRACTION_LABELS, fileBadge, isFileSource } from '../lib/sourceFiles';
 import { IconPlus, IconSearch, IconShield } from '../components/Icons';
-import { SensitivityPill, SourceStatusPill } from '../components/Pills';
+import { ExtractionStatusPill, SensitivityPill, SourceStatusPill } from '../components/Pills';
 
 interface SourcesViewProps {
   sources: SourceRecord[];
@@ -20,23 +21,25 @@ export const SourcesView = React.memo(function SourcesView({
   const [search, setSearch] = useState('');
   const [kindFilter, setKindFilter] = useState<SourceKind | 'all'>('all');
   const [sensitivityFilter, setSensitivityFilter] = useState<SensitivityLabel | 'all'>('all');
+  const [extraction, setExtraction] = useState<'all' | 'needs_ocr' | 'ready'>('all');
   const [statusFilter, setStatusFilter] = useState<SourceStatus | 'all'>('all');
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return sources.filter((s) => {
+      if (extraction !== 'all' && (!isFileSource(s) || s.extractionStatus !== extraction)) return false;
       if (kindFilter !== 'all' && s.kind !== kindFilter) return false;
       if (sensitivityFilter !== 'all' && s.sensitivity !== sensitivityFilter) return false;
       if (statusFilter !== 'all' && s.status !== statusFilter) return false;
       if (
         q &&
-        !`${s.title} ${s.preview} ${s.origin} ${s.connectionId}`.toLowerCase().includes(q)
+        !`${s.title} ${s.preview} ${s.origin} ${s.originalFilename ?? ''} ${s.connectionId}`.toLowerCase().includes(q)
       ) {
         return false;
       }
       return true;
-    });
-  }, [sources, search, kindFilter, sensitivityFilter, statusFilter]);
+    }).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }, [sources, search, kindFilter, sensitivityFilter, statusFilter, extraction]);
 
   return (
     <div className="view-enter">
@@ -114,6 +117,14 @@ export const SourcesView = React.memo(function SourcesView({
           <option value="pending_review">Pending review</option>
           <option value="blocked">Blocked</option>
         </select>
+        <div className="chip-group" role="group" aria-label="Filter by extraction status">
+          {(['all', 'needs_ocr', 'ready'] as const).map((value) => (
+            <button key={value} className="filter-chip" type="button"
+              aria-pressed={value === extraction} onClick={() => setExtraction(value)}>
+              {value === 'all' ? 'All' : EXTRACTION_LABELS[value]}
+            </button>
+          ))}
+        </div>
       </div>
 
       {withheldCount > 0 && (
@@ -143,9 +154,12 @@ export const SourcesView = React.memo(function SourcesView({
             >
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                  <span className="pill pill--stone">{src.kind}</span>
+                  {isFileSource(src)
+                    ? <span className="pill pill--deep pill--mono">{fileBadge(src)}</span>
+                    : <span className="pill pill--stone">{src.kind}</span>}
                   <SensitivityPill value={src.sensitivity} />
                   <SourceStatusPill status={src.status} />
+                  {isFileSource(src) && src.extractionStatus && <ExtractionStatusPill status={src.extractionStatus} />}
                   {src.authoredByAgent && <span className="pill pill--gold">Agent-authored</span>}
                 </div>
                 <span className="font-mono" style={{ fontSize: '0.72rem', color: 'var(--stone)' }}>
@@ -154,10 +168,11 @@ export const SourcesView = React.memo(function SourcesView({
               </div>
 
               <h2 className="source-card__title">{src.title}</h2>
-              <p className="source-card__preview">{src.preview}</p>
+              <p className="source-card__preview">{src.preview || src.originalFilename}</p>
 
               <div className="source-card__meta">
                 <span className="font-mono">{formatBytes(src.byteLength)}</span>
+                {src.pageCount != null && <span>· {src.pageCount} {src.pageCount === 1 ? 'page' : 'pages'}</span>}
                 <span>·</span>
                 <span className="font-mono">{src.connectionId}</span>
                 <span>·</span>

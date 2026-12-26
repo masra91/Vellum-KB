@@ -1,14 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { assertViewerLayout, launchChromium, WEB_DIR, withLocalServer } from './browser.mjs';
+import { expect } from '@playwright/test';
+import { assertViewerLayout, dropFile, launchChromium, scan, spec, withLocalServer, withPreviewServer } from './browser.mjs';
 
 const OUT_DIR =
   process.env.VELLUM_SHOTS_DIR ||
   '/Users/masonallen/.clubhouse/scratch/durable_1796088463808_4dr4jw/vellum-viewer-shots';
-const PORT = Number(process.env.VELLUM_PREVIEW_PORT || 4178);
 const EXTERNAL_URL = process.env.VELLUM_BASE_URL || '';
 
-async function captureViews(baseUrl, live) {
+async function captureViews(baseUrl, live, seedLocal = false) {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const consoleErrors = [];
   const pageErrors = [];
@@ -21,6 +21,18 @@ async function captureViews(baseUrl, live) {
       deviceScaleFactor: 2,
     });
     const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+
+    // Never write on VELLUM_BASE_URL. Only seed the disposable --live instance.
+    if (seedLocal) {
+      for (const { name, mimeType, buffer, title } of [scan, spec]) {
+        const response = await context.request.post(baseUrl + '/api/spaces/personal-lab/files', {
+          multipart: { file: { name, mimeType, buffer }, title, sensitivity: 'internal',
+            why: 'Preserve the berth survey and interface specification.', autoEnqueue: String(name === scan.name) },
+        });
+        await expect(response).toBeOK();
+      }
+    }
 
     page.on('console', (msg) => {
       if (msg.type() === 'error') {
@@ -76,7 +88,37 @@ async function captureViews(baseUrl, live) {
     // 05: Sources Light (with Reader Drawer closed so grid shines)
     await nav.getByRole('button', { name: 'Sources' }).click();
     await page.waitForSelector('.sources-grid');
+    const photo = page.locator('.source-card').filter({ has: page.locator('[data-extraction="needs_ocr"]'), hasText: 'PNG' }).first();
+    await expect(photo).toBeInViewport();
+    await expect(page.locator('.source-card [data-extraction="ready"]').first()).toBeInViewport();
+    await expect(page.locator('.source-card [data-extraction="ready"]').first()).toContainText('Text extracted');
+    await page.mouse.move(0, 0);
     await capture('05-sources-light.png', 'Sources Light');
+
+    // 14–15: Capture the selected draft without submitting it, then inspect the original.
+    await page.locator('main').getByRole('button', { name: 'Add Source' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('tab', { name: 'Upload File' }).click();
+    await dropFile(page, spec, true);
+    await expect(dialog.getByLabel('Title (optional)')).toHaveValue(spec.name);
+    await dialog.getByLabel('Sensitivity ceiling').selectOption('internal');
+    await dialog.getByLabel(/Audit rationale/).fill('Record the shore interface and acceptance procedure for berth 04.');
+    await dialog.getByLabel(/Audit rationale/).blur();
+    await page.mouse.move(0, 0);
+    await capture('14-upload-file-modal-light.png', 'Selected file and upload controls');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+
+    await photo.click();
+    await page.mouse.move(0, 0);
+    await expect(dialog.locator('[data-extraction="needs_ocr"]')).toContainText('Pending OCR');
+    await expect(dialog.getByRole('link', { name: 'Download original' })).toBeVisible();
+    const image = dialog.getByRole('img');
+    await expect(image).toBeVisible();
+    await image.evaluate((el) => el.decode());
+    await capture('15-source-file-preview-light.png', 'Inline image and original download');
+    await page.keyboard.press('Escape');
+    await expect(photo).toBeFocused();
 
     // 06: Claims — Disputed / Contradictions tab
     await nav.getByRole('button', { name: 'Entities & Claims' }).click();
@@ -152,26 +194,17 @@ async function captureViews(baseUrl, live) {
       throw new Error(`Uncaught page errors detected:\n${pageErrors.join('\n')}`);
     }
 
-    console.log('ALL 13 SCREENSHOTS CAPTURED WITH ZERO ERRORS, ZERO OVERFLOW, AND ZERO LEFT-BORDER STRIPES!');
+    console.log('ALL 15 SCREENSHOTS CAPTURED WITH ZERO ERRORS, ZERO OVERFLOW, AND ZERO LEFT-BORDER STRIPES!');
   } finally {
     if (browser) await browser.close();
   }
 }
 
 async function main() {
-  if (process.argv.includes('--live')) return withLocalServer((url) => captureViews(url, true));
+  if (process.argv.includes('--live')) return withLocalServer((url) => captureViews(url, true, true));
   if (EXTERNAL_URL) return captureViews(EXTERNAL_URL, true);
 
-  const { preview } = await import('vite');
-  const server = await preview({
-    root: WEB_DIR,
-    preview: { host: '127.0.0.1', port: PORT, strictPort: true },
-  });
-  try {
-    await captureViews(`http://127.0.0.1:${PORT}`, false);
-  } finally {
-    await server.close();
-  }
+  return withPreviewServer((url) => captureViews(url, false));
 }
 
 main().catch((err) => {

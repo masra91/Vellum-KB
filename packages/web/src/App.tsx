@@ -34,6 +34,7 @@ import {
 } from './components/Icons';
 import { LatticeMark } from './components/LatticeMark';
 import { SourceReaderDrawer } from './components/SourceReaderDrawer';
+import { EXTRACTION_LABELS, isFileSource } from './lib/sourceFiles';
 import { useFocusTrap } from './lib/useFocusTrap';
 import { AuditView } from './views/AuditView';
 import { EntitiesClaimsView, type EntitiesClaimsTab } from './views/EntitiesClaimsView';
@@ -862,9 +863,18 @@ export const App: React.FC = () => {
           if (!isCurrentSessionAndSpace(sessionGen, spaceId)) return;
           notify(msg);
         }}
-        onCreated={(title, workItemId) => {
+        onCreated={({ source, workItemId, workItemType }) => {
           if (!isCurrentSessionAndSpace(sessionGen, spaceId)) return;
           void loadSpaceData(spaceId);
+          const { title, extractionStatus } = source;
+          if (isFileSource(source)) {
+            const state = source.status === 'pending_review' ? 'Pending review'
+              : extractionStatus ? EXTRACTION_LABELS[extractionStatus] : 'Original saved';
+            const queued = workItemType === 'extract_text' || extractionStatus === 'needs_ocr'
+              ? 'agent OCR' : 'entity and claim extraction';
+            notify(`Uploaded “${title}”. ${state}${workItemId ? ` · ${queued} queued (${workItemId})` : ''}.`);
+            return;
+          }
           notify(
             workItemId
               ? `Saved immutable source “${title}” & queued extraction (${workItemId}).`
@@ -877,6 +887,9 @@ export const App: React.FC = () => {
         key={`source-reader:${sessionGen}:${spaceId}`}
         spaceId={spaceId}
         sourceId={spaceReady ? readerSourceId : null}
+        ocrWork={readerSourceId && spaceReady ? bundle?.queueItems.find((item) =>
+          item.type === 'extract_text' && item.inputRefs.includes(readerSourceId) &&
+          (item.status === 'queued' || item.status === 'leased')) : undefined}
         onClose={() => setReaderSourceId(null)}
       />
 

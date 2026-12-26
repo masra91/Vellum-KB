@@ -12,7 +12,7 @@ const FOCUSABLE_SELECTOR = [
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
   const nodes = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
   return nodes.filter((el) => {
-    if (el.hasAttribute('disabled') || el.getAttribute('aria-hidden') === 'true') return false;
+    if (el.matches(':disabled, [tabindex="-1"], [aria-hidden="true"]')) return false;
     if (el.closest('[inert]')) return false;
     const style = window.getComputedStyle(el);
     return style.display !== 'none' && style.visibility !== 'hidden';
