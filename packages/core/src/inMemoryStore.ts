@@ -26,8 +26,8 @@ import type {
   WorkItem,
   WorkItemStatus,
 } from './contracts.js';
-import { type AuditInput, clearance, now, Operation, Partition } from './partition.js';
-import { sanitizeWorkItem } from './workErrors.js';
+import { type AuditInput, auditFacts, clearance, now, Operation, Partition } from './partition.js';
+import { sanitizeAuditEntry, sanitizeWorkItem } from './workErrors.js';
 import * as queue from './queue.js';
 import { newUlid } from './ulid.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
@@ -53,6 +53,10 @@ function canAudit(p: PrincipalContext) {
   return p.scopes.includes('admin') || p.scopes.includes('audit_read');
 }
 
+function sourceMetadata(p: PrincipalContext, source: SourceRecord) {
+  return p.scopes.includes('admin') || p.scopes.includes('read_sources') ? source : { ...source, preview: '' };
+}
+
 interface Options {
   write?: boolean;
   scope?: ConnectionScope;
@@ -64,12 +68,12 @@ interface Options {
 export class InMemorySpaceStore implements SpaceStore {
   private readonly partitions = new Map<string, Partition>();
 
-  private readonly globalAudit: AuditEntry[] = [];
+  private readonly globalAudit = new Map<string, AuditEntry[]>();
 
   close() {
     for (const d of this.partitions.values()) d.index.close();
     this.partitions.clear();
-    this.globalAudit.length = 0;
+    this.globalAudit.clear();
   }
 
   async getSpace(tenantId: string, spaceId: string) {
@@ -117,16 +121,22 @@ export class InMemorySpaceStore implements SpaceStore {
     const d = this.partitions.get(partitionKey(entry.tenantId, entry.spaceId));
     if (d) return structuredClone(d.append(entry));
     if (entry.action !== 'auth.denied') throw new Error('Space not found');
+    return this.appendGlobalDenial(entry);
+  }
+
+  private appendGlobalDenial(entry: AuditInput) {
     assertText(entry.why, 'Audit why');
-    const denial = {
+    const log = this.globalAudit.get(entry.tenantId) ?? [];
+    const denial = sanitizeAuditEntry({
       ...entry,
       spaceId: '_global',
-      serverSeen: { ...entry.serverSeen, requestedSpaceId: entry.spaceId },
+      serverSeen: { ...auditFacts(entry), requestedSpaceId: entry.spaceId },
       id: newUlid(),
       ts: entry.ts ?? now(),
-      sequence: this.globalAudit.length + 1,
-    };
-    this.globalAudit.push(structuredClone(denial));
+      sequence: log.length + 1,
+    });
+    log.push(structuredClone(denial));
+    this.globalAudit.set(entry.tenantId, log);
     return denial;
   }
 
@@ -140,17 +150,18 @@ export class InMemorySpaceStore implements SpaceStore {
   ): T {
     const key = partitionKey(p.tenantId, spaceId);
     const current = this.partitions.get(key);
-    if (!current) throw new Error('Space access denied');
-    const max = clearance(p, current.space);
-    const role = current.space.members.find((m) => m.principalId === p.principalId)?.role;
+    const max = current && clearance(p, current.space);
+    const role = current?.space.members.find((m) => m.principalId === p.principalId)?.role;
     if (
+      !current ||
       !max ||
       !(p.scopes.includes(scope) || p.scopes.includes('admin')) ||
       (write && role === 'reader') ||
       (['review_decide', 'queue_admin'].includes(scope) && role !== 'owner')
     ) {
-      current.append({
-        ...current.key,
+      const denial: AuditInput = {
+        tenantId: p.tenantId,
+        spaceId,
         action: 'auth.denied',
         principalId: p.principalId,
         connectionId: p.connectionId,
@@ -158,7 +169,9 @@ export class InMemorySpaceStore implements SpaceStore {
         outcome: 'rejected',
         subjectIds: {},
         serverSeen: { action, scope },
-      });
+      };
+      if (current) current.append(denial);
+      else this.appendGlobalDenial(denial);
       throw new Error('Space access denied');
     }
     const data = write ? current.draft() : current;
@@ -275,10 +288,7 @@ export class InMemorySpaceStore implements SpaceStore {
       'List source records',
       (op) => {
         const { visible, withheldCount } = op.filter([...op.data.sources.values()].map((row) => row.source));
-        const sources =
-          p.scopes.includes('admin') || p.scopes.includes('read_sources')
-            ? visible
-            : visible.map((source) => ({ ...source, preview: '' }));
+        const sources = visible.map((source) => sourceMetadata(p, source));
         return { sources, withheldCount };
       },
       { scope: 'read' },
@@ -489,10 +499,13 @@ export class InMemorySpaceStore implements SpaceStore {
       return {
         sources: [...d.sources.values()]
           .map((s) => s.source)
-          .filter((s) => Date.parse(s.createdAt) > cutoff && op.visible(s.id)),
+          .filter((s) => Date.parse(s.createdAt) > cutoff && op.visible(s.id))
+          .map((source) => sourceMetadata(p, source)),
         entities: [...d.entities.values()].filter((e) => Date.parse(e.updatedAt) > cutoff && op.visible(e.id)),
         claims: [...d.claims.values()].filter((c) => Date.parse(c.updatedAt) > cutoff && op.visible(c.id)),
-        auditEntries: canAudit(p) ? d.audit.filter((a) => Date.parse(a.ts) > cutoff && op.readableAudit(a)) : [],
+        auditEntries: canAudit(p)
+          ? d.audit.filter((a) => Date.parse(a.ts) > cutoff && op.readableAudit(a)).map(sanitizeAuditEntry)
+          : [],
       };
     });
   }
@@ -770,13 +783,13 @@ export class InMemorySpaceStore implements SpaceStore {
           (!f.subjectId || Object.values(a.subjectIds).includes(f.subjectId)) &&
           (!f.since || Date.parse(a.ts) >= Date.parse(f.since)) &&
           (!f.until || Date.parse(a.ts) <= Date.parse(f.until)) &&
-          (!text || JSON.stringify(a).toLowerCase().includes(text)),
+          (!text || JSON.stringify(sanitizeAuditEntry(a)).toLowerCase().includes(text)),
       );
       const remaining = entries.filter((a) => a.sequence < cursor).reverse();
       const page = take(remaining, Math.max(1, f.limit ?? 100));
       op.seen.totalMatched = entries.length;
       return {
-        entries: page,
+        entries: page.map(sanitizeAuditEntry),
         totalMatched: entries.length,
         nextCursor: remaining.length > page.length ? String(page.at(-1)!.sequence) : undefined,
       };
@@ -799,7 +812,7 @@ export class InMemorySpaceStore implements SpaceStore {
           auditEntries: audit.length,
         },
         queue: op.stats(),
-        recentAudit: audit.slice(-10).reverse(),
+        recentAudit: audit.slice(-10).reverse().map(sanitizeAuditEntry),
       };
     });
   }

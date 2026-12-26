@@ -1,50 +1,50 @@
-import type { WorkItem } from './contracts.js';
+import type { AuditEntry, WorkItem } from './contracts.js';
 
 /**
  * Starts directly at a keyword word boundary (NO leading optional quantifiers)
  * so scanning non-matching backslash/quote runs is strictly O(n).
  */
 const SECRET_KEY_RE =
-  /\b(?:AccountKey|SharedAccessSignature|sig|token|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret|password|passwd|pwd|api[_-]?key|authorization|x-api-key|cookie|set-cookie)\b/gi;
+  /\b(?:AccountKey|SharedAccessSignature|sig|token|lease[_-]?token|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret|password|passwd|pwd|api[_-]?key|authorization|x-api-key|cookie|set-cookie)\b/gi;
 
 const ABS_PATH_RE =
-  /(?:file:\/\/\/[^\s:'"`,;)\]}]+|(?<!:\/\/)(?<!\/)\/(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,10}(?::\d+)*|[A-Za-z]:\\(?:[^\s:'"`,;)\]}]+\\)*[^\s:'"`,;)\]}]+\.[A-Za-z0-9]{1,10}(?::\d+)*)/g;
+  /(?:file:\/\/\/[^\s:'"`,;)\]}]+|(?<!:\/\/)(?<!\/)\/(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,10}(?::\d+)*|[A-Za-z]:\\+(?:[^\\\s:'"`,;)\]}]+\\+)*[^\\\s:'"`,;)\]}]+\.[A-Za-z0-9]{1,10}(?::\d+)*)/g;
 
 function isWs(ch: string | undefined): boolean {
   return ch !== undefined && /\s/.test(ch);
 }
 
 /**
- * Single-pass O(n) stack-frame stripper (handles spaces, tabs, NBSP without `\s+at\s+` backtracking).
+ * Only a literal "at" can start a candidate. Its lookahead consumes whitespace,
+ * at most one name and another whitespace run (disjoint alphabets). Each run
+ * can be inspected by at most two adjacent candidates, even for "at at at".
+ * Remember the first opening parenthesis until a ')' confirms it. Never rescan
+ * the tail looking for a close, and still catch a later bare absolute path.
  */
 function stripStackFrames(input: string): string {
   const keptLines: string[] = [];
-  for (const rawLine of input.split(/\r?\n/)) {
-    const trimmedStart = rawLine.trimStart();
-    if (trimmedStart.startsWith('at') && isWs(trimmedStart[2])) continue;
+  const frame = /(?<=\s)at\s+(?:(?:[A-Za-z0-9_$.<>]+\s+)?\(|\/|[A-Za-z]:\\)|\)/g;
+  const absolutePath = /\/|file:\/\/|[A-Za-z]:\\/y;
+  for (const line of input.split(/\r?\n/)) {
+    const start = line.trimStart();
+    if (start.startsWith('at') && isWs(start[2])) continue;
 
-    // Strip inline `<ws>at<ws>fn (/path:1:2)` or `<ws>at<ws>/path:1:2` suffix in linear time.
-    let line = rawLine;
-    let searchFrom = 1;
-    while (searchFrom < line.length) {
-      const idx = line.indexOf('at', searchFrom);
-      if (idx === -1) break;
-      if (isWs(line[idx - 1]) && isWs(line[idx + 2])) {
-        const rest = line.slice(idx + 3).trimStart();
-        if (
-          rest.startsWith('/') ||
-          /^[A-Za-z]:\\/.test(rest) ||
-          /^(?:[A-Za-z0-9_$.<>]+\s+)?\([^)]*\)/.test(rest)
-        ) {
-          let cut = idx - 1;
-          while (cut > 0 && isWs(line[cut - 1])) cut -= 1;
-          line = line.slice(0, cut);
-          break;
-        }
+    let pending = -1;
+    let cut = line.length;
+    frame.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = frame.exec(line))) {
+      if (match[0] === ')' && pending < 0) continue;
+      if (match[0].endsWith('(')) {
+        if (pending < 0) pending = match.index;
+        // A truncated frame with an absolute path still exposes internals.
+        absolutePath.lastIndex = frame.lastIndex;
+        if (!absolutePath.test(line)) continue;
       }
-      searchFrom = idx + 2;
+      cut = pending < 0 ? match.index : pending;
+      break;
     }
-    keptLines.push(line);
+    keptLines.push(cut === line.length ? line : line.slice(0, cut).trimEnd());
   }
   return keptLines.join('\n');
 }
@@ -160,4 +160,16 @@ export function sanitizeWorkItem(item: WorkItem): WorkItem {
     ...item,
     errors: item.errors.map((e) => ({ ...e, message: sanitizeWorkError(e.message) })),
   };
+}
+
+/** Redact error diagnostics without rewriting the original audit history. */
+export function sanitizeAuditEntry<T extends Pick<AuditEntry, 'action' | 'why' | 'serverSeen'>>(entry: T): T {
+  const { action, serverSeen } = entry;
+  const workerFailure = action === 'queue.fail' || action === 'queue.dead_letter';
+  const hasError = Object.hasOwn(serverSeen, 'error');
+  if (!workerFailure && !hasError) return entry;
+  const why = workerFailure ? sanitizeWorkError(entry.why) || 'Worker reported failure' : entry.why;
+  if (!hasError) return { ...entry, why };
+  const error = typeof serverSeen.error === 'string' ? sanitizeWorkError(serverSeen.error) : '';
+  return { ...entry, why, serverSeen: { ...serverSeen, error: error || 'Operation failed' } };
 }

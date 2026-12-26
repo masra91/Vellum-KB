@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {
   SENSITIVITY_LABELS,
+  sanitizeAuditEntry,
   type AuditAction,
   type ClaimRecord,
   type ConnectionScope,
@@ -14,6 +15,7 @@ import {
   type WorkItemStatus,
 } from '@vellum/core';
 import { z } from 'zod';
+import { hasReservedKey, isIsoTimestamp } from './validation.js';
 import {
   enforceAccess,
   isSpaceAllowed,
@@ -103,8 +105,6 @@ const VALID_AUDIT_ACTIONS = new Set<AuditAction>([
 ]);
 
 const NonBlankWhySchema = z.string().trim().min(1, 'why must be a non-empty string');
-const ISO_TIMESTAMP_RE =
-  /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
 
 const RestAddSourceBodySchema = z
   .object({
@@ -158,7 +158,7 @@ function mapDomainErrorToStatus(err: unknown): number {
     }
   }
   const msg = err instanceof Error ? err.message : '';
-  if (/not found/i.test(msg)) return 404;
+  if (/not found|^Dead letter unavailable$/i.test(msg)) return 404;
   if (/forbidden|not permitted|not allowed|denied/i.test(msg)) return 403;
   if (/conflict|stale|lease|dead_letter|already resolved|etag/i.test(msg)) return 409;
   if (/invalid|required|must be/i.test(msg)) return 400;
@@ -220,11 +220,14 @@ async function readJsonBody(req: IncomingMessage, maxBodyBytes: number): Promise
     throw new HttpError(400, 'Request body is required');
   }
 
+  let body: unknown;
   try {
-    return JSON.parse(text) as unknown;
+    body = JSON.parse(text);
   } catch {
     throw new HttpError(400, 'Malformed JSON request body');
   }
+  if (hasReservedKey(body)) throw new HttpError(400, 'Reserved JSON key');
+  return body;
 }
 
 function assertJsonContentType(req: IncomingMessage): void {
@@ -239,11 +242,18 @@ function assertJsonContentType(req: IncomingMessage): void {
 function validateSameOriginIfPresent(req: IncomingMessage, configuredOrigin?: string): void {
   const rawOrigin = req.headers.origin;
   const origin = Array.isArray(rawOrigin) ? rawOrigin[0] : rawOrigin;
-  if (!origin) return;
+  if (origin === undefined) return;
 
   let parsedOrigin: URL;
   try {
     parsedOrigin = new URL(origin);
+    if (
+      !['http:', 'https:'].includes(parsedOrigin.protocol) ||
+      parsedOrigin.username || parsedOrigin.password ||
+      parsedOrigin.pathname !== '/' || parsedOrigin.search || parsedOrigin.hash
+    ) {
+      throw new Error('Invalid origin');
+    }
   } catch {
     throw new HttpError(403, 'Forbidden: invalid Origin header');
   }
@@ -279,7 +289,7 @@ function validateSameOriginIfPresent(req: IncomingMessage, configuredOrigin?: st
 function parseIsoTimestampParam(raw: string | null, name: string): string | undefined {
   if (raw === null || raw === '') return undefined;
   const trimmed = raw.trim();
-  if (!ISO_TIMESTAMP_RE.test(trimmed) || Number.isNaN(Date.parse(trimmed))) {
+  if (!isIsoTimestamp(trimmed)) {
     throw new HttpError(400, `Invalid query parameter '${name}': expected ISO-8601 timestamp`);
   }
   return trimmed;
@@ -395,14 +405,11 @@ async function handleMcpRequest(
     return;
   }
 
-  if (method === 'POST' || method === 'DELETE') {
-    if (options.mode === 'local-synthetic' || options.mode === 'synthetic') {
-      validateSameOriginIfPresent(req, options.expectedOrigin);
-    }
-  }
+  validateSameOriginIfPresent(req, options.expectedOrigin);
 
   let parsedBody: unknown;
   if (method === 'POST') {
+    assertJsonContentType(req);
     parsedBody = await readJsonBody(req, maxBodyBytes);
   }
 
@@ -514,7 +521,7 @@ async function handleApiRequest(
       return;
     }
     const overview = await store.getOverview(principal, spaceId);
-    sendJson(res, 200, overview);
+    sendJson(res, 200, { ...overview, recentAudit: overview.recentAudit.map(sanitizeAuditEntry) });
     return;
   }
 
@@ -802,10 +809,9 @@ async function handleApiRequest(
       }
       status = rawStatus as WorkItemStatus;
     }
-    const [stats, items] = await Promise.all([
-      store.getQueueStats(principal, spaceId),
-      store.listWorkItems(principal, spaceId, status),
-    ]);
+    // A failed membership check must stop the request after one denial.
+    const stats = await store.getQueueStats(principal, spaceId);
+    const items = await store.listWorkItems(principal, spaceId, status);
     sendJson(res, 200, { stats, items: items.map(sanitizeWorkItem) });
     return;
   }
@@ -876,7 +882,7 @@ async function handleApiRequest(
       limit,
       cursor: url.searchParams.get('cursor') || undefined,
     });
-    sendJson(res, 200, result);
+    sendJson(res, 200, { ...result, entries: result.entries.map(sanitizeAuditEntry) });
     return;
   }
 

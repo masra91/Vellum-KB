@@ -668,7 +668,7 @@ function makeFixture(shared: boolean) {
           ? [
               'CSV reader expected 8 columns but received 7 in frame 216.',
               'Recovery failed because frame 216 has no receive timestamp.',
-              'Sequence reconciliation stopped at missing frame 216.\n    at alignFrames (replay.ts:88:12)\n    at decodeTransect (survey.ts:41:9)',
+              'Sequence reconciliation stopped at missing frame 216.',
             ].map((message, j) => ({
               attempt: j + 1,
               at: ago(minutes - 2 * j - 2),

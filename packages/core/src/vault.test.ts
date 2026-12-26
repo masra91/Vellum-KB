@@ -42,6 +42,8 @@ describe('synthetic field notebook', () => {
     expect((await store.listWorkItems(p, spaceId, 'dead_letter'))[0]!.errors.at(-1)!.message).toBe(
       'Sequence reconciliation stopped at missing frame 216.',
     );
+    const failures = await store.queryAudit(p, { spaceId, action: 'queue.fail' });
+    expect(failures.entries[0]!.why).toBe('Sequence reconciliation stopped at missing frame 216.');
     const graph = await store.getGraph(p, spaceId);
     expect(graph.edges).toHaveLength(24);
     for (const edge of graph.edges) {

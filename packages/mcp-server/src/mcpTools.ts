@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import {
   SENSITIVITY_LABELS,
+  sanitizeAuditEntry,
   sanitizeWorkError,
   type AuditAction,
   type ConnectionScope,
@@ -10,6 +11,7 @@ import {
   type WorkItem,
 } from '@vellum/core';
 import { z } from 'zod';
+import { isIsoTimestamp, hasReservedKey } from './validation.js';
 import { enforceAccess } from './authTypes.js';
 
 export const VELLUM_MCP_TOOL_NAMES = [
@@ -101,14 +103,18 @@ const AuditActionSchema = z.enum(AuditActionValues);
 
 const NonBlankStringSchema = z.string().trim().min(1);
 const NonBlankWhySchema = z.string().trim().min(1, 'why must be a non-empty string');
-const ISO_TIMESTAMP_RE =
-  /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
 const IsoTimestampSchema = z
   .string()
   .trim()
-  .refine((val) => ISO_TIMESTAMP_RE.test(val) && !Number.isNaN(Date.parse(val)), {
+  .refine(isIsoTimestamp, {
     message: 'Expected a valid ISO-8601 timestamp',
   });
+
+// Also validate arbitrary nested payloads on non-HTTP MCP transports.
+const PayloadSchema = z.preprocess((value, ctx) => {
+  if (hasReservedKey(value)) ctx.addIssue({ code: 'custom', message: 'Reserved payload key' });
+  return value;
+}, z.record(z.string(), z.unknown()));
 
 const ClaimQuoteSchema = z
   .object({
@@ -179,7 +185,7 @@ const FollowUpWorkSchema = z
   .object({
     type: WorkItemTypeSchema,
     inputRefs: z.array(z.string().min(1)),
-    payload: z.record(z.string(), z.unknown()).optional(),
+    payload: PayloadSchema.optional(),
     priority: z.number().int().optional(),
     dependsOn: z.array(z.string().min(1)).optional(),
     instructionVersion: z.string().min(1).optional(),
@@ -520,7 +526,10 @@ export function registerVellumMcpTools(
         store,
         principal,
         { toolName: 'kb_list_changes', spaceId: args.spaceId, requiredScopes: ['read'] },
-        () => store.listChanges(principal, args.spaceId, args.since, args.why),
+        async () => {
+          const result = await store.listChanges(principal, args.spaceId, args.since, args.why);
+          return { ...result, auditEntries: result.auditEntries.map(sanitizeAuditEntry) };
+        },
       ),
   );
 
@@ -611,7 +620,7 @@ export function registerVellumMcpTools(
           kind: DirectiveKindSchema,
           targetId: NonBlankStringSchema,
           summary: NonBlankStringSchema,
-          payload: z.record(z.string(), z.unknown()).default({}),
+          payload: PayloadSchema.default({}),
           idempotencyKey: NonBlankStringSchema.optional(),
           why: NonBlankWhySchema,
         })
@@ -696,7 +705,7 @@ export function registerVellumMcpTools(
           spaceId: NonBlankStringSchema,
           type: WorkItemTypeSchema,
           inputRefs: z.array(NonBlankStringSchema),
-          payload: z.record(z.string(), z.unknown()).optional(),
+          payload: PayloadSchema.optional(),
           priority: z.number().int().optional(),
           dependsOn: z.array(NonBlankStringSchema).optional(),
           parentWorkItemId: NonBlankStringSchema.optional(),
@@ -850,7 +859,8 @@ export function registerVellumMcpTools(
         },
         async () => {
           const safeError = redactSensitiveText(args.error) || 'Worker reported failure';
-          const failed = await store.failWork(principal, { ...args, error: safeError });
+          const why = args.why && (redactSensitiveText(args.why) || 'Worker reported failure');
+          const failed = await store.failWork(principal, { ...args, why, error: safeError });
           return { ...failed, workItem: sanitizeWorkItem(failed.workItem) };
         },
       ),
@@ -947,7 +957,10 @@ export function registerVellumMcpTools(
         store,
         principal,
         { toolName: 'audit_query', spaceId: args.spaceId, requiredScopes: ['audit_read'] },
-        () => store.queryAudit(principal, args),
+        async () => {
+          const result = await store.queryAudit(principal, args);
+          return { ...result, entries: result.entries.map(sanitizeAuditEntry) };
+        },
       ),
   );
 }
