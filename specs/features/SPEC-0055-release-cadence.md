@@ -17,12 +17,22 @@ supersedes: null
 > pushing a version **tag**; CI builds, signs, notarizes, and publishes the artifact. macOS first;
 > Windows later. Pairs with SPEC-0056 (auto-update) which consumes these releases.
 
-## 1. Decisions (Principal, 2026-06-27)
+**Current dry run (#587).** The [release workflow](../../.github/workflows/release.yml)
+checks the tag against the committed `app/package.json` version, verifies required CI on the
+tagged commit, builds unsigned macOS and Windows artifacts and creates a **draft** for human
+review. For example, `v0.1.0-rc.1` requires `0.1.0-rc.1` and marks the draft as a pre-release.
+Keep that draft unpublished. Signing, notarization and updater manifests below are requirements
+for official distribution.
+
+## 1. Decisions (Principal, 2026-06-27, tag grammar aligned in #587)
 - **Branching = tag-based on trunk.** `main` is always releasable; short-lived feature branches → PR
   → `main`. No develop/release/hotfix branches.
-- **Versioning = semver.** Stable `vX.Y.Z`; **beta** pre-releases `vX.Y.Z-beta.N`.
-- **Two channels = stable + beta.** A `-beta.N` tag publishes a **pre-release**; a clean `vX.Y.Z` tag
-  publishes a **stable** release.
+- **Versioning = semver.** Stable tags use `vX.Y.Z` and release candidates use `vX.Y.Z-rc.N`.
+  Each numeric component is a nonnegative integer without leading zeros.
+- **Two channels = stable + pre-release.** We chose `-rc.N` over the proposed `-beta.N` to
+  keep the existing dry-run convention in `release.yml` and the examples in
+  [tagVersion.mjs](../../app/scripts/release/tagVersion.mjs). One suffix keeps the version
+  check and GitHub pre-release flag in sync.
 - **Trigger = the tag.** Pushing a matching version tag is the only thing that cuts a release —
   builds run off that exact tagged SHA, and only when CI on that SHA is green.
 - **Signed + notarized, macOS first.** Developer ID Application signing + Apple notarization + staple,
@@ -38,7 +48,7 @@ supersedes: null
 tag push (`v*`) → CI: checkout tagged SHA → install → **gate on green required checks** → Electron
 Forge `package`/`make` (macOS) → **sign (Developer ID) → notarize → staple** → produce signed
 `.dmg` + `.zip` + the updater manifest (`latest-mac.yml`) → **publish to GitHub Releases** (stable, or
-pre-release for `-beta.N`). Secrets (Apple API key / Developer ID cert) live in CI secrets, never the
+pre-release for `-rc.N`). Secrets (Apple API key / Developer ID cert) live in CI secrets, never the
 repo.
 
 ## 3. The release-authoring flow (interactive, agent-driven)
@@ -46,7 +56,7 @@ Cutting a release is a **defined, interactive process**, not an ad-hoc tag. The 
 want to cut a release"* and a checked-in `/release` flow drives it:
 
 1. **Base** — find the last release tag for the target channel (last `vX.Y.Z` for stable; last
-   `-beta.N` for beta).
+   `vX.Y.Z-rc.N` for pre-release).
 2. **Collect** — gather every commit (squash-merged PRs) on `main` since that tag.
 3. **Classify** — sort each change into one of four buckets, **seeded from its conventional-commit
    type** and confirmed interactively:
@@ -65,7 +75,7 @@ want to cut a release"* and a checked-in `/release` flow drives it:
    - **Updater notes** — a structured block (version, channel, date, themed feature/fix lists) that
      **electron-updater (SPEC-0056) surfaces in-app**.
 6. **Version** — propose the semver bump from the change classes (breaking → major · any feature →
-   minor · fixes-only → patch; beta → next `-beta.N`); the Principal confirms or overrides.
+   minor · fixes-only → patch · release candidate → next `-rc.N`). The Principal confirms or overrides.
 7. **Tag** — create a **GPG-signed annotated tag** at the release commit (`git tag -s vX.Y.Z`, the
    Principal's key). Pushing the signed tag is the trigger.
 8. **Build & publish** — CI **verifies the tag's GPG signature**, then runs the §2 pipeline (build →
@@ -77,8 +87,9 @@ the classified notes before the tag is cut, and `CHANGELOG.md` is updated from t
 ## 4. Requirements (must unless noted) — `Verify: none-yet → test:`
 - **RELEASE-1** A release is cut **only** by pushing a semver tag; no other path publishes an official
   build. `Verify: none-yet → test:`
-- **RELEASE-2** Tag grammar: stable = `vX.Y.Z`, beta = `vX.Y.Z-beta.N`; a beta tag publishes a GitHub
-  **pre-release**, a stable tag a normal release. `Verify: none-yet → test:`
+- **RELEASE-2** Stable tags (`vX.Y.Z`) produce normal GitHub releases. Release candidates
+  (`vX.Y.Z-rc.N`) carry the **pre-release** flag. Grammar verified by
+  `test:app/scripts/release/tagVersion.test.ts`. Draft creation still needs a tagged run.
 - **RELEASE-3** The build is produced from the **exact tagged SHA** and only when that SHA's required
   CI checks are green. `Verify: none-yet → test:`
 - **RELEASE-4** macOS artifacts are **signed (Developer ID Application) + notarized + stapled** with
@@ -103,7 +114,7 @@ the classified notes before the tag is cut, and `CHANGELOG.md` is updated from t
 - **RELEASE-12** The same classification emits **two coupled outputs** — human notes (Release body +
   in-app "What's new") **and** structured updater notes consumed by SPEC-0056. `Verify: none-yet → test:`
 - **RELEASE-13** The flow **proposes the semver bump** from the change classes (major/minor/patch;
-  beta `-beta.N`), Principal-confirmable. `Verify: none-yet → test:`
+  release candidate `-rc.N`), Principal-confirmable. `Verify: none-yet → test:`
 - **RELEASE-14** The release process is a **checked-in interactive flow** (a `/release` skill/runbook)
   — defined and reproducible, never ad-hoc. `Verify: none-yet → test:`
 - **RELEASE-15** A repo **`CHANGELOG.md`** is maintained from the same release data (append per

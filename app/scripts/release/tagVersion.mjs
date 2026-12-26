@@ -6,6 +6,10 @@
 // silently disagrees with the tag that triggered it (RELEASE-6). Pure + CLI-wrapped so the matching
 // rule itself is unit-tested, not just exercised end-to-end in CI.
 import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+
+// The v* workflow trigger is broad. RELEASE-2 accepts only stable and numbered RC tags.
+const RELEASE_TAG = /^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-rc\.(?:0|[1-9]\d*))?$/;
 
 /** Strip the leading `v` a release tag always carries (`v0.2.0` → `0.2.0`, `v0.2.0-rc.1` → `0.2.0-rc.1`). */
 export function versionFromTag(tag) {
@@ -15,7 +19,7 @@ export function versionFromTag(tag) {
 /** True when the tag's version (minus its leading `v`) exactly matches the committed package.json
  *  version — the single source of truth is the `npm version` PR, not this check rewriting anything. */
 export function tagMatchesPackageVersion(tag, packageVersion) {
-  return versionFromTag(tag) === packageVersion;
+  return RELEASE_TAG.test(tag) && versionFromTag(tag) === packageVersion;
 }
 
 function main() {
@@ -23,6 +27,10 @@ function main() {
   if (!tag) {
     console.error('usage: node tagVersion.mjs <tag>');
     process.exit(2);
+  }
+  if (!RELEASE_TAG.test(tag)) {
+    console.error('::error::Expected a release tag of the form vX.Y.Z or vX.Y.Z-rc.N.');
+    process.exit(1);
   }
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
   if (!tagMatchesPackageVersion(tag, pkg.version)) {
@@ -37,6 +45,6 @@ function main() {
 }
 
 // Only run the CLI when invoked directly (`node tagVersion.mjs ...`), not when imported for tests.
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main();
 }
