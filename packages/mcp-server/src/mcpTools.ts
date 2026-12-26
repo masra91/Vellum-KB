@@ -410,12 +410,17 @@ export function registerVellumMcpTools(
     'kb_search',
     {
       title: 'Search Knowledge Base',
-      description: 'Full-text search across entities, claims, and sources in a Vellum space.',
+      description: 'Search visible knowledge. Check abstentionRecommended and missingQueryTerms before answering. Use nextCursor with the same filters.',
       inputSchema: z
         .object({
           spaceId: NonBlankStringSchema,
           query: NonBlankStringSchema,
           kinds: z.array(z.enum(['entity', 'claim', 'source'])).optional(),
+          currentOnly: z.boolean().optional(),
+          since: IsoTimestampSchema.optional(),
+          until: IsoTimestampSchema.optional(),
+          sortBy: z.enum(['relevance', 'recency']).optional(),
+          cursor: NonBlankStringSchema.max(512).optional(),
           limit: z.number().int().min(1).max(200).optional(),
           why: NonBlankWhySchema.optional(),
         })
@@ -427,12 +432,10 @@ export function registerVellumMcpTools(
         store,
         principal,
         { toolName: 'kb_search', spaceId: args.spaceId, requiredScopes: ['read'] },
-        () =>
-          store.search(principal, args.spaceId, args.query, {
-            kinds: args.kinds,
-            limit: args.limit,
-            why: args.why,
-          }),
+        () => {
+          const { spaceId, query, ...options } = args;
+          return store.search(principal, spaceId, query, options);
+        },
       ),
   );
 
@@ -468,7 +471,7 @@ export function registerVellumMcpTools(
     'kb_get_entity',
     {
       title: 'Get Entity Details',
-      description: 'Fetch an entity by ID or name along with its claims and links.',
+      description: 'Fetch an entity by ID, name or alias. When ambiguous, inspect candidates and retry by ID.',
       inputSchema: z
         .object({
           spaceId: NonBlankStringSchema,
@@ -527,12 +530,13 @@ export function registerVellumMcpTools(
     'kb_get_source_passage',
     {
       title: 'Get Fenced Source Passage',
-      description: 'Read a bounded, fenced passage from an immutable raw source (requires explicit read_sources scope).',
+      description: 'Read a fenced passage with read_sources. A quote takes precedence over a query-centered window.',
       inputSchema: z
         .object({
           spaceId: NonBlankStringSchema,
           sourceId: NonBlankStringSchema,
           quote: z.string().optional(),
+          query: NonBlankStringSchema.max(4096).optional(),
           startOffset: z.number().int().min(0).optional(),
           maxChars: z.number().int().min(1).max(20_000).optional(),
           why: NonBlankWhySchema,
@@ -557,6 +561,7 @@ export function registerVellumMcpTools(
             args.sourceId,
             {
               quote: args.quote,
+              query: args.query,
               startOffset: args.startOffset,
               maxChars: args.maxChars,
             },
@@ -571,11 +576,14 @@ export function registerVellumMcpTools(
     'kb_list_changes',
     {
       title: 'List Recent Space Changes',
-      description: 'List sources, entities, claims, and audit entries changed since an ISO-8601 timestamp.',
+      description: 'Page through visible knowledge changes then audits since an ISO-8601 timestamp. Default 50 items. Continue using nextCursor.',
       inputSchema: z
         .object({
           spaceId: NonBlankStringSchema,
           since: IsoTimestampSchema,
+          kinds: z.array(z.enum(['source', 'entity', 'claim', 'audit'])).optional(),
+          limit: z.number().int().min(1).max(200).optional(),
+          cursor: NonBlankStringSchema.max(512).optional(),
           why: NonBlankWhySchema.optional(),
         })
         .strict(),
@@ -587,7 +595,8 @@ export function registerVellumMcpTools(
         principal,
         { toolName: 'kb_list_changes', spaceId: args.spaceId, requiredScopes: ['read'] },
         async () => {
-          const result = await store.listChanges(principal, args.spaceId, args.since, args.why);
+          const { spaceId, since, ...options } = args;
+          const result = await store.listChanges(principal, spaceId, since, options);
           return { ...result, auditEntries: result.auditEntries.map(sanitizeAuditEntry) };
         },
       ),
@@ -655,6 +664,9 @@ export function registerVellumMcpTools(
           authoredByAgent: z.boolean().optional(),
           idempotencyKey: NonBlankStringSchema.optional(),
           why: NonBlankWhySchema,
+          effectiveAt: IsoTimestampSchema.optional(),
+          supersedesSourceId: NonBlankStringSchema.optional(),
+          supersededBySourceId: NonBlankStringSchema.optional(),
           autoEnqueueExtract: z.boolean().optional(),
         })
         .strict(),

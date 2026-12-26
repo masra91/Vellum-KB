@@ -18,6 +18,8 @@ import type {
   EnqueueWorkInput,
   EntityRecord,
   EvidenceBundle,
+  ChangesOptions,
+  ChangesPage,
   FailWorkInput,
   GraphResponse,
   HeartbeatWorkInput,
@@ -333,6 +335,9 @@ export class StubSpaceStore implements SpaceStore {
       spaceId,
       query,
       hits: hits.slice(0, opts?.limit ?? 20),
+      totalMatched: hits.length, hasMore: hits.length > (opts?.limit ?? 20),
+      confidence: hits.length ? 'medium' : 'none',
+      hasStrongEvidence: !!hits.length, abstentionRecommended: !hits.length,
       withheldCount: 0,
       indexSequence: space?.indexSequence ?? 0,
       headSequence: space?.headSequence ?? 0,
@@ -371,6 +376,7 @@ export class StubSpaceStore implements SpaceStore {
     return {
       spaceId,
       query,
+      hasStrongEvidence: !!matchedClaims.length, abstentionRecommended: !matchedClaims.length,
       claims: matchedClaims.map((claim) => ({
         claim,
         subjectName: this.entities.get(claim.subjectEntityId)?.name ?? claim.subjectEntityId,
@@ -510,13 +516,9 @@ export class StubSpaceStore implements SpaceStore {
     principal: PrincipalContext,
     spaceId: SpaceId,
     since: string,
-    why?: string,
-  ): Promise<{
-    sources: SourceRecord[];
-    entities: EntityRecord[];
-    claims: ClaimRecord[];
-    auditEntries: AuditEntry[];
-  }> {
+    options?: string | ChangesOptions,
+  ): Promise<ChangesPage> {
+    const why = typeof options === 'string' ? options : options?.why;
     const sinceMs = Date.parse(since);
     const after = (iso: string) => (Number.isNaN(sinceMs) ? true : Date.parse(iso) >= sinceMs);
 
@@ -545,7 +547,9 @@ export class StubSpaceStore implements SpaceStore {
       serverSeen: { since, sources: sources.length, entities: entities.length, claims: claims.length },
     });
 
-    return { sources, entities, claims, auditEntries };
+    return { sources, entities, claims, auditEntries, hasMore: false, totalCounts: {
+      sources: sources.length, entities: entities.length, claims: claims.length, auditEntries: auditEntries.length,
+    } };
   }
 
   async checkCitations(

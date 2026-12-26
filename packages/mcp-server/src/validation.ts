@@ -1,13 +1,12 @@
-import { z } from 'zod';
+import { isoTime } from '@vellum/core';
 
-const ISO_TIMESTAMP_RE =
-  /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
-
-const calendarDate = z.string().date();
-
-/** Date.parse alone normalizes impossible days such as February 30. */
 export function isIsoTimestamp(val: string): boolean {
-  return ISO_TIMESTAMP_RE.test(val) && calendarDate.safeParse(val.slice(0, 10)).success && !Number.isNaN(Date.parse(val));
+  try {
+    isoTime(val);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Check the original JSON before SDK/Zod record parsing can discard reserved keys. */

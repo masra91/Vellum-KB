@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import type { SearchHitItem, SearchResponse } from '@vellum/core/contracts';
+import { readFts, searchKnowledge, searchMetadata, type FtsRequest, type SearchContext } from '@vellum/core';
+import type { SearchOptions, SearchResponse } from '@vellum/core/contracts';
 import { Tx, check, digest, id, immutable, rank } from './storage.js';
 
 const root = '/tmp/vellum-index';
@@ -19,45 +20,34 @@ export function ftsQuery(input: string) {
 export const indexPath = (tx: Tx, sequence: number) => tx.prefix + 'index/library-' + sequence + '.db';
 async function populate(db: DatabaseSync, tx: Tx, since: number) {
   db.exec(schema);
+  // Sparse routing metadata avoids a full Table scan (or reading source
+  // bodies) to expand an alias or follow the inverse of a supersession link.
+  db.exec('CREATE TABLE routing(kind TEXT, id TEXT, data TEXT)');
+  const route = db.prepare('INSERT INTO routing VALUES (?,?,?)');
   const add = db.prepare('INSERT INTO docs VALUES (?,?,?,?,?)');
-  for (const s of tx.all('source', true))
-    if (
-      s.status === 'accepted' &&
-      (!s.originalBlobRef || s.textBlobRef) &&
-      tx.row('source', s.id)!.sequence > since
-    ) {
-      // Index restricted rows too so both paths can report withheld matches.
-      add.run(
-        'source',
-        s.id,
-        s.title,
-        await tx.indexContent(s),
-        JSON.stringify({ sensitivity: s.sensitivity }),
-      );
-    }
-  for (const e of tx.all('entity', true))
-    if (tx.row('entity', e.id)!.sequence > since)
-      add.run(
-        'entity',
-        e.id,
-        e.name,
-        [e.summary, ...e.aliases, ...e.tags].join(' '),
-        JSON.stringify({
-          sensitivity: e.sensitivity,
-          entityKind: e.kind,
-          reviewState: e.reviewState,
-          sourceIds: e.derivedFrom,
-        }),
-      );
-  for (const c of tx.all('claim', true))
-    if (tx.row('claim', c.id)!.sequence > since)
-      add.run(
-        'claim',
-        c.id,
-        c.statement,
-        c.quotes.map((q) => q.quote).join(' '),
-        JSON.stringify({ sensitivity: c.sensitivity, reviewState: c.reviewState, sourceIds: c.derivedFrom }),
-      );
+  for (const s of tx.all('source', true)) {
+    if (s.status !== 'accepted' || tx.row('source', s.id)!.sequence <= since) continue;
+    if (s.supersedesSourceId) route.run('source', s.id, JSON.stringify({
+      sensitivity: s.sensitivity, supersedesSourceId: s.supersedesSourceId,
+    }));
+    if (!s.originalBlobRef || s.textBlobRef)
+      add.run('source', s.id, s.title, await tx.indexContent(s), JSON.stringify(searchMetadata(s)));
+  }
+  const claims = tx.all('claim', true).filter(c => tx.row('claim', c.id)!.sequence > since);
+  if (claims.some(c => !tx.row('entity', c.subjectEntityId))) await tx.load('entity');
+  const entities = new Map(tx.all('entity', true).map(e => [e.id, e]));
+  for (const e of entities.values()) {
+    if (tx.row('entity', e.id)!.sequence <= since) continue;
+    const { name, aliases, tags, sensitivity, derivedFrom } = e;
+    route.run('entity', e.id, JSON.stringify({ name, aliases, tags, sensitivity, derivedFrom }));
+    add.run('entity', e.id, name, [e.summary, ...aliases, ...tags].join(' '), JSON.stringify(searchMetadata(e)));
+  }
+  for (const c of claims) {
+    const subject = entities.get(c.subjectEntityId);
+    const title = subject && rank(subject.sensitivity) <= rank(c.sensitivity) ? subject.name : c.statement;
+    add.run('claim', c.id, title, [c.statement, ...c.quotes.map(q => q.quote)].join(' '),
+      JSON.stringify(searchMetadata(c)));
+  }
 }
 export async function buildSnapshot(tx: Tx) {
   const seq = tx.head.headSequence;
@@ -98,72 +88,69 @@ async function cached(tx: Tx) {
   await rename(temp, path);
   return path;
 }
-export type SearchOptions = { kinds?: SearchHitItem['kind'][]; limit?: number; why?: string };
 export async function searchIndex(
-  tx: Tx,
-  query: string,
-  opts: SearchOptions = {},
-  sources = true,
+  tx: Tx, query: string, opts: SearchOptions = {}, sources = true,
 ): Promise<SearchResponse> {
-  const start = Date.now(),
-    { spaceId, headSequence, indexSequence, indexHash } = tx.head;
-  const hits: SearchHitItem[] = [];
-  let withheldCount = 0;
-  const terms = ftsQuery(query);
-  function collect(db: DatabaseSync, snapshot: boolean) {
-    const stmt = db.prepare(
-      "SELECT kind,id,title,metadata,snippet(docs,-1,'','','…',32) AS snippet,rank FROM docs WHERE docs MATCH ? ORDER BY rank",
-    );
-    for (const match of stmt.iterate(terms)) {
-      const { id, kind } = match as unknown as SearchHitItem;
-      const row = tx.row(kind, id);
-      if ((snapshot && row && row.sequence > indexSequence) || (opts.kinds && !opts.kinds.includes(kind)))
-        continue;
-      const metadata = JSON.parse(String(match.metadata)) as Pick<
-        SearchHitItem,
-        'sensitivity' | 'entityKind' | 'reviewState' | 'sourceIds'
-      >;
-      if (rank(metadata.sensitivity) > tx.ceiling || (!sources && kind === 'source')) {
-        withheldCount++;
-        continue;
-      }
-      hits.push({
-        kind,
-        id,
-        title: String(match.title),
-        snippet: String(match.snippet),
-        rank: Number(match.rank),
-        ...metadata,
-      });
+  const start = Date.now();
+  const { spaceId, headSequence, indexSequence, indexHash } = tx.head;
+  const visibleEntities: SearchContext['visibleEntities'] = [];
+  const superseded = new Set<string>();
+  let snapshot: DatabaseSync | undefined, delta: DatabaseSync | undefined;
+  const replaced = (kind: 'source' | 'entity' | 'claim', id: string) =>
+    (tx.row(kind, id)?.sequence ?? -1) > indexSequence;
+  function routes(db: DatabaseSync) {
+    for (const row of db.prepare('SELECT * FROM routing').iterate()) {
+      if (db === snapshot && replaced(row.kind as 'entity' | 'source', String(row.id))) continue;
+      const record = JSON.parse(String(row.data));
+      if (rank(record.sensitivity) > tx.ceiling) continue;
+      if (row.kind === 'entity') visibleEntities.push(record);
+      else superseded.add(record.supersedesSourceId);
     }
   }
-  if (terms) {
+  try {
+    let legacy: Map<string, ReturnType<typeof searchMetadata>> | undefined;
     if (indexHash) {
-      const db = new DatabaseSync(await cached(tx), { readOnly: true });
-      try {
-        collect(db, true);
-      } finally {
-        db.close();
+      snapshot = new DatabaseSync(await cached(tx), { readOnly: true });
+      if (snapshot.prepare("SELECT 1 FROM sqlite_master WHERE name='routing'").get()) routes(snapshot);
+      else {
+        // Older immutable snapshots only recorded sensitivity. Backfill
+        // metadata from this partition until the next index rebuild.
+        await tx.load('source', 'entity', 'claim');
+        legacy = new Map();
+        for (const kind of ['source', 'entity', 'claim'] as const) {
+          for (const row of tx.all(kind, true)) {
+            legacy.set(kind + ':' + row.id, searchMetadata(row));
+            if (replaced(kind, row.id) || rank(row.sensitivity) > tx.ceiling) continue;
+            if ('aliases' in row) visibleEntities.push(row);
+            if ('supersedesSourceId' in row && row.status === 'accepted' && row.supersedesSourceId)
+              superseded.add(row.supersedesSourceId);
+          }
+        }
       }
     }
     if (!indexHash || indexSequence < headSequence) {
-      const db = new DatabaseSync(':memory:');
-      try {
-        await populate(db, tx, indexHash ? indexSequence : -1);
-        collect(db, false);
-      } finally {
-        db.close();
-      }
+      delta = new DatabaseSync(':memory:');
+      await populate(delta, tx, indexHash ? indexSequence : -1);
+      routes(delta);
     }
+    function* read(request: FtsRequest) {
+      if (snapshot) {
+        const metadata = legacy;
+        for (const item of readFts(snapshot, 'docs', request,
+          metadata ? (kind, id) => metadata.get(kind + ':' + id)! : undefined)) {
+          if (!replaced(item.hit.kind, item.hit.id)) yield item;
+        }
+      }
+      if (delta) yield* readFts(delta, 'docs', request);
+    }
+    const result = searchKnowledge({
+      scope: [tx.pk, headSequence, indexSequence, tx.actor.principalId, tx.actor.connectionId, tx.ceiling, sources],
+      visibleEntities, superseded, read,
+      visible: hit => rank(hit.sensitivity) <= tx.ceiling && (sources || hit.kind !== 'source'),
+    }, query, opts);
+    return { spaceId, query, ...result, indexSequence, headSequence, elapsedMs: Date.now() - start };
+  } finally {
+    snapshot?.close();
+    delta?.close();
   }
-  hits.sort((a, b) => a.rank - b.rank || a.id.localeCompare(b.id));
-  return {
-    spaceId,
-    query,
-    hits: hits.slice(0, Math.max(0, Math.min(200, opts.limit ?? 25))),
-    withheldCount,
-    indexSequence,
-    headSequence,
-    elapsedMs: Date.now() - start,
-  };
 }

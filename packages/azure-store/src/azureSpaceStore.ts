@@ -1,6 +1,11 @@
-import { sanitizeWorkError } from '@vellum/core';
+import {
+  changesPage, cursorScope, entityCandidates, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming,
+} from '@vellum/core';
 import type {
   SpaceStore,
+  ChangesOptions,
+  SearchOptions,
+  PassageOptions,
   SpaceRecord,
   PrincipalContext as Principal,
   AuditEntry,
@@ -27,7 +32,6 @@ import {
   check,
   compactPages,
   digest,
-  fence,
   findRow,
   id,
   immutable,
@@ -48,7 +52,7 @@ import {
   validateFileUpload,
 } from './fileExtraction.js';
 import { reserveItems } from './auth/bearerTokens.js';
-import { searchIndex, type SearchOptions } from './sqliteSnapshot.js';
+import { searchIndex } from './sqliteSnapshot.js';
 import {
   claim,
   commit,
@@ -276,7 +280,10 @@ export class AzureSpaceStore implements SpaceStore {
         check(x.content.trim() && Buffer.byteLength(x.content) <= 8 * 1024 * 1024, 'Invalid source length');
         const i = id(),
           blobRef = t.prefix + 'sources/' + i + '/raw.txt';
+        for (const ref of [x.supersedesSourceId, x.supersededBySourceId])
+          if (ref) await t.loadSource(ref);
         const source: SourceRecord = {
+          ...sourceTiming(x, sensitivity, ref => t.visibleSource(ref)),
           tenantId: p.tenantId,
           spaceId: x.spaceId,
           id: i,
@@ -445,7 +452,7 @@ export class AzureSpaceStore implements SpaceStore {
     p: Principal,
     s: string,
     i: string,
-    q: { quote?: string; startOffset?: number; maxChars?: number },
+    q: PassageOptions,
     reason: string,
   ) {
     return this.run(p, s, 'kb.source.read_passage', reason, 'read_sources', ['source'], async (t) => {
@@ -453,15 +460,9 @@ export class AzureSpaceStore implements SpaceStore {
       const source = t.get('source', i);
       if (!source && t.row('source', i)) t.outcome = 'withheld_by_sensitivity';
       if (!source) return null;
-      const raw = await t.raw(source),
-        n = q.quote ? raw.indexOf(q.quote) : (q.startOffset ?? 0);
-      return {
-        sourceId: i,
-        title: source.title,
-        sensitivity: source.sensitivity,
-        matched: n >= 0 && n < raw.length,
-        passage: fence(n < 0 ? '' : raw.slice(n, n + Math.max(0, Math.min(q.maxChars ?? 1200, 8000)))),
-      };
+      const { start, length, ...passage } = sourcePassage(await t.raw(source), i, q);
+      t.seen = { start, length };
+      return { sourceId: i, title: source.title, sensitivity: source.sensitivity, ...passage };
     });
   }
   search(p: Principal, s: string, q: string, o: SearchOptions = {}) {
@@ -474,21 +475,22 @@ export class AzureSpaceStore implements SpaceStore {
   }
   evidence(p: Principal, s: string, q: string, o: { limit?: number; why?: string } = {}) {
     return this.run(p, s, 'kb.evidence', o.why ?? 'Retrieve evidence', 'read', knowledge, async (t) => {
-      const { hits, withheldCount } = await searchIndex(t, q, { ...o, kinds: ['claim'] });
+      const { hits, withheldCount, hasStrongEvidence, abstentionRecommended, abstentionReason } =
+        await searchIndex(t, q, { limit: o.limit, kinds: ['claim'] });
       const claims = hits.map((h) => {
         const claim = t.get('claim', h.id)!;
         return {
           claim,
           subjectName: t.get('entity', claim.subjectEntityId)?.name ?? '',
-          disputed: claim.reviewState === 'disputed',
+          disputed: claim.reviewState === 'disputed' || !!claim.contradictsClaimIds?.length,
           quotes: claim.quotes.map((v) => ({
             ...v,
             sourceTitle: t.get('source', v.sourceId)?.title ?? '',
-            fencedContext: fence(v.quote),
+            fencedContext: fenceUntrustedSource(v.quote, v.sourceId),
           })),
         };
       });
-      return { spaceId: s, query: q, claims, withheldCount };
+      return { spaceId: s, query: q, claims, withheldCount, hasStrongEvidence, abstentionRecommended, abstentionReason };
     });
   }
   listEntities(p: Principal, s: string) {
@@ -516,13 +518,12 @@ export class AzureSpaceStore implements SpaceStore {
   }
   getEntity(p: Principal, s: string, i: string, reason = 'Read entity') {
     return this.run(p, s, 'kb.entity.read', reason, 'read', ['entity', 'claim', 'link'], async (t) => {
-      const entity =
-        t.get('entity', i) ??
-        t.all('entity').find((e) => [e.name, ...e.aliases].some((a) => a.toLowerCase() === i.toLowerCase()));
+      const candidates = entityCandidates(t.all('entity'), i);
+      const entity = candidates[0]?.entity;
       if (!entity) return null;
       t.subjects.entityId = entity.id;
       return {
-        entity,
+        entity, candidates, ambiguous: candidates.length > 1,
         claims: t.all('claim').filter((c) => c.subjectEntityId === entity.id),
         links: t.all('link').filter((l) => [l.fromEntityId, l.toEntityId].includes(entity.id)),
       };
@@ -584,18 +585,16 @@ export class AzureSpaceStore implements SpaceStore {
       },
     );
   }
-  listChanges(p: Principal, s: string, since: string, reason = 'List changes') {
-    return this.run(p, s, 'kb.changes.read', reason, 'read', [...knowledge, 'audit'], async (t) => ({
-      sources: can(p, 'read_sources')
-        ? await t.sourceViews(
-            t.all('source').filter((v) => v.createdAt > since),
-            true,
-          )
-        : [],
-      entities: t.all('entity').filter((v) => v.updatedAt > since),
-      claims: t.all('claim').filter((v) => v.updatedAt > since),
-      auditEntries: canAudit(t, p) ? auditRows(t).filter((v) => v.ts > since) : [],
-    }));
+  listChanges(p: Principal, s: string, since: string, options: string | ChangesOptions = {}) {
+    const opts = typeof options === 'string' ? { why: options } : options;
+    return this.run(p, s, 'kb.changes.read', opts.why ?? 'List changes', 'read', [], async t => {
+      const kinds = new Set(opts.kinds ?? [...knowledge, 'audit'] as const);
+      if (!canAudit(t, p) || t.ceiling !== 3) kinds.delete('audit');
+      await t.load(...kinds);
+      return changesPage(cursorScope(p, s, t.head.headSequence, t.ceiling), since, opts, {
+        sources: t.all('source'), entities: t.all('entity'), claims: t.all('claim'), auditEntries: t.all('audit'),
+      }, can(p, 'read_sources'));
+    });
   }
   checkCitations(p: Principal, s: string, refs: CitationRef[], reason = 'Check citations') {
     return this.run(p, s, 'kb.citations.check', reason, 'read', knowledge, async (t) => {

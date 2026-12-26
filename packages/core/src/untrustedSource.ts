@@ -15,8 +15,23 @@ export const UNTRUSTED_SOURCE_DELIMITER_NOTE =
 /** Keep raw bytes intact and choose a closing marker that cannot appear in the body. */
 export function fenceUntrustedSource(content: string, sourceId: string): string {
   const id = JSON.stringify(sourceId);
+  // FTS highlights and literal brackets may disappear in a client. Scan
+  // each representation once, even for a long run of forged delimiters.
+  const used = new Set<number>();
+  function scan(text: string, tag: string) {
+    const prefix = '--- SOURCE END ' + tag;
+    for (let i = text.indexOf(prefix); i >= 0; i = text.indexOf(prefix, i + 1)) {
+      const start = i + prefix.length;
+      let end = start;
+      while (text[end] === '#') end++;
+      if (text.startsWith(' ---', end)) used.add(end - start);
+    }
+  }
+  scan(content, id);
+  if (content.includes('[') || content.includes(']') || id.includes('[') || id.includes(']'))
+    scan(content.replace(/[\[\]]/g, ''), id.replace(/[\[\]]/g, ''));
   let suffix = '';
-  while (content.includes('--- SOURCE END ' + id + suffix + ' ---')) suffix += '#';
+  while (used.has(suffix.length)) suffix += '#';
   return [
     UNTRUSTED_SOURCE_DELIMITER_NOTE,
     'Source ' + id + suffix,

@@ -1,3 +1,4 @@
+import { readFts, type FtsRequest } from './search.js';
 import { DatabaseSync } from 'node:sqlite';
 import type { ClaimRecord, EntityRecord, LinkRecord, SearchHitItem, SourceRecord } from './contracts.js';
 
@@ -123,38 +124,14 @@ export class SqliteFtsIndex {
     this.replaceBody('entity', id);
   }
 
+  read(request: FtsRequest, metadata?: Parameters<typeof readFts>[3]) {
+    return readFts(this.db, 'fts_bodies', request, metadata);
+  }
+
   searchBodies(query: string, options: SearchBodiesOptions | number = {}): SearchHitItem[] {
     const { kinds = ['entity', 'claim', 'source'], limit } = typeof options === 'number' ? { limit: options } : options;
-    const match = sanitizeFtsQuery(query);
-    if (!match || !kinds.length) return [];
-    const rows = this.db
-      .prepare(
-        `
-      SELECT kind,id,title,snippet(fts_bodies,3,'[',']',' … ',24) AS snippet,
-             bm25(fts_bodies,0,0,5,1) AS rank,
-             CASE kind
-               WHEN 'entity' THEN (SELECT data FROM entities WHERE entities.id = fts_bodies.id)
-               WHEN 'claim' THEN (SELECT data FROM claims WHERE claims.id = fts_bodies.id)
-               WHEN 'source' THEN (SELECT data FROM sources WHERE sources.id = fts_bodies.id)
-             END AS data
-      FROM fts_bodies WHERE fts_bodies MATCH ? AND kind IN (${kinds.map(() => '?').join(',')})
-      ORDER BY rank ASC, id ASC LIMIT ?
-    `,
-      )
-      .all(match, ...kinds, limit === undefined ? -1 : Math.max(0, Math.trunc(limit)));
-    return rows.map((row) => {
-      const record: BodyRecord = JSON.parse(String(row.data));
-      return {
-        kind: row.kind as Kind,
-        id: record.id,
-        title: String(row.title),
-        snippet: String(row.snippet),
-        rank: Number(row.rank),
-        sensitivity: record.sensitivity,
-        entityKind: 'aliases' in record ? record.kind : undefined,
-        reviewState: 'reviewState' in record ? record.reviewState : undefined,
-        sourceIds: 'derivedFrom' in record ? record.derivedFrom : [record.id],
-      };
-    });
+    const expression = sanitizeFtsQuery(query);
+    return [...this.read({ expression, kinds, limit: limit === undefined ? -1 : Math.max(0, Math.trunc(limit)) })]
+      .map(({ hit }) => hit);
   }
 }

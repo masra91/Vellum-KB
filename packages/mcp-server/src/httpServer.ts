@@ -105,6 +105,9 @@ const RestAddSourceBodySchema = z
     authoredByAgent: z.boolean().optional(),
     idempotencyKey: z.string().trim().min(1).optional(),
     why: NonBlankWhySchema,
+    effectiveAt: z.string().trim().refine(isIsoTimestamp).optional(),
+    supersedesSourceId: z.string().trim().min(1).optional(),
+    supersededBySourceId: z.string().trim().min(1).optional(),
     autoEnqueueExtract: z.boolean().optional(),
   })
   .strict();
@@ -694,24 +697,60 @@ async function handleApiRequest(
       sendJson(res, 400, { error: "Query parameter 'q' is required" });
       return;
     }
-    const rawKinds = url.searchParams.get('kinds');
-    let kinds: Array<'entity' | 'claim' | 'source'> | undefined;
-    if (rawKinds && rawKinds.trim()) {
-      const parsedKinds = rawKinds
-        .split(',')
-        .map((k) => k.trim())
-        .filter(Boolean);
-      for (const k of parsedKinds) {
-        if (!VALID_SEARCH_KINDS.has(k)) {
-          sendJson(res, 400, { error: `Invalid search kind: '${k}'` });
-          return;
-        }
-      }
-      kinds = parsedKinds as Array<'entity' | 'claim' | 'source'>;
-    }
-    const limit = parsePositiveIntParam(url.searchParams.get('limit'), 1, 200, 'limit');
-    const result = await store.search(principal, spaceId, q, { kinds, limit });
+    const params = url.searchParams;
+    const kinds = params.get('kinds')?.split(',').map(k => k.trim()).filter(Boolean);
+    const invalid = kinds?.find(k => !VALID_SEARCH_KINDS.has(k));
+    if (invalid) throw new HttpError(400, `Invalid search kind: '${invalid}'`);
+    const current = params.get('currentOnly');
+    if (current !== null && current !== 'true' && current !== 'false') throw new HttpError(400, 'Invalid currentOnly');
+    const sortBy = params.get('sortBy') ?? 'relevance';
+    if (sortBy !== 'recency' && sortBy !== 'relevance') throw new HttpError(400, 'Invalid sortBy');
+    const result = await store.search(principal, spaceId, q, {
+      kinds: kinds?.length ? kinds as Array<'source' | 'entity' | 'claim'> : undefined,
+      limit: parsePositiveIntParam(params.get('limit'), 1, 200, 'limit'),
+      currentOnly: current === 'true', sortBy, cursor: params.get('cursor') ?? undefined,
+      since: parseIsoTimestampParam(params.get('since'), 'since'),
+      until: parseIsoTimestampParam(params.get('until'), 'until'),
+    });
     sendJson(res, 200, result);
+    return;
+  }
+
+  const passage = resource === 'sources' && segments.length === 6 && subId && subAction === 'passage';
+  if (passage || (segments.length === 4 && (resource === 'changes' || resource === 'evidence'))) {
+    if (method !== 'GET') throw new HttpError(405, 'Method not allowed');
+    if (!(await requireRestAccess(res, store, principal, {
+      spaceId, requiredScopes: [passage ? 'read_sources' : 'read'], actionLabel: 'api:' + (passage ? 'passage' : resource),
+    }))) return;
+    const params = url.searchParams;
+    const why = params.get('why')?.trim();
+    if (passage && subId) {
+      if (!why) throw new HttpError(400, 'A reason (why) is required');
+      const result = await store.getSourcePassage(principal, spaceId, subId, {
+        query: params.get('query') ?? params.get('q') ?? undefined, quote: params.get('quote') ?? undefined,
+        startOffset: parsePositiveIntParam(params.get('startOffset'), 0, Number.MAX_SAFE_INTEGER, 'startOffset'),
+        maxChars: parsePositiveIntParam(params.get('maxChars'), 1, 20_000, 'maxChars'),
+      }, why);
+      if (!result) throw new HttpError(404, 'Source not found');
+      sendJson(res, 200, result);
+    } else if (resource === 'changes') {
+      const since = parseIsoTimestampParam(params.get('since'), 'since');
+      if (!since) throw new HttpError(400, 'since is required');
+      const kinds = params.get('kinds')?.split(',').map(k => k.trim());
+      if (kinds?.some(k => k !== 'audit' && !VALID_SEARCH_KINDS.has(k))) throw new HttpError(400, 'Invalid change kind');
+      const result = await store.listChanges(principal, spaceId, since, {
+        kinds: kinds as Array<'source' | 'entity' | 'claim' | 'audit'> | undefined,
+        limit: parsePositiveIntParam(params.get('limit'), 1, 200, 'limit'),
+        cursor: params.get('cursor') ?? undefined, why,
+      });
+      sendJson(res, 200, { ...result, auditEntries: result.auditEntries.map(sanitizeAuditEntry) });
+    } else {
+      const q = params.get('q')?.trim();
+      if (!q) throw new HttpError(400, 'q is required');
+      sendJson(res, 200, await store.evidence(principal, spaceId, q, {
+        limit: parsePositiveIntParam(params.get('limit'), 1, 100, 'limit'), why,
+      }));
+    }
     return;
   }
 

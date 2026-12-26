@@ -22,7 +22,9 @@ import type {
   PrincipalContext,
   ResolveReviewInput,
   ReviewRecord,
-  SearchHitItem,
+  ChangesOptions,
+  PassageOptions,
+  SearchOptions,
   SourceRecord,
   SpaceRecord,
   SpaceStore,
@@ -35,6 +37,9 @@ import { type AuditInput, auditFacts, clearance, now, Operation, Partition } fro
 import { sanitizeAuditEntry, sanitizeWorkItem } from './workErrors.js';
 import * as queue from './queue.js';
 import { newUlid } from './ulid.js';
+import { changesPage, cursorScope } from './pagination.js';
+import { entityCandidates, sourcePassage, sourceTiming } from './recall.js';
+import { searchKnowledge, searchMetadata } from './search.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
 import { assertText, verifyQuoteInSource } from './validators.js';
 
@@ -264,6 +269,7 @@ export class InMemorySpaceStore implements SpaceStore {
           const accepted = p.trustedDirectAdd === true;
           const source: SourceRecord = {
             ...d.key,
+            ...sourceTiming(i, sensitivity, ref => d.sources.get(ref)?.source),
             id,
             title: i.title,
             kind: i.kind ?? 'note',
@@ -405,7 +411,7 @@ export class InMemorySpaceStore implements SpaceStore {
     p: PrincipalContext,
     spaceId: string,
     sourceId: string,
-    query: { quote?: string; startOffset?: number; maxChars?: number },
+    query: PassageOptions,
     why: string,
   ) {
     return this.run(
@@ -421,43 +427,51 @@ export class InMemorySpaceStore implements SpaceStore {
           return null;
         }
         const { source, rawContent } = row;
-        const match = query.quote === undefined ? undefined : verifyQuoteInSource(rawContent, query.quote);
-        const length = Math.max(0, query.maxChars ?? 1200);
-        const start = Math.max(0, match?.matched ? match.startOffset : (query.startOffset ?? 0));
+        const { start, length, ...passage } = sourcePassage(rawContent, sourceId, query);
         op.seen = { start, length };
-        return {
-          sourceId,
-          title: source.title,
-          sensitivity: source.sensitivity,
-          passage: fenceUntrustedSource(rawContent.slice(start, start + length), sourceId),
-          matched: match?.matched ?? start < rawContent.length,
-        };
+        return { sourceId, title: source.title, sensitivity: source.sensitivity, ...passage };
       },
       { subjects: { sourceId } },
     );
   }
 
-  async search(
-    p: PrincipalContext,
-    spaceId: string,
-    query: string,
-    opts: { kinds?: SearchHitItem['kind'][]; limit?: number; why?: string } = {},
-  ) {
+  private retrieve(op: Operation, query: string, opts: SearchOptions) {
+    const { data: d, principal: p } = op;
+    const { spaceId, indexSequence, headSequence } = d.space;
+    const superseded = new Set<string>();
+    for (const source of d.replacements.values()) {
+      if (op.canRead(source.sensitivity)) superseded.add(source.supersedesSourceId!);
+    }
+    const result = searchKnowledge({
+      scope: cursorScope(p, spaceId, headSequence, op.max),
+      visibleEntities: [...d.entities.values()].filter(e => op.canRead(e.sensitivity)),
+      superseded,
+      visible: hit => op.canRead(hit.sensitivity) &&
+        (hit.kind !== 'source' || p.scopes.includes('read_sources') || p.scopes.includes('admin')),
+      // Do not deserialize full JSON records (including page arrays) for every hit.
+      read: request => d.index.read(request, (kind, id) => searchMetadata(kind === 'source'
+        ? d.sources.get(id)!.source : kind === 'entity' ? d.entities.get(id)! : d.claims.get(id)!)),
+    }, query, opts);
+    op.seen.withheldCount = result.withheldCount;
+    if (result.withheldCount && !result.totalMatched) op.outcome = 'withheld_by_sensitivity';
+    return { spaceId, query, indexSequence, headSequence, ...result };
+  }
+
+  async search(p: PrincipalContext, spaceId: string, query: string, opts: SearchOptions = {}) {
     const start = performance.now();
     return this.run(p, spaceId, 'kb.search', opts.why ?? 'Search indexed knowledge', (op) => {
-      const { visible, withheldCount } = op.filter(op.data.index.searchBodies(query, { kinds: opts.kinds }));
-      const { indexSequence, headSequence } = op.data.space;
-      const hits = take(visible, opts.limit);
-      op.seen.hitCount = hits.length;
-      return { spaceId, query, hits, withheldCount, indexSequence, headSequence, elapsedMs: performance.now() - start };
+      const result = this.retrieve(op, query, opts);
+      op.seen.hitCount = result.hits.length;
+      return { ...result, elapsedMs: performance.now() - start };
     });
   }
 
   async evidence(p: PrincipalContext, spaceId: string, query: string, opts: { limit?: number; why?: string } = {}) {
     return this.run(p, spaceId, 'kb.evidence', opts.why ?? 'Inspect supporting quotations', (op) => {
       const d = op.data;
-      const { visible, withheldCount } = op.filter(d.index.searchBodies(query, { kinds: ['claim'] }));
-      const claims = take(visible, opts.limit).map((hit) => {
+      const { hits, withheldCount, hasStrongEvidence, abstentionRecommended, abstentionReason } =
+        this.retrieve(op, query, { kinds: ['claim'], limit: opts.limit });
+      const claims = hits.map((hit) => {
         const claim = d.claims.get(hit.id)!;
         const quotes = claim.quotes.map(({ sourceId, quote }) => {
           op.requireVisible(sourceId);
@@ -474,7 +488,7 @@ export class InMemorySpaceStore implements SpaceStore {
         };
       });
       op.seen.claimCount = claims.length;
-      return { spaceId, query, claims, withheldCount };
+      return { spaceId, query, claims, withheldCount, hasStrongEvidence, abstentionRecommended, abstentionReason };
     });
   }
 
@@ -512,22 +526,18 @@ export class InMemorySpaceStore implements SpaceStore {
   async getEntity(p: PrincipalContext, spaceId: string, name: string, why = 'Inspect entity and related claims') {
     return this.run(p, spaceId, 'kb.entity.read', why, (op) => {
       const d = op.data;
-      const entity =
-        d.entities.get(name) ??
-        [...d.entities.values()].find(
-          (e) => [e.name, ...e.aliases].some((n) => n.toLowerCase() === name.toLowerCase()) && op.visible(e.id),
-        );
-      if (!entity) return null;
-      op.subjects = { entityId: entity.id };
-      if (!op.visible(entity.id)) {
-        op.outcome = 'withheld_by_sensitivity';
+      const candidates = entityCandidates([...d.entities.values()].filter(e => op.canRead(e.sensitivity)), name);
+      const entity = candidates[0]?.entity;
+      if (!entity) {
+        if (d.entities.has(name)) op.outcome = 'withheld_by_sensitivity';
         return null;
       }
+      op.subjects = { entityId: entity.id };
       const claims = [...d.claims.values()].filter((c) => c.subjectEntityId === entity.id && op.visible(c.id));
       const links = [...d.links.values()].filter(
         (l) => [l.fromEntityId, l.toEntityId].includes(entity.id) && op.visible(l.id),
       );
-      return { entity, claims, links };
+      return { entity, claims, links, candidates, ambiguous: candidates.length > 1 };
     });
   }
 
@@ -582,22 +592,18 @@ export class InMemorySpaceStore implements SpaceStore {
     });
   }
 
-  async listChanges(p: PrincipalContext, spaceId: string, since: string, why = 'Catch up on recent changes') {
-    return this.run(p, spaceId, 'kb.changes.read', why, (op) => {
+  async listChanges(p: PrincipalContext, spaceId: string, since: string, options: string | ChangesOptions = {}) {
+    const opts = typeof options === 'string' ? { why: options } : options;
+    return this.run(p, spaceId, 'kb.changes.read', opts.why ?? 'Catch up on recent changes', (op) => {
       const d = op.data;
-      const cutoff = Date.parse(since);
-      if (!Number.isFinite(cutoff)) throw new Error('Invalid changes timestamp');
-      return {
-        sources: [...d.sources.values()]
-          .map((s) => s.source)
-          .filter((s) => Date.parse(s.createdAt) > cutoff && op.visible(s.id))
-          .map((source) => sourceMetadata(p, source)),
-        entities: [...d.entities.values()].filter((e) => Date.parse(e.updatedAt) > cutoff && op.visible(e.id)),
-        claims: [...d.claims.values()].filter((c) => Date.parse(c.updatedAt) > cutoff && op.visible(c.id)),
-        auditEntries: canAudit(p)
-          ? d.audit.filter((a) => Date.parse(a.ts) > cutoff && op.readableAudit(a)).map(sanitizeAuditEntry)
-          : [],
-      };
+      const kinds = new Set(opts.kinds ?? ['source', 'entity', 'claim', 'audit']);
+      return changesPage(cursorScope(p, spaceId, d.space.headSequence, op.max), since, opts, {
+        sources: kinds.has('source') ? [...d.sources.values()].map(s => s.source).filter(s => op.canRead(s.sensitivity)) : [],
+        entities: kinds.has('entity') ? [...d.entities.values()].filter(e => op.canRead(e.sensitivity)) : [],
+        claims: kinds.has('claim') ? [...d.claims.values()].filter(c => op.canRead(c.sensitivity)) : [],
+        auditEntries: canAudit(p) && kinds.has('audit')
+          ? d.audit.filter(a => op.readableAudit(a)) : [],
+      }, p.scopes.includes('admin') || p.scopes.includes('read_sources'));
     });
   }
 

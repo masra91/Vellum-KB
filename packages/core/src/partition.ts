@@ -31,6 +31,7 @@ export function auditFacts({ serverSeen, connectionId, principalId }: AuditInput
 export class Partition {
   readonly index = new SqliteFtsIndex();
   sources = new Map<string, SourceContent>();
+  replacements = new Map<string, SourceRecord>();
   originals = new Map<string, Uint8Array>();
   skipExtraction = new Set<string>();
   entities = new Map<string, EntityRecord>();
@@ -55,6 +56,7 @@ export class Partition {
       space: { ...this.space },
       skipExtraction: new Set(this.skipExtraction),
       sources: new Map(this.sources),
+      replacements: new Map(this.replacements),
       originals: new Map(this.originals),
       entities: new Map(this.entities),
       claims: new Map(this.claims),
@@ -115,6 +117,9 @@ export class Partition {
     if (row.source.status === 'accepted' && (!row.source.extractionStatus || row.source.extractionStatus === 'ready'))
       this.index.upsertSource(row.source, row.rawContent);
     this.sources.set(row.source.id, row);
+    if (row.source.status === 'accepted' && row.source.supersedesSourceId)
+      this.replacements.set(row.source.id, row.source);
+    else this.replacements.delete(row.source.id);
   }
   /** Takes ownership of the validated private byte snapshot. */
   insertFile(

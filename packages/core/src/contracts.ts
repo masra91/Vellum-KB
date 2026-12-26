@@ -140,7 +140,13 @@ export interface ExtractedPageAnchor {
   section?: string;
 }
 
-export interface SourceRecord {
+export interface SourceTiming {
+  effectiveAt?: string;
+  supersedesSourceId?: string;
+  supersededBySourceId?: string;
+}
+
+export interface SourceRecord extends SourceTiming {
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -610,19 +616,54 @@ export interface AuditQueryResult {
 // 5. Search & Viewer DTOs
 // ---------------------------------------------------------------------------
 
+export interface PassageOptions {
+  quote?: string;
+  query?: string;
+  startOffset?: number;
+  maxChars?: number;
+}
+
+export interface SearchOptions {
+  kinds?: SearchHitItem['kind'][];
+  limit?: number;
+  cursor?: string;
+  currentOnly?: boolean;
+  since?: string;
+  until?: string;
+  sortBy?: 'relevance' | 'recency';
+  why?: string;
+}
+
 export interface SearchHitItem {
   kind: 'entity' | 'claim' | 'source';
   id: string;
   title: string;
   snippet: string;
+  /** Raw FTS5 BM25, lower is better. The response order also accounts for evidence and time. */
   rank: number;
+  score?: number;
+  termCoverage?: number;
+  matchType?: 'exact' | 'alias' | 'partial';
+  superseded?: boolean;
+  effectiveAt?: string;
   sensitivity: SensitivityLabel;
   entityKind?: string;
   reviewState?: string;
   sourceIds?: string[];
 }
 
-export interface SearchResponse {
+export interface EvidenceStrength {
+  hasStrongEvidence: boolean;
+  abstentionRecommended: boolean;
+  abstentionReason?: string;
+}
+
+export interface SearchResponse extends EvidenceStrength {
+  confidence: 'high' | 'medium' | 'low' | 'none';
+  missingQueryTerms?: string[];
+  totalMatched: number;
+  hasMore: boolean;
+  nextCursor?: string;
   spaceId: SpaceId;
   query: string;
   hits: SearchHitItem[];
@@ -632,7 +673,7 @@ export interface SearchResponse {
   elapsedMs: number;
 }
 
-export interface EvidenceBundle {
+export interface EvidenceBundle extends EvidenceStrength {
   spaceId: SpaceId;
   query: string;
   claims: Array<{
@@ -647,6 +688,35 @@ export interface EvidenceBundle {
     disputed: boolean;
   }>;
   withheldCount: number;
+}
+
+export interface EntityLookup {
+  entity: EntityRecord;
+  claims: ClaimRecord[];
+  links: LinkRecord[];
+  ambiguous?: boolean;
+  candidates?: Array<{
+    entity: EntityRecord;
+    matchType: 'id' | 'exact_name' | 'alias' | 'partial';
+    score: number;
+  }>;
+}
+
+export interface ChangesOptions {
+  kinds?: Array<'source' | 'entity' | 'claim' | 'audit'>;
+  limit?: number;
+  cursor?: string;
+  why?: string;
+}
+
+export interface ChangesPage {
+  sources: SourceRecord[];
+  entities: EntityRecord[];
+  claims: ClaimRecord[];
+  auditEntries: AuditEntry[];
+  totalCounts: { sources: number; entities: number; claims: number; auditEntries: number };
+  hasMore: boolean;
+  nextCursor?: string;
 }
 
 export interface GraphNodeDTO {
@@ -696,7 +766,7 @@ export interface ViewerOverviewResponse {
 // 6. SpaceStore Abstraction (implemented by InMemorySpaceStore & AzureSpaceStore)
 // ---------------------------------------------------------------------------
 
-export interface AddSourceInput {
+export interface AddSourceInput extends SourceTiming {
   spaceId: SpaceId;
   title: string;
   content: string;
@@ -789,19 +859,19 @@ export interface SpaceStore {
     principal: PrincipalContext,
     spaceId: SpaceId,
     sourceId: string,
-    queryOrOffset: { quote?: string; startOffset?: number; maxChars?: number },
+    queryOrOffset: PassageOptions,
     why: string,
   ): Promise<{ sourceId: string; title: string; sensitivity: SensitivityLabel; passage: string; matched: boolean } | null>;
 
   // Entities, Claims, Links, Search & Citations
-  search(principal: PrincipalContext, spaceId: SpaceId, query: string, opts?: { kinds?: Array<'entity' | 'claim' | 'source'>; limit?: number; why?: string }): Promise<SearchResponse>;
+  search(principal: PrincipalContext, spaceId: SpaceId, query: string, opts?: SearchOptions): Promise<SearchResponse>;
   evidence(principal: PrincipalContext, spaceId: SpaceId, query: string, opts?: { limit?: number; why?: string }): Promise<EvidenceBundle>;
-  getEntity(principal: PrincipalContext, spaceId: SpaceId, entityIdOrName: string, why?: string): Promise<{ entity: EntityRecord; claims: ClaimRecord[]; links: LinkRecord[] } | null>;
+  getEntity(principal: PrincipalContext, spaceId: SpaceId, entityIdOrName: string, why?: string): Promise<EntityLookup | null>;
   listEntities(principal: PrincipalContext, spaceId: SpaceId): Promise<{ entities: EntityRecord[]; withheldCount: number }>;
   listClaims(principal: PrincipalContext, spaceId: SpaceId, opts?: { entityId?: string; reviewState?: ClaimRecord['reviewState'] }): Promise<{ claims: ClaimRecord[]; withheldCount: number }>;
   getConnections(principal: PrincipalContext, spaceId: SpaceId, entityId: string, why?: string): Promise<{ incoming: LinkRecord[]; outgoing: LinkRecord[] }>;
   getGraph(principal: PrincipalContext, spaceId: SpaceId): Promise<GraphResponse>;
-  listChanges(principal: PrincipalContext, spaceId: SpaceId, since: string, why?: string): Promise<{ sources: SourceRecord[]; entities: EntityRecord[]; claims: ClaimRecord[]; auditEntries: AuditEntry[] }>;
+  listChanges(principal: PrincipalContext, spaceId: SpaceId, since: string, options?: string | ChangesOptions): Promise<ChangesPage>;
   checkCitations(principal: PrincipalContext, spaceId: SpaceId, citations: CitationRef[], why?: string): Promise<CitationCheckResult[]>;
 
   // Directives & Reviews
