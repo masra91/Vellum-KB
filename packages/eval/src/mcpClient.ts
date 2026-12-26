@@ -61,7 +61,8 @@ export function assertNoLeaks(serialized: string, forbidden: readonly string[]) 
     throw new Error('Partition violation: protected canary surfaced in MCP response');
 }
 
-export async function connectMcp(endpoint: Endpoint, forbidden: string[], tools: readonly string[] = EVAL_TOOLS) {
+export async function connectMcp(endpoint: Endpoint, forbidden: string[], tools: readonly string[] = EVAL_TOOLS,
+  afterCall?: () => void) {
   const url = new URL(endpoint.url);
   if (url.origin + '/mcp' !== endpoint.url || url.hostname !== '127.0.0.1' || url.protocol !== 'http:')
     throw new Error('Expected loopback Vellum MCP endpoint');
@@ -101,6 +102,7 @@ export async function connectMcp(endpoint: Endpoint, forbidden: string[], tools:
       return { error: log.error, data };
     } finally {
       if (!log.ms) log.ms = Number(process.hrtime.bigint() - start) / 1e6;
+      afterCall?.();
     }
   }
   async function call<K extends keyof Output>(tool: K, args?: Record<string, unknown>): Promise<Output[K]> {

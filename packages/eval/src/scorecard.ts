@@ -1,8 +1,9 @@
 import type { startHarness } from './harness.js';
+import type { memoryReport } from './benchmark.js';
 import { assertMcpOnlyTools, EVAL_TOOLS, type CallRecord } from './mcpClient.js';
 import { classes, type CaseResult, type RecallClass, type Scale } from './types.js';
 
-type Benchmark = Awaited<ReturnType<typeof startHarness>>['bench'];
+type Benchmark = Awaited<ReturnType<typeof startHarness>>['bench'] & { memory?: ReturnType<typeof memoryReport> };
 export interface Manifest {
   schema: 'vellum-recall/v1';
   seed: number;
@@ -22,11 +23,11 @@ export function mean(values: number[]) {
   return values.reduce((a, b) => a + b, 0) / values.length;
 }
 
-function latency(calls: CallRecord[]) {
+export function latency(calls: Pick<CallRecord, 'ms'>[]) {
   const values = calls.map(c => c.ms).sort((a,b) => a - b);
-  if (!values.length) throw new Error('Missing latency measurements');
+  if (!values.length || values.some(n => !Number.isFinite(n) || n < 0)) throw new Error('Invalid latency measurements');
   const percentile = (p: number) => values[Math.ceil(p * values.length) - 1]!;
-  return { p50: percentile(0.5), p95: percentile(0.95) };
+  return { p50: percentile(0.5), p95: percentile(0.95), p99: percentile(0.99) };
 }
 
 export function retrieval(rows: CaseResult[]) {
@@ -182,6 +183,23 @@ export function diffBaseline(current: Scorecard, baseline: Baseline) {
 
 const pct = (x: number | null) => x === null ? '—' : (x * 100).toFixed(1) + '%';
 const ms = (n: number) => n.toFixed(2);
+const mib = (n: number) => (n / 1024 ** 2).toFixed(2);
+function memoryMarkdown(memory: ReturnType<typeof memoryReport>) {
+  const { peak, processMaxRssBytes, peakRssDeltaBytes, rssBytesPerDocument, containerApps: app } = memory;
+  return [
+    '', '### Process memory (MiB)', '',
+    '| Checkpoint | RSS | Heap used | Heap total | External | Array buffers |',
+    '| --- | ---: | ---: | ---: | ---: | ---: |',
+    ...(['baseline', 'postGenerate', 'postIngest', 'postFtsRebuild', 'postSnapshot', 'peakDuringEval', 'postTeardown'] as const)
+      .map(key => {
+        const x = memory[key];
+        return `| ${key} | ${mib(x.rss)} | ${mib(x.heapUsed)} | ${mib(x.heapTotal)} | ${mib(x.external)} | ${mib(x.arrayBuffers)} |`;
+      }),
+    '',
+    `- Sampled peak RSS / heap used ${mib(peak.rss)} / ${mib(peak.heapUsed)} MiB. RSS growth ${mib(peakRssDeltaBytes)} MiB (${rssBytesPerDocument.toFixed(0)} bytes/document). OS high water ${mib(processMaxRssBytes)} MiB.`,
+    `- Container Apps (${app.vCpu} vCPU, 1 GiB) headroom using higher RSS ${mib(app.headroomBytes)} MiB. With one snapshot buffer ${mib(app.withDownloadHeadroomBytes)} MiB (${app.fitsWithDownload ? 'fits' : 'over limit'}). Local estimate only.`,
+  ];
+}
 export function markdown(card: Scorecard) {
   const { manifest: m, quality: q, calls: c, benchmark: b } = card, a = b.azure;
   return [
@@ -202,9 +220,12 @@ export function markdown(card: Scorecard) {
     `- Citation accuracy ${pct(q.citation)}. Valid / tampered ${pct(q.valid)} / ${pct(q.tampered)}.`,
     `- PDF recall ${pct(q.pdf)}. Scans locked before OCR / retrieved and verified after ${pct(q.preOcrLocked)} / ${pct(q.postOcr)}.`,
     `- Fenced passages ${pct(q.fenced)}. Raw attack snippets ${pct(q.rawSnippet)}. Isolation ${pct(q.isolated)}. Leaks ${q.leaks}.`,
-    `- ${c.total} MCP calls (${c.perQuestion.toFixed(2)}/question), mean ${c.bytes.toFixed(0)} bytes and ≈${c.tokens.toFixed(0)} tokens/call. Tool p50/p95 ${ms(c.p50)}/${ms(c.p95)} ms. Search p50/p95 ${ms(c.search.p50)}/${ms(c.search.p95)} ms.`,
-    `- Seed ${ms(b.seedMs)} ms. Core FTS5 rebuild ${ms(b.rebuildMs)} ms for ${b.indexedSources} ready sources plus graph across ${b.partitions} partitions. VACUUM INTO ${b.indexBytes} bytes.`,
-    `- Modeled Azure seed ${a.tableRows} Table rows, ${a.seedEgts} EGTs ($${a.monthly.seedEgt.toFixed(4)}), max source property ${a.maxPropertyBytes} bytes (${a.marginBytes} spare). Blobs ${a.blobBytes} bytes plus snapshot proxy ${a.snapshotBytes} bytes. Download ${ms(a.snapshotDownloadMs)} ms, cold search I/O ${ms(a.coldSearchIoMs)} ms, serial rebuild reads ≈${(a.serialRebuildReadMs/1000).toFixed(1)} s. Illustrative storage and requests $${a.monthlyUsd.toFixed(3)}/month.`,
+    `- ${c.total} MCP calls (${c.perQuestion.toFixed(2)}/question), mean ${c.bytes.toFixed(0)} bytes and ≈${c.tokens.toFixed(0)} tokens/call. Tool p50/p95/p99 ${ms(c.p50)}/${ms(c.p95)}/${ms(c.p99)} ms. Search p50/p95/p99 ${ms(c.search.p50)}/${ms(c.search.p95)}/${ms(c.search.p99)} ms.`,
+    `- Ingest ${ms(b.seedMs)} ms. Core FTS5 rebuild ${ms(b.rebuildMs)} ms for ${b.indexedSources} ready sources plus graph across ${b.partitions} partitions. VACUUM INTO ${b.indexBytes} bytes.`,
+    `- Modeled Azure seed ${a.tableRows} Table rows, ${a.seedEgts} EGTs ($${a.monthly.seedEgt.toFixed(4)}), max source property ${a.maxPropertyBytes} bytes (${a.marginBytes} spare under 64 KiB, ${a.guardMarginBytes} under adapter guard).`,
+    `- Blobs ${a.blobBytes} bytes plus snapshot proxies ${a.allSnapshotBytes} bytes across all partitions (${a.entityRoutes} entity / ${a.sourceRoutes} supersession routes). Largest snapshot ${a.snapshotBytes} bytes. Download ${ms(a.snapshotDownloadMs)} ms, cold search I/O ${ms(a.coldSearchIoMs)} ms, serial rebuild reads ≈${(a.serialRebuildReadMs/1000).toFixed(1)} s.`,
+    `- Illustrative first month with ${a.tableBytes} Table and ${a.retainedBlobBytes} Blob bytes. Storage $${a.monthly.storage.toFixed(4)} + requests $${(a.monthlyUsd - a.monthly.storage).toFixed(4)} = $${a.monthlyUsd.toFixed(4)} of $${a.assumptions.monthlyBudgetUsd}. Remaining before compute and other services $${a.remainingBudgetUsd.toFixed(2)}.`,
+    ...(b.memory ? memoryMarkdown(b.memory) : []),
     '', '### Observed gaps', '', ...card.findings.map(s => '- ' + s), '',
   ].join('\n');
 }
