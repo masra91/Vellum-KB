@@ -48,9 +48,10 @@ describe('Search excerpts', () => {
   });
 
   it('matches repeated literal terms without empty segments, regex wildcards or single letters', () => {
-    expect(splitHighlight('PiERpier x 2x4 2.4', 'pier x 2.4')).toEqual([
+    expect(splitHighlight('PiERpier x 2x4 2.4 pIeR!', 'pier x 2.4')).toEqual([
       { text: 'PiER', match: true }, { text: 'pier', match: true },
       { text: ' x 2x4 ', match: false }, { text: '2.4', match: true },
+      { text: ' ', match: false }, { text: 'pIeR', match: true }, { text: '!', match: false },
     ]);
     expect(splitHighlight('µ X', 'µ x')).toEqual([{ text: 'µ X', match: false }]);
   });
