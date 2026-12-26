@@ -212,47 +212,65 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   />
                 );
               })}
-              {miniNodes.map((node) => {
-                const st = getKindStyle(node.kind);
-                const fill = theme === 'dark' ? st.colorDark : st.colorLight;
-                const r = Math.max(6, node.radius * 0.48);
-                return (
-                  <g
-                    key={node.id}
-                    transform={`translate(${node.x}, ${node.y})`}
-                    style={{ cursor: 'pointer' }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onSelectEntityInGraph(node.id);
-                    }}
-                  >
-                    {node.reviewState === 'disputed' && (
-                      <circle r={r + 4} fill="none" stroke="var(--oxide)" strokeWidth={1.5} strokeDasharray="2 2" />
-                    )}
-                    <circle
-                      r={r}
-                      fill={fill}
-                      stroke={theme === 'dark' ? '#15242e' : '#fbf7ec'}
-                      strokeWidth={1.8}
-                    />
-                    {(node.claimCount >= 2 || node.reviewState === 'disputed') && (
-                      <text
-                        y={r + 12}
-                        textAnchor="middle"
-                        fontSize="9.2"
-                        fontWeight="550"
-                        fill="var(--ink)"
-                        stroke={theme === 'dark' ? 'rgba(21,36,46,0.85)' : 'rgba(251,247,236,0.92)'}
-                        strokeWidth={2.8}
-                        paintOrder="stroke"
-                        style={{ pointerEvents: 'none' }}
-                      >
-                        {node.name.length > 20 ? `${node.name.slice(0, 19)}…` : node.name}
-                      </text>
-                    )}
-                  </g>
+              {(() => {
+                const placed: Array<{ x: number; y: number }> = [];
+                const labeledIds = new Set<string>();
+                const ranked = [...miniNodes].sort(
+                  (a, b) =>
+                    (b.reviewState === 'disputed' ? 10 : 0) +
+                    b.claimCount -
+                    ((a.reviewState === 'disputed' ? 10 : 0) + a.claimCount),
                 );
-              })}
+                for (const n of ranked) {
+                  if (labeledIds.size >= 7) break;
+                  const collides = placed.some((p) => Math.abs(p.x - n.x) < 118 && Math.abs(p.y - n.y) < 26);
+                  if (!collides && n.x > 64 && n.x < 616 && n.y < 292) {
+                    labeledIds.add(n.id);
+                    placed.push({ x: n.x, y: n.y });
+                  }
+                }
+                return miniNodes.map((node) => {
+                  const st = getKindStyle(node.kind);
+                  const fill = theme === 'dark' ? st.colorDark : st.colorLight;
+                  const r = Math.max(6, node.radius * 0.48);
+                  return (
+                    <g
+                      key={node.id}
+                      transform={`translate(${node.x}, ${node.y})`}
+                      style={{ cursor: 'pointer' }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectEntityInGraph(node.id);
+                      }}
+                    >
+                      {node.reviewState === 'disputed' && (
+                        <circle r={r + 4} fill="none" stroke="var(--oxide)" strokeWidth={1.5} strokeDasharray="2 2" />
+                      )}
+                      <circle
+                        r={r}
+                        fill={fill}
+                        stroke={theme === 'dark' ? '#15242e' : '#fbf7ec'}
+                        strokeWidth={1.8}
+                      />
+                      {labeledIds.has(node.id) && (
+                        <text
+                          y={r + 12}
+                          textAnchor="middle"
+                          fontSize="9.2"
+                          fontWeight="550"
+                          fill="var(--ink)"
+                          stroke={theme === 'dark' ? 'rgba(21,36,46,0.88)' : 'rgba(251,247,236,0.94)'}
+                          strokeWidth={3}
+                          paintOrder="stroke"
+                          style={{ pointerEvents: 'none' }}
+                        >
+                          {node.name.length > 20 ? `${node.name.slice(0, 19)}…` : node.name}
+                        </text>
+                      )}
+                    </g>
+                  );
+                });
+              })()}
             </svg>
             <span className="mini-graph-stage__cta">
               Open full graph <IconArrowRight size={13} />

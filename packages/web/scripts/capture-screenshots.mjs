@@ -11,7 +11,8 @@ const OUT_DIR =
   process.env.VELLUM_SHOTS_DIR ||
   '/Users/masonallen/.clubhouse/scratch/durable_1796088463808_4dr4jw/vellum-viewer-shots';
 const PORT = Number(process.env.VELLUM_PREVIEW_PORT || 4178);
-const BASE_URL = `http://127.0.0.1:${PORT}`;
+const EXTERNAL_URL = process.env.VELLUM_BASE_URL || '';
+const BASE_URL = EXTERNAL_URL || `http://127.0.0.1:${PORT}`;
 
 function findFallbackChromiumExecutable() {
   const cacheDir = path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright');
@@ -93,11 +94,13 @@ async function assertNoLeftBorderAccentStripes(page, label) {
 async function main() {
   fs.mkdirSync(OUT_DIR, { recursive: true });
 
-  const server = spawn(
-    'npx',
-    ['vite', 'preview', '--host', '127.0.0.1', '--port', String(PORT), '--strictPort'],
-    { cwd: WEB_DIR, stdio: ['ignore', 'pipe', 'pipe'] },
-  );
+  const server = EXTERNAL_URL
+    ? null
+    : spawn(
+        'npx',
+        ['vite', 'preview', '--host', '127.0.0.1', '--port', String(PORT), '--strictPort'],
+        { cwd: WEB_DIR, stdio: ['ignore', 'pipe', 'pipe'] },
+      );
 
   const consoleErrors = [];
   const pageErrors = [];
@@ -151,14 +154,19 @@ async function main() {
     await capture('02-graph-light.png', 'Graph Light');
 
     // 03: Knowledge Graph with Entity Inspector open
-    await page.locator('[data-graph-node="true"]').filter({ hasText: 'Cascadia Shore Charger' }).click();
+    const targetNode = page.locator('[data-graph-node="true"]').filter({ hasText: 'Cascadia Shore Charger' });
+    if ((await targetNode.count()) > 0) {
+      await targetNode.first().click();
+    } else {
+      await page.locator('[data-graph-node="true"]').first().click();
+    }
     await page.waitForSelector('.graph-inspector');
     await capture('03-graph-inspector-light.png', 'Graph Inspector Light');
 
     // 04: Instant ⌘K Search Command Palette
     await page.getByRole('button', { name: /Open instant search command palette/i }).click();
     await page.waitForSelector('.palette-panel');
-    await page.locator('.palette-input').fill('Cascadia');
+    await page.locator('.palette-input').fill(EXTERNAL_URL ? 'ferry' : 'Cascadia');
     await page.waitForTimeout(200);
     await capture('04-search-palette-light.png', 'Search Palette Light');
     await page.keyboard.press('Escape');
@@ -251,7 +259,7 @@ async function main() {
     console.log('ALL 13 SCREENSHOTS CAPTURED WITH ZERO ERRORS, ZERO OVERFLOW, AND ZERO LEFT-BORDER STRIPES!');
   } finally {
     if (browser) await browser.close();
-    server.kill('SIGTERM');
+    if (server) server.kill('SIGTERM');
   }
 }
 
