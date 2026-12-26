@@ -204,7 +204,7 @@ export function registerIpc(): void {
   ipcMain.handle('kb:pickFolder', async (e): Promise<string | null> => {
     const win = BrowserWindow.fromWebContents(e.sender);
     const opts: OpenDialogOptions = {
-      title: 'Choose a folder for your Knowledge Base',
+      title: 'Choose a folder for your Vellum library',
       properties: ['openDirectory', 'createDirectory'],
     };
     const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);

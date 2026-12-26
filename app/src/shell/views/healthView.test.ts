@@ -330,8 +330,9 @@ describe('Health view — VUX-16 remediation affordances', () => {
   it('the footnote is honest — names the WIRED actions, not merge/enrich', async () => {
     const c = await mount();
     const fn = c.querySelector('.health-footnote')?.textContent ?? '';
-    expect(fn).toMatch(/dismiss/i);
-    expect(fn).not.toMatch(/read-only/i); // the old passive copy is gone
+    expect(fn).toContain('Relink and Find homes');
+    expect(fn).toContain('Dismiss hides a finding');
+    expect(fn).not.toMatch(/read-only|later slice|merging|content repair/i);
   });
 });
 

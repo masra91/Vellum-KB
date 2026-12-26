@@ -10,7 +10,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { buildRecallVault, type RecallVault } from '../../test/recallVault';
-import { rmTempDir } from '../../test/tempVault';
+import { makeTempDir, rmTempDir } from '../../test/tempVault';
 import { makeReadOnlyTools } from './recallTools';
 import { computeGraphProjection, makeProjectionTools } from './graphProjection';
 import { buildNeighborhood, listExploreEntities } from './explorePanel';
@@ -62,7 +62,27 @@ describe('graph projection — projection-backed reads equal the live vault walk
   });
 });
 
-describe('graph projection — the O(N²) backlink scan is PRECOMPUTED, not on the render path', () => {
+describe('graph projection — backlinks are precomputed off the render path', () => {
+  it('includes entities beyond the Explore limit and counts each resolved pair once (#585)', async () => {
+    const root = await makeTempDir();
+    try {
+      await fs.mkdir(path.join(root, 'entities'));
+      const target = 'entities/2000.md';
+      for (let i = 0; i <= 2000; i++) {
+        const links = i === 0 ? `[[${target}]] [[${target}]] [[entities/0.md]] [[entities/missing.md]]` : '';
+        await fs.writeFile(path.join(root, 'entities', `${i}.md`),
+          `---\nid: E${i}\nkind: concept\nname: Entity ${i}\nconfidence: ${i === 2000 ? 0.1 : 0.9}\n---\n${links}`);
+      }
+      const graph = await computeGraphProjection(root);
+      expect(graph.entityCount).toBe(2001);
+      expect(graph.entities).toHaveLength(2000);
+      expect(graph.entities.some((e) => e.rel === target)).toBe(false);
+      expect(Object.values(graph.backlinks).flat()).toEqual([{ from: 'entities/0.md', to: target }]);
+    } finally {
+      await rmTempDir(root);
+    }
+  });
+
   it('computeGraphProjection inverts links into per-entity backlinks (the live per-mount scan, done once)', async () => {
     const v = await buildRecallVault();
     try {

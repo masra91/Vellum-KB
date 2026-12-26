@@ -17,13 +17,12 @@ import type { ActivityFeedEntry } from './activityDigest';
 import type { HealthProjection, HealthDimensionKey } from './healthProjection';
 import type { AuditActor } from './audit';
 import type { GraphProjection } from './graphProjection';
-import type { PipelineStatusView } from './types';
 
 /** The precise upstream fields Today needs — mapped from existing projections by the main-side wiring. */
 export interface TodayInputs {
   /** The Principal's name (instance config); omitted → greeting drops the comma. */
   name?: string;
-  /** Headline totals (from conversion counts + the graph projection). */
+  /** Headline totals from the maintained library graph. */
   counts: { sources: number; claims: number; entities: number; connections: number };
   /** How many of each were created "today" (from the HEAD-keyed audit index, windowed). */
   todayDeltas: { sources: number; claims: number; entities: number; connections: number };
@@ -51,8 +50,7 @@ const MAX_ACTIVITY = 5;
  *  + feeds to {@link assembleTodayProjection}. `stations` is pre-built by the caller (reusing the Status
  *  view's station logic keeps both Lines identical) so this stays decoupled from where that logic lives. */
 export interface TodaySources {
-  status: PipelineStatusView | null; // conversion (sources/claims/entities) + inFlight
-  graph: GraphProjection | null; // → Connections (countConnections)
+  graph: GraphProjection | null; // all four library totals
   health: HealthProjection | null; // → dangling/orphans/thin
   activity: ActivityFeedEntry[]; // curated feed (newest-first)
   stations: TodayStation[]; // pre-built Line ribbon (injected)
@@ -69,13 +67,13 @@ export interface TodaySources {
  *  maintained projection / cached read). `nowMs` injected. The main-side wiring gathers `sources` from
  *  the maintained stores (`statusStore`/`graphProjectionForActive`/`reviewStore`/…) and calls this. */
 export function assembleTodayProjection(sources: TodaySources, nowMs: number): TodayProjection {
-  const conv = sources.status?.conversion;
+  const { graph } = sources;
   const inputs: TodayInputs = {
     counts: {
-      sources: safeCount(conv?.captured),
-      claims: safeCount(conv?.claims),
-      entities: safeCount(conv?.entities),
-      connections: countConnections(sources.graph),
+      sources: safeCount(graph?.sourceCount),
+      claims: Array.isArray(graph?.claims) ? graph.claims.length : 0,
+      entities: safeCount(graph?.entityCount ?? graph?.entities?.length),
+      connections: countConnections(graph),
     },
     todayDeltas: sources.todayDeltas ?? { sources: 0, claims: 0, entities: 0, connections: 0 },
     stations: sources.stations,
@@ -198,8 +196,6 @@ function isNonEmpty(v: unknown): v is string {
 }
 
 // ── Composition helpers (map upstream projection reads → TodayInputs fields) ──────────────────────────
-// These are the genuinely-new slice-2 mapping logic; the main-side wiring calls them + assembles the rest
-// (conversion/connections/stations/reviews/contradictions) into `TodayInputs` before `buildTodayProjection`.
 
 /** Map an audit actor → the Today activity kind (drives the feed-row glyph; DL-1's CSS maps kind→glyph). */
 export function activityKind(actor: AuditActor | string): TodayActivityItem['kind'] {

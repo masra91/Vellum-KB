@@ -229,6 +229,30 @@ describe('Today v2 — command-center home (SPEC-0058 STATE-7)', () => {
   });
 
   describe('#510 lifecycle — data that changed while hidden repaints fresh on show()', () => {
+    it('repaints all four counters on a Today push while visible and unsubscribes on hide (#585)', async () => {
+      const unsubscribe = vi.fn();
+      const subscribe = vi.fn<KbApi['onProjectionChanged']>(() => unsubscribe);
+      window.kbApi.onProjectionChanged = subscribe;
+      const c = document.createElement('div');
+      document.body.appendChild(c);
+      const handle = mountToday(c);
+      handle.show?.();
+      await flush();
+      const values = () => Array.from(c.querySelectorAll('.today-stat-v'), (el) => el.textContent);
+      expect(values()).toEqual(['214', '1,847', '392', '1,204']);
+      const push = subscribe.mock.calls[0][0];
+      push({ store: 'graph', builtAt: 't1' });
+      expect(getTodayProjection).toHaveBeenCalledTimes(1); // wait for the matching composite
+      const stats = projection().stats.map((stat, i) => ({ ...stat, value: [1, 3, 7, 9][i] }));
+      getTodayProjection.mockResolvedValueOnce(ready({ stats }));
+      push({ store: 'today', builtAt: 't2' });
+      await flush();
+      expect(getTodayProjection).toHaveBeenCalledTimes(2);
+      expect(values()).toEqual(['1', '3', '7', '9']);
+      handle.hide?.();
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+    });
+
     it('hide() stops the live clock + warming re-poll; a later show() re-reads and repaints the LATEST data, not what was cached at hide time', async () => {
       const c = document.createElement('div');
       document.body.appendChild(c);

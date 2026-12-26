@@ -32,9 +32,9 @@ const config: ForgeConfig = {
     // MACOS-6: folder usage-description strings so the macOS TCC prompt explains WHY the app wants
     // the user's Documents/Desktop/Downloads (the consent rationale). Harmless in an unsigned build.
     extendInfo: {
-      NSDocumentsFolderUsageDescription: 'Vellum reads and writes your knowledge-base vault when it lives in your Documents folder.',
-      NSDesktopFolderUsageDescription: 'Vellum reads and writes your knowledge-base vault when it lives on your Desktop.',
-      NSDownloadsFolderUsageDescription: 'Vellum reads and writes your knowledge-base vault when it lives in your Downloads folder.',
+      NSDocumentsFolderUsageDescription: 'Vellum needs access to read and update your library in your Documents folder.',
+      NSDesktopFolderUsageDescription: 'Vellum needs access to read and update your library on your Desktop.',
+      NSDownloadsFolderUsageDescription: 'Vellum needs access to read and update your library in your Downloads folder.',
       // SPEC-0038 QCAP-8 (Principal revision 2026-06-08): the macOS DUAL-MODEL — present BOTH a Dock
       // app AND a persistent tray agent ("do both"). `LSUIElement: false` so the **Dock icon shows**
       // (Dock + Cmd-Tab + app menu) — the original accessory mode (`true`) hid the app from the Dock,

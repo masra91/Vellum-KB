@@ -6,13 +6,15 @@ describe('buildAgentViews (PANEL-3)', () => {
   // SPEC-0048: a per-agent resolver (an agent's own pin → global → floor); '' → "Copilot (default)".
   const all = (m: string): AgentLiveContext => ({ resolveModel: () => m, pipelineActive: true });
 
-  it('lists the librarian/stage agents with role + instruction pointer', () => {
+  it('describes each Librarian in plain language without exposing module paths', () => {
     const views = buildAgentViews(AGENT_CATALOG, all('claude-opus-4.8'));
     expect(views.map((v) => v.key)).toEqual(['archivist', 'decompose', 'connect', 'claims', 'compose', 'recall', 'reflect']);
-    for (const v of views) {
-      expect(v.label.length).toBeGreaterThan(0);
-      expect(v.role.length).toBeGreaterThan(0);
-      expect(v.instructions).toMatch(/^kb\//);
+    expect(views.map((v) => v.label)).toEqual(['Archiving', 'Decompose', 'Connect', 'Claim extraction', 'Compose', 'Recall (Ask)', 'Reflect']);
+    for (const { role, instructions } of views) {
+      for (const description of [role, instructions]) {
+        expect(description.trim()).not.toBe('');
+        expect(description).not.toMatch(/[\\/]|\.ts\b|\b(?:KB|vault)\b|knowledge[- ]base/i);
+      }
     }
   });
 
@@ -35,7 +37,7 @@ describe('buildAgentViews (PANEL-3)', () => {
   });
 
   it('marks a deterministic agent’s model accordingly', () => {
-    const catalog: AgentCatalogEntry[] = [{ key: 'det', label: 'Det', role: 'r', instructions: 'kb/x.ts', agentBacked: false }];
+    const catalog: AgentCatalogEntry[] = [{ key: 'det', label: 'Det', role: 'r', agentBacked: false }];
     expect(buildAgentViews(catalog, all('gpt-x'))[0].model).toBe('deterministic');
   });
 

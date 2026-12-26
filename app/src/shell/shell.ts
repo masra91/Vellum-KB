@@ -19,7 +19,7 @@ import {
   VIEW_CONNECTORS,
   VIEW_SETTINGS,
 } from './views';
-import { esc, baseName } from './html';
+import { esc } from './html';
 import { navIcon } from './icons';
 import { latticeMotif } from './latticeMotif';
 import { NAVIGATE_EVENT, TOPBAR_CONTEXT_EVENT, type NavigateDetail, type TopbarContextDetail } from './nav';
@@ -176,7 +176,7 @@ export function mountShell(root: HTMLElement, vaultPath: string, name: string, t
           ${SIDEBAR_WMARK}
           <div class="user" title="You — your library identity">
             <span class="user-ini" aria-hidden="true">${navIcon('person')}</span>
-            <div class="user-id"><b>You</b><span title="${esc(baseName(vaultPath))}">${esc(baseName(vaultPath))}</span></div>
+            <div class="user-id"><b>You</b><span title="${esc(vaultPath)}">${esc(name?.trim() || 'My Library')}</span></div>
           </div>
         </nav>
         <main class="content" id="viewHost"></main>

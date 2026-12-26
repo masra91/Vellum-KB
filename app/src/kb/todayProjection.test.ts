@@ -2,11 +2,12 @@
 // logic: salutation-by-hour, stat deltas (up/flat), the honest line-meta, decision ordering + rest state,
 // health thresholds, compact relative-time, activity cap, and ENG-15/16 coalescing of garbage numerics.
 import { describe, it, expect } from 'vitest';
+import { seedWalkthroughVault } from '../../e2e/seededVault';
+import { makeTempDir, rmTempDir } from '../../test/tempVault';
 import { buildTodayProjection, salutationFor, compactAgo, activityKind, todayActivityFromFeed, todayHealthFromProjection, countConnections, assembleTodayProjection, type TodayInputs, type TodaySources } from './todayProjection';
 import type { ActivityFeedEntry } from './activityDigest';
 import type { HealthProjection } from './healthProjection';
-import type { GraphProjection } from './graphProjection';
-import type { PipelineStatusView } from './types';
+import { computeGraphProjection, type GraphProjection } from './graphProjection';
 
 function inputs(over: Partial<TodayInputs> = {}): TodayInputs {
   return {
@@ -204,8 +205,10 @@ describe('countConnections (graph backlinks → the Connections stat)', () => {
 
 describe('assembleTodayProjection (compose maintained reads → the full projection)', () => {
   const sources = (over: Partial<TodaySources> = {}): TodaySources => ({
-    status: { conversion: { captured: 214, candidates: 30, entities: 392, claims: 1847, promoted: 6 } } as unknown as PipelineStatusView,
-    graph: { backlinks: { a: [{ from: 'x', to: 'a' }], b: [{ from: 'y', to: 'b' }, { from: 'z', to: 'b' }] } } as unknown as GraphProjection,
+    graph: {
+      sourceCount: 2, claims: [{}], entityCount: 2,
+      backlinks: { a: [{ from: 'x', to: 'a' }], b: [{ from: 'y', to: 'b' }, { from: 'z', to: 'b' }] },
+    } as unknown as GraphProjection,
     health: { status: 'ready', dimensions: [{ key: 'dangling', count: 0, severity: 'ok' }, { key: 'orphans', count: 0, severity: 'ok' }, { key: 'thin', count: 11, severity: 'warn' }] } as unknown as HealthProjection,
     activity: [{ id: 'r', ts: '2026-06-27T11:54:00.000Z', actor: 'compose', summary: 'Composed a page', eventCount: 1, events: [] } as ActivityFeedEntry],
     stations: [{ name: 'Capture', stage: 'capture', state: 'idle', glyph: '○', count: 214 }, { name: 'Compose', stage: 'compose', state: 'idle', glyph: '○', count: 0 }],
@@ -221,7 +224,7 @@ describe('assembleTodayProjection (compose maintained reads → the full project
   it('maps every section from the maintained reads into the locked contract shape', () => {
     const p = assembleTodayProjection(sources(), EVENING);
     expect(p.greeting).toEqual({ salutation: 'Good evening' }); // name omitted (v1)
-    expect(p.stats.map((s) => [s.key, s.value])).toEqual([['sources', 214], ['claims', 1847], ['entities', 392], ['connections', 3]]); // connections = 3 backlinks
+    expect(p.stats.map((s) => [s.key, s.value])).toEqual([['sources', 2], ['claims', 1], ['entities', 2], ['connections', 3]]);
     expect(p.health.find((h) => h.key === 'thin')).toMatchObject({ value: '11', status: 'warn' });
     expect(p.activity[0]).toMatchObject({ kind: 'composed', text: 'Composed a page' });
     expect(p.decisions.map((d) => d.kind)).toEqual(['contradiction', 'review']); // 1 contradiction + 2 reviews
@@ -229,8 +232,34 @@ describe('assembleTodayProjection (compose maintained reads → the full project
     expect(p.line.meta).toBe('2 in flight · last composed 6m ago');
   });
 
-  it('a warming/empty backend (null status/graph/health) assembles a calm, non-crashing projection', () => {
-    const p = assembleTodayProjection(sources({ status: null, graph: null, health: null, activity: [], stations: [], openReviews: 0, contradictions: 0, inFlight: 0, lastComposedAgoMs: null, movedRecently: 0 }), EVENING);
+  it('counts the existing walkthrough library before any pipeline work, even without cached bodies (#585)', async () => {
+    const { vault, userDataDir } = seedWalkthroughVault();
+    try {
+      const graph = await computeGraphProjection(vault);
+      for (const snapshot of [graph, { ...graph, entityMd: {}, sourceMd: {} }]) {
+        const { stats } = assembleTodayProjection(sources({ graph: snapshot, stations: [] }), EVENING);
+        // Four links out of Atlas, four back, and Tiny Entry → Ada. The dangling target is excluded.
+        expect(Object.fromEntries(stats.map((s) => [s.key, s.value]))).toEqual({ sources: 1, claims: 3, entities: 7, connections: 9 });
+      }
+    } finally {
+      await rmTempDir(vault);
+      await rmTempDir(userDataDir);
+    }
+  });
+
+  it('reports four zeros for a genuinely empty library (#585)', async () => {
+    const vault = await makeTempDir();
+    try {
+      const graph = await computeGraphProjection(vault);
+      const { stats } = assembleTodayProjection(sources({ graph }), EVENING);
+      expect(stats.map((s) => s.value)).toEqual([0, 0, 0, 0]);
+    } finally {
+      await rmTempDir(vault);
+    }
+  });
+
+  it('tolerates missing graph and health data', () => {
+    const p = assembleTodayProjection(sources({ graph: null, health: null, activity: [], stations: [], openReviews: 0, contradictions: 0, inFlight: 0, lastComposedAgoMs: null, movedRecently: 0 }), EVENING);
     expect(p.stats.every((s) => s.value === 0)).toBe(true);
     expect(p.health.every((h) => h.status === 'ok')).toBe(true);
     expect(p.decisions).toEqual([]); // calm rest state

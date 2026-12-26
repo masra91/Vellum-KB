@@ -23,10 +23,13 @@ import type { RecallTools, EntityHit, ClaimHit, LinkHit, GrepHit } from './recal
 
 /** A precomputed, serializable snapshot of the evergreen knowledge graph (STATE-2). Carries exactly what
  *  the Explore + Health surfaces consume — entities, per-node markdown (predicates / thin-detection),
- *  PRECOMPUTED backlinks (the O(N²)-once that kills the per-mount re-walk), claims, and cited-source
+ *  PRECOMPUTED backlinks, claims, library totals, and cited-source
  *  markdown (for citation titles). Plain records (no Map) so it persists to JSON for instant cold start. */
 export interface GraphProjection {
-  /** Every entity node (the same `EntityHit` shape `entityLookup` returns), unsorted. */
+  /** Library totals before the Explore limit and citation filter. Absent on pre-#585 disk snapshots. */
+  sourceCount?: number;
+  entityCount?: number;
+  /** The sorted, capped entity list `entityLookup` returns for Explore. */
   entities: EntityHit[];
   /** entity rel-path → its raw node markdown (serves `readNode`: center predicates + Health thin/link scan). */
   entityMd: Record<string, string>;
@@ -142,12 +145,19 @@ export async function computeGraphProjection(root: string, now: () => string = (
   // (subject merged away, so `claimsForEntity` never returns it) is an incoming backlink the live walk counts
   // — the projection must too, or it diverges on a large/merged vault. Reuses the raw content already read
   // above instead of a second walk (was a full third re-read of every entity/claim file — #505).
-  const sourceFiles = [...rawEntities, ...rawClaims];
+  // Today counts links across the whole library, even to entities outside Explore's display limit.
+  // Invert once per file so covering every target doesn't require scanning every file per entity.
   const backlinks: Record<string, LinkHit[]> = {};
-  for (const e of entities) {
-    const target = `[[${e.rel}]]`;
-    backlinks[e.rel] = sourceFiles.filter((f) => f.rel !== e.rel && f.md.includes(target)).map((f) => ({ from: f.rel, to: e.rel }));
+  for (const e of parsedEntities) backlinks[e.rel] = [];
+  for (const { rel, md } of [...rawEntities, ...rawClaims]) {
+    for (const to of new Set(extractWikilinks(md))) {
+      if (to !== rel && Object.hasOwn(backlinks, to)) backlinks[to].push({ from: rel, to });
+    }
   }
+
+  // Count source directories by their canonical marker, including sources with no claims. No body
+  // reads here: sourceMd below is only a citation cache and is stripped from the persisted graph.
+  const sourceCount = (await walkVaultFiles(root, 'sources', { keep: (name) => name === 'source.md' })).length;
 
   // Cited sources: read each unique `derivedFrom` source dir's source.md once (for citation titles).
   const sourceMd: Record<string, string> = {};
@@ -158,7 +168,7 @@ export async function computeGraphProjection(root: string, now: () => string = (
     if (typeof md === 'string') sourceMd[dir] = md;
   }
 
-  return { entities, entityMd, backlinks, claims, sourceMd, builtAt: now() };
+  return { sourceCount, entityCount: parsedEntities.length, entities, entityMd, backlinks, claims, sourceMd, builtAt: now() };
 }
 
 /** Recursively list `.md` rel-paths under `root/dir` (skips dotdirs; a missing dir → []). Mirrors the
