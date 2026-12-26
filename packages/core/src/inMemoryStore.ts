@@ -1,0 +1,778 @@
+import { createHash } from 'node:crypto';
+import type {
+  AddDirectiveInput,
+  AddDirectiveResult,
+  AddSourceInput,
+  AddSourceResult,
+  AuditAction,
+  AuditEntry,
+  AuditQueryFilter,
+  CitationRef,
+  ClaimRecord,
+  ClaimWorkInput,
+  CommitWorkInput,
+  ConnectionScope,
+  DirectiveRecord,
+  EnqueueWorkInput,
+  FailWorkInput,
+  HeartbeatWorkInput,
+  PrincipalContext,
+  ResolveReviewInput,
+  ReviewRecord,
+  SearchHitItem,
+  SourceRecord,
+  SpaceRecord,
+  SpaceStore,
+  WorkItem,
+  WorkItemStatus,
+} from './contracts.js';
+import { type AuditInput, clearance, now, Operation, Partition } from './partition.js';
+import * as queue from './queue.js';
+import { newUlid } from './ulid.js';
+import { fenceUntrustedSource } from './untrustedSource.js';
+import { assertText, verifyQuoteInSource } from './validators.js';
+
+const partitionKey = (tenantId: string, spaceId: string) => JSON.stringify([tenantId, spaceId]);
+const take = <T>(rows: T[], limit = 25) => rows.slice(0, Math.max(0, limit));
+const scopes: Partial<Record<AuditAction, ConnectionScope>> = {
+  'kb.source.read_passage': 'read_sources',
+  'kb.source.add': 'add_source',
+  'kb.directive.add': 'suggest',
+  'review.resolve': 'review_decide',
+  'queue.enqueue': 'queue_work',
+  'queue.claim': 'queue_work',
+  'queue.heartbeat': 'queue_work',
+  'queue.commit': 'queue_work',
+  'queue.fail': 'queue_work',
+  'queue.requeue': 'queue_admin',
+  'audit.query': 'audit_read',
+};
+
+function canAudit(p: PrincipalContext) {
+  return p.scopes.includes('admin') || p.scopes.includes('audit_read');
+}
+
+interface Options {
+  write?: boolean;
+  scope?: ConnectionScope;
+  subjects?: AuditEntry['subjectIds'];
+  agent?: AuditEntry['agentClaimed'];
+}
+
+/** All state changes run synchronously up to publication. No await inside a lease or commit. */
+export class InMemorySpaceStore implements SpaceStore {
+  private readonly partitions = new Map<string, Partition>();
+
+  close() {
+    for (const d of this.partitions.values()) d.index.close();
+    this.partitions.clear();
+  }
+
+  async getSpace(tenantId: string, spaceId: string) {
+    return structuredClone(this.partitions.get(partitionKey(tenantId, spaceId))?.space ?? null);
+  }
+
+  async listSpaces(p: PrincipalContext) {
+    return [...this.partitions.values()]
+      .filter((d) => clearance(p, d.space))
+      .map((d) => this.run(p, d.space.spaceId, 'kb.changes.read', 'List accessible spaces', (op) => op.data.space));
+  }
+
+  async upsertSpace(space: SpaceRecord) {
+    const key = partitionKey(space.tenantId, space.spaceId);
+    const current = this.partitions.get(key);
+    if (!current) this.partitions.set(key, new Partition(structuredClone(space)));
+    else {
+      if (space.headSequence < current.space.headSequence) throw new Error('Cannot regress headSequence');
+      current.space = structuredClone(space);
+    }
+  }
+
+  /** Trusted fixture loader. Prevent replacing a live partition or importing cross-space rows. */
+  installFixture(d: Partition) {
+    const key = partitionKey(d.space.tenantId, d.space.spaceId);
+    if (this.partitions.has(key)) throw new Error('Space already exists');
+    const rows = [...d.sources.values()].map((r) => r.source);
+    for (const row of [
+      ...rows,
+      ...d.entities.values(),
+      ...d.claims.values(),
+      ...d.links.values(),
+      ...d.reviews.values(),
+      ...d.directives.values(),
+      ...d.work.values(),
+      ...d.audit,
+    ]) {
+      if (partitionKey(row.tenantId, row.spaceId) !== key) throw new Error('Invalid fixture partition');
+    }
+    d.index.setMeta('indexSequence', d.space.indexSequence);
+    this.partitions.set(key, d);
+  }
+
+  async appendAudit(entry: AuditInput): Promise<AuditEntry> {
+    const d = this.partitions.get(partitionKey(entry.tenantId, entry.spaceId));
+    if (!d) throw new Error('Space not found');
+    return structuredClone(d.append(entry));
+  }
+
+  private run<T>(
+    p: PrincipalContext,
+    spaceId: string,
+    action: AuditAction,
+    why: string,
+    apply: (op: Operation) => T,
+    { write, scope = scopes[action] ?? 'read', subjects = {}, agent }: Options = {},
+  ): T {
+    const key = partitionKey(p.tenantId, spaceId);
+    const current = this.partitions.get(key);
+    if (!current) throw new Error('Space access denied');
+    const max = clearance(p, current.space);
+    const role = current.space.members.find((m) => m.principalId === p.principalId)?.role;
+    if (
+      !max ||
+      !(p.scopes.includes(scope) || p.scopes.includes('admin')) ||
+      (write && role === 'reader') ||
+      (['review_decide', 'queue_admin'].includes(scope) && role !== 'owner')
+    ) {
+      current.append({
+        ...current.key,
+        action: 'auth.denied',
+        principalId: p.principalId,
+        connectionId: p.connectionId,
+        why: 'Space membership or grant does not permit ' + action,
+        outcome: 'rejected',
+        subjectIds: {},
+        serverSeen: { action, scope },
+      });
+      throw new Error('Space access denied');
+    }
+    const data = write ? current.draft() : current;
+    const op = new Operation(data, p, max);
+    op.subjects = subjects;
+    const execute = () => {
+      assertText(why, 'Audit why');
+      const result = structuredClone(apply(op));
+      op.event(action, why, op.subjects, op.seen, op.outcome, op.auditId, agent);
+      if (action === 'queue.fail' && op.seen.deadLettered) {
+        op.event(
+          'queue.dead_letter',
+          op.seen.retryable ? 'Retry budget exhausted' : 'Worker reported a permanent failure',
+          op.subjects,
+          op.seen,
+        );
+      }
+      return result;
+    };
+    try {
+      const result = write ? data.index.transaction(execute) : execute();
+      if (write) this.partitions.set(key, data);
+      return result;
+    } catch (error) {
+      new Operation(current, p, max).event(
+        action,
+        why?.trim() || 'Missing required reason',
+        subjects,
+        { error: error instanceof Error ? error.message : 'Operation failed' },
+        'rejected',
+        undefined,
+        agent,
+      );
+      throw error;
+    }
+  }
+
+  async addSource(p: PrincipalContext, input: AddSourceInput): Promise<AddSourceResult> {
+    const i = structuredClone(input);
+    return this.run(
+      p,
+      i.spaceId,
+      'kb.source.add',
+      i.why,
+      (op) =>
+        op.once('kb.source.add', i.idempotencyKey, i, () => {
+          assertText(i.title, 'Source title');
+          assertText(i.content, 'Source content');
+          const d = op.data;
+          const sensitivity = i.sensitivity ?? d.space.defaultSensitivity;
+          if (!op.canRead(sensitivity)) throw new Error('Source exceeds sensitivity ceiling');
+          const id = newUlid();
+          const accepted = p.trustedDirectAdd === true;
+          const source: SourceRecord = {
+            ...d.key,
+            id,
+            title: i.title,
+            kind: i.kind ?? 'note',
+            origin: i.origin ?? 'manual',
+            sensitivity,
+            status: accepted ? 'accepted' : 'pending_review',
+            authoredByAgent: i.authoredByAgent ?? i.kind === 'agent-note',
+            addedBy: p.principalId,
+            connectionId: p.connectionId,
+            contentHash: createHash('sha256').update(i.content).digest('hex'),
+            byteLength: Buffer.byteLength(i.content),
+            blobRef: [d.space.tenantId, i.spaceId, id].map(encodeURIComponent).join('/'),
+            preview: i.content.slice(0, 240),
+            idempotencyKey: i.idempotencyKey,
+            createdAt: now(),
+          };
+          d.saveSource({ source, rawContent: i.content });
+          d.advance();
+          let workItemId: string | undefined;
+          if (!accepted) {
+            if (i.autoEnqueueExtract === false) d.skipExtraction.add(id);
+            d.saveReview({
+              ...d.key,
+              id: newUlid(),
+              kind: 'source_approval',
+              status: 'open',
+              question: 'Accept this source into the library?',
+              detail: i.title,
+              subjectIds: [id],
+              sourceIds: [id],
+              options: [
+                { id: 'approve', label: 'Accept source' },
+                { id: 'reject', label: 'Block source' },
+              ],
+              raisedByConnection: p.connectionId,
+              createdAt: now(),
+            });
+          } else if (i.autoEnqueueExtract !== false) {
+            workItemId = queue.enqueueChild(op, {
+              spaceId: i.spaceId,
+              inputRefs: [id],
+              type: 'extract_source',
+              why: 'Extract claims from the newly accepted source',
+            });
+          }
+          op.subjects = { sourceId: id };
+          op.seen = { status: source.status, contentHash: source.contentHash, byteLength: source.byteLength };
+          return { source, workItemId, idempotentReplay: false, auditEntryId: op.auditId };
+        }),
+      { write: true },
+    );
+  }
+
+  async listSources(p: PrincipalContext, spaceId: string) {
+    return this.run(p, spaceId, 'kb.source.read_passage', 'List source records', (op) => {
+      const { visible, withheldCount } = op.filter([...op.data.sources.values()].map((row) => row.source));
+      return { sources: visible, withheldCount };
+    });
+  }
+
+  async getSource(p: PrincipalContext, spaceId: string, sourceId: string) {
+    return this.run(
+      p,
+      spaceId,
+      'kb.source.read_passage',
+      'Inspect original source',
+      (op) => {
+        const row = op.data.sources.get(sourceId);
+        if (row && !op.visible(sourceId)) op.outcome = 'withheld_by_sensitivity';
+        return op.outcome === 'ok' ? (row ?? null) : null;
+      },
+      { subjects: { sourceId } },
+    );
+  }
+
+  async getSourcePassage(
+    p: PrincipalContext,
+    spaceId: string,
+    sourceId: string,
+    query: { quote?: string; startOffset?: number; maxChars?: number },
+    why: string,
+  ) {
+    return this.run(
+      p,
+      spaceId,
+      'kb.source.read_passage',
+      why,
+      (op) => {
+        const row = op.data.sources.get(sourceId);
+        if (!row) return null;
+        if (!op.visible(sourceId)) {
+          op.outcome = 'withheld_by_sensitivity';
+          return null;
+        }
+        const { source, rawContent } = row;
+        const match = query.quote === undefined ? undefined : verifyQuoteInSource(rawContent, query.quote);
+        const length = Math.max(0, query.maxChars ?? 1200);
+        const start = Math.max(0, match?.matched ? match.startOffset : (query.startOffset ?? 0));
+        op.seen = { start, length };
+        return {
+          sourceId,
+          title: source.title,
+          sensitivity: source.sensitivity,
+          passage: fenceUntrustedSource(rawContent.slice(start, start + length), sourceId),
+          matched: match?.matched ?? start < rawContent.length,
+        };
+      },
+      { subjects: { sourceId } },
+    );
+  }
+
+  async search(
+    p: PrincipalContext,
+    spaceId: string,
+    query: string,
+    opts: { kinds?: SearchHitItem['kind'][]; limit?: number; why?: string } = {},
+  ) {
+    const start = performance.now();
+    return this.run(p, spaceId, 'kb.search', opts.why ?? 'Search indexed knowledge', (op) => {
+      const { visible, withheldCount } = op.filter(op.data.index.searchBodies(query, { kinds: opts.kinds }));
+      const { indexSequence, headSequence } = op.data.space;
+      const hits = take(visible, opts.limit);
+      op.seen.hitCount = hits.length;
+      return { spaceId, query, hits, withheldCount, indexSequence, headSequence, elapsedMs: performance.now() - start };
+    });
+  }
+
+  async evidence(p: PrincipalContext, spaceId: string, query: string, opts: { limit?: number; why?: string } = {}) {
+    return this.run(p, spaceId, 'kb.evidence', opts.why ?? 'Inspect supporting quotations', (op) => {
+      const d = op.data;
+      const { visible, withheldCount } = op.filter(d.index.searchBodies(query, { kinds: ['claim'] }));
+      const claims = take(visible, opts.limit).map((hit) => {
+        const claim = d.claims.get(hit.id)!;
+        const quotes = claim.quotes.map(({ sourceId, quote }) => {
+          op.requireVisible(sourceId);
+          const { source, rawContent } = d.sources.get(sourceId)!;
+          const match = verifyQuoteInSource(rawContent, quote);
+          const context = rawContent.slice(Math.max(0, match.startOffset - 160), match.endOffset + 160);
+          return { sourceId, sourceTitle: source.title, quote, fencedContext: fenceUntrustedSource(context, sourceId) };
+        });
+        return {
+          claim,
+          subjectName: d.entities.get(claim.subjectEntityId)!.name,
+          disputed: claim.reviewState === 'disputed' || !!claim.contradictsClaimIds?.length,
+          quotes,
+        };
+      });
+      op.seen.claimCount = claims.length;
+      return { spaceId, query, claims, withheldCount };
+    });
+  }
+
+  async listEntities(p: PrincipalContext, spaceId: string) {
+    return this.run(p, spaceId, 'kb.entity.read', 'List knowledge entities', (op) => {
+      const { visible, withheldCount } = op.filter(op.data.entities.values());
+      return { entities: visible, withheldCount };
+    });
+  }
+
+  async listClaims(
+    p: PrincipalContext,
+    spaceId: string,
+    opts: { entityId?: string; reviewState?: ClaimRecord['reviewState'] } = {},
+  ) {
+    return this.run(
+      p,
+      spaceId,
+      'kb.evidence',
+      'List recorded claims',
+      (op) => {
+        const { visible, withheldCount } = op.filter(
+          [...op.data.claims.values()].filter(
+            (c) =>
+              (!opts.entityId || opts.entityId === c.subjectEntityId) &&
+              (!opts.reviewState || opts.reviewState === c.reviewState),
+          ),
+        );
+        return { claims: visible, withheldCount };
+      },
+      { subjects: opts.entityId ? { entityId: opts.entityId } : {} },
+    );
+  }
+
+  async getEntity(p: PrincipalContext, spaceId: string, name: string, why = 'Inspect entity and related claims') {
+    return this.run(p, spaceId, 'kb.entity.read', why, (op) => {
+      const d = op.data;
+      const entity =
+        d.entities.get(name) ??
+        [...d.entities.values()].find(
+          (e) => [e.name, ...e.aliases].some((n) => n.toLowerCase() === name.toLowerCase()) && op.visible(e.id),
+        );
+      if (!entity) return null;
+      op.subjects = { entityId: entity.id };
+      if (!op.visible(entity.id)) {
+        op.outcome = 'withheld_by_sensitivity';
+        return null;
+      }
+      const claims = [...d.claims.values()].filter((c) => c.subjectEntityId === entity.id && op.visible(c.id));
+      const links = [...d.links.values()].filter(
+        (l) => [l.fromEntityId, l.toEntityId].includes(entity.id) && op.visible(l.id),
+      );
+      return { entity, claims, links };
+    });
+  }
+
+  async getConnections(p: PrincipalContext, spaceId: string, entityId: string, why = 'Trace entity relationships') {
+    return this.run(
+      p,
+      spaceId,
+      'kb.connections.read',
+      why,
+      (op) => {
+        const links = [...op.data.links.values()].filter((l) => op.visible(l.id));
+        return {
+          incoming: links.filter((l) => l.toEntityId === entityId),
+          outgoing: links.filter((l) => l.fromEntityId === entityId),
+        };
+      },
+      { subjects: { entityId } },
+    );
+  }
+
+  async getGraph(p: PrincipalContext, spaceId: string) {
+    return this.run(p, spaceId, 'kb.connections.read', 'Explore the space graph', (op) => {
+      const { visible, withheldCount } = op.filter(op.data.entities.values());
+      const counts = new Map<string, number>();
+      for (const c of op.data.claims.values())
+        if (op.visible(c.id)) counts.set(c.subjectEntityId, (counts.get(c.subjectEntityId) ?? 0) + 1);
+      const nodes = visible.map(
+        ({ id, kind, name, summary, tags, confidence, reviewState, sensitivity, derivedFrom }) => ({
+          id,
+          kind,
+          name,
+          summary,
+          tags,
+          confidence,
+          reviewState,
+          sensitivity,
+          claimCount: counts.get(id) ?? 0,
+          sourceCount: derivedFrom.length,
+        }),
+      );
+      const edges = [...op.data.links.values()]
+        .filter((l) => op.visible(l.id))
+        .map((l) => ({
+          id: l.id,
+          from: l.fromEntityId,
+          to: l.toEntityId,
+          relation: l.relation,
+          reason: l.reason,
+          confidence: l.confidence,
+        }));
+      return { spaceId, nodes, edges, withheldCount };
+    });
+  }
+
+  async listChanges(p: PrincipalContext, spaceId: string, since: string, why = 'Catch up on recent changes') {
+    return this.run(p, spaceId, 'kb.changes.read', why, (op) => {
+      const d = op.data;
+      const cutoff = Date.parse(since);
+      if (!Number.isFinite(cutoff)) throw new Error('Invalid changes timestamp');
+      return {
+        sources: [...d.sources.values()]
+          .map((s) => s.source)
+          .filter((s) => Date.parse(s.createdAt) > cutoff && op.visible(s.id)),
+        entities: [...d.entities.values()].filter((e) => Date.parse(e.updatedAt) > cutoff && op.visible(e.id)),
+        claims: [...d.claims.values()].filter((c) => Date.parse(c.updatedAt) > cutoff && op.visible(c.id)),
+        auditEntries: canAudit(p) ? d.audit.filter((a) => Date.parse(a.ts) > cutoff && op.readableAudit(a)) : [],
+      };
+    });
+  }
+
+  async checkCitations(p: PrincipalContext, spaceId: string, citations: CitationRef[], why = 'Verify cited passages') {
+    return this.run(p, spaceId, 'kb.citations.check', why, (op) => {
+      op.seen.count = citations.length;
+      return citations.map((citation) => {
+        const { sourceId, quote, claimId, entityId } = citation;
+        const row = op.data.sources.get(sourceId);
+        const sourceExists = !!row && op.visible(sourceId);
+        const quoteMatched = sourceExists && verifyQuoteInSource(row.rawContent, quote).matched;
+        const claimExists = claimId === undefined ? undefined : op.data.claims.has(claimId) && op.visible(claimId);
+        const entityExists =
+          entityId === undefined ? undefined : op.data.entities.has(entityId) && op.visible(entityId);
+        const reason = !sourceExists
+          ? 'Source unavailable'
+          : !quoteMatched
+            ? 'Quote mismatch'
+            : claimExists === false
+              ? 'Claim unavailable'
+              : entityExists === false
+                ? 'Entity unavailable'
+                : undefined;
+        return { citation, valid: !reason, sourceExists, quoteMatched, claimExists, entityExists, reason };
+      });
+    });
+  }
+
+  async addDirective(p: PrincipalContext, input: AddDirectiveInput): Promise<AddDirectiveResult> {
+    const i = structuredClone(input);
+    return this.run(
+      p,
+      i.spaceId,
+      'kb.directive.add',
+      i.why,
+      (op) =>
+        op.once('kb.directive.add', i.idempotencyKey, i, () => {
+          const d = op.data;
+          assertText(i.summary, 'Directive summary');
+          op.requireVisible(i.targetId);
+          const id = newUlid();
+          const directive: DirectiveRecord = {
+            ...d.key,
+            id,
+            targetId: i.targetId,
+            kind: i.kind,
+            summary: i.summary,
+            payload: i.payload,
+            idempotencyKey: i.idempotencyKey,
+            proposedBy: p.principalId,
+            connectionId: p.connectionId,
+            createdAt: now(),
+            status: 'pending_review',
+          };
+          d.directives.set(id, directive);
+          d.labels.set(id, d.classify([i.targetId]));
+          const reviewId = newUlid();
+          d.saveReview({
+            ...d.key,
+            id: reviewId,
+            kind: 'directive',
+            status: 'open',
+            question: 'Accept this directive?',
+            detail: i.summary,
+            subjectIds: [id, i.targetId],
+            sourceIds: d.sources.has(i.targetId) ? [i.targetId] : [],
+            options: [
+              { id: 'accept', label: 'Accept directive' },
+              { id: 'reject', label: 'Reject directive' },
+            ],
+            raisedByConnection: p.connectionId,
+            createdAt: now(),
+          });
+          d.advance();
+          op.subjects = { directiveId: id, reviewId };
+          return { directive, reviewId, idempotentReplay: false, auditEntryId: op.auditId };
+        }),
+      { write: true },
+    );
+  }
+
+  async listReviews(p: PrincipalContext, spaceId: string, status?: ReviewRecord['status']) {
+    return this.run(p, spaceId, 'kb.changes.read', 'Inspect review decisions', (op) =>
+      [...op.data.reviews.values()].filter((r) => (!status || status === r.status) && op.visible(r.id)),
+    );
+  }
+
+  async resolveReview(p: PrincipalContext, i: ResolveReviewInput) {
+    return this.run(
+      p,
+      i.spaceId,
+      'review.resolve',
+      i.why,
+      (op) => {
+        const d = op.data;
+        const prev = d.reviews.get(i.reviewId);
+        if (!prev || !op.visible(i.reviewId) || prev.status !== 'open')
+          throw new Error('Review unavailable or already resolved');
+        if (!prev.options.some((o) => o.id === i.optionId)) throw new Error('Unknown review option');
+        const resolution = {
+          optionId: i.optionId,
+          note: i.note,
+          why: i.why,
+          resolvedBy: p.principalId,
+          resolvedAt: now(),
+        };
+        const review: ReviewRecord = {
+          ...prev,
+          resolution,
+          status: i.optionId === 'dismiss' ? 'dismissed' : 'resolved',
+        };
+        d.reviews.set(review.id, review);
+        d.advance();
+        const accepted = ['approve', 'accept'].includes(i.optionId);
+        if (review.kind === 'directive') {
+          for (const id of review.subjectIds) {
+            const directive = d.directives.get(id);
+            if (directive?.status === 'pending_review')
+              d.directives.set(id, {
+                ...directive,
+                status: accepted ? 'accepted' : 'rejected',
+                resolvedBy: p.principalId,
+                resolvedAt: resolution.resolvedAt,
+              });
+          }
+        }
+        if (review.kind === 'source_approval') {
+          for (const id of review.sourceIds) {
+            const row = d.sources.get(id);
+            if (row?.source.status !== 'pending_review') continue;
+            d.saveSource({ ...row, source: { ...row.source, status: accepted ? 'accepted' : 'blocked' } });
+            if (accepted && !d.skipExtraction.has(id))
+              queue.enqueueChild(op, {
+                spaceId: i.spaceId,
+                inputRefs: [id],
+                type: 'extract_source',
+                why: 'Extract newly approved source',
+              });
+          }
+        }
+        const work = review.workItemId && d.work.get(review.workItemId);
+        if (
+          work &&
+          work.status === 'needs_review' &&
+          ![...d.reviews.values()].some((r) => r.workItemId === work.id && r.status === 'open')
+        ) {
+          d.saveWork(queue.transition(work, 'done'));
+          op.subjects.workItemId = work.id;
+        }
+        op.seen.optionId = i.optionId;
+        return { review, auditEntryId: op.auditId };
+      },
+      { write: true, subjects: { reviewId: i.reviewId } },
+    );
+  }
+
+  async enqueueWork(p: PrincipalContext, input: EnqueueWorkInput): ReturnType<SpaceStore['enqueueWork']> {
+    const i = structuredClone(input);
+    return this.run(
+      p,
+      i.spaceId,
+      'queue.enqueue',
+      i.why,
+      (op) =>
+        op.once('queue.enqueue', i.idempotencyKey, i, () => {
+          const workItem = queue.enqueue(op, i);
+          op.subjects = { workItemId: workItem.id };
+          op.seen = { type: workItem.type, depth: workItem.depth };
+          return { workItem, idempotentReplay: false, auditEntryId: op.auditId };
+        }),
+      { write: true },
+    );
+  }
+
+  async claimWork(p: PrincipalContext, i: ClaimWorkInput) {
+    return this.run(p, i.spaceId, 'queue.claim', i.why ?? 'Lease the next available task', (op) => queue.claim(op, i), {
+      write: true,
+    });
+  }
+
+  async heartbeatWork(p: PrincipalContext, i: HeartbeatWorkInput): Promise<WorkItem> {
+    return this.run(p, i.spaceId, 'queue.heartbeat', i.why ?? 'Renew active lease', (op) => queue.heartbeat(op, i), {
+      write: true,
+      subjects: { workItemId: i.workItemId },
+    });
+  }
+
+  async commitWork(p: PrincipalContext, input: CommitWorkInput) {
+    const i = structuredClone(input);
+    return this.run(
+      p,
+      i.spaceId,
+      'queue.commit',
+      i.why,
+      (op) => {
+        assertText(i.idempotencyKey, 'Idempotency key');
+        return op.once('queue.commit', i.idempotencyKey, i, () => queue.commit(op, i));
+      },
+      { write: true, subjects: { workItemId: i.workItemId }, agent: i.agentMeta },
+    );
+  }
+
+  async failWork(p: PrincipalContext, i: FailWorkInput) {
+    return this.run(p, i.spaceId, 'queue.fail', i.why ?? 'Record worker failure', (op) => queue.fail(op, i), {
+      write: true,
+      subjects: { workItemId: i.workItemId },
+    });
+  }
+
+  async requeueDeadLetter(
+    p: PrincipalContext,
+    spaceId: string,
+    workItemId: string,
+    why: string,
+  ): ReturnType<SpaceStore['requeueDeadLetter']> {
+    return this.run(
+      p,
+      spaceId,
+      'queue.requeue',
+      why,
+      (op) => {
+        const prior = op.data.work.get(workItemId);
+        if (!prior || !op.visible(workItemId) || prior.status !== 'dead_letter')
+          throw new Error('Dead letter unavailable');
+        const workItem = {
+          ...queue.transition(prior, 'queued'),
+          attempt: 0,
+          availableAt: now(),
+          baseSequence: op.data.space.headSequence,
+        };
+        op.data.saveWork(workItem);
+        return { workItem, auditEntryId: op.auditId };
+      },
+      { write: true, subjects: { workItemId } },
+    );
+  }
+
+  async listWorkItems(p: PrincipalContext, spaceId: string, status?: WorkItemStatus): Promise<WorkItem[]> {
+    return this.run(
+      p,
+      spaceId,
+      'kb.changes.read',
+      'Inspect work queue',
+      (op) =>
+        [...op.data.work.values()]
+          .filter((w) => (!status || w.status === status) && op.visible(w.id))
+          .map((w) => {
+            if (w.leasedByPrincipal === p.principalId && w.leasedByConnection === p.connectionId) return w;
+            const { leaseToken, ...safe } = w;
+            return safe;
+          }),
+      { scope: 'queue_read' },
+    );
+  }
+
+  async getQueueStats(p: PrincipalContext, spaceId: string) {
+    return this.run(p, spaceId, 'kb.changes.read', 'Count tasks by queue state', (op) => op.stats(), {
+      scope: 'queue_read',
+    });
+  }
+
+  async queryAudit(p: PrincipalContext, f: AuditQueryFilter) {
+    return this.run(p, f.spaceId, 'audit.query', 'Inspect the space audit trail', (op) => {
+      const text = f.text?.toLowerCase();
+      const cursor = f.cursor ? Number(f.cursor) : Infinity;
+      const entries = op.data.audit.filter(
+        (a) =>
+          op.readableAudit(a) &&
+          (!f.action || a.action === f.action) &&
+          (!f.connectionId || a.connectionId === f.connectionId) &&
+          (!f.principalId || a.principalId === f.principalId) &&
+          (!f.subjectId || Object.values(a.subjectIds).includes(f.subjectId)) &&
+          (!f.since || Date.parse(a.ts) >= Date.parse(f.since)) &&
+          (!f.until || Date.parse(a.ts) <= Date.parse(f.until)) &&
+          (!text || JSON.stringify(a).toLowerCase().includes(text)),
+      );
+      const remaining = entries.filter((a) => a.sequence < cursor).reverse();
+      const page = take(remaining, Math.max(1, f.limit ?? 100));
+      op.seen.totalMatched = entries.length;
+      return {
+        entries: page,
+        totalMatched: entries.length,
+        nextCursor: remaining.length > page.length ? String(page.at(-1)!.sequence) : undefined,
+      };
+    });
+  }
+
+  async getOverview(p: PrincipalContext, spaceId: string) {
+    return this.run(p, spaceId, 'kb.changes.read', 'Load space overview', (op) => {
+      const d = op.data;
+      const count = (items: Iterable<string>) => [...items].filter((id) => op.visible(id)).length;
+      const audit = canAudit(p) ? d.audit.filter((a) => op.readableAudit(a)) : [];
+      return {
+        space: d.space,
+        counts: {
+          sources: count(d.sources.keys()),
+          entities: count(d.entities.keys()),
+          claims: count(d.claims.keys()),
+          links: count(d.links.keys()),
+          openReviews: [...d.reviews.values()].filter((r) => r.status === 'open' && op.visible(r.id)).length,
+          auditEntries: audit.length,
+        },
+        queue: op.stats(),
+        recentAudit: audit.slice(-10).reverse(),
+      };
+    });
+  }
+}
