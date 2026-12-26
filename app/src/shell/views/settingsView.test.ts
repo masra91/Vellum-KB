@@ -426,7 +426,7 @@ describe('Settings · Scale (SPEC-0048 SCALE — stage-parallelism knobs)', () =
   });
 
   // SPEC-0048 SCALE-7/8: the AIMD throttled indicator (DL ruling — ink-muted "effective N of M",
-  // render ONLY while backed off, ember-breathe dot while in the cooldown; never announce "not throttled").
+  // render ONLY while backed off, pulsing Sprout dot while in the cooldown; never announce "not throttled").
   it('throttled indicator: shows "effective N of M" + the ember-breathe dot when backed off in cooldown', async () => {
     setScaleApi({}, { adaptive: true, effective: 2, reference: 4, backedOff: true, throttled: true });
     mountSettings(root).show?.();

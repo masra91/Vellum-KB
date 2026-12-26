@@ -1,10 +1,10 @@
 // macOS folder-permission UX — "Asking for the keys" (SPEC-0034 MACOS-7; specs/design/macos-permission.md).
 // macOS's TCC grant dialog is system-owned + non-restylable; this module owns the two moments we DO
-// control, in the app's own instrument language (the shared `_design-system` / "The Line"):
+// control, in Vellum’s v3 dialog style (SPEC-0060):
 //   (1) PRE-PROMPT — explain *why* + *which exact folder* before the OS asks; Continue performs a
 //       deliberate probe write so the system dialog fires coupled to the explanation (MACOS-5), not
 //       later, decoupled, mid-pipeline.
-//   (2) BLOCKED — a **brass** (waiting-on-YOU, not oxide/broken), actionable denied-state recovery: the
+//   (2) BLOCKED — a deep gold warning glyph marks the recovery actions for a denied grant. Show the
 //       exact Settings path + Open System Settings (deep-link with graceful fallback) + Retry. Never a
 //       dead end; Retry-while-denied returns to Blocked (loop closed, no relaunch). It is the GENERAL
 //       recovery for ANY write-time denial — first-run deny, revoked-later, or a never-granted run (#56).
@@ -22,7 +22,7 @@ export function prePromptHtml(folder: string): string {
   </div>`;
 }
 
-/** BLOCKED (MACOS-7 flows 3/4/5) — the brass, actionable denied recovery. Names the folder, states the
+/** BLOCKED (MACOS-7 flows 3/4/5) — recovery with a deep gold warning glyph. Names the folder, states the
  *  consequence plainly (ink), gives the exact Settings path + Open System Settings + Retry. `acting`
  *  disables the buttons single-flight; `note` shows a transient outcome line (ink, never raw OS text). */
 export function blockedHtml(folder: string, opts: { acting?: boolean; note?: string } = {}): string {

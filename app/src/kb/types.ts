@@ -181,7 +181,7 @@ export interface ScreenshotHandle {
 
 /**
  * SPEC-0038 QCAP-13: outcome of a screenshot capture. `granted` + an `image` handle on success;
- * `denied` (Screen-Recording TCC not granted → the sheet's brass steer + degrade to paste-image);
+ * `denied` (Screen-Recording TCC not granted → the sheet offers Settings and paste);
  * `unsupported` (non-macOS); `cancelled` (the user dismissed an interactive region/window pick — a
  * benign no-op, not an error). The captured PNG bytes stay in main (handle round-trip only).
  */
@@ -770,7 +770,7 @@ export interface KbApi {
   // denied-selection-capture recovery (the SPEC-0034 steer-to-Settings pattern; never a no-op).
   openAccessibilitySettings(): Promise<OpenSettingsResult>;
   // SPEC-0038 QCAP-13: capture a screenshot (full/region/window) to a temp PNG handle; open the
-  // Screen-Recording Privacy pane for the denied-recovery steer (brass). Bytes stay in main.
+  // Screen-Recording Privacy pane for the permission recovery link. Bytes stay in main.
   quickCaptureScreenshot(mode: ScreenshotMode): Promise<ScreenshotResult>;
   openScreenRecordingSettings(): Promise<OpenSettingsResult>;
   pipelineStatus(): Promise<PipelineStatus>;

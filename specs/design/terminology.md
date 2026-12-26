@@ -99,35 +99,35 @@ the **stage is Connect; its output is links**. "Linking" as a stage name is reti
 | **Search depth** | How far recall traverses entities/claims/links to gather evidence; Auto ("Scale to library size") or Manual — same grammar as the Ceiling toggle | "Recall budget", "Max tool calls", "Limit" |
 | **Search steps** | The per-question retrieval step count set when Search depth is Manual (`recallMaxToolCalls`, 4–24) | "Tool calls", "Iterations", "Max" |
 | **Pending** | Work not yet finished at a stage = **queued** + **in-progress** (`pendingForStage`) | "Backlog", "Waiting" (ambiguous) |
-| **Queued** | Pending items not yet picked up (the slate segment) | "Waiting", "Pending" (that's the sum) |
-| **In-progress** | Items actively draining at a stage (the ember segment) | "Active" in prose (reserve "▣ N active" for the live count glyph) |
+| **Queued** | Pending items not yet picked up (neutral) | "Waiting", "Pending" (that's the sum) |
+| **In-progress** | Items actively draining at a stage (Sprout) | "Active" in prose (reserve "▣ N active" for the live count glyph) |
 | **Effective vs configured** | The ceiling/cap actually in force vs what the user set (they differ under throttling) | "Real", "Actual" |
 | **Resolved model / "runs as: ‹x›"** | The model that actually executes after floor/probe/fallback (ORCH-28) | "Active model", "Current model" |
-| **Needs your decision** | A user-actionable hold (the brass state) | "Error", "Blocked", "Failed" |
+| **Needs your decision** | An open decision (Ember) | "Error", "Blocked", "Failed" |
 | **Error** | A genuine failure/crash (the oxide state, alarm-only) | "Problem", "Issue" |
 | **Throttled / easing off rate limits** | Auto-ceiling self-backing-off a remote 429 (transient, not user-actionable) | "Rate-limited error", "Failed" |
 
 ---
 
-## 3. State colour semantics (cross-ref DESIGN-VIZ §3)
+## 3. State colour semantics (SPEC-0057 §2, SPEC-0060 §3)
 
 Colour carries meaning; a string's hue is part of its vocabulary. Misusing a hue cries wolf.
 
 | Token | Meaning | Use for | NEVER use for |
 |---|---|---|---|
-| `--viz-ember` | Active heat / live work | in-progress fill, focus rings, the live "actively backing off" dot | settled or idle state |
-| `--viz-patina` | Settled / done well | promoted, completed, "all clear" | anything in-flight |
-| `--viz-idle` | At rest | queued segment, stations with nothing moving | active work |
-| `--viz-brass` | **Needs you / caution** | a user-actionable hold, a config caveat the user must resolve | reassurance, transient self-healing, informational notes |
-| `--viz-oxide` | **Broken / alarm** | a real crash/failure only | config warnings, "heavy" hints, throttling |
-| `--viz-ink-muted` | Quiet informational | "runs as:", "effective N of M — easing off rate limits", reassuring hints | anything the user must act on |
+| `--ember` | Needs your decision | open review glyphs | active work, focus rings, errors |
+| `--sprout` | Work in progress | running stages, active cooldown indicator | queued or idle work |
+| `--viridian` | Primary action or settled state | primary button, completed work | errors |
+| `--slate` | Interaction | links, focus rings, selection | decision cues |
+| `--gold` / `--gold-deep` | Rationed accent or caution | fine details, configuration caveats | reassurance, routine progress |
+| `--oxide` | Failure | failed operation marker | config warnings, throttling, small text |
+| `--stone` | Quiet information | idle state, "runs as:", "effective N of M — easing off rate limits" | anything the user must act on |
 
 **Two standing rules baked in here (both from live gate corrections):**
 - A **reassuring** note must not wear the **caution** hue — brass on "none starves" is cry-wolf
-  (the SCALE `.scale-hint` recolor; the VIZ-10 principle). Reassurance = neutral `--viz-rule` or
-  `--viz-ink-muted`.
+  (the SCALE `.scale-hint` recolor; the VIZ-10 principle). Use neutral `--hair` or `--stone`.
 - **Throttling is informational, not needs-you** — the user can't act on a remote 429, so the
-  AIMD throttled-indicator is `--viz-ink-muted`, not brass; oxide is crash-only.
+  throttling label uses `--stone`. Only the active cooldown dot uses `--sprout`.
 
 Status markers are **monochrome glyphs, never coloured emoji** (standing voice rule).
 

@@ -1,9 +1,9 @@
-// Today — the v2 command-center home (SPEC-0058 STATE-7). The first thing you see: a calm, glanceable
-// state-of-your-library. A time-of-day greeting, "The Line" pipeline ribbon, the four headline counts,
+// Today — the Vellum home view (SPEC-0060 VUX-10, SPEC-0058 STATE-7). The first thing you see: a calm, glanceable
+// state-of-your-library. A time-of-day greeting, a slim pipeline strip, the four headline counts,
 // recent activity, the ONE "needs you" decision surface, and a health glance — all from a SINGLE
 // maintained projection read (`kb:getTodayProjection`), no live vault scan on the render path (STATE-1).
 //
-// Built in the UX v2 instrument language (design-system.css primitives + the `.today-*` layer in
+// Built with Vellum v3 tokens (design-system.css primitives + the `.today-*` layer in
 // index.css). `status` is FIRST-CLASS, mirroring exploreView: a calm `warming` face while the composite
 // builds its first snapshot (never the alarming error face), `ready` once built, honest degrade on a
 // genuine `error` / thrown IPC (#160). The live date/time clock is the only thing the view computes
@@ -40,8 +40,8 @@ const ACTIVITY_ICON: Record<TodayActivityItem['kind'], string> = {
 /** A decision kind → its card glyph. `contradiction` = the split (sources fork); `review` = the queue. */
 const DECISION_ICON: Record<TodayDecision['kind'], string> = { contradiction: 'split', review: 'reviews' };
 
-/** A health-row severity → its glyph. ok = settled check (patina); warn/bad = the alert triangle, the
- *  hue carried by `data-status` in CSS (brass / oxide) — the glyph keeps the signal non-colour-alone (#184). */
+/** A health-row severity → its glyph. ok = settled check (Viridian); warn/bad = the alert triangle, the
+ *  hue carried by `data-status` in CSS (Gold / Oxide) — the glyph keeps the signal non-colour-alone (#184). */
 const HEALTH_ICON: Record<TodayHealthRow['status'], string> = { ok: 'circle-check', warn: 'alert-triangle', bad: 'alert-triangle' };
 
 export function mountToday(container: HTMLElement, initialFetch?: Promise<TodayProjectionView>): ViewHandle {
@@ -232,7 +232,7 @@ function decisionCard(d: TodayDecision): string {
 }
 
 /** The health glance — the SAME dimensions + severity as the Health view (so a row reads identically),
- *  with a "Full report" deep-link. ok=patina settled · warn=brass · bad=oxide, glyph carries the signal. */
+ *  with a "Full report" deep-link. ok=Viridian settled · warn=Gold · bad=oxide, glyph carries the signal. */
 function healthPanel(rows: TodayHealthRow[]): string {
   const list = rows
     .map(

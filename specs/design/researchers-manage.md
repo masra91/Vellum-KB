@@ -8,7 +8,7 @@ owners: [KB-Design-Lead, KB-Lead, Principal]
 created: 2026-06-02
 updated: 2026-06-02
 related: [SPEC-0028, SPEC-0033, SPEC-0027, SPEC-0017]
-design-system: pipeline-visualization.md   # reuses "The Line" tokens/type/motion (DESIGN-7 coherence)
+design-system: SPEC-0060-vellum-ux-v3.md
 gates:
   ai-patterns: approved      # GATE 1 — KB-AI-Detector (distinctiveness) — 2026-06-02, no rejections
   qa-flow-coverage: approved # GATE 2 — KB-Quality-Driver (all key flows) — 2026-06-02
@@ -17,48 +17,35 @@ stage: Cross-cutting
 
 # Researchers / Manage view — Visual Design ("The Field Desk")
 
-> Surface #2 in the SPEC-0033 design stream. Redesigns the Researchers Manage view (today a
-> dev-ish stack of native dropdowns + text inputs) into a product surface. **Reuses the design
-> language locked in SPEC-0032 "The Line"** (`pipeline-visualization.md`) so the app reads as one
-> system (DESIGN-7), adapted from a live tracker to a manage/config surface. Documents structure ·
-> color · theme · typography · motion · visual language + key flows; passes both gates before
-> check-in.
+> The Field Desk describes how to configure and run researchers. Vellum presents them as
+> cards in Agents. See [SPEC-0060](SPEC-0060-vellum-ux-v3.md) for shared visual roles.
 
 ## 1. The concept — a field desk of dispatchable agents
 
-If "The Line" is the refinery floor (the machine, working), the Researchers view is the **field
-desk**: the roster of agents you send *outside* the KB to bring back cited material — Web, a
-codebase, your work tools. Each researcher is an **instrument you brief and dispatch**, not a
-form to fill. The organizing ideas:
+Researchers bring back cited material from the web, a codebase or work tools.
 
-1. **Clearance = temperature.** The one thing that actually matters about a researcher is *how far
-   its data can travel* (egress tier, RESEARCH-8). We map it to the same heat scale as The Line:
-   **local-only = patina** (cool, stays home), **internal-tenant = brass** (your org), **public-web
-   = ember** (warm — reaches the open world). One glance tells you a researcher's exposure. This is
-   the distinctive organizing element and it replaces the ugliest part of today's UI (a bare egress
-   `<select>`).
+1. **Clearance.** Show how far data can travel (RESEARCH-8). The enabled card and dot use
+   Viridian for local-only, Gold for the tenant and deep gold for public web.
 2. **Brief → dispatch → report.** A researcher reads as standing orders (the instructions box) + a
    **Run** that *dispatches* and comes back with a **report** — "brought back 2 cited sources" /
    "nothing new this pass" / "couldn't run". Not a button that prints a gray string.
-3. **Armed vs at-rest.** Enabled = the agent is live and will reach out; its identity rail lights in
-   its clearance color. Disabled = cool graphite. The dangerous state (reaching outside your KB) is
-   never ambiguous.
+3. **Armed vs at-rest.** A paused researcher uses a neutral indicator. Keep the state label
+   visible alongside the dot.
 
-### What this is deliberately NOT (anti-generic-AI — GATE 1 / DESIGN-3)
+### Distinctive elements (GATE 1 / DESIGN-3)
 
 | Generic AI-app tell | What we do instead |
 | --- | --- |
-| Indigo/violet, purple gradient | The Line's palette — graphite + clearance-temperature (patina/brass/ember) + oxide for failure |
-| Inter / geometric sans everywhere | Saira Condensed UPPERCASE for kind/labels, IBM Plex Mono for counts/timestamps, IBM Plex Sans body (bundled — §4) |
-| Rounded "setting cards" with drop-shadows in a grid | Flat **instrument strips** on a ruled spine, no card chrome, no elevation |
+| Unlabelled status colours | A labelled clearance scale and an Oxide marker for failure |
+| One typeface everywhere | Spectral names, Inter controls and IBM Plex Mono counts and timestamps |
 | **Bare `<select>` dropdowns** for source + egress (today's exact pain) | Source = **named kind** w/ glyph; egress = a **clearance ladder** (3 lit rungs), not an enum picker |
 | Chat bubble / "ask the assistant" framing | A field desk — briefs + dispatch + reports |
-| A spinner + a gray "no new finding" string for every outcome | A typed **report line**: found (patina) / nothing (calm muted) / failed (oxide) — visually distinct |
+| A spinner + a gray "no new finding" string for every outcome | A typed **report line**: found (Viridian) / nothing (calm muted) / failed (oxide) — visually distinct |
 
 ## 2. Structure & layout
 
-A roster of **researcher strips** on a single ruled spine (echoing The Line), each strip a briefed
-instrument. The add-control is a row of **named template tiles**, not a dropdown.
+Use a responsive grid of researcher cards and a row of named template tiles. The original
+wireframe below illustrates the grouping of controls.
 
 ```
 ┌ RESEARCHERS ──────────────────────────────────────────────────────────────┐
@@ -87,10 +74,8 @@ instrument. The add-control is a row of **named template tiles**, not a dropdown
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Researcher strip** — one ruled instrument per researcher (not a floating card). Header: `id` +
-  **armed indicator** (`◉ ENABLED` ember-lit in clearance color / `○ PAUSED` graphite). Identity
-  row: the **named kind** (glyph + UPPERCASE label) + the **clearance ladder**. Then **standing
-  orders** (instructions), a compact **config** line, and the **dispatch/report** footer.
+- **Researcher card** — header with name and enabled or paused indicator, then the named
+  kind, clearance ladder, standing orders, configuration and dispatch/report footer.
 - **Clearance ladder** — three rungs `local · internal · public`, the active one filled in its
   temperature color, the others ghosted. Changing it *narrows* freely; *widening* (toward public)
   triggers the confirm (RESEARCH-8 risky change). Replaces the egress dropdown with a legible
@@ -117,56 +102,42 @@ instrument. The add-control is a row of **named template tiles**, not a dropdown
 - **Add = named tiles** — the four templates as selectable tiles (glyph + label), each creating a
   **disarmed** researcher (safe; enabling later is the gated step). No `<select>`.
 
-**Responsive:** strips stack; the config line wraps below the standing-orders box; the clearance
+**Responsive:** cards stack; the config line wraps below the standing-orders box; the clearance
 ladder stays inline (it's small). Nothing hidden.
 
-## 3. Color & theme (reused from "The Line", `pipeline-visualization.md` §3)
+## 3. Color & theme
 
-Same tokens; one surface-specific mapping — **egress tier = clearance temperature**:
-
-| Egress tier (RESEARCH-8) | Token | Reads as |
+| Egress tier (RESEARCH-8) | Armed card and dot | Scope |
 | --- | --- | --- |
-| `local-only` | `--viz-patina` `#5FA38C` | stays on this machine — coolest, safest |
-| `internal-tenant` | `--viz-brass` `#C7A24A` | your org / tenant |
-| `public-web` | `--viz-ember` `#E8743B` | reaches the open internet — warmest |
+| `local-only` | `--viridian` | This machine |
+| `internal-tenant` | `--gold` | Your organization |
+| `public-web` | `--gold-deep` | Open internet |
 
-- **Armed researcher** → its identity rail + armed dot light in its clearance color; **disabled** →
-  `--viz-idle` graphite. Enabling a public-web researcher visibly *warms* the strip — the act of
-  "now reaching outside" is felt, not just checkbox-toggled.
-- **Run report states** carry distinct color (the failed≠empty fix — see §5/§6): found = `--viz-patina`,
-  nothing-new = `--viz-ink-muted` (calm), **failed = `--viz-oxide`** (needs attention).
-- **Contrast rule inherited** (`pipeline-visualization.md` §3): state hues only on fills / glyphs /
-  borders / large display; small body + the instructions text stay `--viz-ink` (14:1). Oxide never
-  on small text — a failed-run *reason* renders in ink, oxide carries the marker + strip border.
+The shared WS2 segmented control retains its original clearance swatches. Use the card and
+dot colours above for current exposure cues. Reserve Ember for open decisions.
+Report markers use Viridian for a finding, Stone for no new material and Oxide for a failed
+run. Keep the reason in ink.
 
-## 4. Typography (reused from "The Line" §4)
+## 4. Typography
 
-Same bundled, self-hosted faces — **Saira Condensed** (UPPERCASE kind/labels/section heads),
-**IBM Plex Mono** (tabular: citation counts, last-run timestamps, budget), **IBM Plex Sans** (body
-+ the standing-orders textarea). The hard rule carries over: **bundle them; never fall back to
-system-ui/Inter.** The instructions textarea uses Plex Sans at a comfortable reading size — it's the
-one place the Principal writes prose, so it reads like a writing surface, not a config field.
+Use the bundled Vellum faces. Spectral carries researcher names, Inter labels and instructions,
+and IBM Plex Mono counts, timestamps and budgets.
 
-## 5. Motion (reused vocabulary, minimal for a config surface)
+## 5. Motion
 
-A manage surface is mostly at rest, so motion is sparser than The Line — two of the three verbs:
-- **Arm/disarm** — toggling enabled transitions the strip rail from graphite to its clearance color
-  (`240ms` ease). The state change *is* the motion; no idle animation on a resting roster.
-- **Dispatch (ember breathe)** — while a Run is in flight, the **Run control** breathes ember
-  (`opacity 0.6↔1.0 / 1.8s`) and reads `DISPATCHING…`; it settles to the report on return.
+- **Arm/disarm** — the card and indicator show the change in clearance colour.
+- **Dispatch** — while a run is in flight the Run control pulses Sprout and shows its busy label.
 - **Odometer** — the citation count in a report ticks to its value (tabular figures).
-- **Calm idle / reduced-motion / performance** — inherited from The Line §5: at rest nothing moves;
+- **Calm idle / reduced-motion / performance** — per SPEC-0060: at rest nothing moves;
   `prefers-reduced-motion` makes every transition instant (arm = snap, dispatch = static label,
   count = snap) with full functional parity; transform/opacity only.
 
 ## 6. Component anatomy
 
-- **Researcher strip** — ruled container, no card chrome (inherits §6 guardrails of The Line: no
-  radius on structure, no shadow, ember focus rings, no UI-kit Card surfaces).
-- **Armed indicator** — `◉ ENABLED` (clearance-color) / `○ PAUSED` (graphite). The single most
-  important state on the strip.
+- **Researcher card** — a Linen surface with a hairline border and Slate focus rings.
+- **Armed indicator** — pair the state label with the clearance dot or a neutral paused dot.
 - **Clearance ladder** — 3 rungs, active filled in temperature color; widening confirms.
-- **Standing-orders box** — captioned `STANDING ORDERS`, a generous Plex Sans textarea, template-
+- **Standing-orders box** — captioned `STANDING ORDERS`, a generous Inter textarea, template-
   aware placeholder ("Prior art on…" / "Answer questions about this repo…" / "Updates in my mail…").
   Saved on an explicit **Save** (steering, not risky — no confirm); a blank save keeps the prior
   value (backend guard, already shipped).
@@ -174,7 +145,7 @@ A manage surface is mostly at rest, so motion is sparser than The Line — two o
   values: Off/Hourly/Daily…, Guarded/Autonomous — not bare enums). Autonomy→Autonomous confirms.
 - **Dispatch/report footer** — `last dispatch <ago> · <report>` + the **Run** control. The report is
   typed and color-coded:
-  - **found** → "brought back N cited sources" (patina, N tabular). Links to the cited sources.
+  - **found** → "brought back N cited sources" (Viridian, N tabular). Links to the cited sources.
   - **nothing** → "nothing new this pass" (calm muted — a *valid* outcome, never styled as error).
   - **failed** → "couldn't run — <reason>" (**oxide**, needs attention). Visually distinct from
     nothing — this is the design half of the #160 fix (failed must not masquerade as empty).
@@ -187,18 +158,15 @@ A manage surface is mostly at rest, so motion is sparser than The Line — two o
 
 ### Implementation guardrails — config surfaces drift hardest (GATE-1 watch-items)
 
-A config screen is exactly where a dev reaches for a UI-kit's form components and silently
-re-introduces the generic look. On top of The Line's inherited guardrails (flat ink, no
-radius/shadow on structure, ember focus rings, no UI-kit Card/Paper surfaces), this surface adds:
+Use the shared controls and preserve the following interaction details.
+
 - **The clearance ladder is a real spatial component, NOT a restyled `<select>`/dropdown.** The
   whole distinctiveness rests on it being a 3-rung exposure scale read at a glance; collapsing it to
   a styled native picker defeats the design.
 - **`schedule` / `autonomy` selectors and the add-tiles are custom instrument components, not bare
   native `<select>` or a UI-kit `Select`.** The anti-tell table rejects dropdowns for source+egress;
   carry that intent down to these lower-stakes controls so native chrome doesn't leak back in.
-- **No UI-kit `Card` / `Paper` / `Switch` / rounded / shadow on the strips.** Form-heavy surfaces are
-  where component libraries pull hardest; the armed toggle and strips are flat-ink instrument parts,
-  not a Switch in a Card.
+- **Card styling** follows Vellum v3. Keep the armed toggle and the exposure label visible.
 
 ## 7. Key user flows covered (GATE 2 — KB-Quality-Driver)
 
@@ -207,10 +175,10 @@ radius/shadow on structure, ember focus rings, no UI-kit Card/Paper surfaces), t
 | 1 | **Add a researcher** — pick a template → configure → enable | Named **template tiles** → a new **disarmed** strip appears → brief it → arm (confirm) |
 | 2 | **Configure** prompt / scope / egress / schedule / autonomy / **effort** (+ template fields) | Standing-orders box + config line (incl. editable **`EFFORT`** numeric) + **clearance ladder** + labeled template fields (repo/PRs/tenant) |
 | 3 | **Enable / disable** (risky — starts egress) | Armed indicator + clearance-color rail; enable/→autonomous/widen-clearance reveal the consequence-worded confirm |
-| 4 | **Run now → result** | **Run** dispatches (ember breathe) → typed **report**: found / nothing / **failed (oxide, distinct)** / escalation |
+| 4 | **Run now → result** | **Run** dispatches (Sprout pulse) → typed **report**: found / nothing / **failed (oxide, distinct)** / escalation |
 | 5 | **See last-run + findings/citations + escalations** | Report footer: `last dispatch <ago>` + cited-source count (links out) + escalation state (RESEARCH-15) |
 
-Plus the distinct identity (DESIGN-3) and design-system coherence with The Line (DESIGN-7).
+Plus the distinct identity (DESIGN-3) and design-system coherence with Vellum v3 (DESIGN-7).
 
 ## 8. Requirements traceability
 
@@ -223,7 +191,7 @@ Plus the distinct identity (DESIGN-3) and design-system coherence with The Line 
 | DESIGN-2 authored: structure/color/type/motion/language | §§2–6 |
 | DESIGN-3 distinct, not generic-AI | §1 concept + anti-tell table |
 | DESIGN-5 checked in as a living design spec | this file |
-| DESIGN-7 coherent design system across surfaces | reuses The Line tokens/type/motion (§§3–6) |
+| DESIGN-7 coherent design system across surfaces | uses Vellum tokens/type/motion (§§3–6) |
 
 ## 9. Data dependencies / notes for the implementer
 

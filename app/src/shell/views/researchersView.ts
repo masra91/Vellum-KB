@@ -1,17 +1,11 @@
 // Researchers / Manage view — "The Field Desk" (SPEC-0028 RESEARCH-15/17; design: researchers-manage.md).
-// The roster of agents the Principal briefs + dispatches OUTSIDE the KB. Built on the shared design
-// system ("The Line" — shell/design-system.css: --viz-* tokens, type-roles, flat-ink primitives), so
-// the app reads as one instrument language (DESIGN-7). Thin DOM over the typed IPC; pure logic
-// (view-build + risk gate + labels) lives in `kb/researchersPanel` (node-tested).
+// The roster uses Vellum v3 cards with shared WS2 controls. The renderer wraps the typed IPC.
+// View data, risk gates and labels live in `kb/researchersPanel` (node-tested).
 //
-// Design language (§§1–6):
-// - Each researcher is a flat **instrument strip** on a ruled spine — NO card chrome (§6 guardrails).
-// - **Clearance = temperature**: egress tier is a 3-rung ladder (local=patina · internal=brass ·
-//   public=ember), a custom spatial control, NOT a <select>. Widening confirms (RESEARCH-8 risky).
-// - **Armed vs at-rest**: a custom arm switch (◉ ENABLED in clearance color / ○ PAUSED graphite).
-// - **Brief → dispatch → report**: standing-orders box + a Run that dispatches + a TYPED report
-//   (found=patina / nothing=calm / failed=oxide / paused-rate-limit=brass / escalation=brass), so
-//   failure/blocked never masquerade as empty (#160/#180; RESEARCH-11).
+// - Enabled card borders and dots show reach: local = Viridian, tenant = Gold, public = deep gold.
+//   Paused cards use neutral cues. Widening clearance requires confirmation (RESEARCH-8).
+// - Each card pairs instructions and Run with a typed report. Distinguish failure (Oxide) or
+//   pause (Gold) from a run with no new findings (#160/#180, RESEARCH-11).
 // - schedule/autonomy + the add-kind picker are custom segmented/tile controls, never native <select>.
 import { esc, emptyState } from '../html';
 import { withTimeout, renderLoadError, paintSkeleton } from '../loadGuard';
@@ -37,7 +31,7 @@ import type { WorkIqStatus } from '../../kb/types'; // WORKIQ-UI contract — de
 import type { WorkIqCardModel, WorkIqCardPresentation } from '../../kb/researchersPanel';
 import type { ResearcherView, ResearcherConfigPatch, ResearcherLastRun } from '../../kb/types';
 
-/** Source-kind glyph (design §2) — a named instrument, not a dropdown value. */
+/** Source-kind glyph (design §2) — identifies the researcher template. */
 const KIND_GLYPH: Record<ResearcherView['template'], string> = { web: '◇', code: '◆', m365: '▣', custom: '＋' };
 /** Clearance rung label (short) + the temperature it lights, per egress tier (design §3). */
 const CLEARANCE: Record<EgressTier, { rung: string }> = {
@@ -114,7 +108,7 @@ async function render(container: HTMLElement): Promise<void> {
   wire(container, researchers);
 }
 
-/** Segmented instrument selector (§6) — custom radio-style control, NOT a native <select>. */
+/** Segmented selector (§6) — custom radio-style control, NOT a native <select>. */
 function segmented(cls: string, label: string, options: readonly { value: string; text: string }[], selected: string): string {
   const rungs = options
     .map((o) => `<button type="button" role="radio" class="rdesk-seg-opt viz-seg-opt viz-signage viz-focusable" data-value="${esc(o.value)}" aria-checked="${o.value === selected ? 'true' : 'false'}">${esc(o.text)}</button>`)
@@ -198,7 +192,7 @@ function reachReadout(r: ResearcherView): string {
     </div>`;
 }
 
-/** One researcher strip — a briefed instrument (design §2). */
+/** One researcher card (design §2). */
 function strip(r: ResearcherView): string {
   const armed = r.enabled;
   const elig = researcherRunEligibility(r); // WS1 #2: honest run-eligibility — "Off" ≠ won't run
@@ -275,7 +269,7 @@ function researcherDetailHtml(r: ResearcherView): string {
   </div>`;
 }
 
-/** A labeled instrument field (caption + input) — flat, captioned, not a loose input (§2). */
+/** A labeled field (caption + input) (§2). */
 function field(label: string, cls: string, value: string, placeholder: string): string {
   return `<label class="rdesk-field viz-field"><span class="rdesk-field-label viz-field__label viz-signage">${esc(label)}</span><input type="text" class="${esc(cls)} rdesk-input viz-field__input viz-body viz-focusable" value="${esc(value)}" placeholder="${esc(placeholder)}" /></label>`;
 }
@@ -554,7 +548,7 @@ function wire(container: HTMLElement, researchers: ResearcherView[]): void {
           status.textContent = '';
           runBtn.disabled = true;
           runBtn.textContent = 'DISPATCHING…';
-          runBtn.classList.add('viz-btn--busy'); // §3 busy state — ember breathe on the Button primitive
+          runBtn.classList.add('viz-btn--busy'); // §3 busy state — Sprout pulse on the Button primitive
           try {
             const res = await window.kbApi.runResearcherNow(id);
             let msg: string;

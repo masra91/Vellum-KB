@@ -19,7 +19,7 @@ describe('Showcase — structure + no live dependency', () => {
     expect(root.querySelector('.showcase.viz-surface')).not.toBeNull();
     expect(root.querySelectorAll('.showcase-section')).toHaveLength(5);
     expect(root.querySelector('.showcase-title')?.textContent).toContain('Design-System Showcase');
-    expect(root.querySelectorAll('select')).toHaveLength(0); // instrument language — never a native dropdown
+    expect(root.querySelectorAll('select')).toHaveLength(0); // shared segmented controls replace native dropdowns
   });
 
   it('every cell carries a mono caption (so a snapshot diff names the exact variant/state)', () => {

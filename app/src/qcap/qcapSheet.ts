@@ -2,18 +2,15 @@
 // capture surface the menubar agent summons. Reuses the single renderer bundle via the `#qcap` route
 // (shared preload `kbApi`), plain DOM, talks ONLY to `window.kbApi` → fully testable in happy-dom.
 //
-// It is NOT a generic capture box (the most-summoned surface — GATE-1 anti-generic): a flat-ink
-// instrument slot built on the WS2 design-system language — a hero EditableField (`.viz-field__input
-// --multiline`) on `--viz-field` ground, a top `--viz-ember` "live" hairline, keyboard-first. Flow:
-// the focused-app SELECTION (Slice 2, QCAP-7) — or the clipboard, or a SCREENSHOT (QCAP-13) — loads the
-// slot as a tagged "loaded" state → Enter saves onto the SPEC-0013 path (fire-and-forget, CAPTURE-2,
-// surface=quick-capture) → the rule takes `--viz-ember` + a `--viz-patina` `preserved` tick (QCAP-10) →
-// auto-dismiss + focus-restore (QCAP-2); Esc cancels; a failure holds in `--viz-oxide` with `⏎ retry`
-// and does NOT auto-dismiss (no silent loss). A DENIED permission (Accessibility QCAP-9 / Screen
-// Recording QCAP-13) shows a quiet --viz-brass steer-to-Settings + graceful degrade — never a dead end.
+// The keyboard-first sheet shares Capture's Linen field and Slate focus ring. A Sprout line
+// signals that it is listening. The focused-app selection (QCAP-7), clipboard or screenshot
+// (QCAP-13) loads with a source tag. Enter saves via SPEC-0013 (surface=quick-capture).
+// A Sprout sweep and Viridian “preserved” label precede dismissal and focus restore (QCAP-2/10).
+// Esc cancels. A failed save holds the sheet open with an Oxide border and a retry prompt.
+// Denied Accessibility or Screen Recording access shows a Settings link (QCAP-9/13).
 //
 // #512: CSS lives here (not `renderer.ts`) so the qcap route's dynamic-import chunk carries ONLY what
-// it needs — the shared --viz-* token foundation + its own sheet styles, never the shell/setup CSS.
+// it needs — the shared Vellum tokens + its own sheet styles, never the shell/setup CSS.
 import '../shell/design-system.css';
 import './qcap.css';
 import { esc } from '../shell/html';
@@ -22,9 +19,9 @@ import type { ScreenshotMode } from '../kb/types';
 /** Auto-dismiss dwell after a successful save — within DESIGN-QCAP §10's 350–500ms band (QCAP-2/10). */
 export const QCAP_CONFIRM_MS = 450;
 
-// QCAP-13 §3b: thin instrument-line template glyphs (NOT a 📷/camera emoji) — a full-frame rect (`-x`),
+// QCAP-13 §3b: thin line glyphs (NOT a 📷/camera emoji) — a full-frame rect (`-x`),
 // a crop/region rect (`-i`), a window rect with a title bar (`-w`). Drawn in currentColor so they take
-// the ghost button's muted-at-rest / ember-on-hover ink.
+// the ghost button's muted-at-rest / Viridian-on-hover ink.
 const GLYPH: Record<ScreenshotMode, string> = {
   full: '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="2.5" y="3.5" width="11" height="9" rx="0.5"/></svg>',
   region:
@@ -102,8 +99,8 @@ export function mountQuickCaptureSheet(root: HTMLElement): void {
 
   // QCAP-7/13: pre-fill the slot. A clipboard IMAGE (the "paste an image" path / Screen-Recording-denied
   // degrade) loads as an image; else the focused-app SELECTION takes precedence over clipboard TEXT
-  // ("save what I'm looking at" in one gesture). QCAP-9: a denied Accessibility grant shows its brass
-  // steer. The screenshot cluster shows only where capture is supported (macOS).
+  // ("save what I'm looking at" in one gesture). QCAP-9: a denied Accessibility grant shows a
+  // Settings link. The screenshot cluster shows only where capture is supported (macOS).
   void window.kbApi
     .quickCaptureContext()
     .then((ctx) => {
@@ -136,7 +133,7 @@ export function mountQuickCaptureSheet(root: HTMLElement): void {
   shotEnable.addEventListener('click', () => void window.kbApi.openScreenRecordingSettings());
 
   // QCAP-13: a screenshot button → capture (full/region/window). Granted → load as an image; denied →
-  // brass steer + degrade-to-paste hint; cancelled (the user dismissed an interactive pick) → benign.
+  // Settings link and paste hint; cancelled (the user dismissed an interactive pick) → benign.
   const shoot = async (mode: ScreenshotMode): Promise<void> => {
     const res = await window.kbApi.quickCaptureScreenshot(mode);
     if (res.status === 'granted' && res.image) {
@@ -144,7 +141,7 @@ export function mountQuickCaptureSheet(root: HTMLElement): void {
       shotEnable.hidden = true;
       setNote('screenshot ready — ⏎ to save', 'viz-state-settled');
     } else if (res.status === 'denied') {
-      shotEnable.hidden = false; // the quiet brass steer (needs-you, not error)
+      shotEnable.hidden = false; // show the Settings link
       setNote('screen recording off — paste an image instead');
     }
     // 'cancelled' / 'unsupported' → no-op (never a stuck error state)
@@ -182,7 +179,7 @@ export function mountQuickCaptureSheet(root: HTMLElement): void {
     // QCAP-2 fast-out: capture returns on preserve+commit, never blocking on Enrich (CAPTURE-2).
     const res = await window.kbApi.quickCapture({ inputs });
     if (res.ok) {
-      // QCAP-10: the rule takes ember + a patina `preserved` tick, then auto-dismiss (the line took it).
+      // QCAP-10: Sprout sweep and Viridian `preserved` label before auto-dismissal.
       field.classList.add('is-saving');
       setNote('preserved', 'viz-state-settled');
       setTimeout(() => void window.kbApi.quickCaptureClose(), QCAP_CONFIRM_MS); // QCAP-2 auto-dismiss
