@@ -283,7 +283,9 @@ it('redacts worker errors before storage and on legacy reads', async () => {
   const w = await lease();
   const error = [
     'Timeout Bearer SECRET_TOKEN apiKey=SECRET password: "SECRET phrase" secret=SECRET',
-    '{"access_token":"SECRET_JSON_TOKEN","AccountKey":"SECRET_ACCT_KEY"} at /workspace/worker/config.json',
+    '{"access_token":"SECRET_JSON_TOKEN","AccountKey":"SECRET_ACCT_KEY"} open:/workspace/worker/config.json',
+    'Nested ' + JSON.stringify({ message: JSON.stringify({ access_token: 'SECRET_NESTED_1', AccountKey: 'SECRET_NESTED_2' }) }),
+    JSON.stringify({ access_token: 'part"SECRET_SUFFIX' }),
     'https://blob.test/path?sig=SECRET&sv=1',
     '    at privateWorker (/Users/dev/worker.ts:13:2)',
     '/home/dev/service.js:15:2',

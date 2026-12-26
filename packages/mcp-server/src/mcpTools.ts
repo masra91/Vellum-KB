@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import {
   SENSITIVITY_LABELS,
+  sanitizeWorkError,
   type AuditAction,
   type ConnectionScope,
   type PrincipalContext,
@@ -215,22 +216,9 @@ export function redactSensitiveText(raw: string, maxLen = 300): string {
     .replace(/\s+at\s+(?:[A-Za-z0-9_$.<>]+\s+)?\([^)]*\)/g, '')
     .replace(/\s+at\s+(?:\/|[A-Za-z]:\\)\S+/g, '');
 
-  const redacted = withoutInlineStack
-    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [REDACTED]')
-    .replace(
-      /(["']?)\b(AccountKey|SharedAccessSignature|sig|token|access[_-]?token|refresh[_-]?token|id[_-]?token|secret|client[_-]?secret|password|passwd|pwd|api[_-]?key|authorization|x-api-key|cookie|set-cookie)\b\1\s*([:=])\s*(?:"[^"]*"|'[^']*'|[^\s;,&'"}\]]+)/gi,
-      '$1$2$1$3[REDACTED]',
-    )
-    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?\b/g, '[REDACTED_TOKEN]')
-    .replace(/\b(?:vellum_tok_|sk-|ghp_|gho_|xox[baprs]-)[A-Za-z0-9._-]+/gi, '[REDACTED_TOKEN]')
-    .replace(
-      /(?:file:\/\/\/[^\s:'"`,;)\]}]+|(?<![:/])\/(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,10}(?::\d+)*|[A-Za-z]:\\(?:[^\s:'"`,;)\]}]+\\)*[^\s:'"`,;)\]}]+\.[A-Za-z0-9]{1,10}(?::\d+)*)/g,
-      '[PATH]',
-    );
-
-  const trimmed = redacted.trim();
-  if (!trimmed) return '';
-  return trimmed.length > maxLen ? `${trimmed.slice(0, Math.max(0, maxLen - 3))}...` : trimmed;
+  const redacted = sanitizeWorkError(withoutInlineStack, maxLen + 32);
+  if (!redacted) return '';
+  return redacted.length > maxLen ? `${redacted.slice(0, Math.max(0, maxLen - 3))}...` : redacted;
 }
 
 /**

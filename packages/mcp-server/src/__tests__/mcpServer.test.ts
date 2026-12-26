@@ -1178,16 +1178,21 @@ describe('@vellum/mcp-server live HTTP integration', () => {
         'Internal server error',
       );
 
-      // redactSensitiveText preserves non-secret context while scrubbing secrets & paths (incl. quoted JSON & arbitrary paths)
+      // redactSensitiveText preserves non-secret context while scrubbing secrets & paths (incl. escaped nested JSON, embedded quotes, & colon-prefixed paths)
+      const nestedJson = JSON.stringify({
+        message: JSON.stringify({ access_token: 'TOK_NESTED_1', AccountKey: 'ACCT_NESTED_2' }),
+      });
+      const embeddedQuoteJson = JSON.stringify({ access_token: 'part"SECRET_SUFFIX' });
       const redactedWorkerErr = redactSensitiveText(
-        'Upstream failed at /app/dist/service.js and /workspace/worker/config.json: {"access_token":"TOK_JSON_1","AccountKey":"ACCT_KEY_2"} Bearer tok_live_999 apiKey=EXAMPLE password: EXAMPLE token=xyz secret=s1 sig=sig999\n    at worker (/Users/dev/worker.ts:12:4)',
+        `Upstream failed open:/workspace/worker/config.json /app/dist/service.js ${nestedJson} ${embeddedQuoteJson} Bearer tok_live_999 apiKey=EXAMPLE password: EXAMPLE token=xyz secret=s1 sig=sig999\n    at worker (/Users/dev/worker.ts:12:4)`,
       );
       expect(redactedWorkerErr).toContain('Upstream failed');
       expect(redactedWorkerErr).not.toContain('/app/dist/service.js');
-      expect(redactedWorkerErr).not.toContain('/workspace/worker/config.json');
+      expect(redactedWorkerErr).not.toContain('/workspace');
       expect(redactedWorkerErr).not.toContain('/Users/dev/worker.ts');
-      expect(redactedWorkerErr).not.toContain('TOK_JSON_1');
-      expect(redactedWorkerErr).not.toContain('ACCT_KEY_2');
+      expect(redactedWorkerErr).not.toContain('TOK_NESTED_1');
+      expect(redactedWorkerErr).not.toContain('ACCT_NESTED_2');
+      expect(redactedWorkerErr).not.toContain('SECRET_SUFFIX');
       expect(redactedWorkerErr).not.toContain('tok_live_999');
       expect(redactedWorkerErr).not.toContain('EXAMPLE');
       expect(redactedWorkerErr).not.toContain('xyz');
