@@ -1,0 +1,641 @@
+import { createHash, randomBytes } from 'node:crypto';
+import type { IncomingMessage } from 'node:http';
+import { Readable } from 'node:stream';
+import { readFileUpload } from '../fileUpload.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  ALLOWED_FILE_MIMES,
+  DEFAULT_DEV_PRINCIPAL,
+  MAX_FILE_UPLOAD_BYTES,
+  MAX_MCP_INLINE_FILE_BYTES,
+  seedSyntheticVault,
+  type AddFileSourceResult,
+  type AuditQueryResult,
+  type ClaimWorkResult,
+  type SearchResponse,
+  type SourceRecord,
+} from '@vellum/core';
+import { FileTokens } from '../fileTokens.js';
+import { createLocalDevAuthResolver, startVellumServer, VELLUM_MCP_TOOL_NAMES } from '../index.js';
+import { base, principals, proof, spaceId, startLab, why, type Lab } from './securityFixture.js';
+
+const upload = base + '/files';
+const path = (id: string) => base + '/sources/' + id + '/file';
+const headers = { 'Content-Type': 'text/plain; charset=UTF-8', 'X-Vellum-Filename': 'log.txt', 'X-Vellum-Why': why };
+const secret = randomBytes(32);
+const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+const file = {
+  filename: 'log.txt',
+  mimeType: 'text/plain',
+  contentBase64: Buffer.from('Ferry log').toString('base64'),
+  why,
+};
+type UploadRef = { uploadUrl: string; uploadToken: string; expiresAt: string };
+type DownloadRef = { downloadUrl: string; fileToken: string; expiresAt: string };
+let lab: Lab;
+beforeEach(async () => {
+  lab = await startLab({ fileTokenSecret: secret });
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await lab.close();
+});
+
+async function seeded(sourceId: 'src-file-png' | 'src-file-pdf') {
+  await seedSyntheticVault(lab.store);
+  return (await lab.store.getSourceFile(DEFAULT_DEV_PRINCIPAL, 'personal-lab', sourceId, why))!;
+}
+
+describe('transfer and agent OCR through real HTTP, MCP, FTS and store', () => {
+  it.each(['image/png', 'application/pdf'])(
+    'processes %s from upload to original download, anchored OCR and evidence',
+    async (mimeType) => {
+      const filename = mimeType === 'image/png' ? 'scan.png' : 'scan.pdf';
+      const bytes =
+        mimeType === 'image/png'
+          ? Buffer.from((await seeded('src-file-png')).bytes)
+          : Buffer.from(
+              '%PDF-1.4\n1 0 obj << /Type /Page /Contents 2 0 R >> endobj\n2 0 obj << >>\nstream\nq /Image1 Do Q\nendstream\nendobj\n%%EOF',
+            );
+      const before = Date.now();
+      const ref = await lab.invoke<UploadRef>('alpha', 'kb_request_upload', { why });
+      expect(ref).toMatchObject({
+        uploadUrl: lab.url + upload,
+        method: 'POST',
+        maxBytes: MAX_FILE_UPLOAD_BYTES,
+        allowedMimeTypes: ALLOWED_FILE_MIMES,
+      });
+      expect(Date.parse(ref.expiresAt)).toBeGreaterThanOrEqual(before + 300_000);
+      expect(Date.parse(ref.expiresAt)).toBeLessThanOrEqual(Date.now() + 300_000);
+      const init = {
+        method: 'POST',
+        headers: {
+          'Content-Type': mimeType,
+          'X-Vellum-Filename': filename,
+          'X-Vellum-Title': 'Control diagram',
+          'X-Vellum-Why': why,
+          'X-Vellum-Sensitivity': 'internal',
+          'X-Vellum-Idempotency-Key': 'circuits',
+          'X-Vellum-Upload-Token': ref.uploadToken,
+        },
+        body: bytes,
+      };
+      const response = await fetch(ref.uploadUrl, init);
+      expect(response.status).toBe(201);
+      const added = (await response.json()) as AddFileSourceResult;
+      const sourceId = added.source.id;
+      expect(added).toMatchObject({
+        source: {
+          extractionStatus: 'needs_ocr',
+          extractionMethod: 'none',
+          sensitivity: 'internal',
+          title: 'Control diagram',
+          contentHash: hash(bytes),
+          originalFilename: filename,
+          byteLength: bytes.length,
+        },
+        workItemType: 'extract_text',
+        idempotentReplay: false,
+        auditEntryId: expect.any(String),
+      });
+      const replay = await fetch(ref.uploadUrl, init);
+      expect(replay.status).toBe(200);
+      expect(await replay.json()).toEqual({ ...added, idempotentReplay: true });
+      expect(
+        (await fetch(ref.uploadUrl, { ...init, body: Buffer.concat([bytes, Buffer.from('change')]) })).status,
+      ).toBe(409);
+
+      const { workItem } = await lab.invoke<ClaimWorkResult>('alpha', 'queue_claim', {
+        capabilities: ['extract_text'],
+        why,
+      });
+      expect(workItem).toMatchObject({
+        id: added.workItemId,
+        inputRefs: [sourceId],
+        type: 'extract_text',
+        payload: { sourceId, mimeType, sha256: hash(bytes), byteSize: bytes.length, originalFilename: filename },
+      });
+      const download = await lab.invoke<DownloadRef>('alpha', 'kb_get_source_file_ref', { sourceId, why });
+      expect(download).toMatchObject({
+        sourceId,
+        sha256: hash(bytes),
+        mimeType,
+        byteLength: bytes.length,
+        originalFilename: filename,
+        extractionStatus: 'needs_ocr',
+        downloadUrl: lab.url + path(sourceId),
+      });
+      const original = await fetch(download.downloadUrl, { headers: { 'X-Vellum-File-Token': download.fileToken } });
+      expect(original.status).toBe(200);
+      expect(original.headers.get('content-disposition')).toBe('attachment; filename="' + filename + '"');
+      expect(original.headers.get('x-frame-options')).toBe('DENY');
+      expect(original.headers.get('content-type')).toBe(mimeType);
+      expect(original.headers.get('etag')).toBe('"' + hash(bytes) + '"');
+      expect(original.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(original.headers.get('cache-control')).toBe('no-store');
+      expect(Buffer.from(await original.arrayBuffer())).toEqual(bytes);
+      const inline = await fetch(download.downloadUrl + '?fileToken=' + download.fileToken + '&disposition=inline');
+      expect(inline.status).toBe(200);
+      expect(inline.headers.get('content-disposition')).toBe('inline; filename="' + filename + '"');
+      expect(inline.headers.get('x-frame-options')).toBe('SAMEORIGIN');
+      expect(inline.headers.get('content-security-policy')).toBe("frame-ancestors 'self'");
+      expect(Buffer.from(await inline.arrayBuffer())).toEqual(bytes);
+
+      const text = 'B1 circuit 48 V';
+      const pages = [{ page: 1, text, section: 'Control circuit' }];
+      const commit = {
+        ...proof(workItem),
+        why,
+        idempotencyKey: 'ocr',
+        result: {
+          extractedText: { sourceId, text, pages, method: 'agent_ocr', confidence: 0.91 },
+          entities: [{ id: 'b1', kind: 'circuit', name: 'B1', confidence: 1, derivedFrom: [sourceId] }],
+          claims: [
+            {
+              subjectEntityId: 'b1',
+              statement: text,
+              status: 'fact',
+              confidence: 1,
+              quotes: [{ sourceId, quote: text }],
+            },
+          ],
+        },
+      };
+      for (const patch of [
+        { method: 'invented' },
+        { confidence: 1.5 },
+        { pages: [{ page: 0, text }] },
+        { pages: [{ page: 1, text, role: 'owner' }] },
+        { serverSeen: {} },
+      ]) {
+        await lab.invoke(
+          'alpha',
+          'queue_commit',
+          {
+            ...commit,
+            result: {
+              extractedText: { ...commit.result.extractedText, ...patch },
+            },
+          },
+          'invalid',
+        );
+      }
+      expect(await lab.invoke('alpha', 'queue_commit', commit)).toMatchObject({ idempotentReplay: false });
+      expect(await lab.invoke('alpha', 'queue_commit', commit)).toMatchObject({ idempotentReplay: true });
+      const found = await lab.invoke<SearchResponse>('alpha', 'kb_search', { query: 'circuit 48' });
+      expect(found.hits.map((h) => h.kind).sort()).toEqual(['claim', 'source']);
+      expect(await lab.invoke('alpha', 'kb_get_source_passage', { sourceId, quote: text, why })).toMatchObject({
+        passage: expect.stringContaining(text),
+        matched: true,
+      });
+      expect(await lab.invoke('alpha', 'kb_check_citations', { citations: [{ sourceId, quote: text }] })).toMatchObject(
+        { allValid: true },
+      );
+      expect(await lab.invoke('alpha', 'kb_evidence', { query: 'circuit 48' })).toMatchObject({
+        claims: [{ quotes: [{ sourceId, quote: text, fencedContext: expect.stringContaining(text) }] }],
+      });
+      const updated = (await (await lab.request('alpha', base + '/sources/' + sourceId)).json()) as {
+        source: SourceRecord;
+      };
+      expect(updated.source).toMatchObject({
+        extractionStatus: 'ready',
+        extractionMethod: 'agent_ocr',
+        pages,
+        pageCount: 1,
+        extractionConfidence: 0.91,
+        preview: text,
+        contentHash: hash(bytes),
+      });
+      expect(Buffer.from(await (await lab.request('alpha', path(sourceId))).arrayBuffer())).toEqual(bytes);
+
+      const history = await lab.invoke<AuditQueryResult>('alpha', 'audit_query', {});
+      expect(JSON.stringify(history)).not.toContain('vellum_tok_file_');
+      expect(history.entries.map((entry) => entry.sequence).reverse()).toEqual(history.entries.map((_, i) => i + 1));
+      for (const action of [
+        'kb.source.upload_file',
+        'kb.source.file_ref',
+        'kb.source.download_file',
+        'kb.source.extract_text',
+        'queue.commit',
+        'queue.claim',
+        'queue.enqueue',
+      ]) {
+        const entries = (await lab.invoke<AuditQueryResult>('alpha', 'audit_query', { action })).entries;
+        expect(entries.some((e) => e.action === action && e.outcome === 'ok' && e.why.trim())).toBe(true);
+        if (action === 'kb.source.extract_text') expect(entries).toHaveLength(1);
+        if (action.startsWith('kb.source.')) {
+          expect(entries.some((e) => e.serverSeen.sha256 === hash(bytes))).toBe(true);
+          expect((await lab.request('alpha', base + '/audit?action=' + action)).status).toBe(200);
+        }
+      }
+    },
+  );
+
+  it('streams a real PDF as multipart with metadata after the file, then previews it same-origin', async () => {
+    const { bytes, filename, mimeType } = await seeded('src-file-pdf');
+    const body = new FormData();
+    body.append('file', new Blob([Uint8Array.from(bytes)], { type: mimeType }), filename);
+    body.append('title', 'Berth specification');
+    body.append('why', why);
+    body.append('sensitivity', 'internal');
+    body.append('idempotencyKey', 'pdf');
+    const response = await fetch(lab.url + upload, {
+      method: 'POST',
+      body,
+      headers: { Authorization: lab.headers('alpha').Authorization, Origin: lab.url },
+    });
+    expect(response.status).toBe(201);
+    const { source, workItemType } = (await response.json()) as AddFileSourceResult;
+    expect(source).toMatchObject({
+      originalFilename: filename,
+      title: 'Berth specification',
+      sensitivity: 'internal',
+      mimeType,
+      pageCount: 2,
+      extractionStatus: 'ready',
+      extractionMethod: 'pdf_text_layer',
+      contentHash: hash(bytes),
+    });
+    expect(workItemType).toBe('extract_source');
+    const result = await lab.request('alpha', path(source.id) + '?disposition=inline');
+    expect(result.headers.get('x-frame-options')).toBe('SAMEORIGIN');
+    expect(result.headers.get('content-security-policy')).toBe("frame-ancestors 'self'");
+    expect(Buffer.from(await result.arrayBuffer())).toEqual(Buffer.from(bytes));
+    expect((await lab.request('alpha', base + '/sources')).headers.get('x-frame-options')).toBe('DENY');
+  });
+
+  it('keeps active HTML an attachment and indexes only derived text', async () => {
+    const html = '<p>Signal &amp; tower</p><script>restricted()</script>';
+    const added = await lab.invoke<AddFileSourceResult>('writer', 'kb_add_file_source', {
+      ...file,
+      filename: 'port.html',
+      mimeType: 'text/html',
+      contentBase64: Buffer.from(html).toString('base64'),
+    });
+    expect(added.source.preview).toBe('Signal & tower');
+    const response = await lab.request('alpha', path(added.source.id) + '?disposition=inline');
+    expect(response.headers.get('content-disposition')).toBe('attachment; filename="port.html"');
+    expect(response.headers.get('x-frame-options')).toBe('DENY');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(await response.text()).toBe(html);
+  });
+});
+
+describe('file transport boundaries', () => {
+  it('lists the 22 additive tools and limits inline base64 on decoded bytes, including padding', async () => {
+    expect(new Set(VELLUM_MCP_TOOL_NAMES).size).toBe(22);
+    const encoded = (size: number) => Buffer.alloc(size, 65).toString('base64');
+    const atCap = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', {
+      ...file,
+      contentBase64: encoded(MAX_MCP_INLINE_FILE_BYTES),
+      autoEnqueue: false,
+    });
+    expect(atCap.source.byteLength).toBe(MAX_MCP_INLINE_FILE_BYTES);
+    expect(atCap.workItemId).toBeUndefined();
+    for (const size of [MAX_MCP_INLINE_FILE_BYTES + 1, MAX_MCP_INLINE_FILE_BYTES + 10]) {
+      const failure = await lab.invoke<{ error: string }>(
+        'alpha',
+        'kb_add_file_source',
+        {
+          ...file,
+          contentBase64: encoded(size),
+        },
+        'denied',
+      );
+      expect(failure.error).toContain('kb_request_upload');
+    }
+    for (const contentBase64 of ['%%%', 'abcd!!', 'Zg===', 'AB=='])
+      expect(await lab.invoke('alpha', 'kb_add_file_source', { ...file, contentBase64 }, 'denied')).toMatchObject({
+        error: expect.stringMatching(/base64/i),
+      });
+  });
+
+  it('returns 413 on oversized declared and chunked bodies even without a Content-Length', async () => {
+    const send = (body: Buffer | AsyncIterable<Buffer>) =>
+      fetch(lab.url + upload, {
+        method: 'POST',
+        headers: { ...lab.headers('alpha'), ...headers },
+        body,
+        duplex: 'half',
+      } as RequestInit);
+    const oneMiB = Buffer.alloc(1024 * 1024, 65);
+    async function* oversized() {
+      for (let i = 0; i < 10; i++) yield oneMiB;
+      yield Buffer.from('!');
+    }
+    expect((await send(Buffer.alloc(MAX_FILE_UPLOAD_BYTES + 1, 65))).status).toBe(413);
+    expect((await send(oversized())).status).toBe(413);
+    const rejected = await lab.store.queryAudit(principals.alpha, { spaceId, action: 'kb.source.upload_file' });
+    expect(rejected.entries).toHaveLength(2);
+    expect(rejected.entries.every((event) => event.outcome === 'rejected' && event.why === why)).toBe(true);
+    expect((await lab.store.listSources(principals.alpha, spaceId)).sources).toHaveLength(0);
+  });
+
+  it('accepts exactly 10 MiB over the file route and streams the full original back', async () => {
+    const bytes = Buffer.alloc(MAX_FILE_UPLOAD_BYTES, 7);
+    bytes.write('GIF89a');
+    const response = await fetch(lab.url + upload, {
+      method: 'POST',
+      body: bytes,
+      headers: {
+        ...lab.headers('alpha'),
+        ...headers,
+        'Content-Type': 'image/gif',
+        'X-Vellum-Filename': 'test.gif',
+      },
+    });
+    expect(response.status).toBe(201);
+    const { source } = (await response.json()) as AddFileSourceResult;
+    const downloaded = await lab.request('alpha', path(source.id));
+    expect(hash(new Uint8Array(await downloaded.arrayBuffer()))).toBe(hash(bytes));
+  });
+
+  it('enforces a lower server cap on raw, multipart and MCP requests, excluding multipart overhead', async () => {
+    const server = await startVellumServer({
+      store: lab.store,
+      auth: createLocalDevAuthResolver(principals.alpha),
+      maxFileUploadBytes: 5,
+    });
+    try {
+      for (const size of [5, 6]) {
+        const body = new FormData();
+        body.set('why', why);
+        body.set('file', new Blob(['a'.repeat(size)], { type: 'text/plain' }), 'part.txt');
+        const response = await fetch(server.url + upload, { method: 'POST', body });
+        expect(response.status).toBe(size === 5 ? 201 : 413);
+      }
+      expect((await fetch(server.url + upload, { method: 'POST', headers, body: '123456' })).status).toBe(413);
+      const response = await fetch(server.url + '/mcp', {
+        method: 'POST',
+        headers: lab.headers('alpha'),
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'kb_request_upload', arguments: { spaceId, why } },
+        }),
+      });
+      const result = (await response.json()) as { result: { content: { text: string }[] } };
+      expect(JSON.parse(result.result.content[0]!.text).maxBytes).toBe(5);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('rejects invalid metadata, spoofed payloads, traversal and unsupported MIME types', async () => {
+    for (const extra of [
+      { 'X-Vellum-Filename': '../in.txt' },
+      { 'X-Vellum-Filename': 'a\\b.txt' },
+      { 'X-Vellum-Why': '' },
+      { 'X-Vellum-Sensitivity': 'unknown' },
+      { 'Content-Type': 'application/pdf' },
+      { 'Content-Type': 'image/png' },
+      { 'Content-Type': 'image/svg+xml' },
+      { 'Content-Type': 'application/javascript' },
+      { 'Content-Type': 'application/zip' },
+      { 'Content-Type': 'application/octet-stream' },
+    ]) {
+      const result = await fetch(lab.url + upload, {
+        method: 'POST',
+        body: 'invalid',
+        headers: {
+          ...lab.headers('alpha'),
+          ...headers,
+          ...extra,
+        },
+      });
+      expect([400, 415]).toContain(result.status);
+    }
+    expect((await lab.store.listSources(principals.alpha, spaceId)).sources).toHaveLength(0);
+  });
+
+  it('handles multipart fields, delimiters and binary data split across single-byte chunks', async () => {
+    const bytes = Buffer.concat([Buffer.from('GIF89a\r\n--fragXA'), randomBytes(128)]);
+    const body = Buffer.concat([
+      Buffer.from(
+        '--frag\r\nContent-Disposition: form-data; name="why"\r\n\r\n' +
+          why +
+          '\r\n--frag\r\nContent-Disposition: form-data; name="file"; filename="demo.gif"\r\nContent-Type: image/gif\r\n\r\n',
+      ),
+      bytes,
+      Buffer.from('\r\n--frag--\r\n'),
+    ]);
+    const req = Readable.from([...body].map((byte) => Buffer.from([byte]))) as IncomingMessage;
+    req.headers = { 'content-type': 'multipart/form-data; boundary=frag' };
+    const parsed = await readFileUpload(req, spaceId, bytes.length);
+    expect(Buffer.from(parsed.bytes)).toEqual(bytes);
+    expect(parsed).toMatchObject({ why, filename: 'demo.gif', mimeType: 'image/gif' });
+  });
+
+  it('preserves boundary-like file data and rejects malformed, duplicate, or path-bearing multipart fields', async () => {
+    const send = (body: string) =>
+      fetch(lab.url + upload, {
+        method: 'POST',
+        headers: { ...lab.headers('alpha'), 'Content-Type': 'multipart/form-data; boundary="frag"' },
+        body,
+      });
+    const field = '--frag\r\nContent-Disposition: form-data; name="why"\r\n\r\n' + why + '\r\n';
+    const content = 'first\r\n--fragX\r\nlast';
+    const part =
+      '--frag\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\nContent-Type: text/plain\r\n\r\n' +
+      content +
+      '\r\n';
+    const end = '--frag--\r\n';
+    const valid = await send(field + part + end);
+    expect(valid.status).toBe(201);
+    expect(((await valid.json()) as AddFileSourceResult).source.contentHash).toBe(hash(Buffer.from(content)));
+    for (const body of [
+      field + part,
+      field + part.replace('a.txt', '../a.txt') + end,
+      field + part + part + end,
+      field + field + part + end,
+      field + end,
+      'malformed',
+    ])
+      expect((await send(body)).status).toBe(400);
+  });
+});
+
+describe('scoped capabilities and live authorization', () => {
+  it('fails closed on unauthenticated, missing scope, membership, space, sensitivity or tenant access', async () => {
+    const added = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', {
+      ...file,
+      sensitivity: 'confidential',
+    });
+    const sourceId = added.source.id;
+    const url = lab.url + path(sourceId);
+    expect((await fetch(url)).status).toBe(401);
+    expect((await fetch(lab.url + upload, { method: 'POST', headers, body: 'log' })).status).toBe(401);
+    for (const actor of ['reader', 'annex', 'outsider'] as const) {
+      expect((await lab.request(actor, path(sourceId))).status).toBe(403);
+      expect(
+        (await fetch(lab.url + upload, { method: 'POST', headers: { ...lab.headers(actor), ...headers }, body: 'log' }))
+          .status,
+      ).toBe(403);
+    }
+    expect(
+      (
+        await fetch(lab.url + upload, {
+          method: 'POST',
+          headers: {
+            ...lab.headers('internal'),
+            ...headers,
+            'X-Vellum-Sensitivity': 'confidential',
+          },
+          body: 'log',
+        })
+      ).status,
+    ).toBe(403);
+    for (const actor of ['internal', 'beta'] as const) {
+      for (const id of [sourceId, 'unknown']) {
+        const unavailable = await lab.request(actor, path(id));
+        expect(unavailable.status).toBe(404);
+        expect(await unavailable.json()).toEqual({ error: 'Source file not found' });
+        expect(await lab.invoke(actor, 'kb_get_source_file_ref', { sourceId: id, why }, 'denied')).toEqual({
+          code: 'TOOL_ERROR',
+          error: 'Source file not found',
+        });
+      }
+    }
+    expect(await lab.invoke('outsider', 'kb_request_upload', { why }, 'denied')).toMatchObject({
+      error: 'Space access denied',
+    });
+    expect(
+      (await lab.store.queryAudit(principals.alpha, { spaceId, action: 'auth.denied' })).totalMatched,
+    ).toBeGreaterThan(0);
+  });
+
+  it('binds signed grants to kind, source, space, identity and expiry with no credential fallback', async () => {
+    const ref = await lab.invoke<UploadRef>('alpha', 'kb_request_upload', { why });
+    const send = (token: string, override = ref.uploadUrl) =>
+      fetch(override + '?uploadToken=' + token, { method: 'POST', headers, body: 'log' });
+    const first = await send(ref.uploadToken);
+    expect(first.status).toBe(201);
+    const sourceId = ((await first.json()) as AddFileSourceResult).source.id;
+    const download = await lab.invoke<DownloadRef>('alpha', 'kb_get_source_file_ref', { sourceId, why });
+    expect((await send(download.fileToken)).status).toBe(401);
+    expect((await send(ref.uploadToken, ref.uploadUrl.replace(spaceId, 'annex'))).status).toBe(401);
+    const get = (token: string, url = download.downloadUrl, extra = {}) =>
+      fetch(url, {
+        headers: { 'X-Vellum-File-Token': token, ...extra },
+      });
+    expect((await get(ref.uploadToken)).status).toBe(401);
+    expect((await get(download.fileToken, lab.url + path('another'))).status).toBe(401);
+    expect((await get(download.fileToken, download.downloadUrl.replace(spaceId, 'annex'))).status).toBe(401);
+    expect((await get(download.fileToken, download.downloadUrl, lab.headers('beta'))).status).toBe(401);
+    expect((await get(download.fileToken, download.downloadUrl, lab.headers('internal'))).status).toBe(401);
+    for (const bad of [
+      '',
+      'invalid',
+      download.fileToken + 'a',
+      download.fileToken.replace(/\..$/, '.xx') + '!=',
+      download.fileToken.slice(0, -1) + (download.fileToken.endsWith('A') ? 'B' : 'A'),
+    ]) {
+      expect((await get(bad, download.downloadUrl, lab.headers('alpha'))).status).toBe(401);
+    }
+    expect((await fetch(download.downloadUrl + '?fileToken=' + download.fileToken + '&fileToken=another')).status).toBe(
+      401,
+    );
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(download.expiresAt));
+    try {
+      expect((await get(download.fileToken)).status).toBe(401);
+      expect((await send(ref.uploadToken)).status).toBe(401);
+    } finally {
+      now.mockRestore();
+    }
+    const target = { kind: 'download' as const, spaceId, sourceId };
+    expect(new FileTokens(secret).verify(download.fileToken, target)).toMatchObject({
+      tenantId: principals.alpha.tenantId,
+      principalId: principals.alpha.principalId,
+      connectionId: principals.alpha.connectionId,
+      allowedSpaces: [spaceId],
+      scopes: ['read_sources'],
+    });
+    expect(new FileTokens().verify(download.fileToken, target)).toBeNull();
+  });
+
+  it('shares an ephemeral key across stateless requests only within its server', async () => {
+    const auth = createLocalDevAuthResolver(principals.alpha);
+    const server = await startVellumServer({ store: lab.store, auth });
+    try {
+      const response = await fetch(server.url + '/mcp', {
+        method: 'POST',
+        headers: lab.headers('alpha'),
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: { name: 'kb_request_upload', arguments: { spaceId, why } },
+        }),
+      });
+      const envelope = (await response.json()) as { result: { content: { text: string }[] } };
+      const ref = JSON.parse(envelope.result.content[0]!.text) as UploadRef;
+      const init = { method: 'POST', headers: { ...headers, 'X-Vellum-Upload-Token': ref.uploadToken }, body: 'log' };
+      expect((await fetch(ref.uploadUrl, init)).status).toBe(201);
+      expect((await fetch(lab.url + upload, init)).status).toBe(401);
+      expect(
+        (await fetch(ref.uploadUrl, { ...init, headers: { ...headers, 'X-Vellum-File-Token': ref.uploadToken } }))
+          .status,
+      ).toBe(401);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('attenuates grants at mint and checks live membership again when redeemed', async () => {
+    const sourceId = (
+      await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', { ...file, sensitivity: 'internal' })
+    ).source.id;
+    const ref = await lab.invoke<DownloadRef>('alpha', 'kb_get_source_file_ref', { sourceId });
+    const space = (await lab.store.getSpace(principals.alpha.tenantId, spaceId))!;
+    space.members[0]!.maxSensitivity = 'shareable';
+    await lab.store.upsertSpace(space);
+    const get = () => fetch(ref.downloadUrl + '?fileToken=' + ref.fileToken);
+    expect((await get()).status).toBe(404);
+    const grant = await lab.invoke<UploadRef>('alpha', 'kb_request_upload');
+    space.members[0]!.maxSensitivity = 'embargoed';
+    await lab.store.upsertSpace(space);
+    const send = () =>
+      fetch(grant.uploadUrl, {
+        method: 'POST',
+        body: 'new',
+        headers: {
+          ...headers,
+          'X-Vellum-Upload-Token': grant.uploadToken,
+          'X-Vellum-Sensitivity': 'internal',
+        },
+      });
+    expect((await send()).status).toBe(403);
+    space.members[0]!.role = 'reader';
+    await lab.store.upsertSpace(space);
+    expect((await send()).status).toBe(403);
+    space.members = [];
+    await lab.store.upsertSpace(space);
+    expect((await get()).status).toBe(403);
+  });
+
+  it('requires session CSRF proof and matching Origin, and never promotes untrusted callers', async () => {
+    const auth = createLocalDevAuthResolver({ ...principals.alpha, trustedDirectAdd: false, authMethod: 'microsoft' });
+    const server = await startVellumServer({ store: lab.store, auth, expectedOrigin: 'https://viewer.example' });
+    try {
+      const send = (extra: Record<string, string>) =>
+        fetch(server.url + upload, {
+          method: 'POST',
+          body: 'measurement',
+          headers: { ...headers, Cookie: 'session=fixture', ...extra },
+        });
+      const csrf = { 'X-CSRF-Token': 'fixture-proof' };
+      const same = { Origin: 'https://viewer.example' };
+      expect((await send({})).status).toBe(403);
+      expect((await send(csrf)).status).toBe(403);
+      expect((await send(same)).status).toBe(403);
+      expect((await send({ ...csrf, Origin: 'https://elsewhere.example' })).status).toBe(403);
+      const accepted = await send({ ...same, ...csrf });
+      expect(accepted.status).toBe(201);
+      expect(await accepted.json()).toMatchObject({ source: { status: 'pending_review' } });
+      expect((await lab.store.getQueueStats(principals.alpha, spaceId)).queued).toBe(0);
+    } finally {
+      await server.close();
+    }
+  });
+});

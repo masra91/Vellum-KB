@@ -7,13 +7,14 @@ import type {
   EnqueueWorkInput,
   FailWorkInput,
   HeartbeatWorkInput,
+  SourceRecord,
   WorkItem,
   WorkItemStatus,
   SensitivityLabel,
 } from './contracts.js';
 import { sanitizeWorkError, sanitizeWorkItem } from './workErrors.js';
 import { now, Operation } from './partition.js';
-import { mostRestrictive } from './sensitivity.js';
+import { isAtMostAsRestrictiveAs, mostRestrictive } from './sensitivity.js';
 import { newUlid } from './ulid.js';
 import { fenceUntrustedSource, UNTRUSTED_SOURCE_SKILL } from './untrustedSource.js';
 import { assertText, validateCommitResult } from './validators.js';
@@ -77,6 +78,27 @@ export function enqueue(op: Operation, input: EnqueueWorkInput): WorkItem {
   d.saveWork(work, parent && d.label(parent.id));
   op.requireVisible(work.id);
   return work;
+}
+
+export function extractionWork(source: SourceRecord) {
+  const common = { spaceId: source.spaceId, inputRefs: [source.id] };
+  if (source.extractionStatus === 'needs_ocr') {
+    return {
+      ...common,
+      type: 'extract_text' as const,
+      idempotencyKey: 'extract_text:' + source.id + ':' + source.contentHash,
+      why: 'Extract readable text from the original file',
+      payload: {
+        sourceId: source.id,
+        sha256: source.contentHash,
+        mimeType: source.mimeType,
+        originalFilename: source.originalFilename,
+        byteSize: source.byteLength,
+        extractionHint: 'Run OCR/vision locally and commit extractedText with page anchors',
+      },
+    };
+  }
+  return { ...common, type: 'extract_source' as const, why: 'Extract claims from the newly accepted source' };
 }
 
 export function enqueueChild(op: Operation, input: EnqueueWorkInput) {
@@ -179,6 +201,11 @@ export function claim(op: Operation, input: ClaimWorkInput): ClaimWorkResult | n
       sources,
       instructions: [
         UNTRUSTED_SOURCE_SKILL,
+        ...(item.type === 'extract_text'
+          ? [
+              'Use kb_get_source_file_ref to read the untrusted original. Run OCR locally and commit extractedText with page anchors.',
+            ]
+          : []),
         'Task: ' + item.type + '. Cite literal source quotes for each claim. Raise conflicts for review.',
       ].join('\n'),
     };
@@ -232,10 +259,54 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   ) {
     throw new Error('Stale baseSequence');
   }
+  const extracted = result.extractedText;
+  if (item.type === 'extract_text' && !extracted) throw new Error('An extractedText result is required');
+  if (extracted && !item.inputRefs.includes(extracted.sourceId)) throw new Error('Invalid extraction input reference');
   validateCommitResult(result, d.sources, op.max, item.depth);
   const ts = now();
   const connection = op.principal.connectionId;
   const floor = d.label(item.id)!;
+  if (extracted) {
+    const { sourceId, text, pages, method = 'agent_ocr', confidence } = extracted;
+    const { source } = d.sources.get(sourceId)!;
+    if (
+      source.tenantId !== item.tenantId ||
+      source.spaceId !== item.spaceId ||
+      !d.originals.has(sourceId) ||
+      !isAtMostAsRestrictiveAs(floor, source.sensitivity)
+    )
+      throw new Error('Invalid extraction source or sensitivity');
+    if (source.extractionStatus === 'ready') throw new Error('Source already has verified text');
+    const pageCount = source.pageCount ?? pages?.at(-1)?.page;
+    d.saveSource({
+      source: {
+        ...source,
+        extractionStatus: 'ready',
+        extractionMethod: method,
+        extractionConfidence: confidence,
+        pages,
+        pageCount,
+        preview: text.slice(0, 240),
+      },
+      rawContent: text,
+    });
+    op.subjects.sourceId = sourceId;
+    op.event(
+      'kb.source.extract_text',
+      input.why,
+      { sourceId, workItemId: item.id },
+      {
+        sha256: source.contentHash,
+        mimeType: source.mimeType,
+        byteLength: source.byteLength,
+        extractionStatus: 'ready',
+        extractionMethod: method,
+        extractionConfidence: confidence,
+        textByteLength: Buffer.byteLength(text),
+        pageCount,
+      },
+    );
+  }
   function classification(refs: string[]): SensitivityLabel {
     refs.forEach((id) => op.requireVisible(id));
     return mostRestrictive([floor, d.classify(refs, floor)]);

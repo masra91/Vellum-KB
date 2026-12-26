@@ -1,4 +1,6 @@
 import type {
+  AddFileSourceInput,
+  SourceRecord,
   AuditAction,
   AuditEntry,
   ClaimRecord,
@@ -12,6 +14,7 @@ import type {
   SpaceRecord,
   WorkItem,
 } from './contracts.js';
+import { extractTextDeterministic, type validateFileUpload } from './fileSources.js';
 import { SqliteFtsIndex } from './ftsIndex.js';
 import { canPrincipalReadSensitivity, mostRestrictive } from './sensitivity.js';
 import { sanitizeAuditEntry } from './workErrors.js';
@@ -28,6 +31,7 @@ export function auditFacts({ serverSeen, connectionId, principalId }: AuditInput
 export class Partition {
   readonly index = new SqliteFtsIndex();
   sources = new Map<string, SourceContent>();
+  originals = new Map<string, Uint8Array>();
   skipExtraction = new Set<string>();
   entities = new Map<string, EntityRecord>();
   claims = new Map<string, ClaimRecord>();
@@ -51,6 +55,7 @@ export class Partition {
       space: { ...this.space },
       skipExtraction: new Set(this.skipExtraction),
       sources: new Map(this.sources),
+      originals: new Map(this.originals),
       entities: new Map(this.entities),
       claims: new Map(this.claims),
       links: new Map(this.links),
@@ -107,9 +112,53 @@ export class Partition {
     this.claims.set(claim.id, claim);
   }
   saveSource(row: SourceContent) {
-    if (row.source.status === 'accepted') this.index.upsertSource(row.source, row.rawContent);
+    if (row.source.status === 'accepted' && (!row.source.extractionStatus || row.source.extractionStatus === 'ready'))
+      this.index.upsertSource(row.source, row.rawContent);
     this.sources.set(row.source.id, row);
   }
+  /** Takes ownership of the validated private byte snapshot. */
+  insertFile(
+    principal: PrincipalContext,
+    input: AddFileSourceInput,
+    file: ReturnType<typeof validateFileUpload>,
+    id = newUlid(),
+    createdAt = now(),
+  ) {
+    if (this.sources.has(id) || this.originals.has(id)) throw new Error('Duplicate source id');
+    const extracted = extractTextDeterministic(file.mimeType, input.bytes);
+    const prefix = [this.space.tenantId, this.space.spaceId, 'sources', id].map(encodeURIComponent).join('/');
+    const source: SourceRecord = {
+      ...this.key,
+      id,
+      title: input.title ?? file.filename,
+      kind: input.kind ?? 'document',
+      origin: input.origin ?? 'upload',
+      sensitivity: input.sensitivity ?? this.space.defaultSensitivity,
+      status: principal.trustedDirectAdd === true ? 'accepted' : 'pending_review',
+      authoredByAgent: input.authoredByAgent ?? input.kind === 'agent-note',
+      addedBy: principal.principalId,
+      connectionId: principal.connectionId,
+      contentHash: file.sha256,
+      byteLength: file.byteLength,
+      mimeType: file.mimeType,
+      originalFilename: file.filename,
+      blobRef: prefix + '/original',
+      originalBlobRef: prefix + '/original',
+      textBlobRef: prefix + '/text.txt',
+      preview: extracted.text.slice(0, 240),
+      extractionStatus: extracted.status,
+      extractionMethod: extracted.method,
+      extractionConfidence: extracted.confidence,
+      pages: extracted.pages,
+      pageCount: extracted.pageCount,
+      idempotencyKey: input.idempotencyKey,
+      createdAt,
+    };
+    this.originals.set(id, input.bytes);
+    this.saveSource({ source, rawContent: extracted.text });
+    return source;
+  }
+
   saveLink(link: LinkRecord) {
     this.index.upsertLink(link);
     this.links.set(link.id, link);

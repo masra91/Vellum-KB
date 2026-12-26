@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { CommitWorkInput, SensitivityLabel, SourceRecord } from './contracts.js';
+import { SENSITIVITY_LABELS } from './contracts.js';
 import { canPrincipalReadSensitivity } from './sensitivity.js';
 
 export interface SourceContent {
@@ -55,10 +56,42 @@ export function validateCommitResult(
       throw new Error('Missing or unaccepted cited source');
     if (!canPrincipalReadSensitivity(principalMaxSensitivity, row.source.sensitivity))
       throw new Error('Source exceeds sensitivity ceiling');
-    return row.rawContent;
+    return result.extractedText?.sourceId === id ? result.extractedText.text : row.rawContent;
   }
   function confidence(n: number) {
     if (!Number.isFinite(n) || n < 0 || n > 1) throw new Error('Invalid confidence');
+  }
+  const extracted = result.extractedText;
+  if (extracted !== undefined) {
+    assertText(extracted?.sourceId, 'Extracted source id');
+    source(extracted.sourceId);
+    const record = sourcesById.get(extracted.sourceId)!.source;
+    if (!record.originalBlobRef || !record.textBlobRef || !SENSITIVITY_LABELS.includes(record.sensitivity))
+      throw new Error('Invalid file source for extraction');
+    assertText(extracted.text, 'Extracted text');
+    if (extracted.text.includes('\0')) throw new Error('Invalid extracted text');
+    if (extracted.confidence !== undefined) confidence(extracted.confidence);
+    if (extracted.method !== undefined && !['agent_ocr', 'backend_parser'].includes(extracted.method))
+      throw new Error('Invalid extraction method');
+    if (extracted.pages !== undefined) {
+      if (!Array.isArray(extracted.pages) || !extracted.pages.length) throw new Error('Invalid page anchors');
+      let lastPage = 0;
+      let offset = 0;
+      for (const anchor of extracted.pages) {
+        if (
+          !Number.isSafeInteger(anchor?.page) ||
+          anchor.page <= lastPage ||
+          (record.pageCount !== undefined && anchor.page > record.pageCount)
+        )
+          throw new Error('Invalid page number or order');
+        assertText(anchor.text, 'Page text');
+        if (anchor.section !== undefined) assertText(anchor.section, 'Page section');
+        const at = extracted.text.indexOf(anchor.text, offset);
+        if (at < 0) throw new Error('Invalid page anchor text');
+        offset = at + anchor.text.length;
+        lastPage = anchor.page;
+      }
+    }
   }
   for (const entity of result.entities ?? []) {
     assertText(entity.name, 'Entity name');

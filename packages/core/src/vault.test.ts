@@ -23,8 +23,8 @@ afterEach(() => store.close());
 describe('synthetic field notebook', () => {
   it('loads both complete spaces, including historical work, review choices and sanitized errors', async () => {
     const lab = await store.getOverview(p, spaceId);
-    expect(lab.counts).toEqual({ sources: 10, entities: 16, claims: 30, links: 24, openReviews: 4, auditEntries: 38 });
-    expect(lab.queue).toMatchObject({ queued: 2, leased: 1, done: 3, needsReview: 2, deadLetter: 1, cancelled: 1 });
+    expect(lab.counts).toEqual({ sources: 12, entities: 16, claims: 30, links: 24, openReviews: 4, auditEntries: 41 });
+    expect(lab.queue).toMatchObject({ queued: 3, leased: 1, done: 3, needsReview: 2, deadLetter: 1, cancelled: 1 });
     expect(lab.space.visibility).toBe('private');
     const harbor = await store.getOverview(p, shared);
     expect(harbor.counts).toEqual({ sources: 2, entities: 3, claims: 5, links: 3, openReviews: 0, auditEntries: 4 });
@@ -132,7 +132,7 @@ describe('ACL and sensitivity boundaries', () => {
     expect((await store.getOverview(restricted, spaceId)).counts).toMatchObject({
       entities: 15,
       claims: 27,
-      sources: 9,
+      sources: 11,
       links: 22,
     });
     expect(

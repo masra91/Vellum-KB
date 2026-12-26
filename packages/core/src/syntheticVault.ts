@@ -9,6 +9,9 @@ import type {
   WorkItemType,
 } from './contracts.js';
 import type { InMemorySpaceStore } from './inMemoryStore.js';
+import { berthSpec, wiringScan } from './syntheticFiles.js';
+import { validateFileUpload } from './fileSources.js';
+import { extractionWork } from './queue.js';
 import { Partition } from './partition.js';
 import { verifyQuoteInSource } from './validators.js';
 
@@ -532,6 +535,75 @@ const sharedTasks: Task[] = [
   ['queued', 'verify_claims', ['bell'], 'Verify the Friday comparison schedule.'],
 ];
 
+function addFiles(d: Partition, ts: string) {
+  for (const file of [
+    {
+      id: 'src-file-pdf',
+      title: 'Glass Pier berth load specification',
+      filename: 'glass-pier-berth-spec.pdf',
+      mimeType: 'application/pdf',
+      bytes: berthSpec(),
+    },
+    {
+      id: 'src-file-png',
+      title: 'Berth wiring scan',
+      filename: 'berth-wiring-scan.png',
+      mimeType: 'image/png',
+      bytes: wiringScan(),
+    },
+  ]) {
+    const why = 'Archive the field copy of ' + file.title;
+    const validated = validateFileUpload(file);
+    const source = d.insertFile(
+      DEFAULT_DEV_PRINCIPAL,
+      { ...file, spaceId: d.space.spaceId, why },
+      validated,
+      file.id,
+      ts,
+    );
+    const facts = { ...d.key, principalId, connectionId: source.connectionId, outcome: 'ok' as const, ts };
+    d.append({
+      ...facts,
+      action: 'kb.source.upload_file',
+      subjectIds: { sourceId: file.id },
+      why,
+      serverSeen: { ...validated, extractionStatus: source.extractionStatus },
+    });
+    const work = extractionWork(source);
+    if (work.type !== 'extract_text') continue;
+    const id = 'work-file-png';
+    d.saveWork({
+      ...d.key,
+      id,
+      type: work.type,
+      inputRefs: work.inputRefs,
+      payload: work.payload,
+      idempotencyKey: work.idempotencyKey,
+      status: 'queued',
+      priority: 0,
+      depth: 0,
+      instructionVersion: 'v1',
+      dependsOn: [],
+      baseSequence: d.space.headSequence,
+      attempt: 0,
+      maxAttempts: 3,
+      availableAt: ts,
+      etag: 'seed-' + id,
+      errors: [],
+      createdBy: principalId,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    d.append({
+      ...facts,
+      action: 'queue.enqueue',
+      subjectIds: { workItemId: id },
+      why: work.why,
+      serverSeen: { type: work.type, inputRefsGiven: work.inputRefs },
+    });
+  }
+}
+
 function makeFixture(shared: boolean) {
   const base = Date.now();
   const ago = (minutes: number) => new Date(base - minutes * 60000).toISOString();
@@ -761,6 +833,7 @@ function makeFixture(shared: boolean) {
           },
         });
     });
+    if (!shared) addFiles(d, ago(15));
     return d;
   } catch (error) {
     d.index.close();

@@ -444,8 +444,8 @@ describe('@vellum/mcp-server live HTTP integration', () => {
     });
   });
 
-  describe('MCP Streamable HTTP protocol & all 19 tools', () => {
-    it('supports initialize and lists all 19 Vellum tools', async () => {
+  describe('MCP Streamable HTTP protocol & all 22 tools', () => {
+    it('supports initialize and lists all 22 Vellum tools', async () => {
       const init = await mcpRequest<{ serverInfo: { name: string }; capabilities: Record<string, unknown> }>(
         server.url,
         OWNER_TOKEN,
@@ -470,7 +470,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       );
       expect(list.status).toBe(200);
       const toolNames = list.body.result?.tools.map((t) => t.name) ?? [];
-      expect(toolNames).toHaveLength(19);
+      expect(toolNames).toHaveLength(22);
       expect(new Set(toolNames)).toEqual(new Set(VELLUM_MCP_TOOL_NAMES));
     });
 
@@ -1086,7 +1086,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       try {
         await client.connect(transport);
         const tools = await client.listTools();
-        expect(tools.tools).toHaveLength(19);
+        expect(tools.tools).toHaveLength(22);
         expect(new Set(tools.tools.map((t) => t.name))).toEqual(new Set(VELLUM_MCP_TOOL_NAMES));
 
         const searchResult = await client.callTool({

@@ -28,6 +28,9 @@ const calls = {
   kb_list_changes: [read, { since }],
   kb_check_citations: [read, { citations: [{ sourceId: 'source', quote: 'survey' }] }],
   kb_add_source: [['add_source'], source],
+  kb_request_upload: [['add_source'], { why }],
+  kb_get_source_file_ref: [['read_sources'], { sourceId: 'source', why }],
+  kb_add_file_source: [['add_source'], { filename: 'x.txt', mimeType: 'text/plain', contentBase64: 'eA==', why }],
   kb_add_directive: [['suggest'], directive],
   kb_list_reviews: [read, {}],
   kb_resolve_review: [['review_decide'], decision],
@@ -235,7 +238,7 @@ it('redacts before failWork and on MCP and REST reads of legacy work and audit r
   expect(legacyWork.errors[0]!.message).toBe(failure);
 });
 
-it.each(['beta', 'annex'] as const)('keeps all 19 tools isolated from real %s records and leases', async (actor) => {
+it.each(['beta', 'annex'] as const)('keeps all 22 tools isolated from real %s records and leases', async (actor) => {
   const { store, invoke } = lab;
   const foreign = principals[actor];
   const target = foreign.allowedSpaces[0]!;

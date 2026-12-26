@@ -1,9 +1,13 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {
+  buildSafeContentDisposition,
+  canPrincipalReadSensitivity,
   SENSITIVITY_LABELS,
   sanitizeAuditEntry,
   type AuditAction,
@@ -21,7 +25,9 @@ import {
   isSpaceAllowed,
   type AuthResolver,
 } from './authTypes.js';
-import { createVellumMcpServer, sanitizeErrorMessage, sanitizeWorkItem } from './mcpTools.js';
+import { FileTokens, filePrincipal, uploadLimit, type FileTarget } from './fileTokens.js';
+import { readFileUpload, rejectedUpload } from './fileUpload.js';
+import { AuditActionValues, createVellumMcpServer, sanitizeErrorMessage, sanitizeWorkItem } from './mcpTools.js';
 
 export const DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MiB
 
@@ -31,6 +37,10 @@ export interface VellumServerOptions {
   mode?: 'synthetic' | 'live' | string;
   storageBackend?: string;
   maxBodyBytes?: number;
+  /** Independent of the JSON body cap. May lower the 10 MiB file limit. */
+  maxFileUploadBytes?: number;
+  /** Share a high-entropy key across replicas, or use an ephemeral per-handler key. */
+  fileTokenSecret?: string | Uint8Array;
   staticDir?: string;
   /** Canonical expected browser Origin (e.g. from VELLUM_ORIGIN behind TLS termination). */
   expectedOrigin?: string;
@@ -81,28 +91,7 @@ const VALID_WORK_STATUSES = new Set<WorkItemStatus>([
   'dead_letter',
   'cancelled',
 ]);
-const VALID_AUDIT_ACTIONS = new Set<AuditAction>([
-  'kb.search',
-  'kb.evidence',
-  'kb.entity.read',
-  'kb.connections.read',
-  'kb.source.read_passage',
-  'kb.changes.read',
-  'kb.citations.check',
-  'kb.source.add',
-  'kb.directive.add',
-  'review.resolve',
-  'queue.enqueue',
-  'queue.claim',
-  'queue.heartbeat',
-  'queue.commit',
-  'queue.fail',
-  'queue.dead_letter',
-  'queue.requeue',
-  'audit.query',
-  'index.rebuild',
-  'auth.denied',
-]);
+const VALID_AUDIT_ACTIONS = new Set<AuditAction>(AuditActionValues);
 
 const NonBlankWhySchema = z.string().trim().min(1, 'why must be a non-empty string');
 
@@ -159,7 +148,7 @@ function mapDomainErrorToStatus(err: unknown): number {
   }
   const msg = err instanceof Error ? err.message : '';
   if (/not found|^Dead letter unavailable$/i.test(msg)) return 404;
-  if (/forbidden|not permitted|not allowed|denied/i.test(msg)) return 403;
+  if (/forbidden|not permitted|not allowed|denied|sensitivity ceiling/i.test(msg)) return 403;
   if (/conflict|stale|lease|dead_letter|already resolved|etag/i.test(msg)) return 409;
   if (/invalid|required|must be/i.test(msg)) return 400;
   return 500;
@@ -316,8 +305,16 @@ async function authenticateRequest(
   req: IncomingMessage,
   res: ServerResponse,
   options: VellumServerOptions,
+  tokenRejected = false,
 ): Promise<PrincipalContext | null> {
-  const authResult = await options.auth.resolveRequest(req);
+  const authResult = tokenRejected
+    ? {
+        ok: false as const,
+        status: 401 as const,
+        error: 'Invalid or expired file token',
+        auditInfo: { reason: 'invalid_file_token' },
+      }
+    : await options.auth.resolveRequest(req);
   if (authResult.ok) {
     return authResult.principal;
   }
@@ -367,11 +364,22 @@ async function requireRestAccess(
   return true;
 }
 
+// Do not build credential destinations from an untrusted Host or forwarding header.
+// Reverse proxies should set expectedOrigin to the canonical public origin.
+function fileBaseUrl(req: IncomingMessage, expectedOrigin?: string) {
+  if (expectedOrigin) return new URL(expectedOrigin).origin;
+  const { localAddress: address, localPort: port } = req.socket;
+  if (!address || !port) return '';
+  const scheme = (req.socket as { encrypted?: boolean }).encrypted ? 'https' : 'http';
+  return scheme + '://' + (address.includes(':') ? '[' + address + ']' : address) + ':' + port;
+}
+
 async function handleMcpRequest(
   req: IncomingMessage,
   res: ServerResponse,
   options: VellumServerOptions,
   maxBodyBytes: number,
+  fileTokens: FileTokens,
 ): Promise<void> {
   const method = (req.method ?? 'GET').toUpperCase();
   if (method !== 'POST' && method !== 'GET' && method !== 'DELETE') {
@@ -415,6 +423,9 @@ async function handleMcpRequest(
 
   const mcpServer = createVellumMcpServer(options.store, principal, {
     version: options.serverVersion,
+    fileTokens,
+    fileBaseUrl: fileBaseUrl(req, options.expectedOrigin),
+    maxFileUploadBytes: options.maxFileUploadBytes,
   });
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
@@ -438,6 +449,141 @@ async function handleMcpRequest(
   } finally {
     await cleanup();
   }
+}
+
+async function handleFileRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  options: VellumServerOptions,
+  tokens: FileTokens,
+  target: FileTarget,
+) {
+  const { store } = options;
+  const { spaceId, kind } = target;
+  const upload = kind === 'upload';
+  const method = upload ? 'POST' : 'GET';
+  if (req.method !== method) {
+    sendJson(res, 405, { error: 'Method not allowed' }, { Allow: method });
+    return;
+  }
+  const header = req.headers[upload ? 'x-vellum-upload-token' : 'x-vellum-file-token'];
+  const query = url.searchParams.getAll(upload ? 'uploadToken' : 'fileToken');
+  const unexpectedToken =
+    req.headers[upload ? 'x-vellum-file-token' : 'x-vellum-upload-token'] !== undefined ||
+    url.searchParams.has(upload ? 'fileToken' : 'uploadToken');
+  if (unexpectedToken) {
+    await authenticateRequest(req, res, options, true);
+    return;
+  }
+  const token = header ?? query[0];
+  let principal: PrincipalContext | null;
+  if (token !== undefined) {
+    principal =
+      typeof token === 'string' && query.length + Number(header !== undefined) === 1
+        ? tokens.verify(token, target)
+        : null;
+    if (!principal) {
+      await authenticateRequest(req, res, options, true);
+      return;
+    }
+    // Never combine a capability with a different explicit bearer identity.
+    if (req.headers.authorization !== undefined) {
+      const bearer = await authenticateRequest(req, res, options);
+      if (!bearer) return;
+      if (
+        bearer.tenantId !== principal.tenantId ||
+        bearer.principalId !== principal.principalId ||
+        bearer.connectionId !== principal.connectionId ||
+        !isSpaceAllowed(bearer, spaceId) ||
+        !bearer.scopes.includes(principal.scopes[0]!) ||
+        !canPrincipalReadSensitivity(bearer, principal.maxSensitivity)
+      ) {
+        await authenticateRequest(req, res, options, true);
+        return;
+      }
+      principal.trustedDirectAdd = principal.trustedDirectAdd && bearer.trustedDirectAdd === true;
+    }
+  } else {
+    principal = await authenticateRequest(req, res, options);
+    if (!principal) return;
+  }
+  const requiredScopes: ConnectionScope[] = [upload ? 'add_source' : 'read_sources'];
+  if (!(await requireRestAccess(res, store, principal, { spaceId, requiredScopes, actionLabel: 'api:file_' + kind })))
+    return;
+  principal = await filePrincipal(store, principal, target);
+  if (target.kind === 'upload') {
+    if (!store.addFileSource) throw new HttpError(501, 'File uploads not supported by this store');
+    try {
+      validateSameOriginIfPresent(req, options.expectedOrigin);
+      // Session resolvers validate the actual CSRF proof against the signed session.
+      if (
+        token === undefined &&
+        req.headers.cookie &&
+        !req.headers.authorization &&
+        (!req.headers.origin || !req.headers['x-csrf-token'])
+      )
+        throw new HttpError(403, 'Forbidden: cookie uploads require Origin and CSRF token');
+    } catch (error) {
+      await store.appendAudit({
+        tenantId: principal.tenantId,
+        spaceId,
+        principalId: principal.principalId,
+        connectionId: principal.connectionId,
+        action: 'auth.denied',
+        why: 'Rejected file upload Origin or CSRF proof',
+        subjectIds: {},
+        outcome: 'rejected',
+        serverSeen: { kind },
+      });
+      throw error;
+    }
+    let input;
+    try {
+      input = await readFileUpload(req, spaceId, uploadLimit(options.maxFileUploadBytes));
+    } catch (error) {
+      await rejectedUpload(store, principal, spaceId, 'http', req.headers['x-vellum-why']?.toString());
+      throw error;
+    }
+    const result = await store.addFileSource(principal, input);
+    sendJson(res, result.idempotentReplay ? 200 : 201, result);
+    return;
+  }
+  if (!store.getSourceFile) throw new HttpError(501, 'File downloads not supported by this store');
+  const file = await store.getSourceFile(
+    principal,
+    spaceId,
+    target.sourceId,
+    req.headers['x-vellum-why']?.toString().trim() || 'Download immutable source file',
+  );
+  if (
+    !file ||
+    file.source.tenantId !== principal.tenantId ||
+    file.source.spaceId !== spaceId ||
+    file.source.id !== target.sourceId ||
+    !SENSITIVITY_LABELS.includes(file.source.sensitivity) ||
+    !canPrincipalReadSensitivity(principal, file.source.sensitivity)
+  )
+    throw new HttpError(404, 'Source file not found');
+  const disposition = buildSafeContentDisposition(
+    file.filename,
+    file.mimeType,
+    url.searchParams.get('disposition') === 'inline',
+  );
+  if (disposition.startsWith('inline;')) {
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Content-Security-Policy', "frame-ancestors 'self'");
+  }
+  res.setHeader('Content-Disposition', disposition);
+  res.setHeader('Content-Type', file.mimeType);
+  res.setHeader('Content-Length', file.bytes.length);
+  res.setHeader('ETag', '"' + file.sha256 + '"');
+  const bytes = file.bytes;
+  function* chunks() {
+    const block = 64 * 1024;
+    for (let i = 0; i < bytes.length; i += block) yield bytes.subarray(i, i + block);
+  }
+  await pipeline(Readable.from(chunks(), { objectMode: false }), res);
 }
 
 async function handleApiRequest(
@@ -1035,6 +1181,8 @@ export function createVellumHttpHandler(
   options: VellumServerOptions,
 ): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+  const fileTokens = new FileTokens(options.fileTokenSecret);
+  uploadLimit(options.maxFileUploadBytes);
 
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const rawUrl = req.url ?? '/';
@@ -1091,12 +1239,21 @@ export function createVellumHttpHandler(
 
       // 3. Stateless Streamable HTTP MCP endpoint
       if (pathname === '/mcp') {
-        await handleMcpRequest(req, res, options, maxBodyBytes);
+        await handleMcpRequest(req, res, options, maxBodyBytes, fileTokens);
         return;
       }
 
       // 4. Human Viewer REST API
       if (pathname === '/api' || pathname.startsWith('/api/')) {
+        const filePath = /^\/api\/spaces\/([^/]+)\/(?:files|sources\/([^/]+)\/file)$/.exec(pathname);
+        if (filePath) {
+          const spaceId = safeDecodeSegment(filePath[1]!);
+          const target: FileTarget = filePath[2]
+            ? { kind: 'download', spaceId, sourceId: safeDecodeSegment(filePath[2]) }
+            : { kind: 'upload', spaceId };
+          await handleFileRequest(req, res, url, options, fileTokens, target);
+          return;
+        }
         await handleApiRequest(req, res, url, options, maxBodyBytes);
         return;
       }
@@ -1110,6 +1267,7 @@ export function createVellumHttpHandler(
 
       sendJson(res, 404, { error: 'Not found' });
     } catch (err) {
+      if (res.headersSent || res.destroyed) return;
       if (err instanceof HttpError) {
         sendJson(res, err.status, { error: err.message }, err.headers);
         return;

@@ -7,3 +7,5 @@ export * from './ftsIndex.js';
 export * from './inMemoryStore.js';
 export * from './syntheticVault.js';
 export * from './workErrors.js';
+export * from './fileSources.js';
+export { clearance } from './partition.js';

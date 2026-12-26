@@ -2,6 +2,9 @@ import { createHash } from 'node:crypto';
 import type {
   AddDirectiveInput,
   AddDirectiveResult,
+  AddFileSourceInput,
+  AddFileSourceResult,
+  SourceFileDownload,
   AddSourceInput,
   AddSourceResult,
   AuditAction,
@@ -26,6 +29,8 @@ import type {
   WorkItem,
   WorkItemStatus,
 } from './contracts.js';
+import { SENSITIVITY_LABELS } from './contracts.js';
+import { buildSafeContentDisposition, MAX_FILE_UPLOAD_BYTES, validateFileUpload } from './fileSources.js';
 import { type AuditInput, auditFacts, clearance, now, Operation, Partition } from './partition.js';
 import { sanitizeAuditEntry, sanitizeWorkItem } from './workErrors.js';
 import * as queue from './queue.js';
@@ -38,6 +43,8 @@ const take = <T>(rows: T[], limit = 25) => rows.slice(0, Math.max(0, limit));
 const scopes: Partial<Record<AuditAction, ConnectionScope>> = {
   'kb.source.read_passage': 'read_sources',
   'kb.source.add': 'add_source',
+  'kb.source.upload_file': 'add_source',
+  'kb.source.download_file': 'read_sources',
   'kb.directive.add': 'suggest',
   'review.resolve': 'review_decide',
   'queue.enqueue': 'queue_work',
@@ -54,7 +61,37 @@ function canAudit(p: PrincipalContext) {
 }
 
 function sourceMetadata(p: PrincipalContext, source: SourceRecord) {
-  return p.scopes.includes('admin') || p.scopes.includes('read_sources') ? source : { ...source, preview: '' };
+  if (p.scopes.includes('admin') || p.scopes.includes('read_sources')) return source;
+  const { pages, ...metadata } = source;
+  return { ...metadata, preview: '' };
+}
+
+function scheduleSource(op: Operation, source: SourceRecord, autoEnqueue = true) {
+  const { id } = source;
+  const d = op.data;
+  if (source.status === 'pending_review') {
+    if (!autoEnqueue) d.skipExtraction.add(id);
+    d.saveReview({
+      ...d.key,
+      id: newUlid(),
+      kind: 'source_approval',
+      status: 'open',
+      question: 'Accept this source into the library?',
+      detail: source.title,
+      subjectIds: [id],
+      sourceIds: [id],
+      options: [
+        { id: 'approve', label: 'Accept source' },
+        { id: 'reject', label: 'Block source' },
+      ],
+      raisedByConnection: op.principal.connectionId,
+      createdAt: now(),
+    });
+  } else if (autoEnqueue) {
+    const work = queue.extractionWork(source);
+    return { workItemId: queue.enqueueChild(op, work), workItemType: work.type };
+  }
+  return {};
 }
 
 interface Options {
@@ -245,38 +282,92 @@ export class InMemorySpaceStore implements SpaceStore {
           };
           d.saveSource({ source, rawContent: i.content });
           d.advance();
-          let workItemId: string | undefined;
-          if (!accepted) {
-            if (i.autoEnqueueExtract === false) d.skipExtraction.add(id);
-            d.saveReview({
-              ...d.key,
-              id: newUlid(),
-              kind: 'source_approval',
-              status: 'open',
-              question: 'Accept this source into the library?',
-              detail: i.title,
-              subjectIds: [id],
-              sourceIds: [id],
-              options: [
-                { id: 'approve', label: 'Accept source' },
-                { id: 'reject', label: 'Block source' },
-              ],
-              raisedByConnection: p.connectionId,
-              createdAt: now(),
-            });
-          } else if (i.autoEnqueueExtract !== false) {
-            workItemId = queue.enqueueChild(op, {
-              spaceId: i.spaceId,
-              inputRefs: [id],
-              type: 'extract_source',
-              why: 'Extract claims from the newly accepted source',
-            });
-          }
+          const { workItemId } = scheduleSource(op, source, i.autoEnqueueExtract);
           op.subjects = { sourceId: id };
           op.seen = { status: source.status, contentHash: source.contentHash, byteLength: source.byteLength };
           return { source, workItemId, idempotentReplay: false, auditEntryId: op.auditId };
         }),
       { write: true },
+    );
+  }
+
+  async addFileSource(p: PrincipalContext, input: AddFileSourceInput): Promise<AddFileSourceResult> {
+    return this.run(
+      p,
+      input.spaceId,
+      'kb.source.upload_file',
+      input.why,
+      (op) => {
+        const { bytes, ...metadata } = input;
+        const sensitivity = input.sensitivity ?? op.data.space.defaultSensitivity;
+        if (!SENSITIVITY_LABELS.includes(sensitivity) || !op.canRead(sensitivity))
+          throw new Error('Source exceeds sensitivity ceiling');
+        if (input.title !== undefined) assertText(input.title, 'Source title');
+        if (!(bytes instanceof Uint8Array) || bytes.byteLength > MAX_FILE_UPLOAD_BYTES)
+          throw new Error('Invalid file upload size');
+        // Validate, hash, parse and store the same private snapshot, including
+        // when the caller passes a view on shared or pooled memory.
+        const snapshot = { ...metadata, bytes: new Uint8Array(bytes) };
+        const file = validateFileUpload({ ...snapshot, maxBytes: MAX_FILE_UPLOAD_BYTES });
+        const result = op.once<AddFileSourceResult>(
+          'kb.source.upload_file',
+          input.idempotencyKey,
+          { ...metadata, sha256: file.sha256 },
+          () => {
+            const source = op.data.insertFile(p, snapshot, file);
+            op.data.advance();
+            const { workItemId, workItemType } = scheduleSource(op, source, input.autoEnqueue);
+            op.subjects = { sourceId: source.id, ...(workItemId && { workItemId }) };
+            return { source, workItemId, workItemType, idempotentReplay: false, auditEntryId: op.auditId };
+          },
+        );
+        op.seen = { ...file, extractionStatus: result.source.extractionStatus, status: result.source.status };
+        return result;
+      },
+      { write: true },
+    );
+  }
+
+  async getSourceFile(
+    p: PrincipalContext,
+    spaceId: string,
+    sourceId: string,
+    why = 'Download immutable source file',
+  ): Promise<SourceFileDownload | null> {
+    return this.run(
+      p,
+      spaceId,
+      'kb.source.download_file',
+      why,
+      (op) => {
+        const source = op.data.sources.get(sourceId)?.source;
+        const bytes = op.data.originals.get(sourceId);
+        if (
+          !source ||
+          !bytes ||
+          !source.originalFilename ||
+          !source.mimeType ||
+          source.status === 'blocked' ||
+          source.status === 'deleted' ||
+          !SENSITIVITY_LABELS.includes(source.sensitivity) ||
+          !op.visible(sourceId)
+        ) {
+          op.outcome = 'withheld_by_sensitivity';
+          return null;
+        }
+        const { mimeType, originalFilename: filename, contentHash: sha256, extractionStatus } = source;
+        op.seen = { sha256, mimeType, byteLength: bytes.byteLength, extractionStatus };
+        // run() clones the entire response, including the original byte array.
+        return {
+          source,
+          bytes,
+          filename,
+          mimeType,
+          sha256,
+          contentDisposition: buildSafeContentDisposition(filename, mimeType, false),
+        };
+      },
+      { subjects: { sourceId } },
     );
   }
 
@@ -639,13 +730,7 @@ export class InMemorySpaceStore implements SpaceStore {
             const row = d.sources.get(id);
             if (row?.source.status !== 'pending_review') continue;
             d.saveSource({ ...row, source: { ...row.source, status: accepted ? 'accepted' : 'blocked' } });
-            if (accepted && !d.skipExtraction.has(id))
-              queue.enqueueChild(op, {
-                spaceId: i.spaceId,
-                inputRefs: [id],
-                type: 'extract_source',
-                why: 'Extract newly approved source',
-              });
+            if (accepted && !d.skipExtraction.has(id)) queue.enqueueChild(op, queue.extractionWork(row.source));
           }
         }
         const work = review.workItemId && d.work.get(review.workItemId);
