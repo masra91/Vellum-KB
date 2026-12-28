@@ -105,7 +105,9 @@ export async function reserveItems(table: TableClient, p: PrincipalContext, item
       if (status(e) !== 404) throw e;
     });
     const count = (row?.day === day ? row.count : 0) + items;
-    check(Number.isSafeInteger(count) && count <= quota, 'Daily item quota exceeded');
+    if (!Number.isSafeInteger(count) || count > quota) {
+      throw Object.assign(new Error('Daily item quota exceeded'), { statusCode: 429 });
+    }
     const next = { partitionKey: 'quota', rowKey, day, count };
     if (row) await table.updateEntity(next, 'Replace', { etag: row.etag });
     else await table.createEntity(next);

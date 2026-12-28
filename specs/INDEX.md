@@ -1,14 +1,38 @@
-# Spec Index
+# Vellum Behavior Specifications
+
+| # | Domain | Feature File | Runtime Scope | Status |
+|---|---|---|---|---|
+| 01 | Auth, Identity & Privacy | `specs/behavior/01-auth-and-privacy.feature` | core, azure-store, mcp-server | **Bound (PR #1)** |
+| 02 | Source Ingest & Immutable Files | `specs/behavior/02-source-ingest-and-files.feature` | core, azure-store, mcp-server | Planned |
+| 03 | Indexing & Hybrid Extraction | `specs/behavior/03-indexing-and-hybrid-extraction.feature` | core, azure-store | Planned |
+| 04 | Search, Ranking & Aliases | `specs/behavior/04-search-ranking-and-aliases.feature` | core, azure-store, mcp-server | Planned |
+| 05 | Citations, Evidence & Graph | `specs/behavior/05-citations-evidence-and-graph.feature` | core, azure-store, mcp-server | Planned |
+| 06 | Work Queue & OCR Lifecycle | `specs/behavior/06-work-queue-and-ocr-lifecycle.feature` | core, azure-store, mcp-server | Planned |
+| 07 | Directives, Reviews & Contradictions | `specs/behavior/07-directives-reviews-and-contradictions.feature` | core, azure-store, mcp-server | Planned |
+| 08 | MCP & HTTP API Contracts | `specs/behavior/08-mcp-and-http-contracts.feature` | mcp-server | Planned |
+| 09 | Audit Trail, Change Feeds & Maintenance | `specs/behavior/09-audit-changes-and-maintenance.feature` | core, azure-store, mcp-server | Planned |
+| 10 | Human Viewer UX & Recovery | `specs/behavior/10-viewer-ux-and-recovery.feature` | web | Planned |
+
+## Authoring Rules
+
+- Describe observable behavior in plain user, operator, or agent language.
+- Keep UI selectors, CSS classes, internal function, class, or file names, and Cucumber regexes out of features.
+- Bind every scenario to native Vitest tests against real Vellum implementations. Unbound steps must fail the suite.
+- Fix bugs exposed by behavior specs in production code and keep the regression coverage. Record ambiguous expectations as numbered questions for product review.
+
+<a id="spec-index"></a>
+
+## Legacy Desktop Living Specs
 
 The registry of every living spec. New specs reserve the next `SPEC-NNNN` number
 and a unique `key` here.
 
-## Conventions
+### Conventions
 - **Spec numbers** are sequential and never reused.
 - **Keys** are short, uppercase, unique; they namespace requirement IDs (`KEY-N`).
 - Keep this table sorted by spec number.
 
-## Specs
+### Specs
 
 | Spec      | Key     | Title                       | Type    | Status | Folder      |
 | --------- | ------- | --------------------------- | ------- | ------ | ----------- |

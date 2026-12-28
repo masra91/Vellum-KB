@@ -296,11 +296,13 @@ test('federated login allows only local continuations', async () => {
   expect((await jwt.verify('login', signed)).continuation).toBe(path);
 });
 
-test('maintenance removes expired codes and preserves active codes and other partitions', async () => {
+test('maintenance removes expired authentication records and preserves active rows', async () => {
   const { tokens } = clients;
   const expires = Date.now() - 1000;
   await tokens.createEntity({ partitionKey: 'code', rowKey: 'expired', expires });
   await tokens.createEntity({ partitionKey: 'code', rowKey: 'live', expires: Date.now() + 90000 });
+  await tokens.createEntity({ partitionKey: 'session-revoked', rowKey: 'expired', expires });
+  await tokens.createEntity({ partitionKey: 'session-revoked', rowKey: 'live', expires: Date.now() + 90000 });
   await tokens.createEntity({ partitionKey: 'pat', rowKey: 'expired', expires });
   await gcExpiredOAuthCodes(tokens);
   await expect(tokens.getEntity('code', 'expired')).rejects.toMatchObject({ statusCode: 404 });
