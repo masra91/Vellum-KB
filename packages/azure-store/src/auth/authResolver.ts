@@ -89,8 +89,10 @@ export function createAzureAuthResolver(options: AuthOptions) {
     const token = readCookie(req, sessionCookie);
     const claims = await jwt.verify('session', token);
     const revocationKey = digest(token);
-    const revoked = await tokens.getEntity('session-revoked', revocationKey).catch(error => {
-      if (status(error) !== 404) throw error;
+    const revoked = await tokens.getEntity('session-revoked', revocationKey).catch((error: unknown) => {
+      const storageError = error as { code?: string; details?: { odataError?: { code?: string } } };
+      const code = storageError?.details?.odataError?.code ?? storageError?.code;
+      if (status(error) !== 404 || code !== 'ResourceNotFound') throw error;
     });
     check(!revoked, 'Session revoked');
     const identity = claims.identity as Identity;

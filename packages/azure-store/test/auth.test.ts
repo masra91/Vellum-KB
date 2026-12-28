@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage } from 'node:http';
 import { once } from 'node:events';
 import { generateKeyPair, exportJWK, exportPKCS8, jwtVerify, SignJWT } from 'jose';
+import { digest } from '../src/storage.js';
 import { emulator } from './emulator.js';
 import {
   allowlist,
@@ -308,4 +309,40 @@ test('maintenance removes expired authentication records and preserves active ro
   await expect(tokens.getEntity('code', 'expired')).rejects.toMatchObject({ statusCode: 404 });
   expect(await tokens.getEntity('code', 'live')).toBeDefined();
   expect(await tokens.getEntity('pat', 'expired')).toBeDefined();
+  await expect(tokens.getEntity('session-revoked', 'expired')).rejects.toMatchObject({
+    statusCode: 404,
+    details: { odataError: { code: 'ResourceNotFound' } },
+  });
+  await expect(tokens.getEntity('session-revoked', 'live')).resolves.toMatchObject({
+    partitionKey: 'session-revoked',
+    rowKey: 'live',
+  });
+});
+
+test('session verification fails closed when the Azurite tokens table is missing', async () => {
+  const { tokens } = clients;
+  const { cookie: issuedCookie } = await issueSession(jwt, identity, 'Tester');
+  const cookie = issuedCookie.split(';')[0]!;
+  const revocationKey = digest(cookie.slice(cookie.indexOf('=') + 1));
+  const r = resolver();
+
+  await expect(tokens.getEntity('session-revoked', revocationKey)).rejects.toMatchObject({
+    statusCode: 404,
+    details: { odataError: { code: 'ResourceNotFound' } },
+  });
+  await expect(r.resolveRequest(req({ cookie }))).resolves.toMatchObject({ ok: true });
+
+  await tokens.deleteTable();
+  try {
+    await expect(tokens.getEntity('session-revoked', revocationKey)).rejects.toMatchObject({
+      statusCode: 404,
+      details: { odataError: { code: 'TableNotFound' } },
+    });
+    await expect(r.resolveRequest(req({ cookie }))).resolves.toMatchObject({
+      ok: false,
+      status: 401,
+    });
+  } finally {
+    await tokens.createTable();
+  }
 });
