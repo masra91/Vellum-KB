@@ -680,9 +680,11 @@ export class AzureSpaceStore implements SpaceStore {
       async (t) => {
         const { reviewId, optionId, note, why } = x;
         t.subjects.reviewId = reviewId;
+        const r = t.get('review', reviewId);
+        check(r, 'Review not found');
         t.require('review', reviewId);
-        const r = t.get('review', reviewId)!;
-        check(r.status === 'open' && r.options.some((o) => o.id === optionId), 'Invalid review decision');
+        check(r.status === 'open', 'Review already resolved');
+        check(r.options.some((o) => o.id === optionId), 'Invalid review option');
         t.bump();
         const i = r.subjectIds[0]!;
         r.status = 'resolved';
@@ -838,7 +840,8 @@ export class AzureSpaceStore implements SpaceStore {
     });
   }
   listWorkItems(p: Principal, s: string, status?: WorkItemStatus) {
-    return this.run(p, s, 'kb.changes.read', 'List work items', 'queue_read', ['work'], async (t) =>
+    const scope = can(p, 'queue_work') ? 'queue_work' : 'queue_read';
+    return this.run(p, s, 'kb.changes.read', 'List work items', scope, ['work'], async (t) =>
       t
         .all('work')
         .filter((w) => !status || w.status === status)
@@ -846,7 +849,8 @@ export class AzureSpaceStore implements SpaceStore {
     );
   }
   getQueueStats(p: Principal, s: string) {
-    return this.run(p, s, 'kb.changes.read', 'Read queue statistics', 'queue_read', ['work'], async (t) =>
+    const scope = can(p, 'queue_work') ? 'queue_work' : 'queue_read';
+    return this.run(p, s, 'kb.changes.read', 'Read queue statistics', scope, ['work'], async (t) =>
       stats(t),
     );
   }

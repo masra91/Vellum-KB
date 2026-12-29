@@ -110,7 +110,7 @@ it('isolates every Viewer route across equal tenant-local space ids, grants and 
   const foreignDead = base + '/queue/' + dead.id + '/requeue';
   expect((await request('alpha', base + '/sources/' + foreign.sourceId)).status).toBe(404);
   expect((await request('alpha', base + '/entities/' + foreign.entityId)).status).toBe(404);
-  expect((await request('alpha', foreignReview, resolve)).status).toBe(409);
+  expect((await request('alpha', foreignReview, resolve)).status).toBe(404);
   expect((await request('alpha', foreignDead, { why })).status).toBe(404);
   expect((await request('alpha', base + '/sources', add)).status).toBe(201);
   expect((await store.listSources(principals.beta, spaceId)).sources).toHaveLength(1);
