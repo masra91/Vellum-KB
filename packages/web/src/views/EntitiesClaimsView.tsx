@@ -3,7 +3,7 @@ import { PageHeader } from '../components/PageHeader';
 import { ClaimQuotes } from '../components/ClaimQuotes';
 import { claimCounts, indexById } from '../lib/records';
 import { EmptyState } from '../components/Feedback';
-import { SearchField } from '../components/Filters';
+import { FilterChips, FilterSelect, reviewOptions, SearchField } from '../components/Filters';
 import { TabList } from '../components/TabList';
 import type { ClaimRecord, ClaimStatus, EntityRecord, SourceRecord } from '@vellum/core';
 import { ENTITY_KINDS } from '../lib/format';
@@ -15,6 +15,8 @@ import {
   ReviewStatePill,
   SensitivityPill,
 } from '../components/Pills';
+
+const kindLabels = { all: 'All kinds', ...Object.fromEntries(ENTITY_KINDS.map((kind) => [kind, kind])) };
 
 export type EntitiesClaimsTab = 'entities' | 'claims' | 'contradictions';
 
@@ -111,41 +113,11 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
         title="Entities &amp; Claims"
         subtitle="Every claim is tagged with epistemic status, confidence, review state, and exact verbatim quotes verified against immutable sources."
       >
-        <TabList label="Entities and Claims views">
-          <button
-            type="button"
-            role="tab"
-            className="segmented__btn"
-            aria-selected={tab === 'entities'}
-            tabIndex={tab === 'entities' ? 0 : -1}
-            onClick={() => setTab('entities')}
-          >
-            Entities <span className="font-mono" style={{ fontSize: '0.73rem' }}>{entities.length}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            className="segmented__btn"
-            aria-selected={tab === 'claims'}
-            tabIndex={tab === 'claims' ? 0 : -1}
-            onClick={() => setTab('claims')}
-          >
-            Claims <span className="font-mono" style={{ fontSize: '0.73rem' }}>{claims.length}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            className="segmented__btn"
-            aria-selected={tab === 'contradictions'}
-            tabIndex={tab === 'contradictions' ? 0 : -1}
-            onClick={() => setTab('contradictions')}
-          >
-            Disputed / Contradictions
-            <span className="pill pill--oxide" style={{ padding: '0 6px', fontSize: '0.68rem' }}>
-              {disputedCount}
-            </span>
-          </button>
-        </TabList>
+        <TabList label="Entities and Claims views" value={tab} onChange={setTab} tabs={[
+          { value: 'entities', label: 'Entities ', count: entities.length },
+          { value: 'claims', label: 'Claims ', count: claims.length },
+          { value: 'contradictions', label: 'Disputed / Contradictions', count: disputedCount, tone: 'oxide' },
+        ]} />
       </PageHeader>
 
       {tab !== 'contradictions' && (
@@ -154,55 +126,20 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
             placeholder={tab === 'entities' ? 'Filter entities by name, alias, tag…' : 'Filter claims or verbatim quotes…'} />
 
           {tab === 'entities' ? (
-            <div className="chip-group" role="group" aria-label="Entity kind filter">
-              <button
-                type="button"
-                className="filter-chip"
-                aria-pressed={kindFilter === 'all'}
-                onClick={() => setKindFilter('all')}
-              >
-                All kinds
-              </button>
-              {ENTITY_KINDS.map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  className="filter-chip"
-                  aria-pressed={kindFilter === k}
-                  onClick={() => setKindFilter(k)}
-                >
-                  {k}
-                </button>
-              ))}
-            </div>
+            <FilterChips label="Entity kind filter" labels={kindLabels} value={kindFilter} onChange={setKindFilter} />
           ) : (
             <>
-              <select
-                className="select"
-                style={{ width: 'auto' }}
-                aria-label="Filter by epistemic status"
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as ClaimStatus | 'all')}
-              >
-                <option value="all">All epistemic statuses</option>
+              <FilterSelect label="Filter by epistemic status" all="All epistemic statuses"
+                value={statusFilter} onChange={setStatusFilter}>
                 <option value="fact">Fact</option>
                 <option value="interpretation">Interpretation</option>
                 <option value="hypothesis">Hypothesis</option>
-              </select>
-
-              <select
-                className="select"
-                style={{ width: 'auto' }}
-                aria-label="Filter by review state"
-                value={reviewFilter}
-                onChange={(e) => setReviewFilter(e.target.value as ClaimRecord['reviewState'] | 'all')}
-              >
-                <option value="all">All review states</option>
-                <option value="reviewed">Reviewed</option>
-                <option value="unreviewed">Unreviewed</option>
-                <option value="disputed">Disputed</option>
+              </FilterSelect>
+              <FilterSelect label="Filter by review state" all="All review states"
+                value={reviewFilter} onChange={setReviewFilter}>
+                {reviewOptions}
                 <option value="superseded">Superseded</option>
-              </select>
+              </FilterSelect>
             </>
           )}
         </div>

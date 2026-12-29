@@ -7,7 +7,7 @@ import { formatBytes, formatShortDate } from '../lib/format';
 import { isFileSource, isRasterImage } from '../lib/sourceFiles';
 import { useFocusTrap } from '../lib/useFocusTrap';
 import { IconClose, IconDownload, IconShield } from './Icons';
-import { ExtractionStatusPill, SensitivityPill, SourceStatusPill } from './Pills';
+import { SourcePills } from './Pills';
 import { TabList } from './TabList';
 
 interface SourceReaderDrawerProps {
@@ -93,18 +93,11 @@ function SourceContent({ source, rawContent, ocrWork }: {
       )}
       {pdf ? (
         <>
-          <TabList label="PDF reading mode">
-            {[false, true].map((preview) => (
-              <button
-                key={String(preview)} type="button" role="tab" className="segmented__btn"
-                id={preview ? 'pdf-tab' : 'text-tab'} aria-controls="pdf-panel"
-                aria-selected={preview === showPdf} tabIndex={preview === showPdf ? 0 : -1}
-                onClick={() => setShowPdf(preview)}
-              >
-                {preview ? 'PDF Preview' : 'Extracted Text (Pages)'}
-              </button>
-            ))}
-          </TabList>
+          <TabList label="PDF reading mode" controls="pdf-panel" value={showPdf} onChange={setShowPdf}
+            tabs={[
+              { value: false, id: 'text-tab', label: 'Extracted Text (Pages)' },
+              { value: true, id: 'pdf-tab', label: 'PDF Preview' },
+            ]} />
           <div id="pdf-panel" role="tabpanel" aria-labelledby={showPdf ? 'pdf-tab' : 'text-tab'}>
             {showPdf ? (
               <>
@@ -181,13 +174,7 @@ export const SourceReaderDrawer = React.memo(function SourceReaderDrawer({
             {data ? (
               <>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
-                  <span className="pill pill--stone">{data.source.kind}</span>
-                  <SensitivityPill value={data.source.sensitivity} />
-                  <SourceStatusPill status={data.source.status} />
-                  {isFileSource(data.source) && data.source.extractionStatus && (
-                    <ExtractionStatusPill status={data.source.extractionStatus} />
-                  )}
-                  {data.source.authoredByAgent && <span className="pill pill--gold">Agent-authored</span>}
+                  <SourcePills source={data.source} />
                 </div>
                 <h2 id="source-drawer-title" className="modal-panel__title">
                   {data.source.title}

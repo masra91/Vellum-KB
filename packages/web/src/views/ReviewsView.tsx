@@ -82,32 +82,10 @@ export const ReviewsView = React.memo(function ReviewsView({
         title="Review Queue"
         subtitle="Verified facts auto-commit unreviewed; entity merges, contradictions, directives, and untrusted agent drafts pause here for your explicit judgment."
       >
-        <TabList label="Review queue filter">
-          <button
-            type="button"
-            role="tab"
-            className="segmented__btn"
-            aria-selected={tab === 'open'}
-            tabIndex={tab === 'open' ? 0 : -1}
-            onClick={() => setTab('open')}
-          >
-            Open
-            <span className="pill pill--ember" style={{ padding: '0 6px', fontSize: '0.68rem' }}>
-              {openList.length}
-            </span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            className="segmented__btn"
-            aria-selected={tab === 'resolved'}
-            tabIndex={tab === 'resolved' ? 0 : -1}
-            onClick={() => setTab('resolved')}
-          >
-            Resolved
-            <span className="font-mono" style={{ fontSize: '0.73rem' }}>{resolvedList.length}</span>
-          </button>
-        </TabList>
+        <TabList label="Review queue filter" value={tab} onChange={setTab} tabs={[
+          { value: 'open', label: 'Open', count: openList.length, tone: 'ember' },
+          { value: 'resolved', label: 'Resolved', count: resolvedList.length },
+        ]} />
       </PageHeader>
 
       {shown.length === 0 ? (

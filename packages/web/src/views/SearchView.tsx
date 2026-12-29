@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { PageHeader } from '../components/PageHeader';
 import { EmptyState, ErrorBanner } from '../components/Feedback';
-import { SearchField, SensitivityFilter } from '../components/Filters';
+import { FilterChips, SearchField, SensitivityFilter } from '../components/Filters';
 import type { SearchHitItem, SensitivityLabel } from '@vellum/core';
 import { useSearch, type ResultKind } from '../lib/useSearch';
-import { HitPills, HitText, KindChips } from '../components/SearchResults';
+import { HitPills, HitText } from '../components/SearchResults';
 import { IconShield } from '../components/Icons';
 
 interface SearchViewProps {
@@ -58,7 +58,7 @@ export const SearchView = React.memo(function SearchView({ spaceId, initialQuery
           <SensitivityFilter value={sensitivityFilter} onChange={setSensitivityFilter} minWidth={160} />
         </div>
 
-        <KindChips label="Result kind filter" labels={KIND_LABELS} kind={kindFilter} onChange={setKindFilter} />
+        <FilterChips label="Result kind filter" labels={KIND_LABELS} value={kindFilter} onChange={setKindFilter} />
       </div>
 
       {error && (

@@ -2,7 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { EmptyState, ErrorBanner } from './Feedback';
 import type { SearchHitItem } from '@vellum/core';
 import { useSearch, type ResultKind } from '../lib/useSearch';
-import { HitPills, HitText, KindChips } from './SearchResults';
+import { HitPills, HitText } from './SearchResults';
+import { FilterChips } from './Filters';
 import { useFocusTrap } from '../lib/useFocusTrap';
 import { IconClose, IconSearch, IconShield } from './Icons';
 
@@ -115,7 +116,7 @@ export const CommandPalette = React.memo(function CommandPalette({
         </div>
 
         <div className="palette-filters">
-          <KindChips label="Filter result kind" labels={KIND_LABELS} kind={kindFilter} onChange={setKindFilter} />
+          <FilterChips label="Filter result kind" labels={KIND_LABELS} value={kindFilter} onChange={setKindFilter} />
           {result && (
             <span className="font-mono" role="status" style={{ fontSize: '0.72rem', color: 'var(--stone)' }}>
               {result.hits.length} {result.hits.length === 1 ? 'hit' : 'hits'} · {result.elapsedMs.toFixed(1)}ms

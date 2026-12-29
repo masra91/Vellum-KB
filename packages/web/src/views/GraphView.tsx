@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { FilterSelect, reviewOptions } from '../components/Filters';
 import { ClaimQuotes } from '../components/ClaimQuotes';
 import { indexById } from '../lib/records';
 import type { ClaimRecord, EntityRecord, GraphResponse, LinkRecord, SourceRecord } from '@vellum/core';
@@ -742,20 +743,10 @@ export const GraphView = React.memo(function GraphView({
           </div>
 
           <div className="graph-toolbar__group">
-            <select
-              className="select"
-              style={{ height: 28, padding: '2px 8px', fontSize: '0.75rem', width: 'auto' }}
-              aria-label="Filter by review state"
-              value={reviewFilter}
-              onChange={(e) =>
-                setReviewFilter(e.target.value as 'all' | 'reviewed' | 'unreviewed' | 'disputed')
-              }
-            >
-              <option value="all">All states</option>
-              <option value="reviewed">Reviewed</option>
-              <option value="unreviewed">Unreviewed</option>
-              <option value="disputed">Disputed</option>
-            </select>
+            <FilterSelect label="Filter by review state" all="All states" value={reviewFilter}
+              onChange={setReviewFilter} style={{ height: 28, padding: '2px 8px', fontSize: '0.75rem' }}>
+              {reviewOptions}
+            </FilterSelect>
             <button
               type="button"
               className="filter-chip"

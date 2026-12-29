@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PageHeader } from '../components/PageHeader';
 import { EmptyState, ErrorBanner } from '../components/Feedback';
-import { SearchField } from '../components/Filters';
+import { FilterSelect, SearchField } from '../components/Filters';
 import type { AuditAction, AuditEntry, AuditQueryFilter, AuditQueryResult } from '@vellum/core';
 import { errorMessage, isAbortError } from '../lib/errors';
 import { vellumClient } from '../api/client';
@@ -221,35 +221,12 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
             aria-label="Filter by subject ID"
           />
 
-          <select
-            className="select"
-            style={{ width: 'auto' }}
-            aria-label="Filter by audit action"
-            value={actionFilter}
-            onChange={(e) => setActionFilter(e.target.value as AuditAction | 'all')}
-          >
-            <option value="all">All actions</option>
-            {actions.map((a) => (
-              <option key={a} value={a}>
-                {a}
-              </option>
-            ))}
-          </select>
-
-          <select
-            className="select"
-            style={{ width: 'auto' }}
-            aria-label="Filter by connection"
-            value={connectionFilter}
-            onChange={(e) => setConnectionFilter(e.target.value)}
-          >
-            <option value="all">All connections</option>
-            {connections.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
+          <FilterSelect label="Filter by audit action" all="All actions" value={actionFilter} onChange={setActionFilter}>
+            {actions.map((a) => <option key={a} value={a}>{a}</option>)}
+          </FilterSelect>
+          <FilterSelect label="Filter by connection" all="All connections" value={connectionFilter} onChange={setConnectionFilter}>
+            {connections.map((c) => <option key={c} value={c}>{c}</option>)}
+          </FilterSelect>
         </div>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>

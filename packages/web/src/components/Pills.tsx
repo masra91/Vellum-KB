@@ -7,10 +7,11 @@ import type {
   ReviewRecord,
   SensitivityLabel,
   SourceStatus,
+  SourceRecord,
   WorkItemStatus,
 } from '@vellum/core';
 import { getKindStyle } from '../lib/format';
-import { EXTRACTION_LABELS } from '../lib/sourceFiles';
+import { EXTRACTION_LABELS, fileBadge, isFileSource } from '../lib/sourceFiles';
 
 type PillStyle = [tone: string, glyph: string];
 
@@ -82,7 +83,7 @@ export function ReviewStatePill({ state }: { state: ClaimRecord['reviewState'] }
   return glyphPill(state, styleFor(reviewStyles, state, 'unreviewed'));
 }
 
-export const SourceStatusPill: React.FC<{ status: SourceStatus }> = ({ status }) => {
+const SourceStatusPill: React.FC<{ status: SourceStatus }> = ({ status }) => {
   const tone =
     status === 'accepted'
       ? 'pill--sprout'
@@ -92,6 +93,21 @@ export const SourceStatusPill: React.FC<{ status: SourceStatus }> = ({ status })
   const label = status === 'pending_review' ? 'Pending review' : status;
   return <span className={`pill ${tone}`}>{label}</span>;
 };
+
+export function SourcePills({ source, showFileType }: { source: SourceRecord; showFileType?: boolean }) {
+  const file = isFileSource(source);
+  return (
+    <>
+      {file && showFileType
+        ? <span className="pill pill--deep pill--mono">{fileBadge(source)}</span>
+        : <span className="pill pill--stone">{source.kind}</span>}
+      <SensitivityPill value={source.sensitivity} />
+      <SourceStatusPill status={source.status} />
+      {file && source.extractionStatus && <ExtractionStatusPill status={source.extractionStatus} />}
+      {source.authoredByAgent && <span className="pill pill--gold">Agent-authored</span>}
+    </>
+  );
+}
 
 const queueStyles: Record<WorkItemStatus, PillStyle> = {
   leased: ['sprout', '◉'],

@@ -167,31 +167,17 @@ export const AddSourceModal = React.memo(function AddSourceModal({
         </div>
 
         <div className="modal-panel__body">
-          <TabList label="Source format">
-            {[false, true].map((isFile) => (
-              <button
-                key={String(isFile)}
-                id={isFile ? 'file-tab' : 'note-tab'}
-                aria-controls="source-form-fields"
-                type="button"
-                role="tab"
-                className="segmented__btn"
-                aria-selected={upload === isFile}
-                tabIndex={upload === isFile ? 0 : -1}
-                disabled={submitting}
-                onClick={() => {
-                  if (upload !== isFile) {
-                    setError(null);
-                    setDragging(false);
-                    setUpload(isFile);
-                  }
-                }}
-              >
-                {isFile ? <IconUpload size={15} /> : <IconSources size={15} />}
-                {isFile ? 'Upload File' : 'Text Note'}
-              </button>
-            ))}
-          </TabList>
+          <TabList label="Source format" controls="source-form-fields" disabled={submitting} value={upload}
+            onChange={(isFile) => {
+              if (upload === isFile) return;
+              setError(null);
+              setDragging(false);
+              setUpload(isFile);
+            }}
+            tabs={[
+              { value: false, id: 'note-tab', label: <><IconSources size={15} />Text Note</> },
+              { value: true, id: 'file-tab', label: <><IconUpload size={15} />Upload File</> },
+            ]} />
           <div id="source-form-fields" role="tabpanel" aria-labelledby={upload ? 'file-tab' : 'note-tab'}>
             <fieldset disabled={submitting}>
               {upload && (
