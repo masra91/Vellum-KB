@@ -1,5 +1,6 @@
 import {
-  changesPage, cursorScope, entityCandidates, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming,
+  changesPage, cursorScope, entityCandidates, evidenceContext, sanitizeWorkError, sourcePassage, sourceTiming,
+  verifyQuoteInSource,
 } from '@vellum/core';
 import type {
   SpaceStore,
@@ -11,6 +12,7 @@ import type {
   AuditEntry,
   AuditQueryFilter,
   ConnectionScope,
+  EvidenceBundle,
   SourceRecord,
   ClaimRecord,
   CitationRef,
@@ -479,19 +481,27 @@ export class AzureSpaceStore implements SpaceStore {
     return this.run(p, s, 'kb.evidence', o.why ?? 'Retrieve evidence', 'read', knowledge, async (t) => {
       const { hits, withheldCount, hasStrongEvidence, abstentionRecommended, abstentionReason } =
         await searchIndex(t, q, { limit: o.limit, kinds: ['claim'] });
-      const claims = hits.map((h) => {
+      const claims: EvidenceBundle['claims'] = [];
+      const blobs = new Map<string, string>();
+      for (const h of hits) {
         const claim = t.get('claim', h.id)!;
-        return {
+        const quotes: EvidenceBundle['claims'][number]['quotes'] = [];
+        for (const citation of claim.quotes) {
+          const { sourceId, quote } = citation;
+          t.require('source', sourceId);
+          const source = t.get('source', sourceId)!;
+          if (!blobs.has(sourceId)) blobs.set(sourceId, await t.raw(source));
+          quotes.push({
+            ...citation, sourceTitle: source.title, fencedContext: evidenceContext(blobs.get(sourceId)!, sourceId, quote),
+          });
+        }
+        claims.push({
           claim,
           subjectName: t.get('entity', claim.subjectEntityId)?.name ?? '',
           disputed: claim.reviewState === 'disputed' || !!claim.contradictsClaimIds?.length,
-          quotes: claim.quotes.map((v) => ({
-            ...v,
-            sourceTitle: t.get('source', v.sourceId)?.title ?? '',
-            fencedContext: fenceUntrustedSource(v.quote, v.sourceId),
-          })),
-        };
-      });
+          quotes,
+        });
+      }
       return { spaceId: s, query: q, claims, withheldCount, hasStrongEvidence, abstentionRecommended, abstentionReason };
     });
   }
@@ -607,17 +617,20 @@ export class AzureSpaceStore implements SpaceStore {
         let quoteMatched = false;
         if (src?.status === 'accepted' && citation.quote.trim()) {
           if (!blobs.has(src.id)) blobs.set(src.id, await t.raw(src));
-          quoteMatched = blobs.get(src.id)!.includes(citation.quote);
+          quoteMatched = verifyQuoteInSource(blobs.get(src.id)!, citation.quote).matched;
         }
-        const claimExists = citation.claimId ? t.visible('claim', citation.claimId) : undefined;
-        const entityExists = citation.entityId ? t.visible('entity', citation.entityId) : undefined;
+        const claimExists = citation.claimId === undefined ? undefined : t.visible('claim', citation.claimId);
+        const entityExists = citation.entityId === undefined ? undefined : t.visible('entity', citation.entityId);
+        const reason = !src ? 'Source unavailable' : !quoteMatched ? 'Quote mismatch'
+          : claimExists === false ? 'Claim unavailable' : entityExists === false ? 'Entity unavailable' : undefined;
         results.push({
           citation,
           sourceExists: !!src,
           quoteMatched,
           claimExists,
           entityExists,
-          valid: quoteMatched && claimExists !== false && entityExists !== false,
+          valid: !reason,
+          reason,
         });
       }
       return results;

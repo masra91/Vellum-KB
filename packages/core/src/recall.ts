@@ -108,7 +108,18 @@ export function sourcePassage(raw: string, sourceId: string, opts: PassageOption
   const length = Math.max(0, Math.min(opts.maxChars ?? 1200, 20_000));
   const match = opts.quote === undefined ? undefined : verifyQuoteInSource(raw, opts.quote);
   const centered = !match && opts.query ? cluster(raw, opts.query, length) : undefined;
-  const start = Math.max(0, match?.matched ? match.startOffset : (centered ?? opts.startOffset ?? 0));
+  let start = Math.max(0, centered ?? opts.startOffset ?? 0);
+  if (match?.matched) {
+    const quoteLength = match.endOffset - match.startOffset;
+    const padding = Math.max(0, Math.floor((length - quoteLength) / 2));
+    start = Math.max(0, Math.min(raw.length - length, match.startOffset - padding));
+  }
   const matched = match?.matched ?? (opts.query ? centered !== undefined : start < raw.length);
   return { start, length, matched, passage: fenceUntrustedSource(raw.slice(start, start + length), sourceId) };
+}
+
+export function evidenceContext(raw: string, sourceId: string, quote: string) {
+  const match = verifyQuoteInSource(raw, quote);
+  const context = match.matched ? raw.slice(Math.max(0, match.startOffset - 160), match.endOffset + 160) : quote;
+  return fenceUntrustedSource(context, sourceId);
 }

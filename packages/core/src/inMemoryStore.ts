@@ -38,9 +38,8 @@ import { sanitizeAuditEntry, sanitizeWorkItem } from './workErrors.js';
 import * as queue from './queue.js';
 import { newUlid } from './ulid.js';
 import { changesPage, cursorScope } from './pagination.js';
-import { entityCandidates, sourcePassage, sourceTiming } from './recall.js';
+import { entityCandidates, evidenceContext, sourcePassage, sourceTiming } from './recall.js';
 import { searchKnowledge, searchMetadata } from './search.js';
-import { fenceUntrustedSource } from './untrustedSource.js';
 import { assertText, verifyQuoteInSource } from './validators.js';
 
 const partitionKey = (tenantId: string, spaceId: string) => JSON.stringify([tenantId, spaceId]);
@@ -489,9 +488,7 @@ export class InMemorySpaceStore implements SpaceStore {
         const quotes = claim.quotes.map(({ sourceId, quote }) => {
           op.requireVisible(sourceId);
           const { source, rawContent } = d.sources.get(sourceId)!;
-          const match = verifyQuoteInSource(rawContent, quote);
-          const context = rawContent.slice(Math.max(0, match.startOffset - 160), match.endOffset + 160);
-          return { sourceId, sourceTitle: source.title, quote, fencedContext: fenceUntrustedSource(context, sourceId) };
+          return { sourceId, sourceTitle: source.title, quote, fencedContext: evidenceContext(rawContent, sourceId, quote) };
         });
         return {
           claim,
