@@ -3,6 +3,8 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { expect, it, vi } from 'vitest';
 import { createLocalDevAuthResolver, createStaticBearerAuthResolver } from '../index.js';
 import { base, otherSpace, principals, proof, seedSurvey, spaceId, startLab, why } from './securityFixture.js';
@@ -10,6 +12,42 @@ import { base, otherSpace, principals, proof, seedSurvey, spaceId, startLab, why
 const add = { title: 'Field notes', content: 'Survey notes', why, autoEnqueueExtract: false };
 const resolve = { optionId: 'accept', why };
 const rpc = { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} };
+
+it.each(['start', 'handleRequest'] as const)(
+  'handles a rejecting MCP transport close once when the client aborts during %s',
+  async (phase) => {
+    const lab = await startLab();
+    const controller = new AbortController();
+    let resume!: () => void;
+    const pending = new Promise<void>((resolve) => { resume = resolve; });
+    const transport = StreamableHTTPServerTransport.prototype;
+    const delayed = vi.spyOn(transport, phase).mockReturnValueOnce(pending);
+    const close = vi.spyOn(transport, 'close').mockRejectedValue(new Error('close failed'));
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const response = fetch(lab.url + '/mcp', {
+        method: 'POST', headers: lab.headers('alpha'), body: JSON.stringify(rpc), signal: controller.signal,
+      });
+      await vi.waitFor(() => expect(delayed).toHaveBeenCalledOnce());
+      controller.abort();
+      await expect(response).rejects.toMatchObject({ name: 'AbortError' });
+      await vi.waitFor(() => expect(close).toHaveBeenCalled());
+      // Give Node a turn to report an unhandled rejection before finally can await cleanup.
+      await setImmediate();
+      resume();
+      await setImmediate();
+      expect.soft(close).toHaveBeenCalledTimes(1);
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      resume();
+      controller.abort();
+      process.off('unhandledRejection', unhandled);
+      close.mockRestore();
+      delayed.mockRestore();
+    }
+  },
+);
 
 it('snapshots grants at resolver creation and returns independent principals on each request', async () => {
   const principal = structuredClone(principals.reader);

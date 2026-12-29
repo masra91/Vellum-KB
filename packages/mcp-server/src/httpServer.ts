@@ -385,13 +385,17 @@ async function handleMcpRequest(
     enableJsonResponse: options.mcpJsonResponse ?? true,
   });
 
-  // The SDK server closes its connected transport, including pending SSE streams.
-  // A disconnected client and normal completion can race. Await the same close.
+  // After connect the SDK closes the transport for us. Never retry a failed close.
+  // Share the handled promise even if the client disconnects during connect.
+  let connected = false;
   let closing: Promise<void> | undefined;
-  const cleanup = () => (closing ??= mcpServer.close().catch(() => transport.close()));
+  const cleanup = () => (closing ??= Promise.resolve()
+    .then(() => (connected ? mcpServer : transport).close())
+    .catch(() => {}));
   res.once('close', cleanup);
   try {
     await mcpServer.connect(transport);
+    connected = true;
     if (!res.destroyed) await transport.handleRequest(req, res, parsedBody);
   } finally {
     res.off('close', cleanup);
