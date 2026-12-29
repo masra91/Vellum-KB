@@ -1,20 +1,14 @@
-import React, { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
+import { useReducedMotion } from '../lib/media';
 
 interface OdometerNumberProps {
   value: number;
   className?: string;
 }
 
-const motion = typeof window !== 'undefined' ? window.matchMedia?.('(prefers-reduced-motion: reduce)') : null;
-function subscribe(listener: () => void) {
-  motion?.addEventListener('change', listener);
-  return () => motion?.removeEventListener('change', listener);
-}
-const reduced = () => motion?.matches ?? false;
-
 /** Continue interrupted rolls from the last displayed number, never a stale target. */
 export const OdometerNumber: React.FC<OdometerNumberProps> = ({ value, className }) => {
-  const instant = useSyncExternalStore(subscribe, reduced, () => true);
+  const instant = useReducedMotion();
   const [display, setDisplay] = useState(value);
   const current = useRef(value);
 

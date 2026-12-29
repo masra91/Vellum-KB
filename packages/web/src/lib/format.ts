@@ -8,15 +8,6 @@ interface KindStyle {
   pillTone: 'slate' | 'viridian' | 'sprout' | 'gold' | 'deep' | 'stone';
 }
 
-export const ENTITY_KINDS = [
-  'person',
-  'project',
-  'place',
-  'system',
-  'concept',
-  'decision',
-] as const;
-
 const KIND_STYLES: Record<string, KindStyle> = {
   person: {
     label: 'Person',
@@ -61,6 +52,8 @@ const KIND_STYLES: Record<string, KindStyle> = {
     pillTone: 'gold',
   },
 };
+
+export const ENTITY_KINDS = Object.keys(KIND_STYLES);
 
 export function getKindStyle(kind: string): KindStyle {
   return (

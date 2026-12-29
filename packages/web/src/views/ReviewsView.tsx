@@ -6,6 +6,7 @@ import type { ReviewRecord } from '@vellum/core';
 import { errorMessage } from '../lib/errors';
 import { vellumClient } from '../api/client';
 import { formatRelativeTime, formatShortDate } from '../lib/format';
+import { SourceButtons } from '../components/ClaimQuotes';
 import { ReviewKindPill } from '../components/Pills';
 
 interface ReviewDraft {
@@ -124,16 +125,7 @@ export const ReviewsView = React.memo(function ReviewsView({
                     <span style={{ fontSize: '0.74rem', color: 'var(--stone)', fontWeight: 600 }}>
                       Cited sources:
                     </span>
-                    {rev.sourceIds.map((sid) => (
-                      <button
-                        key={sid}
-                        type="button"
-                        className="btn btn--sm"
-                        onClick={() => onOpenSource(sid)}
-                      >
-                        Read {sid} →
-                      </button>
-                    ))}
+                    <SourceButtons ids={rev.sourceIds} onOpenSource={onOpenSource} />
                   </div>
                 )}
 

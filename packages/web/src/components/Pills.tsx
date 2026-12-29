@@ -4,6 +4,7 @@ import type {
   ClaimRecord,
   ClaimStatus,
   ExtractionStatus,
+  EntityRecord,
   ReviewRecord,
   SensitivityLabel,
   SourceStatus,
@@ -62,14 +63,33 @@ export function EntityKindPill({ kind }: { kind: string }) {
   return glyphPill(label, [pillTone, glyph]);
 }
 
+export function EntityPills({ entity }: { entity: EntityRecord }) {
+  return (
+    <>
+      <EntityKindPill kind={entity.kind} />
+      <SensitivityPill value={entity.sensitivity} />
+      <ReviewStatePill state={entity.reviewState} />
+    </>
+  );
+}
+
+export function EntityTags({ entity }: { entity: EntityRecord }) {
+  return entity.tags.map((tag) => <span key={tag} className="pill pill--mono pill--stone">#{tag}</span>);
+}
+
 const claimStyles: Record<ClaimStatus, PillStyle> = {
   fact: ['viridian', '✓'],
   interpretation: ['slate', '≈'],
   hypothesis: ['gold', '?'],
 };
 
-export function EpistemicPill({ status }: { status: ClaimStatus }) {
-  return glyphPill(status, styleFor(claimStyles, status, 'hypothesis'));
+export function ClaimPills({ claim }: { claim: ClaimRecord }) {
+  return (
+    <>
+      {glyphPill(claim.status, styleFor(claimStyles, claim.status, 'hypothesis'))}
+      <ReviewStatePill state={claim.reviewState} />
+    </>
+  );
 }
 
 const reviewStyles: Record<ClaimRecord['reviewState'], PillStyle> = {

@@ -8,13 +8,7 @@ import { TabList } from '../components/TabList';
 import type { ClaimRecord, ClaimStatus, EntityRecord, SourceRecord } from '@vellum/core';
 import { ENTITY_KINDS } from '../lib/format';
 import { IconArrowRight } from '../components/Icons';
-import {
-  ConfidenceMeter,
-  EntityKindPill,
-  EpistemicPill,
-  ReviewStatePill,
-  SensitivityPill,
-} from '../components/Pills';
+import { ClaimPills, ConfidenceMeter, EntityPills, EntityTags, SensitivityPill } from '../components/Pills';
 
 const kindLabels = { all: 'All kinds', ...Object.fromEntries(ENTITY_KINDS.map((kind) => [kind, kind])) };
 
@@ -45,9 +39,7 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
   const [statusFilter, setStatusFilter] = useState<ClaimStatus | 'all'>('all');
   const [reviewFilter, setReviewFilter] = useState<ClaimRecord['reviewState'] | 'all'>('all');
 
-  useEffect(() => {
-    setTab(initialTab);
-  }, [initialTab]);
+  useEffect(() => setTab(initialTab), [initialTab]);
 
   const entityById = useMemo(() => indexById(entities), [entities]);
   const sourceById = useMemo(() => indexById(sources), [sources]);
@@ -59,8 +51,7 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
     const seen = new Set<string>();
     const pairs: Array<[ClaimRecord, ClaimRecord]> = [];
     for (const c of claims) {
-      if (!c.contradictsClaimIds?.length) continue;
-      for (const otherId of c.contradictsClaimIds) {
+      for (const otherId of c.contradictsClaimIds ?? []) {
         const other = claimById.get(otherId);
         if (!other) continue;
         const key = [c.id, other.id].sort().join('::');
@@ -151,9 +142,7 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
           {filteredEntities.map((ent) => (
             <article key={ent.id} className="vellum-card vellum-card--lift entity-card">
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                <EntityKindPill kind={ent.kind} />
-                <SensitivityPill value={ent.sensitivity} />
-                <ReviewStatePill state={ent.reviewState} />
+                <EntityPills entity={ent} />
               </div>
 
               <h2 className="entity-card__name">{ent.name}</h2>
@@ -162,11 +151,7 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
               </p>
 
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                {ent.tags.map((t) => (
-                  <span key={t} className="pill pill--mono pill--stone">
-                    #{t}
-                  </span>
-                ))}
+                <EntityTags entity={ent} />
               </div>
 
               <div
@@ -207,8 +192,7 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
               <article key={claim.id} className="vellum-card claim-card">
                 <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                   <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                    <EpistemicPill status={claim.status} />
-                    <ReviewStatePill state={claim.reviewState} />
+                    <ClaimPills claim={claim} />
                     <SensitivityPill value={claim.sensitivity} />
                     <ConfidenceMeter value={claim.confidence} />
                   </div>
@@ -268,8 +252,7 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
                             <span className="pill pill--mono pill--stone">
                               Position {sideIdx === 0 ? 'A' : 'B'}
                             </span>
-                            <EpistemicPill status={side.status} />
-                            <ReviewStatePill state={side.reviewState} />
+                            <ClaimPills claim={side} />
                           </div>
                           <ConfidenceMeter value={side.confidence} />
                         </div>
