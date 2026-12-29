@@ -147,7 +147,7 @@ function seed<Id extends string>(spaceId: string, auditPrefix: string, raw: Reco
 
   function entity(id: string, kind: string, name: string, aliases: string[], summary: string, tags: string[],
     sensitivity: SensitivityLabel, confidence: number, reviewState: EntityRecord['reviewState'],
-    derivedFrom: string[], times: ReturnType<typeof timestamps>, version = 1,
+    derivedFrom: Id[], times: ReturnType<typeof timestamps>, version = 1,
   ): EntityRecord {
     return {
       ...scope, id, kind, name, aliases, summary, tags, sensitivity, confidence, reviewState,
@@ -177,7 +177,7 @@ function seed<Id extends string>(spaceId: string, auditPrefix: string, raw: Reco
   }
 
   function link(id: string, fromEntityId: string, relation: string, toEntityId: string,
-    reason: string, sourceIds: string[], confidence: number, created: number,
+    reason: string, sourceIds: Id[], confidence: number, created: number,
     reviewState: LinkRecord['reviewState'] = 'reviewed',
   ): LinkRecord {
     return {
@@ -187,7 +187,7 @@ function seed<Id extends string>(spaceId: string, auditPrefix: string, raw: Reco
   }
 
   function review(id: string, kind: ReviewRecord['kind'], raisedByConnection: string, created: number,
-    question: string, detail: string, subjectIds: string[], sourceIds: string[], options: ReviewRecord['options'],
+    question: string, detail: string, subjectIds: string[], sourceIds: Id[], options: ReviewRecord['options'],
     { workItemId, resolution }: Pick<ReviewRecord, 'workItemId' | 'resolution'> = {},
   ): ReviewRecord {
     return {
@@ -1224,53 +1224,41 @@ export function createSyntheticStore() {
   }
 
   function computeQueueStats(ds: SpaceDataset): QueueStats {
-    const counts = {
-      queued: 0,
-      leased: 0,
-      done: 0,
-      needsReview: 0,
-      deadLetter: 0,
-      cancelled: 0,
-    };
+    const counts = { queued: 0, leased: 0, done: 0, needsReview: 0, deadLetter: 0, cancelled: 0 };
     let oldestQueuedAt: string | null = null;
-    for (const item of ds.workItems) {
-      if (item.status === 'queued') {
-        counts.queued++;
-        if (!oldestQueuedAt || item.createdAt < oldestQueuedAt) {
-          oldestQueuedAt = item.createdAt;
-        }
-      } else if (item.status === 'needs_review') counts.needsReview++;
-      else if (item.status === 'dead_letter') counts.deadLetter++;
-      else counts[item.status]++;
+    for (const { status, createdAt } of ds.workItems) {
+      if (status === 'needs_review') counts.needsReview++;
+      else if (status === 'dead_letter') counts.deadLetter++;
+      else counts[status]++;
+      if (status === 'queued' && (!oldestQueuedAt || createdAt < oldestQueuedAt)) oldestQueuedAt = createdAt;
     }
-    return {
-      spaceId: ds.space.spaceId,
-      ...counts,
-      oldestQueuedAt,
-    };
+    return { spaceId: ds.space.spaceId, ...counts, oldestQueuedAt };
   }
 
+  // All demo mutations below are successful actions by the viewer owner.
   function appendAudit(
-    ds: SpaceDataset,
-    entry: Omit<AuditEntry, 'tenantId' | 'spaceId' | 'id' | 'sequence' | 'ts'>,
+    { space, audit }: SpaceDataset,
+    { action, why, subjectIds, serverSeen }: Pick<AuditEntry, 'action' | 'why' | 'subjectIds' | 'serverSeen'>,
     ts = new Date().toISOString(),
-  ): AuditEntry {
-    ds.space.headSequence += 1;
-    ds.space.indexSequence = ds.space.headSequence;
-    ds.space.updatedAt = ts;
-    const created: AuditEntry = {
-      tenantId: TENANT,
-      spaceId: ds.space.spaceId,
-      id: `aud-${ds.space.headSequence}`,
-      sequence: ds.space.headSequence,
-      ts,
-      ...entry,
-    };
-    ds.audit.unshift(created);
-    return created;
+  ): string {
+    const sequence = ++space.headSequence;
+    space.indexSequence = sequence;
+    space.updatedAt = ts;
+    const id = `aud-${sequence}`;
+    audit.unshift({
+      tenantId: TENANT, spaceId: space.spaceId, id, sequence, ts,
+      action, principalId: OWNER, connectionId: WEB, why, subjectIds, outcome: 'ok', serverSeen,
+    });
+    return id;
   }
 
-  function enqueue(ds: SpaceDataset, source: SourceRecord, type: 'extract_text' | 'extract_source'): string {
+  function recordSource(
+    ds: SpaceDataset, source: SourceRecord, text: string, type?: 'extract_text' | 'extract_source',
+  ): string | undefined {
+    ds.sources.unshift(source);
+    ds.rawContents[source.id] = text;
+    if (!type) return;
+
     const id = `wrk-${++idCounter}`;
     ds.workItems.unshift({
       tenantId: TENANT,
@@ -1345,23 +1333,18 @@ export function createSyntheticStore() {
     };
     const safeType = isRasterImage(mimeType) || mimeType === 'application/pdf' ? mimeType : 'application/octet-stream';
     originals.set(base + '/original', { blob: new Blob([bytes], { type: safeType }) });
-    ds.sources.unshift(source);
-    ds.rawContents[id] = text;
     const workItemType = input.autoEnqueue === false ? undefined : ready ? 'extract_source' : 'extract_text';
-    const workItemId = workItemType && enqueue(ds, source, workItemType);
-    const audit = appendAudit(ds, {
+    const workItemId = recordSource(ds, source, text, workItemType);
+    const auditEntryId = appendAudit(ds, {
       action: 'kb.source.upload_file',
-      principalId: OWNER,
-      connectionId: source.connectionId,
       why: input.why.trim(),
       subjectIds: { sourceId: id, workItemId },
-      outcome: 'ok',
       serverSeen: {
         mimeType, sha256: hash, byteSize: bytes.length, sensitivity: source.sensitivity,
         extractionStatus: source.extractionStatus, originalFilename: source.originalFilename,
       },
     }, createdAt);
-    return { source, workItemId, workItemType, idempotentReplay: false, auditEntryId: audit.id };
+    return { source, workItemId, workItemType, idempotentReplay: false, auditEntryId };
   }
 
   for (const [index, seed] of demoFiles.entries()) {
@@ -1435,83 +1418,57 @@ export function createSyntheticStore() {
     search(
       spaceId: string,
       query: string,
-      opts?: { kinds?: Array<'entity' | 'claim' | 'source'>; limit?: number },
+      opts?: { kinds?: SearchHitItem['kind'][]; limit?: number },
     ): SearchResponse {
       const started = performance.now();
       const ds = getDataset(spaceId);
       const q = query.trim().toLowerCase();
-      const allowedKinds = new Set(opts?.kinds && opts.kinds.length > 0 ? opts.kinds : ['entity', 'claim', 'source']);
+      const kinds = opts?.kinds;
       const limit = opts?.limit ?? 30;
-      const tokens = q ? q.split(/\s+/) : [];
-
-      const scoreText = (haystack: string): number => {
-        if (tokens.length === 0) return 1;
-        const lower = haystack.toLowerCase();
+      const wants = (kind: SearchHitItem['kind']) => !kinds?.length || kinds.includes(kind);
+      const tokens = q.split(/\s+/);
+      function scoreText(text: string) {
+        const lower = text.toLowerCase();
         let score = 0;
-        for (const tok of tokens) {
-          if (lower.includes(tok)) {
-            score += lower.startsWith(tok) ? 3 : 1.5;
-          }
+        for (const token of tokens) {
+          if (lower.startsWith(token)) score += 3;
+          else if (lower.includes(token)) score += 1.5;
         }
         return score;
-      };
+      }
 
+      // Preserve dataset order for ties. Empty queries don't need to read or
+      // concatenate the raw source bodies, which can be much larger than previews.
       const hits: SearchHitItem[] = [];
-
-      if (allowedKinds.has('entity')) {
+      if (wants('entity')) {
         for (const e of ds.entities) {
-          const score = scoreText(`${e.name} ${e.aliases.join(' ')} ${e.summary} ${e.tags.join(' ')} ${e.kind}`);
-          if (score > 0) {
-            hits.push({
-              kind: 'entity',
-              id: e.id,
-              title: e.name,
-              snippet: e.summary,
-              rank: score + (e.name.toLowerCase().includes(q) && q ? 4 : 0),
-              sensitivity: e.sensitivity,
-              entityKind: e.kind,
-              reviewState: e.reviewState,
-              sourceIds: e.derivedFrom,
-            });
-          }
+          const score = q ? scoreText(`${e.name} ${e.aliases.join(' ')} ${e.summary} ${e.tags.join(' ')} ${e.kind}`) : 1;
+          if (!score) continue;
+          hits.push({
+            kind: 'entity', id: e.id, title: e.name, snippet: e.summary,
+            rank: score + (q && e.name.toLowerCase().includes(q) ? 4 : 0),
+            sensitivity: e.sensitivity, entityKind: e.kind, reviewState: e.reviewState, sourceIds: e.derivedFrom,
+          });
         }
       }
-
-      if (allowedKinds.has('claim')) {
+      if (wants('claim')) {
         for (const c of ds.claims) {
-          const quoteText = c.quotes.map((qt) => qt.quote).join(' ');
-          const score = scoreText(`${c.statement} ${quoteText} ${c.status} ${c.reviewState}`);
-          if (score > 0) {
-            hits.push({
-              kind: 'claim',
-              id: c.id,
-              title: c.statement,
-              snippet: c.quotes[0]?.quote ?? c.statement,
-              rank: score,
-              sensitivity: c.sensitivity,
-              reviewState: c.reviewState,
-              sourceIds: c.derivedFrom,
-            });
-          }
+          const rank = q ? scoreText(`${c.statement} ${c.quotes.map((qt) => qt.quote).join(' ')} ${c.status} ${c.reviewState}`) : 1;
+          if (!rank) continue;
+          hits.push({
+            kind: 'claim', id: c.id, title: c.statement, snippet: c.quotes[0]?.quote ?? c.statement,
+            rank, sensitivity: c.sensitivity, reviewState: c.reviewState, sourceIds: c.derivedFrom,
+          });
         }
       }
-
-      if (allowedKinds.has('source')) {
+      if (wants('source')) {
         for (const s of ds.sources) {
-          const raw = ds.rawContents[s.id] ?? '';
-          const score = scoreText(`${s.title} ${s.preview} ${s.origin} ${raw}`);
-          if (score > 0) {
-            hits.push({
-              kind: 'source',
-              id: s.id,
-              title: s.title,
-              snippet: s.preview,
-              rank: score,
-              sensitivity: s.sensitivity,
-              reviewState: s.status,
-              sourceIds: [s.id],
-            });
-          }
+          const rank = q ? scoreText(`${s.title} ${s.preview} ${s.origin} ${ds.rawContents[s.id] ?? ''}`) : 1;
+          if (!rank) continue;
+          hits.push({
+            kind: 'source', id: s.id, title: s.title, snippet: s.preview,
+            rank, sensitivity: s.sensitivity, reviewState: s.status, sourceIds: [s.id],
+          });
         }
       }
 
@@ -1593,18 +1550,13 @@ export function createSyntheticStore() {
         preview: input.content.trim().slice(0, 180),
         createdAt: now,
       };
-      ds.sources.unshift(source);
-      ds.rawContents[sourceId] = input.content;
+      const type = input.autoEnqueueExtract === false ? undefined : 'extract_source';
+      const workItemId = recordSource(ds, source, input.content, type);
 
-      const workItemId = input.autoEnqueueExtract === false ? undefined : enqueue(ds, source, 'extract_source');
-
-      const auditEntry = appendAudit(ds, {
+      const auditEntryId = appendAudit(ds, {
         action: 'kb.source.add',
-        principalId: OWNER,
-        connectionId: WEB,
         why: input.why.trim() || `Added source "${source.title}" from Human Viewer.`,
         subjectIds: { sourceId, workItemId },
-        outcome: 'ok',
         serverSeen: {
           sourceId,
           sensitivity: source.sensitivity,
@@ -1613,12 +1565,7 @@ export function createSyntheticStore() {
         },
       });
 
-      return {
-        source,
-        workItemId,
-        idempotentReplay: false,
-        auditEntryId: auditEntry.id,
-      };
+      return { source, workItemId, idempotentReplay: false, auditEntryId };
     },
 
     listEntities(spaceId: string): { entities: EntityRecord[]; withheldCount: number } {
@@ -1703,13 +1650,10 @@ export function createSyntheticStore() {
         }
       }
 
-      const auditEntry = appendAudit(ds, {
+      const auditEntryId = appendAudit(ds, {
         action: 'review.resolve',
-        principalId: OWNER,
-        connectionId: WEB,
         why: payload.why.trim(),
         subjectIds: { reviewId: target.id, entityId: target.subjectIds.find((id) => id.startsWith('ent-')) },
-        outcome: 'ok',
         serverSeen: {
           reviewId: target.id,
           kind: target.kind,
@@ -1719,7 +1663,7 @@ export function createSyntheticStore() {
         },
       });
 
-      return { review: { ...target }, auditEntryId: auditEntry.id };
+      return { review: { ...target }, auditEntryId };
     },
 
     getQueue(spaceId: string, status?: WorkItemStatus): { stats: QueueStats; items: WorkItem[] } {
@@ -1747,13 +1691,10 @@ export function createSyntheticStore() {
       item.etag = `etag-${ds.space.headSequence + 1}-rq`;
       item.updatedAt = now;
 
-      const auditEntry = appendAudit(ds, {
+      const auditEntryId = appendAudit(ds, {
         action: 'queue.requeue',
-        principalId: OWNER,
-        connectionId: WEB,
         why: why.trim(),
         subjectIds: { workItemId: item.id },
-        outcome: 'ok',
         serverSeen: {
           workItemId: item.id,
           previousStatus: 'dead_letter',
@@ -1762,42 +1703,32 @@ export function createSyntheticStore() {
         },
       });
 
-      return { workItem: { ...item }, auditEntryId: auditEntry.id };
+      return { workItem: { ...item }, auditEntryId };
     },
 
     queryAudit(filter: AuditQueryFilter): AuditQueryResult {
       const ds = getDataset(filter.spaceId);
-      let list = ds.audit;
-      if (filter.action) list = list.filter((e) => e.action === filter.action);
-      if (filter.connectionId) list = list.filter((e) => e.connectionId === filter.connectionId);
-      if (filter.subjectId?.trim()) {
-        const s = filter.subjectId.trim().toLowerCase();
-        list = list.filter((e) =>
-          Object.values(e.subjectIds).some((v) => typeof v === 'string' && v.toLowerCase().includes(s)),
-        );
-      }
-      if (filter.since) {
-        const sinceMs = Date.parse(filter.since);
-        if (!Number.isNaN(sinceMs)) {
-          list = list.filter((e) => Date.parse(e.ts) >= sinceMs);
+      const subject = filter.subjectId?.trim().toLowerCase();
+      const text = filter.text?.trim().toLowerCase();
+      const since = filter.since ? Date.parse(filter.since) : NaN;
+      const until = filter.until ? Date.parse(filter.until) : NaN;
+      const checkTime = !Number.isNaN(since) || !Number.isNaN(until);
+      function matches(entry: AuditEntry) {
+        if (filter.action && entry.action !== filter.action) return false;
+        if (filter.connectionId && entry.connectionId !== filter.connectionId) return false;
+        if (checkTime) {
+          const time = Date.parse(entry.ts);
+          // A missing or invalid bound compares false, leaving that end open.
+          if (Number.isNaN(time) || time < since || time > until) return false;
         }
+        if (subject && !Object.values(entry.subjectIds).some((v) =>
+          typeof v === 'string' && v.toLowerCase().includes(subject))) return false;
+        return !text || entry.why.toLowerCase().includes(text) ||
+          entry.action.toLowerCase().includes(text) || entry.connectionId.toLowerCase().includes(text) ||
+          JSON.stringify(entry.serverSeen).toLowerCase().includes(text);
       }
-      if (filter.until) {
-        const untilMs = Date.parse(filter.until);
-        if (!Number.isNaN(untilMs)) {
-          list = list.filter((e) => Date.parse(e.ts) <= untilMs);
-        }
-      }
-      if (filter.text?.trim()) {
-        const q = filter.text.trim().toLowerCase();
-        list = list.filter(
-          (e) =>
-            e.why.toLowerCase().includes(q) ||
-            e.action.toLowerCase().includes(q) ||
-            e.connectionId.toLowerCase().includes(q) ||
-            JSON.stringify(e.serverSeen).toLowerCase().includes(q),
-        );
-      }
+      const list = filter.action || filter.connectionId || checkTime || subject || text
+        ? ds.audit.filter(matches) : ds.audit;
       const totalMatched = list.length;
       const offset = filter.cursor ? Math.max(0, Number.parseInt(filter.cursor, 10) || 0) : 0;
       const limit = filter.limit ?? 100;
