@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { ChangesOptions, ChangesPage, PrincipalContext } from './contracts.js';
+import type { ChangesOptions, ChangesPage, PrincipalContext, SourceRecord } from './contracts.js';
 import { isoTime } from './recall.js';
 import { sanitizeAuditEntry } from './workErrors.js';
 
@@ -44,6 +44,12 @@ export function pageSize(limit: number | undefined, fallback: number) {
   return Math.min(limit, 200);
 }
 
+/** Neither full page text nor compact Azure offsets belong in a summary. */
+export function sourceSummary({ pages, pageRanges, ...summary }: SourceRecord & { pageRanges?: unknown }, readSources = false): SourceRecord {
+  if (!readSources) summary.preview = '';
+  return summary;
+}
+
 type Changes = Pick<ChangesPage, 'sources' | 'entities' | 'claims' | 'auditEntries'>;
 
 export function changesPage(
@@ -57,8 +63,13 @@ export function changesPage(
   // before the first read logs itself, including on equal timestamp ties.
   const high = position.watermark ?? records.auditEntries.reduce((id, a) => a.id > id ? a.id : id, '');
   function recent<T extends { id: string }>(rows: T[], date: (row: T) => string, direction = -1) {
-    return rows.filter(row => Date.parse(date(row)) > cutoff)
-      .sort((a, b) => direction * (Date.parse(date(a)) - Date.parse(date(b)) || a.id.localeCompare(b.id)));
+    const selected: { row: T; time: number }[] = [];
+    for (const row of rows) {
+      const time = Date.parse(date(row));
+      if (time > cutoff) selected.push({ row, time });
+    }
+    selected.sort((a, b) => direction * (a.time - b.time || a.row.id.localeCompare(b.row.id)));
+    return selected.map(entry => entry.row);
   }
   const sources = kinds.has('source') ? recent(records.sources, s => s.createdAt) : [];
   const entities = kinds.has('entity') ? recent(records.entities, e => e.updatedAt) : [];
@@ -73,8 +84,7 @@ export function changesPage(
   let n = 0;
   for (let i = 0; n < end && (sources[i] || entities[i] || claims[i]); i++) {
     if (sources[i] && n++ >= position.offset) {
-      const { pages, pageRanges, ...summary } = sources[i] as typeof sources[number] & { pageRanges?: unknown };
-      page.sources.push(readSources ? summary : { ...summary, preview: '' });
+      page.sources.push(sourceSummary(sources[i]!, readSources));
     }
     if (n < end && entities[i] && n++ >= position.offset) page.entities.push(entities[i]!);
     if (n < end && claims[i] && n++ >= position.offset) page.claims.push(claims[i]!);

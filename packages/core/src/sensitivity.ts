@@ -2,7 +2,7 @@ import { DEFAULT_SENSITIVITY, SENSITIVITY_LABELS, type PrincipalContext, type Se
 
 export const MOST_RESTRICTIVE_RANK = 3;
 
-export function restrictiveness(label: string): number {
+export function restrictiveness(label: unknown): number {
   switch (label) {
     case 'shareable':
       return 0;
@@ -13,6 +13,10 @@ export function restrictiveness(label: string): number {
     default:
       return MOST_RESTRICTIVE_RANK;
   }
+}
+
+export function isSensitivityLabel(value: unknown): value is SensitivityLabel {
+  return SENSITIVITY_LABELS.some(label => label === value);
 }
 
 export function isAtMostAsRestrictiveAs(a: string, b: string): boolean {
@@ -33,5 +37,5 @@ export function canPrincipalReadSensitivity(
   label: string,
 ): boolean {
   const ceiling = typeof principal === 'string' ? principal : principal?.maxSensitivity;
-  return SENSITIVITY_LABELS.some((s) => s === ceiling) && isAtMostAsRestrictiveAs(label, ceiling);
+  return isSensitivityLabel(ceiling) && isAtMostAsRestrictiveAs(label, ceiling);
 }

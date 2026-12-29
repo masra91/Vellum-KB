@@ -46,15 +46,6 @@ export type ConnectionScope =
   | 'review_decide'
   | 'admin';
 
-/** One federated OIDC/OAuth identity bound to a Vellum principal (Microsoft first; Google & Apple plug in). */
-export interface FederatedIdentity {
-  provider: Exclude<AuthProvider, 'api_token'>;
-  issuer: string;
-  subject: string;
-  displayName?: string;
-  linkedAt: string;
-}
-
 export interface PrincipalContext {
   tenantId: TenantId;
   principalId: PrincipalId;
@@ -377,17 +368,6 @@ export interface WorkItem {
   createdBy: PrincipalId;
   createdAt: string;
   updatedAt: string;
-}
-
-export interface ServerSeenMeta {
-  connectionId: string;
-  principalId: PrincipalId;
-  workItemId: string;
-  leaseToken: string;
-  attempt: number;
-  inputRefsGiven: string[];
-  instructionVersion: string;
-  checksPassed: string[];
 }
 
 export interface AgentClaimedMeta {

@@ -1,4 +1,7 @@
-import { fenceUntrustedSource, newUlid } from '@vellum/core';
+import {
+  committedClaim, committedEntity, fenceUntrustedSource, newUlid, queuedWork, queueStats,
+  releaseLease, validateConfidence as confidence, workOrder,
+} from '@vellum/core';
 import type {
   ClaimWorkInput,
   CommitWorkInput,
@@ -15,36 +18,10 @@ import { MAX_FILE_BYTES } from './fileExtraction.js';
 
 export const workKinds = ['work', 'source', 'entity', 'claim'] as const;
 export function stats(tx: Tx): QueueStats {
-  const q: QueueStats = {
-    spaceId: tx.spaceId,
-    queued: 0,
-    leased: 0,
-    done: 0,
-    needsReview: 0,
-    deadLetter: 0,
-    cancelled: 0,
-    oldestQueuedAt: null,
-  };
-  for (const w of tx.all('work')) {
-    q[w.status === 'dead_letter' ? 'deadLetter' : w.status === 'needs_review' ? 'needsReview' : w.status]++;
-    if (w.status === 'queued' && (!q.oldestQueuedAt || w.createdAt < q.oldestQueuedAt))
-      q.oldestQueuedAt = w.createdAt;
-  }
-  return q;
+  return queueStats(tx.spaceId, tx.all('work'));
 }
 export function makeWork(tx: Tx, input: EnqueueWorkInput) {
-  const { tenantId, spaceId, now } = tx;
-  const {
-    type,
-    inputRefs,
-    payload = {},
-    priority = 0,
-    dependsOn = [],
-    instructionVersion = 'v1',
-    maxAttempts = 3,
-    idempotencyKey,
-    parentWorkItemId,
-  } = input;
+  const { inputRefs, dependsOn = [], maxAttempts = 3, parentWorkItemId } = input;
   check(
     input.why?.trim() && Number.isSafeInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= 20,
     'Invalid work parameters',
@@ -61,35 +38,12 @@ export function makeWork(tx: Tx, input: EnqueueWorkInput) {
     if (source) check(source.status === 'accepted', 'Source requires approval');
     tx.require(source ? 'source' : 'entity', ref);
   }
-  const item: WorkItem = {
-    tenantId,
-    spaceId,
-    id: id(),
-    type,
-    inputRefs,
-    payload,
-    priority,
-    dependsOn,
-    instructionVersion,
-    maxAttempts,
-    idempotencyKey,
-    depth,
-    baseSequence: tx.head.headSequence,
-    createdAt: now,
-    updatedAt: now,
-    createdBy: tx.actor.principalId,
-    availableAt: now,
-    errors: [],
-    status: 'queued',
-    attempt: 0,
-    etag: id(),
-  };
+  const item = queuedWork(input, tx.head, tx.actor.principalId, depth, maxAttempts, tx.now, id);
   tx.put('work', item.id, item);
   return item;
 }
 export function transition(tx: Tx, w: WorkItem, status: WorkItemStatus) {
-  const { leasedAt, leasedByConnection, leasedByPrincipal, leaseToken, leaseExpiresAt, ...rest } = w;
-  const updated = { ...rest, status, updatedAt: tx.now, etag: id() };
+  const updated = releaseLease(w, status, tx.now, id());
   tx.put('work', w.id, updated);
   return updated;
 }
@@ -107,9 +61,7 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
         (!input.capabilities?.length || input.capabilities.includes(w.type)) &&
         w.dependsOn.every((d) => tx.get('work', d)?.status === 'done'),
     )
-    .sort(
-      (a, b) => b.priority - a.priority || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
-    );
+    .sort(workOrder);
   let expired = 0;
   for (const w of candidates) {
     if (w.inputRefs.some((ref) => !tx.visible('entity', ref) && tx.get('source', ref)?.status !== 'accepted'))
@@ -243,10 +195,6 @@ export function review(
   tx.put('review', r.id, record);
   return r.id;
 }
-function confidence(n: number) {
-  check(Number.isFinite(n) && n >= 0 && n <= 1, 'Invalid confidence');
-  return n;
-}
 function extraction(tx: Tx, w: WorkItem, result: WorkCommitExtractedTextInput) {
   const { sourceId, text, pages, method = 'agent_ocr' } = result;
   check(w.type === 'extract_text' && w.inputRefs.includes(sourceId), 'Invalid extraction input reference');
@@ -265,7 +213,8 @@ function extraction(tx: Tx, w: WorkItem, result: WorkCommitExtractedTextInput) {
       text.trim() &&
       !text.includes('\0') &&
       Buffer.byteLength(text) <= MAX_FILE_BYTES &&
-      Buffer.from(text).toString() === text,
+      // Unicode mode matches only unpaired surrogates. Avoid a full UTF-8 round trip.
+      !/[\ud800-\udfff]/u.test(text),
     'Invalid extracted text',
   );
   check(method === 'agent_ocr' || method === 'backend_parser', 'Invalid extraction method');
@@ -387,43 +336,16 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   entities.forEach((e, n) => {
     const i = ids[n]!;
     const previous = tx.get('entity', i);
-    check(!previous || previous.sensitivity === tx.level, 'Sensitivity change requires review');
-    tx.put('entity', i, {
-      ...base,
-      createdAt: previous?.createdAt ?? now,
-      id: i,
-      name: e.name,
-      kind: e.kind,
-      aliases: e.aliases ?? previous?.aliases ?? [],
-      tags: e.tags ?? previous?.tags ?? [],
-      summary: e.summary ?? previous?.summary ?? '',
-      confidence: confidence(e.confidence),
-      version: (previous?.version ?? 0) + 1,
-      sensitivity: tx.level,
-      derivedFrom: [...new Set([...(previous?.derivedFrom ?? []), ...e.derivedFrom])],
-      updatedAt: now,
-    });
+    confidence(e.confidence);
+    tx.put('entity', i, committedEntity(e, previous, { tenantId, spaceId, id: i, sensitivity: tx.level, updatedAt: now }));
   });
   const raisedReviewIds = reviews.map((r) => review(tx, r, w.id));
   const savedClaimIds = claims.map((c) => {
-    const i = id(),
-      derivedFrom = [...new Set(c.quotes.map((q) => q.sourceId))];
-    tx.put('claim', i, {
-      ...base,
-      id: i,
-      subjectEntityId: c.subjectEntityId,
-      statement: c.statement,
-      status: c.status,
-      quotes: c.quotes,
-      confidence: confidence(c.confidence),
-      derivedFrom,
-      sensitivity: tx.level,
-      relatedEntityIds: c.relatedEntityIds ?? [],
-      contradictsClaimIds: c.contradictsClaimIds,
-      createdByConnection: tx.actor.connectionId,
-      workItemId: w.id,
-      updatedAt: now,
-    });
+    const i = id();
+    confidence(c.confidence);
+    const stamp = { tenantId, spaceId, id: i, sensitivity: tx.level, updatedAt: now };
+    const claim = committedClaim(c, stamp, w.id, tx.actor.connectionId);
+    tx.put('claim', i, claim);
     if (c.contradictsClaimIds?.length)
       raisedReviewIds.push(
         review(
@@ -433,7 +355,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
             subjectIds: [i, ...c.contradictsClaimIds],
             question: 'Resolve conflicting claims',
             detail: c.statement,
-            sourceIds: derivedFrom,
+            sourceIds: claim.derivedFrom,
             options: [
               { id: 'keep', label: 'Keep both' },
               { id: 'dispute', label: 'Dispute new claim' },

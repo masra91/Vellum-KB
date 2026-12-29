@@ -95,28 +95,37 @@ function readObjects(pdf: Buffer) {
   return { streams, ordered, count, encrypted: /\/Encrypt\b/.test(raw.slice(start)) };
 }
 
+const utf16be = new TextDecoder('utf-16be');
+const utf16le = new TextDecoder('utf-16le');
+const windows1252 = new TextDecoder('windows-1252');
+
 function decodeString(data: Buffer) {
-  if (data[0] === 0xfe && data[1] === 0xff) return new TextDecoder('utf-16be').decode(data);
-  if (data[0] === 0xff && data[1] === 0xfe) return new TextDecoder('utf-16le').decode(data);
-  if (data[0] === 0 && data.length % 2 === 0) return new TextDecoder('utf-16be').decode(data);
-  return new TextDecoder('windows-1252').decode(data);
+  if (data[0] === 0xff && data[1] === 0xfe) return utf16le.decode(data);
+  if ((data[0] === 0xfe && data[1] === 0xff) || (data[0] === 0 && data.length % 2 === 0))
+    return utf16be.decode(data);
+  return windows1252.decode(data);
 }
 
 const escaped: Record<string, string> = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f' };
 
 function literal(raw: string, pos: number) {
   const start = pos;
-  let depth = 1;
+  let depth = 1, plain = true;
   while (pos < raw.length) {
     const ch = raw[pos++]!;
-    if (ch === '\\') pos++;
+    if (ch === '\\') {
+      plain = false;
+      pos++;
+    }
     else if (ch === '(') depth++;
     else if (ch === ')' && --depth === 0) break;
   }
   if (depth) throw new Error('Unclosed PDF string');
+  const encoded = raw.slice(start, pos - 1);
+  if (plain && !/[\x00\x80-\xff]/.test(encoded)) return { value: encoded, pos };
   // Unescape into the same allocation instead of building a match array for
   // every backslash in a large text object.
-  const value = Buffer.from(raw.slice(start, pos - 1), 'latin1');
+  const value = Buffer.from(encoded, 'latin1');
   let written = 0;
   for (let i = 0; i < value.length; i++) {
     const byte = value[i]!;
@@ -195,7 +204,8 @@ export function extractPdf(bytes: Uint8Array): FileExtraction {
     let remaining = MAX_CONTENT_BYTES;
     const budget = { tokens: MAX_TOKENS };
     const content = new Map<number, string>();
-    const requested = new Set(ordered.flat());
+    const requested = new Set<number>();
+    for (const refs of ordered) for (const ref of refs) requested.add(ref);
     for (const [id, stream] of streams) {
       if (requested.size && !requested.has(id)) continue;
       if (/\/(?:Subtype\s*\/Image|Type\s*\/(?:Metadata|XRef|ObjStm|EmbeddedFile))\b/.test(stream.dict)) continue;

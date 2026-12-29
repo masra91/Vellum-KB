@@ -7,14 +7,19 @@ export function reciprocalRankFuse(
   lists: readonly { ids: readonly string[]; weight?: number }[], k = 60,
 ): { id: string; score: number }[] {
   if (!Number.isFinite(k) || k < 0) throw new RangeError('Invalid RRF constant');
-  const scores = new Map<string, number>();
+  const scores = new Map<string, { id: string; score: number }>();
   for (const { ids, weight = 1 } of lists) {
     if (!Number.isFinite(weight) || weight < 0) throw new RangeError('Invalid RRF weight');
-    if (!weight) continue;
+    if (!weight || !ids.length) continue;
     let rank = 0;
-    for (const id of new Set(ids)) scores.set(id, (scores.get(id) ?? 0) + weight / (k + ++rank));
+    for (const id of new Set(ids)) {
+      const vote = weight / (k + ++rank);
+      const entry = scores.get(id);
+      if (entry) entry.score += vote;
+      else scores.set(id, { id, score: vote });
+    }
   }
-  return [...scores].map(([id, score]) => ({ id, score }))
+  return [...scores.values()]
     .sort((a, b) => b.score - a.score || compare(a.id, b.id));
 }
 
@@ -92,14 +97,15 @@ export const fuzzyWord = (word: string) => /^\p{L}{5,48}$/u.test(word);
  * coverage. Character similarity can order a lead but cannot verify it. */
 export function similar(candidates: SearchCandidate[], terms: string[]) {
   const weights = terms.map(term => {
-    const df = candidates.filter(c => !c.missing.includes(term)).length;
+    let df = 0;
+    for (const c of candidates) if (!c.missing.includes(term)) df++;
     return { term, idf: 1 + Math.log((1 + candidates.length) / (1 + df)), grams: fuzzyWord(term) && bigrams(term) };
   });
   const ranked: { item: SearchCandidate; similarity: number }[] = [];
   for (const item of candidates) {
     const { hit, missing, prefix } = item;
     const tokens = new Set(words(hit.title.slice(0, 512) + ' ' + prefix).filter(fuzzyWord));
-    const sets = [...tokens].map(bigrams);
+    const sets = Array.from(tokens, bigrams);
     let similarity = 0, unsupported = 0;
     for (const { term, idf, grams } of weights) {
       if (!missing.includes(term)) {

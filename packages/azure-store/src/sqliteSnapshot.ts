@@ -11,18 +11,12 @@ async function cacheDir() {
 }
 const schema =
   "CREATE VIRTUAL TABLE docs USING fts5(kind UNINDEXED, id UNINDEXED, title, body, metadata UNINDEXED, tokenize='porter unicode61')";
-export function ftsQuery(input: string) {
-  return (input.slice(0, 2048).match(/[\p{L}\p{N}]+/gu) ?? [])
-    .slice(0, 24)
-    .map((w) => '"' + w.slice(0, 100) + '"')
-    .join(' AND ');
-}
 export const indexPath = (tx: Tx, sequence: number) => tx.prefix + 'index/library-' + sequence + '.db';
 
 // LinkRecord has no sensitivity field. Persist its independent Table label
 // alongside a minimal projection, never infer it from the two endpoints.
 function graphSnapshot(db: DatabaseSync, tx: Tx) {
-  db.exec('BEGIN; CREATE TABLE edges(id TEXT, sensitivity TEXT, data TEXT)');
+  db.exec('CREATE TABLE edges(id TEXT, sensitivity TEXT, data TEXT)');
   const edge = db.prepare('INSERT INTO edges VALUES (?,?,?)');
   for (const l of tx.all('link', true)) {
     const { id, tenantId, spaceId, fromEntityId, toEntityId, sourceIds, confidence } = l;
@@ -32,8 +26,7 @@ function graphSnapshot(db: DatabaseSync, tx: Tx) {
   // Only accepted, ready sources occur in docs. Keep one indexed lookup
   // per ID, also for links written after this snapshot.
   db.exec(`CREATE TABLE graphSources(id TEXT PRIMARY KEY, sensitivity TEXT) WITHOUT ROWID;
-    INSERT INTO graphSources SELECT id, json_extract(metadata,'$.sensitivity') FROM docs WHERE kind='source';
-    COMMIT`);
+    INSERT INTO graphSources SELECT id, json_extract(metadata,'$.sensitivity') FROM docs WHERE kind='source';`);
 }
 
 async function searchGraph(tx: Tx, snapshot?: DatabaseSync): Promise<SearchGraph> {
@@ -66,16 +59,20 @@ async function searchGraph(tx: Tx, snapshot?: DatabaseSync): Promise<SearchGraph
   return { visibleLinks, visibleSource };
 }
 
-async function populate(db: DatabaseSync, tx: Tx, since: number) {
-  db.exec(schema);
+async function populate(db: DatabaseSync, tx: Tx, since: number, includeGraph = false) {
+  // Both snapshot and delta databases are private to this build. Closing
+  // on failure rolls back the whole transaction before it can be published.
+  db.exec('BEGIN; ' + schema);
   // Sparse routing metadata avoids a full Table scan (or reading source
   // bodies) to expand an alias or follow the inverse of a supersession link.
   db.exec('CREATE TABLE routing(kind TEXT, id TEXT, data TEXT)');
   const route = db.prepare('INSERT INTO routing VALUES (?,?,?)');
   const add = db.prepare('INSERT INTO docs VALUES (?,?,?,?,?)');
   for (const s of tx.all('source', true)) {
-    if (s.status !== 'accepted' || tx.row('source', s.id)!.sequence <= since) continue;
-    check(s.sensitivity === tx.row('source', s.id)!.sensitivity, 'Invalid source classification');
+    const row = tx.row('source', s.id)!;
+    if (s.status !== 'accepted' || row.sequence <= since) continue;
+    check(s.tenantId === tx.tenantId && s.spaceId === tx.spaceId && s.sensitivity === row.sensitivity,
+      'Invalid source partition or classification');
     if (s.supersedesSourceId) route.run('source', s.id, JSON.stringify({
       sensitivity: s.sensitivity, supersedesSourceId: s.supersedesSourceId,
     }));
@@ -94,11 +91,15 @@ async function populate(db: DatabaseSync, tx: Tx, since: number) {
     add.run('entity', e.id, name, [e.summary, ...aliases, ...tags].join(' '), JSON.stringify(searchMetadata(e)));
   }
   for (const c of claims) {
+    check(c.tenantId === tx.tenantId && c.spaceId === tx.spaceId &&
+      c.sensitivity === tx.row('claim', c.id)!.sensitivity, 'Invalid claim partition or classification');
     const subject = entities.get(c.subjectEntityId);
     const title = subject && rank(subject.sensitivity) <= rank(c.sensitivity) ? subject.name : c.statement;
     add.run('claim', c.id, title, [c.statement, ...c.quotes.map(q => q.quote)].join(' '),
       JSON.stringify(searchMetadata(c)));
   }
+  if (includeGraph) graphSnapshot(db, tx);
+  db.exec('COMMIT');
 }
 export async function buildSnapshot(tx: Tx) {
   const seq = tx.head.headSequence;
@@ -108,8 +109,7 @@ export async function buildSnapshot(tx: Tx) {
     const path = dir + '/library.db';
     const db = new DatabaseSync(path);
     try {
-      await populate(db, tx, -1);
-      graphSnapshot(db, tx);
+      await populate(db, tx, -1, true);
     } finally {
       db.close();
     }
@@ -122,7 +122,24 @@ export async function buildSnapshot(tx: Tx) {
     await rm(dir, { recursive: true, force: true });
   }
 }
-async function cached(tx: Tx) {
+// Share only the verified file, never a connection, routes or caller grants.
+// Evict on success and failure so later requests recheck integrity and can retry.
+const loads = new WeakMap<Tx['db']['container'], Map<string, Promise<string>>>();
+function cached(tx: Tx) {
+  const { container } = tx.db;
+  let pending = loads.get(container);
+  if (!pending) {
+    pending = new Map();
+    loads.set(container, pending);
+  }
+  const key = JSON.stringify([tx.pk, tx.head.indexSequence, tx.head.indexHash]);
+  const existing = pending.get(key);
+  if (existing) return existing;
+  const load = loadSnapshot(tx).finally(() => pending.delete(key));
+  pending.set(key, load);
+  return load;
+}
+async function loadSnapshot(tx: Tx) {
   const hash = tx.head.indexHash!;
   const path = (await cacheDir()) + '/' + digest(tx.pk + hash) + '.db';
   if (
@@ -186,6 +203,7 @@ export async function searchIndex(
       routes(delta);
     }
     function* read(request: FtsRequest) {
+      request = { ...request, deferSnippets: true };
       if (snapshot) {
         const metadata = legacy;
         for (const item of readFts(snapshot, 'docs', request,

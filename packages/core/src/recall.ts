@@ -48,8 +48,8 @@ const stop = new Set('a an the and or of for in on to at by with from is are was
 export function words(text: string): string[] {
   return text.toLowerCase().match(word) ?? [];
 }
-export function significantTerms(text: string) {
-  const all = [...new Set(words(text))];
+export function significantTerms(tokens: string[]) {
+  const all = [...new Set(tokens)];
   const terms = all.filter(t => !stop.has(t));
   return terms.length ? terms : all;
 }
@@ -58,7 +58,7 @@ export function significantTerms(text: string) {
 // to find the tightest span covering the most distinct terms. Break ties in
 // favor of rarer terms so a repeated header cannot swamp a specific attribute.
 function cluster(raw: string, query: string, length: number) {
-  const queryTerms = new Set(significantTerms(query).slice(0, 32));
+  const queryTerms = new Set(significantTerms(words(query)).slice(0, 32));
   const frequency = new Map<string, number>();
   for (const m of raw.matchAll(word)) {
     const term = m[0].toLowerCase();

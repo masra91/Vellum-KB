@@ -241,6 +241,7 @@ describe('immutable originals and transactional OCR', () => {
     input.bytes[12] = 42;
     await expect(store.addFileSource(p, input)).rejects.toThrow(/conflict/);
     const downloaded = (await store.getSourceFile(p, spaceId, id, why))!;
+    expect(downloaded.bytes.buffer.byteLength).toBe(downloaded.bytes.byteLength);
     downloaded.bytes.fill(0);
     downloaded.source.pages![0]!.text = 'tamper';
     const next = (await store.getSourceFile(p, spaceId, id, why))!;
