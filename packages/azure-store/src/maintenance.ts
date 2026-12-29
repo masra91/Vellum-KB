@@ -100,17 +100,20 @@ export function gcOrphanBlobs(
   });
 }
 
+// Keep the existing maintenance entry point for expiring authentication records.
 export async function gcExpiredOAuthCodes(tokens: TableClient) {
   const now = Date.now();
-  for await (const row of tokens.listEntities<{ expires: number }>({
-    queryOptions: { filter: "PartitionKey eq 'code'" },
-  })) {
-    if (!row.rowKey || !row.etag || !(row.expires <= now)) continue;
-    try {
-      await tokens.deleteEntity('code', row.rowKey, { etag: row.etag });
-    } catch (e) {
-      // Another replica may have consumed or collected it since the scan.
-      if (status(e) !== 404 && status(e) !== 412) throw e;
+  for (const partitionKey of ['code', 'session-revoked']) {
+    for await (const row of tokens.listEntities<{ expires: number }>({
+      queryOptions: { filter: "PartitionKey eq '" + partitionKey + "'" },
+    })) {
+      if (!row.rowKey || !row.etag || !(row.expires <= now)) continue;
+      try {
+        await tokens.deleteEntity(partitionKey, row.rowKey, { etag: row.etag });
+      } catch (e) {
+        // Another replica may have consumed or collected it since the scan.
+        if (status(e) !== 404 && status(e) !== 412) throw e;
+      }
     }
   }
 }

@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { TableClient } from '@azure/data-tables';
 import type { PrincipalContext, ConnectionScope, SpaceStore } from '@vellum/core/contracts';
-import { check, segment } from '../storage.js';
+import { check, digest, segment, status } from '../storage.js';
 import { allowlist, linkedPrincipal, type Provider, type Identity } from './allowlist.js';
 import { equal, verifyBearerToken } from './bearerTokens.js';
 import {
@@ -86,7 +86,15 @@ export function createAzureAuthResolver(options: AuthOptions) {
   const fed = createFederatedAuth(origin, jwt, providers);
   const oauth = createMcpOAuth(origin, signingKey, jwt, tokens, allowed);
   async function session(req: IncomingMessage) {
-    const claims = await jwt.verify('session', readCookie(req, sessionCookie));
+    const token = readCookie(req, sessionCookie);
+    const claims = await jwt.verify('session', token);
+    const revocationKey = digest(token);
+    const revoked = await tokens.getEntity('session-revoked', revocationKey).catch((error: unknown) => {
+      const storageError = error as { code?: string; details?: { odataError?: { code?: string } } };
+      const code = storageError?.details?.odataError?.code ?? storageError?.code;
+      if (status(error) !== 404 || code !== 'ResourceNotFound') throw error;
+    });
+    check(!revoked, 'Session revoked');
     const identity = claims.identity as Identity;
     const principalId = await linkedPrincipal(options.links, tenantId, identity);
     check(
@@ -105,7 +113,7 @@ export function createAzureAuthResolver(options: AuthOptions) {
       maxSensitivity: 'embargoed',
       trustedDirectAdd: true,
     };
-    return { principal, csrf: claims.csrf };
+    return { principal, csrf: claims.csrf, revocationKey, expires: claims.exp! * 1000 };
   }
   async function deny(reason: string) {
     await options.audit.appendAudit({
@@ -231,7 +239,13 @@ export function createAzureAuthResolver(options: AuthOptions) {
         }
         if (get && path === '/auth/csrf') return json({ csrfToken: (await session(req)).csrf });
         if (post && path === '/auth/logout') {
-          csrf(req, (await session(req)).csrf);
+          const current = await session(req);
+          csrf(req, current.csrf);
+          await tokens.upsertEntity({
+            partitionKey: 'session-revoked',
+            rowKey: current.revocationKey,
+            expires: current.expires,
+          }, 'Replace');
           res.setHeader('Set-Cookie', cookie(sessionCookie));
           return json({ ok: true });
         }
