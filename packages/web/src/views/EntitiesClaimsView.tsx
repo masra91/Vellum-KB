@@ -233,7 +233,7 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
                     </button>
                   </div>
 
-                  <div className="contradiction-grid">
+                  <div className="contradiction-grid paired-grid">
                     {[left, right].map((side, sideIdx) => (
                       <div key={side.id} className="contradiction-side stack">
                         <div className="split-row wrap" style={{ gap: 6 }}>

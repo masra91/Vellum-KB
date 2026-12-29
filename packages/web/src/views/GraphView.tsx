@@ -571,7 +571,7 @@ export const GraphView = React.memo(function GraphView({
           </button>
         </div>
 
-        <div className="graph-inspector__body">
+        <div className="graph-inspector__body detail-body">
           <div>
             <p style={{ margin: '0 0 10px', fontSize: '0.86rem', color: 'var(--ink-2)', lineHeight: 1.55 }}>
               {entity.summary}

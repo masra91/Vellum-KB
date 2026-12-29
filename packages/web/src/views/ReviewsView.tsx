@@ -149,7 +149,7 @@ export const ReviewsView = React.memo(function ReviewsView({
                       ))}
                     </div>
 
-                    <div className="review-decision-box">
+                    <div className="review-decision-box paired-grid">
                       {(['why', 'note'] as const).map((key) => (
                         <div key={key} className="field">
                           <label htmlFor={`${key}-${rev.id}`} className="field__label">

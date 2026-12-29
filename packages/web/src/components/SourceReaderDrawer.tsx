@@ -192,7 +192,7 @@ export const SourceReaderDrawer = React.memo(function SourceReaderDrawer({
           </button>
         </div>
 
-        <div className="drawer-panel__body">
+        <div className="drawer-panel__body detail-body">
           {error && (
             <ErrorBanner>{error}</ErrorBanner>
           )}

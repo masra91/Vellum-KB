@@ -320,7 +320,7 @@ const AuditRow = React.memo(function AuditRow({ entry, expanded, onToggle }: {
       )}
 
       {expanded && (
-        <div className="audit-verify-grid">
+        <div className="audit-verify-grid paired-grid">
           <Verification side="server" title="Server Seen" note="Authoritative · Verified" data={entry.serverSeen} />
           <Verification side="agent" title="Agent Claimed" note="Self-reported · Unverified" data={entry.agentClaimed} />
         </div>

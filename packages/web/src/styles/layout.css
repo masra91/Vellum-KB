@@ -330,7 +330,6 @@
   color: var(--stone);
   margin: 0 0 4px;
 }
-.page-header__title, .overview-hero__greeting { line-height: 1.15; }
 .page-header__title { font-size: 1.85rem; }
 
 .page-header__subtitle {

@@ -92,7 +92,7 @@ export const SourcesView = React.memo(function SourcesView({
           Clear your filters or add a new immutable source to this space.
         </EmptyState>
       ) : (
-        <div className="sources-grid">
+        <div className="sources-grid paired-grid">
           {filtered.map((src) => (
             <button
               key={src.id}

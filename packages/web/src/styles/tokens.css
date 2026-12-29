@@ -179,6 +179,7 @@ body::after {
   min-height: 100vh;
 }
 h1, h2, h3, p, pre { margin: 0; }
+h1 { line-height: 1.15; }
 
 h1, h2, h3, .font-voice {
   font-family: var(--voice);
@@ -186,7 +187,7 @@ h1, h2, h3, .font-voice {
   letter-spacing: -0.01em;
 }
 .font-mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
-button, [role="button"] { cursor: pointer; }
+button, .btn, [role="button"] { cursor: pointer; }
 button, input, select, textarea { font-family: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--slate); outline-offset: 2px; }
 
