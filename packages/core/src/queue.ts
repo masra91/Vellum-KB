@@ -1,3 +1,4 @@
+import { committedClaim, committedEntity, queuedWork, releaseLease, workOrder } from './storeRecords.js';
 import { randomUUID } from 'node:crypto';
 import type {
   ClaimWorkInput,
@@ -25,9 +26,7 @@ function after(seconds: number) {
 }
 
 export function transition(item: WorkItem, status: WorkItemStatus): WorkItem {
-  const { leaseToken, leasedByConnection, leasedByPrincipal, leasedAt, leaseExpiresAt, ...rest } =
-    sanitizeWorkItem(item);
-  return { ...rest, status, etag: newUlid(), updatedAt: now() };
+  return releaseLease(sanitizeWorkItem(item), status, now(), newUlid());
 }
 
 export function enqueue(op: Operation, input: EnqueueWorkInput): WorkItem {
@@ -52,29 +51,7 @@ export function enqueue(op: Operation, input: EnqueueWorkInput): WorkItem {
     if (!d.work.has(id)) throw new Error('Missing dependency');
     op.requireVisible(id);
   }
-  const ts = now();
-  const work: WorkItem = {
-    ...d.key,
-    id: newUlid(),
-    type: input.type,
-    status: 'queued',
-    depth,
-    priority: input.priority ?? 0,
-    inputRefs: input.inputRefs,
-    instructionVersion: input.instructionVersion ?? 'v1',
-    payload: input.payload ?? {},
-    dependsOn: input.dependsOn ?? [],
-    baseSequence: d.space.headSequence,
-    attempt: 0,
-    maxAttempts,
-    availableAt: ts,
-    etag: newUlid(),
-    idempotencyKey: input.idempotencyKey,
-    errors: [],
-    createdBy: op.principal.principalId,
-    createdAt: ts,
-    updatedAt: ts,
-  };
+  const work = queuedWork(input, d.space, op.principal.principalId, depth, maxAttempts, now(), newUlid);
   d.saveWork(work, parent && d.label(parent.id));
   op.requireVisible(work.id);
   return work;
@@ -147,7 +124,7 @@ export function claim(op: Operation, input: ClaimWorkInput): ClaimWorkResult | n
       ((item.status === 'queued' && Date.parse(item.availableAt) <= time) ||
         (item.status === 'leased' && Date.parse(item.leaseExpiresAt!) <= time)),
   );
-  ready.sort((a, b) => b.priority - a.priority || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+  ready.sort(workOrder);
   for (const item of ready) {
     if (item.attempt >= item.maxAttempts) {
       const dead = transition(item, 'dead_letter');
@@ -325,57 +302,29 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
       op.requireVisible(id);
       if (prior.name !== entity.name || prior.kind !== entity.kind) throw new Error('Entity merge requires review');
     }
-    const derivedFrom = [...new Set([...(prior?.derivedFrom ?? []), ...entity.derivedFrom])];
-    const sensitivity = classification(derivedFrom);
-    if (prior && prior.sensitivity !== sensitivity) throw new Error('Sensitivity change requires review');
-    d.saveEntity({
-      ...d.key,
-      id,
-      name: entity.name,
-      kind: entity.kind,
-      derivedFrom,
-      confidence: entity.confidence,
-      aliases: entity.aliases ?? prior?.aliases ?? [],
-      tags: entity.tags ?? prior?.tags ?? [],
-      summary: entity.summary ?? prior?.summary ?? '',
-      reviewState: 'unreviewed',
-      sensitivity,
-      createdAt: prior?.createdAt ?? ts,
-      updatedAt: ts,
-      version: (prior?.version ?? 0) + 1,
-    });
+    const sensitivity = classification([...(prior?.derivedFrom ?? []), ...entity.derivedFrom]);
+    d.saveEntity(committedEntity(entity, prior, { ...d.key, id, sensitivity, updatedAt: ts }));
     return id;
   });
   if (new Set(savedEntityIds).size !== savedEntityIds.length) throw new Error('Duplicate entity id');
   const savedClaimIds = (result.claims ?? []).map((claim) => {
     const id = newUlid();
-    const derivedFrom = [...new Set(claim.quotes.map((q) => q.sourceId))];
+    const derivedFrom = claim.quotes.map(q => q.sourceId);
     const relatedEntityIds = claim.relatedEntityIds ?? [];
     const entities = [claim.subjectEntityId, ...relatedEntityIds];
     entities.forEach(requireEntity);
     const conflicts = claim.contradictsClaimIds ?? [];
     if (conflicts.some((cid) => !d.claims.has(cid))) throw new Error('Missing conflicting claim');
-    d.saveClaim({
-      ...claim,
-      ...d.key,
-      id,
-      derivedFrom,
-      relatedEntityIds,
-      createdByConnection: connection,
-      sensitivity: classification([...derivedFrom, ...entities, ...conflicts]),
-      reviewState: 'unreviewed',
-      workItemId: item.id,
-      createdAt: ts,
-      updatedAt: ts,
-    });
+    const sensitivity = classification([...derivedFrom, ...entities, ...conflicts]);
+    d.saveClaim(committedClaim(claim, { ...d.key, id, sensitivity, updatedAt: ts }, item.id, connection));
     return id;
   });
   const savedLinkIds = (result.links ?? []).map((link) => {
     requireEntity(link.fromEntityId);
     requireEntity(link.toEntityId);
     const id = newUlid();
-    d.saveLink({ ...link, ...d.key, id, reviewState: 'unreviewed', createdAt: ts });
-    d.labels.set(id, classification([link.fromEntityId, link.toEntityId, ...link.sourceIds]));
+    const sensitivity = classification([link.fromEntityId, link.toEntityId, ...link.sourceIds]);
+    d.saveLink({ ...link, ...d.key, id, reviewState: 'unreviewed', createdAt: ts }, sensitivity);
     return id;
   });
   const reviews = [...(result.reviews ?? [])];
@@ -405,8 +354,7 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
       raisedByConnection: connection,
       workItemId: item.id,
       createdAt: ts,
-    });
-    d.labels.set(id, sensitivity);
+    }, sensitivity);
     return id;
   });
   // A result may cite additional, more restricted sources than the original lease.

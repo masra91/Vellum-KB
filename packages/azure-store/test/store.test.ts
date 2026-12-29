@@ -4,7 +4,8 @@ import type { PrincipalContext, CommitWorkInput } from '@vellum/core/contracts';
 import { AzureSpaceStore } from '../src/azureSpaceStore.js';
 import { backupSpaceTablesToBlob, gcOrphanBlobs, rebuildSpaceIndex } from '../src/maintenance.js';
 import { emulator } from './emulator.js';
-import { hashInput, rank } from '../src/storage.js';
+import { searchIndex, indexPath } from '../src/sqliteSnapshot.js';
+import { hashInput, rank, Tx } from '../src/storage.js';
 import { readdir } from 'node:fs/promises';
 const clients = emulator();
 const p: PrincipalContext = {
@@ -596,5 +597,56 @@ test('paginates knowledge before audits without hydrating page blobs or chasing 
     expect(downloads).not.toHaveBeenCalled();
   } finally {
     downloads.mockRestore();
+  }
+});
+
+test('coalesces cold snapshot I/O, retries corrupt downloads and keeps independent clearances', async () => {
+  const { store, spaceId, tenantId, source, input } = await fixture();
+  await store.addSource(p, { ...input, sensitivity: 'confidential', content: 'Apples hidden canary' });
+  const seq = await rebuildSpaceIndex(store, tenantId, spaceId);
+  const open = async (actor: PrincipalContext) => {
+    const tx = new Tx(store.db, tenantId, spaceId, actor);
+    await tx.open();
+    tx.authorize(actor, 'read');
+    return tx;
+  };
+  const owner = await open(p), reader = await open({ ...p, maxSensitivity: 'internal' });
+  const blob = clients.container.getBlobClient(indexPath(owner, seq));
+  const download = vi.spyOn(blob, 'downloadToBuffer').mockResolvedValueOnce(Buffer.from('corrupt'));
+  const lookup = vi.spyOn(clients.container, 'getBlobClient').mockReturnValue(blob);
+  const read = (tx: Tx) => searchIndex(tx, 'apples');
+  try {
+    const failures = await Promise.allSettled([read(owner), read(reader)]);
+    for (const failure of failures) expect(failure).toMatchObject({
+      status: 'rejected', reason: new Error('Snapshot integrity failure'),
+    });
+    expect(download).toHaveBeenCalledTimes(1);
+    const [restricted, full] = await Promise.all([read(reader), read(owner)]);
+    expect(download).toHaveBeenCalledTimes(2);
+    expect(full.hits).toHaveLength(2);
+    expect(restricted).toMatchObject({ hits: [{ id: source.id }], withheldCount: 1 });
+    expect(JSON.stringify(restricted)).not.toContain('canary');
+    expect((await read(reader)).hits).toEqual(restricted.hits);
+    expect(download).toHaveBeenCalledTimes(2);
+  } finally {
+    lookup.mockRestore();
+    download.mockRestore();
+  }
+});
+
+test('single-source reads avoid partition scans and withhold restricted or missing IDs', async () => {
+  const { store, source, spaceId, input } = await fixture();
+  const low = { ...p, maxSensitivity: 'shareable' as const };
+  const scan = vi.spyOn(clients.table, 'listEntities');
+  try {
+    expect((await store.getSource(p, spaceId, source.id))?.rawContent).toBe(input.content);
+    const read = (actor: PrincipalContext, id: string) => store.getSourcePassage(actor, spaceId, id, {}, why);
+    expect((await read(p, source.id))?.passage).toContain(input.content);
+    expect(await read(low, source.id)).toBeNull();
+    expect(await read(p, 'not/a/segment')).toBeNull();
+    expect(await read(p, randomUUID())).toBeNull();
+    expect(scan).not.toHaveBeenCalled();
+  } finally {
+    scan.mockRestore();
   }
 });

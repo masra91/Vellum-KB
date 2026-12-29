@@ -1,3 +1,4 @@
+import { queueStats } from './storeRecords.js';
 import type {
   AddFileSourceInput,
   SourceRecord,
@@ -8,13 +9,12 @@ import type {
   EntityRecord,
   LinkRecord,
   PrincipalContext,
-  QueueStats,
   ReviewRecord,
   SensitivityLabel,
   SpaceRecord,
   WorkItem,
 } from './contracts.js';
-import { extractTextDeterministic, type validateFileUpload } from './fileSources.js';
+import { uploadedSource, type prepareFileUpload } from './fileSources.js';
 import { SqliteFtsIndex } from './ftsIndex.js';
 import { canPrincipalReadSensitivity, mostRestrictive } from './sensitivity.js';
 import { sanitizeAuditEntry } from './workErrors.js';
@@ -28,20 +28,43 @@ export function auditFacts({ serverSeen, connectionId, principalId }: AuditInput
   return { ...serverSeen, connectionId, principalId };
 }
 
+// Domain rows are immutable after insertion. Remember only touched keys,
+// including multiple writes to the same key, then unwind in reverse order.
+type Journal = { undo?: (() => void)[] };
+
+class Rows<T> extends Map<string, T> {
+  constructor(private readonly journal: Journal) { super(); }
+
+  override set(id: string, value: T) {
+    if (this.journal.undo) {
+      const prior = this.get(id);
+      this.journal.undo.push(() => prior === undefined ? super.delete(id) : super.set(id, prior));
+    }
+    return super.set(id, value);
+  }
+
+  override delete(id: string) {
+    const prior = this.get(id);
+    if (prior !== undefined) this.journal.undo?.push(() => super.set(id, prior));
+    return super.delete(id);
+  }
+}
+
 export class Partition {
+  private readonly journal: Journal = {};
   readonly index = new SqliteFtsIndex();
-  sources = new Map<string, SourceContent>();
-  replacements = new Map<string, SourceRecord>();
-  originals = new Map<string, Uint8Array>();
-  skipExtraction = new Set<string>();
-  entities = new Map<string, EntityRecord>();
-  claims = new Map<string, ClaimRecord>();
-  links = new Map<string, LinkRecord>();
-  reviews = new Map<string, ReviewRecord>();
-  directives = new Map<string, DirectiveRecord>();
-  work = new Map<string, WorkItem>();
-  labels = new Map<string, SensitivityLabel>();
-  receipts = new Map<string, { hash: string; response: unknown; subjectIds: AuditEntry['subjectIds'] }>();
+  readonly sources = new Rows<SourceContent>(this.journal);
+  readonly replacements = new Rows<SourceRecord>(this.journal);
+  readonly originals = new Rows<Uint8Array>(this.journal);
+  readonly skipExtraction = new Rows<true>(this.journal);
+  readonly entities = new Rows<EntityRecord>(this.journal);
+  readonly claims = new Rows<ClaimRecord>(this.journal);
+  readonly links = new Rows<LinkRecord>(this.journal);
+  readonly reviews = new Rows<ReviewRecord>(this.journal);
+  readonly directives = new Rows<DirectiveRecord>(this.journal);
+  readonly work = new Rows<WorkItem>(this.journal);
+  readonly labels = new Rows<SensitivityLabel>(this.journal);
+  readonly receipts = new Rows<{ hash: string; response: unknown; subjectIds: AuditEntry['subjectIds'] }>(this.journal);
   audit: AuditEntry[] = [];
 
   constructor(public space: SpaceRecord) {}
@@ -50,29 +73,26 @@ export class Partition {
     return { tenantId: this.space.tenantId, spaceId: this.space.spaceId };
   }
 
-  /** All rows are immutable once inserted. Stage replacement rows and audit appends with SQLite. */
-  draft(): Partition {
-    return Object.assign(Object.create(Partition.prototype) as Partition, this, {
-      space: { ...this.space },
-      skipExtraction: new Set(this.skipExtraction),
-      sources: new Map(this.sources),
-      replacements: new Map(this.replacements),
-      originals: new Map(this.originals),
-      entities: new Map(this.entities),
-      claims: new Map(this.claims),
-      links: new Map(this.links),
-      reviews: new Map(this.reviews),
-      directives: new Map(this.directives),
-      work: new Map(this.work),
-      labels: new Map(this.labels),
-      receipts: new Map(this.receipts),
-      audit: this.audit.slice(),
-    });
+  transaction<T>(apply: () => T) {
+    if (this.journal.undo) throw new Error('Nested partition write');
+    const space = this.space, length = this.audit.length;
+    const undo: (() => void)[] = [];
+    this.journal.undo = undo;
+    try {
+      return this.index.transaction(apply);
+    } catch (error) {
+      for (let i = undo.length - 1; i >= 0; i--) undo[i]!();
+      this.space = space;
+      this.audit.length = length;
+      throw error;
+    } finally {
+      this.journal.undo = undefined;
+    }
   }
 
   advance() {
-    this.space.indexSequence = ++this.space.headSequence;
-    this.space.updatedAt = now();
+    const headSequence = this.space.headSequence + 1;
+    this.space = { ...this.space, headSequence, indexSequence: headSequence, updatedAt: now() };
     this.index.setMeta('indexSequence', this.space.indexSequence);
     return this.space.headSequence;
   }
@@ -124,54 +144,33 @@ export class Partition {
   /** Takes ownership of the validated private byte snapshot. */
   insertFile(
     principal: PrincipalContext,
-    input: AddFileSourceInput,
-    file: ReturnType<typeof validateFileUpload>,
+    input: Omit<AddFileSourceInput, 'bytes'>,
+    { bytes, file, extract }: ReturnType<typeof prepareFileUpload>,
     id = newUlid(),
     createdAt = now(),
   ) {
     if (this.sources.has(id) || this.originals.has(id)) throw new Error('Duplicate source id');
-    const extracted = extractTextDeterministic(file.mimeType, input.bytes);
+    const extracted = extract();
     const prefix = [this.space.tenantId, this.space.spaceId, 'sources', id].map(encodeURIComponent).join('/');
-    const source: SourceRecord = {
-      ...this.key,
-      id,
-      title: input.title ?? file.filename,
-      kind: input.kind ?? 'document',
-      origin: input.origin ?? 'upload',
+    const source = uploadedSource(principal, input, file, extracted, {
+      ...this.key, id, createdAt, title: input.title ?? file.filename,
       sensitivity: input.sensitivity ?? this.space.defaultSensitivity,
-      status: principal.trustedDirectAdd === true ? 'accepted' : 'pending_review',
       authoredByAgent: input.authoredByAgent ?? input.kind === 'agent-note',
-      addedBy: principal.principalId,
-      connectionId: principal.connectionId,
-      contentHash: file.sha256,
-      byteLength: file.byteLength,
-      mimeType: file.mimeType,
-      originalFilename: file.filename,
-      blobRef: prefix + '/original',
-      originalBlobRef: prefix + '/original',
-      textBlobRef: prefix + '/text.txt',
-      preview: extracted.text.slice(0, 240),
-      extractionStatus: extracted.status,
-      extractionMethod: extracted.method,
-      extractionConfidence: extracted.confidence,
-      pages: extracted.pages,
-      pageCount: extracted.pageCount,
-      idempotencyKey: input.idempotencyKey,
-      createdAt,
-    };
-    this.originals.set(id, input.bytes);
+      blobRef: prefix + '/original', textBlobRef: prefix + '/text.txt', preview: extracted.text.slice(0, 240),
+    });
+    this.originals.set(id, bytes);
     this.saveSource({ source, rawContent: extracted.text });
     return source;
   }
 
-  saveLink(link: LinkRecord) {
+  saveLink(link: LinkRecord, sensitivity = this.classify([link.fromEntityId, link.toEntityId, ...link.sourceIds])) {
     this.index.upsertLink(link);
     this.links.set(link.id, link);
-    this.labels.set(link.id, this.classify([link.fromEntityId, link.toEntityId, ...link.sourceIds]));
+    this.labels.set(link.id, sensitivity);
   }
-  saveReview(review: ReviewRecord) {
+  saveReview(review: ReviewRecord, sensitivity = this.classify([...review.sourceIds, ...review.subjectIds])) {
     this.reviews.set(review.id, review);
-    this.labels.set(review.id, this.classify([...review.sourceIds, ...review.subjectIds]));
+    this.labels.set(review.id, sensitivity);
   }
   saveWork(work: WorkItem, inherited?: SensitivityLabel) {
     this.work.set(work.id, work);
@@ -214,11 +213,20 @@ export class Operation {
     const label = this.data.label(id);
     return label !== undefined && this.canRead(label);
   }
+  readSource(id: string) {
+    const row = this.data.sources.get(id);
+    if (!row || this.visible(id)) return row ?? null;
+    this.outcome = 'withheld_by_sensitivity';
+    return null;
+  }
   requireVisible(id: string) {
     if (!this.visible(id)) throw new Error('Missing reference or sensitivity ceiling exceeded');
   }
   readableAudit(entry: AuditEntry) {
-    return Object.values(entry.subjectIds).every((id) => this.data.label(id) === undefined || this.visible(id));
+    return Object.values(entry.subjectIds).every(id => {
+      const label = this.data.label(id);
+      return label === undefined || this.canRead(label);
+    });
   }
   filter<T extends { id: string }>(items: Iterable<T>) {
     const visible: T[] = [];
@@ -280,25 +288,11 @@ export class Operation {
     return response;
   }
 
-  stats(): QueueStats {
-    const stats: QueueStats = {
-      spaceId: this.data.space.spaceId,
-      queued: 0,
-      leased: 0,
-      done: 0,
-      needsReview: 0,
-      deadLetter: 0,
-      cancelled: 0,
-      oldestQueuedAt: null,
-    };
-    for (const item of this.data.work.values()) {
-      if (!this.visible(item.id)) continue;
-      const key =
-        item.status === 'dead_letter' ? 'deadLetter' : item.status === 'needs_review' ? 'needsReview' : item.status;
-      stats[key]++;
-      if (item.status === 'queued' && (!stats.oldestQueuedAt || item.createdAt < stats.oldestQueuedAt))
-        stats.oldestQueuedAt = item.createdAt;
-    }
-    return stats;
+  *readable<T extends { id: string }>(items: Iterable<T>) {
+    for (const item of items) if (this.visible(item.id)) yield item;
+  }
+
+  stats() {
+    return queueStats(this.data.space.spaceId, this.readable(this.data.work.values()));
   }
 }

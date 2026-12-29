@@ -1,0 +1,94 @@
+import type {
+  CitationCheckResult, CitationRef, ClaimRecord, ConnectionScope, EnqueueWorkInput, EntityRecord, GraphResponse,
+  LinkRecord, PrincipalContext, QueueStats, SpaceRecord, WorkCommitClaimInput,
+  WorkCommitEntityInput, WorkItem, WorkItemStatus,
+} from './contracts.js';
+import { verifyQuoteInSource } from './validators.js';
+
+export function hasScope(p: PrincipalContext, scope: ConnectionScope) {
+  return p.scopes.includes('admin') || p.scopes.includes(scope);
+}
+
+/** Both adapters supply only the rows their own partition and clearance checks allow. */
+export function graphView(
+  spaceId: string, entities: EntityRecord[], claims: Iterable<ClaimRecord>, links: Iterable<LinkRecord>,
+  withheldCount: number,
+): GraphResponse {
+  const counts = new Map<string, number>();
+  for (const { subjectEntityId: id } of claims) counts.set(id, (counts.get(id) ?? 0) + 1);
+  const nodes = entities.map(({ id, kind, name, summary, tags, confidence, reviewState, sensitivity, derivedFrom }) => ({
+    id, kind, name, summary, tags, confidence, reviewState, sensitivity,
+    claimCount: counts.get(id) ?? 0, sourceCount: derivedFrom.length,
+  }));
+  const edges = Array.from(links, ({ id, fromEntityId: from, toEntityId: to, relation, reason, confidence }) =>
+    ({ id, from, to, relation, reason, confidence }));
+  return { spaceId, nodes, edges, withheldCount };
+}
+
+export function citationResult(
+  citation: CitationRef, sourceExists: boolean, acceptedText: string | undefined,
+  claimExists: boolean | undefined, entityExists: boolean | undefined,
+): CitationCheckResult {
+  const quoteMatched = sourceExists && acceptedText !== undefined && verifyQuoteInSource(acceptedText, citation.quote).matched;
+  const reason = !sourceExists ? 'Source unavailable' : !quoteMatched ? 'Quote mismatch'
+    : claimExists === false ? 'Claim unavailable' : entityExists === false ? 'Entity unavailable' : undefined;
+  return { citation, valid: !reason, sourceExists, quoteMatched, claimExists, entityExists, reason };
+}
+
+export function queueStats(spaceId: string, visible: Iterable<WorkItem>): QueueStats {
+  const stats: QueueStats = {
+    spaceId, queued: 0, leased: 0, done: 0, needsReview: 0, deadLetter: 0, cancelled: 0, oldestQueuedAt: null,
+  };
+  for (const { status, createdAt } of visible) {
+    stats[status === 'dead_letter' ? 'deadLetter' : status === 'needs_review' ? 'needsReview' : status]++;
+    if (status === 'queued' && (!stats.oldestQueuedAt || createdAt < stats.oldestQueuedAt))
+      stats.oldestQueuedAt = createdAt;
+  }
+  return stats;
+}
+
+export function workOrder(a: WorkItem, b: WorkItem) {
+  return b.priority - a.priority || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
+}
+
+export function queuedWork(
+  input: EnqueueWorkInput, { tenantId, spaceId, headSequence }: SpaceRecord, createdBy: string,
+  depth: number, maxAttempts: number, now: string, nextId: () => string,
+): WorkItem {
+  return {
+    tenantId, spaceId, id: nextId(), type: input.type, status: 'queued', depth, priority: input.priority ?? 0,
+    inputRefs: input.inputRefs, instructionVersion: input.instructionVersion ?? 'v1', payload: input.payload ?? {},
+    dependsOn: input.dependsOn ?? [], baseSequence: headSequence, attempt: 0, maxAttempts, availableAt: now,
+    etag: nextId(), idempotencyKey: input.idempotencyKey, errors: [], createdBy, createdAt: now, updatedAt: now,
+  };
+}
+
+export function releaseLease(item: WorkItem, status: WorkItemStatus, updatedAt: string, etag: string): WorkItem {
+  const { leaseToken, leasedByConnection, leasedByPrincipal, leasedAt, leaseExpiresAt, ...rest } = item;
+  return { ...rest, status, updatedAt, etag };
+}
+
+type CommitStamp = Pick<EntityRecord, 'tenantId' | 'spaceId' | 'id' | 'sensitivity' | 'updatedAt'>;
+
+export function committedEntity(
+  input: WorkCommitEntityInput, prior: EntityRecord | undefined, stamp: CommitStamp,
+): EntityRecord {
+  if (prior && prior.sensitivity !== stamp.sensitivity) throw new Error('Sensitivity change requires review');
+  return {
+    ...stamp, name: input.name, kind: input.kind, confidence: input.confidence, reviewState: 'unreviewed',
+    aliases: input.aliases ?? prior?.aliases ?? [], tags: input.tags ?? prior?.tags ?? [],
+    summary: input.summary ?? prior?.summary ?? '', createdAt: prior?.createdAt ?? stamp.updatedAt,
+    version: (prior?.version ?? 0) + 1, derivedFrom: [...new Set([...(prior?.derivedFrom ?? []), ...input.derivedFrom])],
+  };
+}
+
+export function committedClaim(
+  input: WorkCommitClaimInput, stamp: CommitStamp, workItemId: string, createdByConnection: string,
+): ClaimRecord {
+  const { subjectEntityId, statement, status, quotes, confidence, relatedEntityIds = [], contradictsClaimIds } = input;
+  return {
+    ...stamp, subjectEntityId, statement, status, quotes, confidence, relatedEntityIds, contradictsClaimIds,
+    workItemId, createdByConnection, createdAt: stamp.updatedAt, reviewState: 'unreviewed',
+    derivedFrom: [...new Set(quotes.map(q => q.sourceId))],
+  };
+}

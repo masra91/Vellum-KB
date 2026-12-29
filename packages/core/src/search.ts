@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import type {
   ClaimRecord, EntityRecord, SearchHitItem, SearchOptions, SearchResponse, SourceRecord, SourceTiming,
 } from './contracts.js';
@@ -17,10 +17,14 @@ export function searchMetadata(r: SourceRecord | EntityRecord | ClaimRecord): Me
     sensitivity: r.sensitivity, sourceIds: r.derivedFrom, reviewState: r.reviewState, effectiveAt: r.updatedAt,
     entityKind: 'aliases' in r ? r.kind : undefined,
   };
-  const date = [r.preview, r.title].map(s => s.trimStart().match(/^(\d{4}-\d{2}-\d{2})(?!\d)/)?.[1])
-    .find(d => d && Number.isFinite(Date.parse(d)) && new Date(d).toISOString().startsWith(d));
+  function leadingDate(value: string) {
+    const date = /^(\d{4}-\d{2}-\d{2})(?!\d)/.exec(value.trimStart())?.[1];
+    if (!date) return;
+    const parsed = new Date(date);
+    if (Number.isFinite(parsed.getTime()) && parsed.toISOString().startsWith(date)) return date;
+  }
   return {
-    sensitivity: r.sensitivity, effectiveAt: r.effectiveAt ?? date ?? r.createdAt,
+    sensitivity: r.sensitivity, effectiveAt: r.effectiveAt ?? leadingDate(r.preview) ?? leadingDate(r.title) ?? r.createdAt,
     supersedesSourceId: r.supersedesSourceId, supersededBySourceId: r.supersededBySourceId,
   };
 }
@@ -31,6 +35,8 @@ export interface FtsRequest {
   /** Restrict by document ID within the requested kinds. */
   sourceIds?: string[];
   checkTerms?: string[];
+  /** Store reads can render excerpts after ranking, while the index is still open. */
+  deferSnippets?: boolean;
   limit?: number;
 }
 export interface SearchCandidate {
@@ -38,6 +44,26 @@ export interface SearchCandidate {
   prefix: string;
   missing: string[];
   replaces: boolean;
+  rowId?: number;
+  renderPage?: (page: SearchCandidate[]) => void;
+}
+
+// Bound the number of SQL shapes per connection and never reuse a statement
+// while its iterator is active. All query terms and IDs are bound parameters.
+const readers = new WeakMap<DatabaseSync, Map<string, StatementSync>>();
+function* queryRows(db: DatabaseSync, sql: string, args: (string | number)[]) {
+  let cache = readers.get(db);
+  if (!cache) {
+    cache = new Map();
+    readers.set(db, cache);
+  }
+  const statement = cache.get(sql) ?? db.prepare(sql);
+  cache.delete(sql);
+  try {
+    yield* statement.iterate(...args);
+  } finally {
+    if (cache.size < 32) cache.set(sql, statement);
+  }
 }
 
 // Both FTS schemas index the same four leading columns. All expressions are
@@ -57,31 +83,52 @@ export function* readFts(
     WHEN 'claim' THEN (SELECT data FROM claims WHERE claims.id = fts_bodies.id)
     WHEN 'source' THEN (SELECT data FROM sources WHERE sources.id = fts_bodies.id) END`;
   const excerpt = expression ? `snippet(${table},3,'[',']',' … ',24)` : 'body';
+  const defer = request.deferSnippets && expression && kinds.includes('source') && !sourceIds && !checkTerms.length;
+  const snippet = `substr(${excerpt},1,1600) AS snippet`;
   const sql = `SELECT kind,id,title,${data} AS data,substr(body,1,512) AS prefix,
-    substr(${excerpt},1,1600) AS snippet,${expression ? `bm25(${table},0,0,5,1)` : '0'} AS score
+    ${defer ? 'rowid' : snippet},${expression ? `bm25(${table},0,0,5,1)` : '0'} AS score
     ${checks} FROM ${table} WHERE kind IN (${kinds.map(() => '?').join(',')})
     ${expression ? 'AND ' + table + ' MATCH ?' : ''}
     ${sourceIds ? 'AND id IN (SELECT value FROM json_each(?))' : ''}
     ${rowIds ? 'AND rowid IN (SELECT value FROM json_each(?))' : ''}
     ${request.limit === undefined ? '' : 'ORDER BY score, id, kind'} LIMIT ?`;
-  const rows = db.prepare(sql).iterate(...checkTerms.map(literal), ...kinds, ...(expression ? [expression] : []),
-    ...(sourceIds ? [JSON.stringify(sourceIds)] : []), ...(rowIds ? [JSON.stringify(rowIds)] : []), limit);
+  const rows = queryRows(db, sql, [...checkTerms.map(literal), ...kinds, ...(expression ? [expression] : []),
+    ...(sourceIds ? [JSON.stringify(sourceIds)] : []), ...(rowIds ? [JSON.stringify(rowIds)] : []), limit]);
+  // A single FTS cursor can render a whole page. The unary + keeps SQLite
+  // from re-running MATCH once per rowid. Still verify every document's key.
+  function renderPage(page: SearchCandidate[]) {
+    const pending = new Map(page.map(({ rowId, hit }) => [rowId!, hit]));
+    const sql = `SELECT rowid,kind,id,${snippet} FROM ${table}
+      WHERE ${table} MATCH ? AND +rowid IN (SELECT value FROM json_each(?))`;
+    for (const row of queryRows(db, sql, [expression, JSON.stringify([...pending.keys()])])) {
+      const hit = pending.get(Number(row.rowid));
+      if (!hit || hit.kind !== row.kind || hit.id !== row.id) throw new Error('Invalid excerpt identity');
+      hit.snippet = formatSnippet(hit, String(row.snippet));
+      pending.delete(Number(row.rowid));
+    }
+    if (pending.size) throw new Error('Missing search excerpt');
+  }
   for (const row of rows) {
     const id = String(row.id), kind = row.kind as Kind;
     const meta: Metadata = metadata ? metadata(kind, id) :
       table === 'docs' ? JSON.parse(String(row.data)) : searchMetadata(JSON.parse(String(row.data)));
     const { sensitivity, entityKind, reviewState, effectiveAt } = meta;
     const sourceIds = kind === 'source' ? [id] : meta.sourceIds;
-    const raw = String(row.snippet);
-    const snippet = kind === 'entity' ? raw : fenceUntrustedSource(raw, sourceIds?.[0] ?? id);
+    const hit: SearchHitItem = {
+      kind, id, title: String(row.title), rank: Number(row.score), snippet: '', sensitivity, entityKind,
+      reviewState, sourceIds, effectiveAt, superseded: !!meta.supersededBySourceId || reviewState === 'superseded',
+    };
+    if (!defer) hit.snippet = formatSnippet(hit, String(row.snippet));
     yield {
-      hit: { kind, id, title: String(row.title), rank: Number(row.score), snippet, sensitivity, entityKind,
-        reviewState, sourceIds, effectiveAt, superseded: !!meta.supersededBySourceId || reviewState === 'superseded' },
-      prefix: String(row.prefix),
+      hit, prefix: String(row.prefix), rowId: defer ? Number(row.rowid) : undefined, renderPage: defer ? renderPage : undefined,
       replaces: !!meta.supersedesSourceId,
       missing: checkTerms.filter((_, i) => !row['term' + i]),
     };
   }
+}
+
+function formatSnippet(hit: SearchHitItem, raw: string) {
+  return hit.kind === 'entity' ? raw : fenceUntrustedSource(raw, hit.sourceIds?.[0] ?? hit.id);
 }
 
 const literal = (value: string) => '"' + value.replaceAll('"', '""') + '"';
@@ -116,16 +163,15 @@ function expansion(terms: string[], entities: SearchEntity[], query: string, gra
   let width = 0, start = -1, matches = 0;
   for (const entity of entities) {
     const canonical = words(entity.name);
-    const variants = [entity.name, ...entity.aliases];
+    const variants = [canonical, ...entity.aliases.map(words)];
     // Do not turn ordinary two-letter words into broad search synonyms.
     // Short codes require uppercase input or a curated alias.
     const initials = canonical.map(t => t[0]).join('');
-    if (canonical.length >= 3 || (canonical.length === 2 && shortCodes.has(initials))) variants.push(initials);
+    if (canonical.length >= 3 || (canonical.length === 2 && shortCodes.has(initials))) variants.push(words(initials));
     let matched = false;
     // A tag can identify this entity, but generic tags are not synonyms
     // for the canonical name in unrelated documents.
-    for (const name of [...variants, ...entity.tags]) {
-      const tokens = words(name);
+    for (const tokens of [...variants, ...entity.tags.map(words)]) {
       if (!tokens.length || tokens.length < width) continue;
       const index = text.indexOf(phrase(tokens));
       if (index < 0 || (graph && !entity.derivedFrom.every(graph.visibleSource))) continue;
@@ -143,7 +189,7 @@ function expansion(terms: string[], entities: SearchEntity[], query: string, gra
       matched = true;
       if (entity.id) anchors.add(entity.id);
       for (const variant of variants) {
-        const label = words(variant).join(' ');
+        const label = variant.join(' ');
         if (label && label.length <= 200 && names.size < 64) names.add(label);
       }
       for (const id of entity.derivedFrom) links.add(id);
@@ -154,7 +200,7 @@ function expansion(terms: string[], entities: SearchEntity[], query: string, gra
   return { names, links, anchors, ambiguous: matches > 1, remaining: [...terms.slice(0, first), ...terms.slice(first + width)] };
 }
 
-type Result = SearchCandidate & { type: Match; linked: boolean };
+type Result = SearchCandidate & { type: Match; linked: boolean; date: number };
 const keyOf = ({ hit }: SearchCandidate) => hit.kind + ':' + hit.id;
 const day = 86_400_000;
 const timestamp = (hit: SearchHitItem) => Date.parse(hit.effectiveAt ?? '') || 0;
@@ -163,24 +209,25 @@ const revision = /\b(?:supersedes?|replaces?|revised|updated?|now (?:is|set)|is 
 function scoreResults(results: Result[], terms: string[], sort: SearchOptions['sortBy']) {
   const subject = phrase(terms);
   let newest = -Infinity, revisionTime = -Infinity;
-  const signals = results.map(({ hit, prefix, replaces }) => {
+  let exactSources = 0, sourceTitle = false;
+  const signals = results.map(({ hit, prefix, replaces, type, date }) => {
     const title = words(hit.title), body = words(prefix);
     const inTitle = phrase(title).includes(subject);
     const inBody = phrase(body).includes(subject);
     const update = hit.kind === 'source' && (replaces || (inTitle && revision.test(hit.title)) ||
       (inBody && revision.test(prefix)));
-    const date = timestamp(hit);
     if (hit.kind === 'source') {
+      if (type === 'exact') exactSources++;
+      if (inTitle) sourceTitle = true;
       newest = Math.max(date, newest);
       if (update && !hit.superseded && inBody) revisionTime = Math.max(date, revisionTime);
     }
-    return { inTitle, inBody, update, date, bodyMatch: terms.some(t => body.includes(t)),
+    return { inTitle, inBody, update, bodyMatch: !inBody && terms.some(t => body.includes(t)),
       repeats: title.length - new Set(title).size };
   });
-  const competingTopics = results.filter(r => r.hit.kind === 'source' && r.type === 'exact').length > 1 &&
-    signals.some((s, i) => s.inTitle && results[i]!.hit.kind === 'source');
-  results.forEach(({ hit, missing, type, linked }, i) => {
-    const { inTitle, inBody, date, update, repeats, bodyMatch } = signals[i]!;
+  const competingTopics = exactSources > 1 && sourceTitle;
+  results.forEach(({ hit, missing, type, linked, date }, i) => {
+    const { inTitle, inBody, update, repeats, bodyMatch } = signals[i]!;
     const source = hit.kind === 'source';
     // Revision language only demotes an older statement of the same phrase.
     // Only explicit metadata can hide a row in currentOnly mode.
@@ -200,20 +247,18 @@ function scoreResults(results: Result[], terms: string[], sort: SearchOptions['s
     hit.matchType = type;
     hit.termCoverage = coverage;
   });
-  results.sort(({ hit: a }, { hit: b }) =>
-    (sort === 'recency' ? timestamp(b) - timestamp(a) : 0) ||
-    b.score! - a.score! || a.rank - b.rank || timestamp(b) - timestamp(a) || a.id.localeCompare(b.id) || a.kind.localeCompare(b.kind));
+  results.sort(({ hit: a, date: ad }, { hit: b, date: bd }) =>
+    (sort === 'recency' ? bd - ad : 0) ||
+    b.score! - a.score! || a.rank - b.rank || bd - ad || a.id.localeCompare(b.id) || a.kind.localeCompare(b.kind));
 }
 
 function fuseCandidates(
-  context: SearchContext, ranked: Result[], bridge: ReturnType<typeof expansion>,
+  context: SearchContext, results: Map<string, Result>, ranked: Result[], bridge: ReturnType<typeof expansion>,
   terms: string[], kinds: Kind[], eligible: (request: FtsRequest) => Iterable<SearchCandidate>,
   sortBy: SearchOptions['sortBy'],
 ) {
   // Freeze calibrated lexical evidence before adding weak leads. Never
   // turn a reciprocal rank (or a path confidence) into answer confidence.
-  const results = new Map(ranked.map(r => [keyOf(r), r]));
-  const lexical = ranked.map(keyOf);
   // Only a resolved entity or its explicit provenance gets an independent
   // alias vote. Counting an incidental text match twice buries homonyms.
   const expanded = bridge ? ranked.filter(({ hit, linked }) => linked ||
@@ -227,7 +272,7 @@ function fuseCandidates(
       hit.termCoverage = (terms.length - missing.length) / terms.length;
       hit.matchType = 'partial';
       hit.score = (hit.superseded ? 0.15 : 0.5) * hit.termCoverage;
-      results.set(key, { ...item, type: 'partial', linked: false });
+      results.set(key, { ...item, type: 'partial', linked: false, date: timestamp(hit) });
     }
     return key;
   }
@@ -248,14 +293,13 @@ function fuseCandidates(
   }
   // A first graph-only lead sits between lexical ranks one and two.
   // Multiple signals can independently corroborate the same document.
-  const fused = reciprocalRankFuse([
-    { ids: lexical }, { ids: expanded },
+  const ordered = !expanded.length && !graph.length && !similarity.length ? ranked : reciprocalRankFuse([
+    { ids: ranked.map(keyOf) }, { ids: expanded },
     { ids: graph, weight: 0.99 }, { ids: similarity, weight: 0.75 },
-  ]);
-  const ordered = fused.map(({ id }) => results.get(id)!);
+  ]).map(({ id }) => results.get(id)!);
   // Stable sort preserves the fused order inside each tier.
-  return ordered.sort(({ hit: a }, { hit: b }) =>
-    (sortBy === 'recency' ? timestamp(b) - timestamp(a) : 0) || Number(a.superseded) - Number(b.superseded));
+  return ordered.sort(({ hit: a, date: ad }, { hit: b, date: bd }) =>
+    (sortBy === 'recency' ? bd - ad : 0) || Number(a.superseded) - Number(b.superseded));
 }
 
 function confidence(top: Result | undefined, terms: string[], ambiguous: boolean) {
@@ -287,8 +331,9 @@ export function searchKnowledge(context: SearchContext, query: string, opts: Sea
   if (query.length > 4096) throw new Error('Invalid search query length');
   const tokens = words(query);
   if (tokens.length > 64) throw new Error('Invalid search query length');
-  const terms = significantTerms(query);
+  const terms = significantTerms(tokens);
   const results = new Map<string, Result>(), withheld = new Set<string>();
+  let matchedSource = false;
   const graph = hybrid ? context.graph : undefined;
   const bridge = expansion(tokens, context.visibleEntities, query, graph);
   function* eligible(request: FtsRequest, exact = false) {
@@ -299,7 +344,10 @@ export function searchKnowledge(context: SearchContext, query: string, opts: Sea
         if (exact) withheld.add(keyOf(item));
         continue;
       }
-      if (timestamp(hit) < from || timestamp(hit) > to) continue;
+      if (since !== undefined || until !== undefined) {
+        const date = timestamp(hit);
+        if (date < from || date > to) continue;
+      }
       if (hit.kind === 'source' && context.superseded.has(hit.id)) hit.superseded = true;
       if (currentOnly && hit.superseded) continue;
       yield item;
@@ -311,7 +359,8 @@ export function searchKnowledge(context: SearchContext, query: string, opts: Sea
       if (results.has(key)) continue;
       const linked = hit.kind === 'source' && !!bridge?.links.has(hit.id);
       if (type === 'partial' && !words(hit.title).includes(terms[0]!)) continue;
-      results.set(key, { ...item, type, linked });
+      if (hit.kind === 'source') matchedSource = true;
+      results.set(key, Object.assign(item, { type, linked, date: timestamp(hit) }));
     }
   }
   if (tokens.length) collect({ expression: and(tokens), kinds }, 'exact');
@@ -327,7 +376,7 @@ export function searchKnowledge(context: SearchContext, query: string, opts: Sea
   // A narrow last resort: a named title anchor AND the final attribute.
   // Never relax a resolved name's constraints or issue an unbounded OR query.
   if (!bridge && kinds.includes('source') && terms.length >= 3 && terms.length <= 8 &&
-      ![...results.values()].some(r => r.hit.kind === 'source') &&
+      !matchedSource &&
       (/^\s*\p{Lu}/u.test(query) || context.visibleEntities.some(e => words(e.name).includes(terms[0]!)))) {
     // A generic attribute head (e.g. “number”) is meaningless alone.
     // Retain the qualifier as well (e.g. “invoice number”).
@@ -340,12 +389,15 @@ export function searchKnowledge(context: SearchContext, query: string, opts: Sea
   let ranked = [...results.values()];
   scoreResults(ranked, terms, sortBy);
   if (hybrid && terms.length) {
-    ranked = fuseCandidates(context, ranked, bridge, terms, kinds, eligible, sortBy);
+    ranked = fuseCandidates(context, results, ranked, bridge, terms, kinds, eligible, sortBy);
   }
   // A correct lexical match cannot resolve which homonym a caller meant.
   if (bridge?.ambiguous) for (const { hit } of ranked) hit.score = hit.score! * 0.65;
   const end = position.offset + limit;
-  const hits = ranked.slice(position.offset, end).map(r => r.hit);
+  const page = ranked.slice(position.offset, end);
+  for (const render of new Set(page.map(r => r.renderPage)))
+    if (render) render(page.filter(r => r.renderPage === render));
+  const hits = page.map(r => r.hit);
   if (hybrid) for (const hit of hits) {
     if (hit.kind === 'entity') hit.snippet = fenceUntrustedSource(hit.snippet, hit.sourceIds?.[0] ?? hit.id);
   }

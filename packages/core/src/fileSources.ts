@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { ExtractedPageAnchor } from './contracts.js';
+import type { AddFileSourceInput, ExtractedPageAnchor, PrincipalContext, SourceRecord } from './contracts.js';
 import { extractPdf } from './pdfText.js';
 
 export const MAX_FILE_UPLOAD_BYTES = 10 * 1024 * 1024;
@@ -71,7 +71,8 @@ function checkText(bytes: Buffer, mimeType: string) {
   ) {
     throw new Error('Invalid text file signature');
   }
-  const text = utf8(bytes).trimStart();
+  const raw = utf8(bytes);
+  const text = raw.trimStart();
   // Text has no unique magic. Refuse active document roots and common script entry points.
   const script =
     /^(?:#!|(?:alert|eval|require)\s*\(|(?:console|document|window)\.|(?:var|let|const)\s+[\w$]+\s*=|(?:async\s+)?function\s+[\w$]*\s*\(|(?:import|export)\s+[{*])/i;
@@ -82,15 +83,20 @@ function checkText(bytes: Buffer, mimeType: string) {
   ) {
     throw new Error('Invalid active content in text file');
   }
-  if (mimeType === 'application/json') jsonText(text);
+  // Validation historically trims leading whitespace, whereas extraction
+  // counts the original input against the JSON expansion budget.
+  const json = mimeType === 'application/json' ? jsonText(text) : undefined;
+  return () => extractText(mimeType, raw, text === raw ? json : undefined);
 }
 
-export function validateFileUpload(input: {
+interface Upload {
   filename: string;
   mimeType: string;
   bytes: Uint8Array;
   maxBytes?: number;
-}) {
+}
+
+function inspectUpload(input: Upload) {
   const { bytes, maxBytes = MAX_FILE_UPLOAD_BYTES } = input;
   if (!(bytes instanceof Uint8Array) || !bytes.byteLength) throw new Error('Invalid empty file upload');
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 || bytes.byteLength > maxBytes)
@@ -102,11 +108,41 @@ export function validateFileUpload(input: {
   if (!ALLOWED_FILE_MIMES.some((type) => type === mimeType)) throw new Error('Invalid or unsupported file MIME type');
   const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const matches = signatures[mimeType];
-  if (matches) {
-    if (!matches(data)) throw new Error('Invalid file signature for MIME type');
-  } else checkText(data, mimeType);
+  if (matches && !matches(data)) throw new Error('Invalid file signature for MIME type');
+  const extract = matches ? () => extractTextDeterministic(mimeType, data) : checkText(data, mimeType);
   const sha256 = createHash('sha256').update(data).digest('hex');
-  return { filename, mimeType, byteLength: data.length, sha256 };
+  return { file: { filename, mimeType, byteLength: data.length, sha256 }, extract };
+}
+
+export function validateFileUpload(input: Upload) {
+  return inspectUpload(input).file;
+}
+
+/** Take one private copy before hashing or awaiting I/O. Keep the extractor
+ * separate from file metadata so neither bytes nor text enter audit facts. */
+export function prepareFileUpload({ bytes, filename, mimeType }: Omit<Upload, 'maxBytes'>) {
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength > MAX_FILE_UPLOAD_BYTES)
+    throw new Error('Invalid file upload size');
+  // Never share a pool slab with other originals, including after structuredClone.
+  const snapshot = Buffer.from(new Uint8Array(bytes).buffer);
+  return { bytes: snapshot, ...inspectUpload({ bytes: snapshot, filename, mimeType }) };
+}
+
+/** The adapter supplies its own IDs, blob layout, preview and authorship policy. */
+export function uploadedSource(
+  principal: PrincipalContext, input: Omit<AddFileSourceInput, 'bytes'>,
+  file: ReturnType<typeof validateFileUpload>, extracted: FileExtraction,
+  fields: Pick<SourceRecord, 'tenantId' | 'spaceId' | 'id' | 'title' | 'sensitivity' | 'authoredByAgent'
+    | 'blobRef' | 'textBlobRef' | 'preview' | 'createdAt'>,
+): SourceRecord {
+  return {
+    ...fields, kind: input.kind ?? 'document', origin: input.origin ?? 'upload',
+    status: principal.trustedDirectAdd === true ? 'accepted' : 'pending_review',
+    addedBy: principal.principalId, connectionId: principal.connectionId, idempotencyKey: input.idempotencyKey,
+    contentHash: file.sha256, byteLength: file.byteLength, mimeType: file.mimeType, originalFilename: file.filename,
+    originalBlobRef: fields.blobRef, extractionStatus: extracted.status, extractionMethod: extracted.method,
+    extractionConfidence: extracted.confidence, pages: extracted.pages, pageCount: extracted.pageCount,
+  };
 }
 
 const entities: Record<string, string> = {
@@ -226,7 +262,10 @@ function jsonText(input: string) {
 export function extractTextDeterministic(mimeType: string, bytes: Uint8Array): FileExtraction {
   if (mimeType === 'application/pdf') return extractPdf(bytes);
   if (Object.hasOwn(signatures, mimeType)) return { status: 'needs_ocr', method: 'none', text: '' };
-  const raw = utf8(bytes);
+  return extractText(mimeType, utf8(bytes));
+}
+
+function extractText(mimeType: string, raw: string, json?: string): FileExtraction {
   let text: string;
   switch (mimeType) {
     case 'text/plain':
@@ -234,7 +273,7 @@ export function extractTextDeterministic(mimeType: string, bytes: Uint8Array): F
       text = raw;
       break;
     case 'application/json':
-      text = jsonText(raw);
+      text = json ?? jsonText(raw);
       break;
     case 'text/csv':
       text = csvText(raw);

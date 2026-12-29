@@ -10,7 +10,7 @@ import type {
 } from './contracts.js';
 import type { InMemorySpaceStore } from './inMemoryStore.js';
 import { berthSpec, wiringScan } from './syntheticFiles.js';
-import { validateFileUpload } from './fileSources.js';
+import { prepareFileUpload } from './fileSources.js';
 import { extractionWork } from './queue.js';
 import { Partition } from './partition.js';
 import { verifyQuoteInSource } from './validators.js';
@@ -553,7 +553,7 @@ function addFiles(d: Partition, ts: string) {
     },
   ]) {
     const why = 'Archive the field copy of ' + file.title;
-    const validated = validateFileUpload(file);
+    const validated = prepareFileUpload(file);
     const source = d.insertFile(
       DEFAULT_DEV_PRINCIPAL,
       { ...file, spaceId: d.space.spaceId, why },
@@ -567,7 +567,7 @@ function addFiles(d: Partition, ts: string) {
       action: 'kb.source.upload_file',
       subjectIds: { sourceId: file.id },
       why,
-      serverSeen: { ...validated, extractionStatus: source.extractionStatus },
+      serverSeen: { ...validated.file, extractionStatus: source.extractionStatus },
     });
     const work = extractionWork(source);
     if (work.type !== 'extract_text') continue;

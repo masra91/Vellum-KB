@@ -177,6 +177,29 @@ describe('per-space SQLite FTS5 index', () => {
       db.close();
     }
   });
+  it('keeps previous bodies and later writes when an inner FTS bind fails', () => {
+    const db = new SqliteFtsIndex();
+    try {
+      db.transaction(() => {
+        db.upsertSource(source);
+        for (const id of [source.id, 'other']) {
+          const invalid = { ...source, id, title: {} as string };
+          expect(() => db.upsertSource(invalid, 'orphan')).toThrow();
+        }
+        db.upsertSource({ ...source, id: 'other', title: 'Harbor' }, 'Pier');
+      });
+      expect(db.searchBodies('orphan')).toEqual([]);
+      expect(db.searchBodies('battery').map(hit => hit.id)).toEqual([source.id]);
+      expect(db.searchBodies('pier').map(hit => hit.id)).toEqual(['other']);
+      const request = { expression: '"bay" OR "pier"', kinds: ['source'] as ['source'] };
+      const first = db.read(request);
+      const head = first.next().value!.hit.id;
+      const concurrent = Array.from(db.read(request), row => row.hit.id);
+      expect([head, ...Array.from(first, row => row.hit.id)]).toEqual(concurrent);
+    } finally {
+      db.close();
+    }
+  });
   it('exports a self-contained read-only snapshot, including metadata, to a quoted path', () => {
     const dir = mkdtempSync(join(tmpdir(), 'vellum-'));
     const path = join(dir, "vault's copy.sqlite");

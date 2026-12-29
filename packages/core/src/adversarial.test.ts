@@ -1,3 +1,4 @@
+import { Partition } from './partition.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_DEV_PRINCIPAL,
@@ -60,6 +61,49 @@ describe('partition custody', () => {
   afterEach(() => {
     store.close();
     vi.useRealTimers();
+  });
+
+  it('unwinds receipts, queued children, FTS and audit appends if final publication fails', async () => {
+    const input = { ...sourceInput, autoEnqueueExtract: true, idempotencyKey: 'retry' };
+    const append = Partition.prototype.append;
+    const spy = vi.spyOn(Partition.prototype, 'append').mockImplementation(function (this: Partition, entry, id) {
+      const row = append.call(this, entry, id);
+      if (entry.action === 'kb.source.add' && entry.outcome === 'ok') throw new Error('Audit failed');
+      return row;
+    });
+    try {
+      await expect(store.addSource(owner, input)).rejects.toThrow('Audit failed');
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await store.queryAudit(owner, { spaceId })).entries).toMatchObject([
+      { sequence: 1, outcome: 'rejected', serverSeen: { headSequence: 0 } },
+    ]);
+    expect(await store.search(owner, spaceId, 'tide')).toMatchObject({ headSequence: 0, indexSequence: 0, hits: [] });
+    expect(await store.listWorkItems(owner, spaceId)).toEqual([]);
+    expect((await store.listSources(owner, spaceId)).sources).toEqual([]);
+    const retry = await store.addSource(owner, input);
+    expect(retry.idempotentReplay).toBe(false);
+    expect(await store.addSource(owner, input)).toMatchObject({ ...retry, idempotentReplay: true });
+  });
+
+  it('renders only the matching visible source on each page even when a hidden row matches first', async () => {
+    const reader: PrincipalContext = { ...owner, maxSensitivity: 'internal' };
+    await store.addSource(owner, { ...sourceInput, content: 'Tide secret', sensitivity: 'confidential' });
+    const expected = new Map<string, string>();
+    for (const word of ['morning', 'evening']) {
+      const { source } = await store.addSource(owner, { ...sourceInput, content: 'Tide ' + word });
+      expected.set(source.id, word);
+    }
+    const first = await store.search(reader, spaceId, 'tide', { limit: 1 });
+    const second = await store.search(reader, spaceId, 'tide', { limit: 1, cursor: first.nextCursor });
+    for (const page of [first, second]) {
+      expect(page.withheldCount).toBe(1);
+      const [hit] = page.hits;
+      expect(hit!.snippet).toBe(fenceUntrustedSource('[Tide] ' + expected.get(hit!.id), hit!.id));
+      expected.delete(hit!.id);
+    }
+    expect(expected.size).toBe(0);
   });
 
   it('requires an accepted matching record and exact coverage of both quote offsets', async () => {

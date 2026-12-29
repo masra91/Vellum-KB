@@ -1,5 +1,5 @@
 import { readFts, type FtsRequest } from './search.js';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import type { ClaimRecord, EntityRecord, LinkRecord, SearchHitItem, SourceRecord } from './contracts.js';
 
 type Kind = SearchHitItem['kind'];
@@ -25,6 +25,17 @@ export function sanitizeFtsQuery(raw: string): string {
 export class SqliteFtsIndex {
   private readonly db: DatabaseSync;
 
+  // Only fixed SQL and the three known table names go through this cache.
+  private readonly statements = new Map<string, StatementSync>();
+  private statement(sql: string) {
+    let stmt = this.statements.get(sql);
+    if (!stmt) {
+      stmt = this.db.prepare(sql);
+      this.statements.set(sql, stmt);
+    }
+    return stmt;
+  }
+
   constructor(filePath = ':memory:', readOnly = false) {
     this.db = new DatabaseSync(filePath, { readOnly });
     if (!readOnly)
@@ -44,9 +55,10 @@ export class SqliteFtsIndex {
     return new SqliteFtsIndex(filePath, true);
   }
   exportToFile(filePath: string) {
-    this.db.prepare('VACUUM INTO ?').run(filePath);
+    this.statement('VACUUM INTO ?').run(filePath);
   }
   close() {
+    this.statements.clear();
     this.db.close();
   }
 
@@ -63,28 +75,38 @@ export class SqliteFtsIndex {
   }
 
   getMeta(key: string): string | undefined {
-    return this.db.prepare('SELECT value FROM meta WHERE key = ?').get(key)?.value as string | undefined;
+    return this.statement('SELECT value FROM meta WHERE key = ?').get(key)?.value as string | undefined;
   }
 
   setMeta(key: string, value: string | number) {
-    this.db.prepare('INSERT OR REPLACE INTO meta VALUES (?, ?)').run(key, String(value));
+    this.statement('INSERT OR REPLACE INTO meta VALUES (?, ?)').run(key, String(value));
   }
 
   private replaceBody(kind: Kind, id: string, record?: BodyRecord, title?: string, body?: string) {
     // Disjoint rowid ranges let updates address a single FTS row without scanning unindexed IDs.
     const table = tables[kind];
     const tag = tags[kind];
-    this.transaction(() => {
-      const old = this.db.prepare(`SELECT rowid FROM ${table} WHERE id = ?`).get(id);
-      if (old) this.db.prepare('DELETE FROM fts_bodies WHERE rowid = ?').run(Number(old.rowid) * 3 + tag);
-      if (!record) {
-        this.db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(id);
-        return;
+    const lookup = () => this.statement(`SELECT rowid FROM ${table} WHERE id = ?`).get(id);
+    const remove = () => this.statement(`DELETE FROM ${table} WHERE id = ?`).run(id);
+    const insert = (batch: boolean) => {
+      const row = this.statement(`INSERT OR REPLACE INTO ${table} VALUES (?, ?)`).run(id, JSON.stringify(record));
+      try {
+        this.statement('INSERT INTO fts_bodies(rowid,kind,id,title,body) VALUES (?,?,?,?,?)')
+          .run(Number(row.lastInsertRowid) * 3 + tag, kind, id, title!, body!);
+      } catch (error) {
+        // A batch caller may catch a failed insert and continue.
+        if (batch && this.db.isTransaction) remove();
+        throw error;
       }
-      const inserted = this.db.prepare(`INSERT OR REPLACE INTO ${table} VALUES (?, ?)`).run(id, JSON.stringify(record));
-      this.db
-        .prepare('INSERT INTO fts_bodies(rowid,kind,id,title,body) VALUES (?,?,?,?,?)')
-        .run(Number(inserted.lastInsertRowid) * 3 + tag, kind, id, title!, body!);
+    };
+    // Nested savepoints flush FTS5's pending terms on every row. Only
+    // replacements need an inner savepoint to recover the prior body.
+    if (record && this.db.isTransaction && !lookup()) return insert(true);
+    this.transaction(() => {
+      const old = lookup();
+      if (old) this.statement('DELETE FROM fts_bodies WHERE rowid = ?').run(BigInt(Number(old.rowid) * 3 + tag));
+      if (record) insert(false);
+      else remove();
     });
   }
 
@@ -110,29 +132,20 @@ export class SqliteFtsIndex {
     this.replaceBody('source', record.id, record, record.title, rawContent);
   }
   upsertLink(record: LinkRecord) {
-    this.db.prepare('INSERT OR REPLACE INTO links VALUES (?, ?)').run(record.id, JSON.stringify(record));
-  }
-  deleteLink(id: string) {
-    this.db.prepare('DELETE FROM links WHERE id = ?').run(id);
+    this.statement('INSERT OR REPLACE INTO links VALUES (?, ?)').run(record.id, JSON.stringify(record));
   }
   deleteSource(id: string) {
     this.replaceBody('source', id);
   }
-  deleteClaim(id: string) {
-    this.replaceBody('claim', id);
-  }
-  deleteEntity(id: string) {
-    this.replaceBody('entity', id);
-  }
 
   read(request: FtsRequest, metadata?: Parameters<typeof readFts>[3]) {
-    // For graph coverage probes there may be no MATCH constraint. Resolve
+    // For graph and provenance probes there may be no MATCH constraint. Resolve
     // the handful of IDs by primary key instead of scanning every FTS body.
-    const { kinds, sourceIds, checkTerms } = request;
+    const { kinds, sourceIds } = request;
     let rowIds: number[] | undefined;
-    if (sourceIds && checkTerms && kinds.length === 1 && Object.hasOwn(tables, kinds[0]!)) {
+    if (sourceIds && kinds.length === 1 && Object.hasOwn(tables, kinds[0]!)) {
       const kind = kinds[0]!;
-      const rows = this.db.prepare(`SELECT rowid FROM ${tables[kind]} WHERE id IN (SELECT value FROM json_each(?))`);
+      const rows = this.statement(`SELECT rowid FROM ${tables[kind]} WHERE id IN (SELECT value FROM json_each(?))`);
       rowIds = rows.all(JSON.stringify(sourceIds)).map(r => Number(r.rowid) * 3 + tags[kind]);
     }
     return readFts(this.db, 'fts_bodies', request, metadata, rowIds);

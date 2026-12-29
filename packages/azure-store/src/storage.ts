@@ -1,7 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { TableTransaction, type TableClient } from '@azure/data-tables';
-import { newUlid, sanitizeWorkItem } from '@vellum/core';
+import {
+  hasScope, isSensitivityLabel as validLabel, newUlid, payloadSha256 as hashInput,
+  restrictiveness as rank, sanitizeWorkItem, sourceSummary,
+} from '@vellum/core';
 import type { ContainerClient } from '@azure/storage-blob';
 import type {
   AuditEntry,
@@ -28,37 +31,19 @@ export const id = randomUUID;
 export function digest(data: string | Buffer) {
   return createHash('sha256').update(data).digest('hex');
 }
-export function hashInput(input: unknown) {
-  return digest(
-    JSON.stringify(input, (_, v) =>
-      v && typeof v === 'object' && !Array.isArray(v)
-        ? Object.fromEntries(
-            Object.keys(v)
-              .sort()
-              .map((k) => [k, v[k]]),
-          )
-        : v,
-    ),
-  );
-}
+export { hashInput, rank, validLabel };
 export function check(test: unknown, reason: string): asserts test {
   if (!test) throw new Error(reason);
 }
+function validSegment(s: string) {
+  return typeof s === 'string' && /^[a-zA-Z0-9_.:@-]{1,180}$/.test(s) &&
+    !s.includes('__') && !s.endsWith('.') && !s.endsWith('_');
+}
 export function segment(s: string) {
-  check(
-    typeof s === 'string' &&
-      /^[a-zA-Z0-9_.:@-]{1,180}$/.test(s) &&
-      !s.includes('__') &&
-      !s.endsWith('.') &&
-      !s.endsWith('_'),
-    'Invalid storage identifier',
-  );
+  check(validSegment(s), 'Invalid storage identifier');
   return s;
 }
 export const partition = (t: string, s: string) => segment(t) + '__' + segment(s);
-export const rank = (s: unknown) =>
-  s === 'shareable' ? 0 : s === 'internal' ? 1 : s === 'confidential' ? 2 : 3;
-export const validLabel = (s: unknown) => rank(s) < 3 || s === 'embargoed' || s === 'private-opinion';
 export function highest(...labels: SensitivityLabel[]) {
   return labels.reduce((a, b) => (rank(b) > rank(a) || b === 'embargoed' ? b : a), 'shareable');
 }
@@ -100,15 +85,16 @@ type StoredSource = SourceRecord & {
 };
 export function compactPages(source: SourceRecord, text: string): StoredSource {
   if (!source.pages) return source;
-  let end = 0;
+  let end = 0, characters = 0;
   const pageRanges: NonNullable<StoredSource['pageRanges']> = [];
   for (const { page, text: part, section } of source.pages) {
     const start = text.indexOf(part, end);
     check(start >= 0, 'Page text does not match extracted text');
     end = start + part.length;
+    characters += part.length;
     pageRanges.push(section === undefined ? [page, start, end] : [page, start, end, section]);
   }
-  if (JSON.stringify(source.pages).length < 24000) return source;
+  if (characters < 24000 && JSON.stringify(source.pages).length < 24000) return source;
   return { ...source, pages: undefined, pageRanges };
 }
 type Records = {
@@ -176,6 +162,9 @@ export function publicSpace(h: Records['head']): SpaceRecord {
 export class Tx {
   readonly tx = new TableTransaction();
   readonly rows = new Map<string, Stored>();
+  // Row replacement invalidates the cache by identity. Work and review rows
+  // are edited in-place by transaction handlers and must be decoded afresh.
+  private readonly decoded = new WeakMap<Stored, Records[Kind]>();
   readonly pk: string;
   readonly prefix: string;
   readonly auditId = newUlid();
@@ -205,14 +194,14 @@ export class Tx {
     if (!row) return false;
     this.rows.set(row.rowKey, row);
     this.head = decode<'head'>(row);
+    check(this.head.tenantId === this.tenantId && this.head.spaceId === this.spaceId, 'Invalid head partition');
     return true;
   }
   authorize(p: PrincipalContext, scope: ConnectionScope) {
     const m = members(p, this.head);
     check(
       m &&
-        (p.scopes.includes(scope) ||
-          p.scopes.includes('admin') ||
+        (hasScope(p, scope) ||
           (scope === 'queue_read' && p.scopes.includes('queue_work'))),
       'Access denied',
     );
@@ -235,6 +224,14 @@ export class Tx {
     const row = await findRow(this.db.table, this.pk, key('source', segment(sourceId)));
     if (row) this.rows.set(row.rowKey, row);
     return this.visibleSource(sourceId);
+  }
+  async readSource(sourceId: string) {
+    this.subjects.sourceId = sourceId;
+    // Out-of-domain IDs cannot be stored. Match the old scan's missing result.
+    if (!validSegment(sourceId)) return;
+    const source = await this.loadSource(sourceId);
+    if (!source && this.row('source', sourceId)) this.outcome = 'withheld_by_sensitivity';
+    return source;
   }
   visibleSource(sourceId: string) {
     const source = this.get('source', sourceId);
@@ -267,12 +264,27 @@ export class Tx {
   }
   get<K extends Kind>(k: K, i: string): Records[K] | undefined {
     const r = this.row(k, i);
-    if (r && this.visible(k, i)) return decode<K>(r);
+    if (!r || rank(r.sensitivity) > this.ceiling) return;
+    if (k !== 'source' && k !== 'entity' && k !== 'claim') return decode<K>(r);
+    let value = this.decoded.get(r);
+    if (!value) {
+      value = decode<K>(r);
+      this.decoded.set(r, value);
+    }
+    return value as Records[K];
+  }
+  count(k: Kind, unfiltered = false) {
+    const prefix = k + '!';
+    let count = 0;
+    for (const row of this.rows.values())
+      if (row.rowKey.startsWith(prefix) && (unfiltered || rank(row.sensitivity) <= this.ceiling)) count++;
+    return count;
   }
   all<K extends Kind>(k: K, unfiltered = false): Records[K][] {
     const result: Records[K][] = [];
+    const prefix = k + '!';
     for (const r of this.rows.values())
-      if (r.rowKey.startsWith(k + '!') && (unfiltered || rank(r.sensitivity) <= this.ceiling))
+      if (r.rowKey.startsWith(prefix) && (unfiltered || rank(r.sensitivity) <= this.ceiling))
         result.push(decode<K>(r));
     return result;
   }
@@ -324,14 +336,9 @@ export class Tx {
     };
   }
   async sourceViews(rows: StoredSource[], readSources: boolean) {
+    if (!readSources) return rows.map(row => sourceSummary(row));
     const sources: SourceRecord[] = [];
-    for (const row of rows) {
-      if (readSources) sources.push(await this.withPages(row));
-      else {
-        const { pages, pageRanges, ...metadata } = row;
-        sources.push({ ...metadata, preview: '' });
-      }
-    }
+    for (const row of rows) sources.push(row.pageRanges ? await this.withPages(row) : row);
     return sources;
   }
   sourcePath(s: SourceRecord) {

@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, test } from 'vitest';
 import { searchMetadata } from '@vellum/core';
@@ -164,7 +167,10 @@ test('backfills link and source visibility when an existing snapshot predates ed
   const tx = new Tx(clients, owner.tenantId, spaceId, owner);
   await tx.open();
   await tx.load('source', 'entity');
-  const db = new DatabaseSync(':memory:');
+  // Use the same on-disk SQLite format on Node 22 and 24.
+  const dir = await mkdtemp(join(tmpdir(), 'vellum-legacy-'));
+  const path = join(dir, 'snapshot.db');
+  const db = new DatabaseSync(path);
   try {
     db.exec(`CREATE VIRTUAL TABLE docs USING fts5(kind UNINDEXED, id UNINDEXED, title, body, metadata UNINDEXED,
       tokenize='porter unicode61'); CREATE TABLE routing(kind TEXT, id TEXT, data TEXT)`);
@@ -176,13 +182,14 @@ test('backfills link and source visibility when an existing snapshot predates ed
         .run('entity', e.id, JSON.stringify({ name, aliases, tags, derivedFrom, sensitivity }));
       doc.run('entity', e.id, name, [...aliases, ...tags].join(' '), JSON.stringify(searchMetadata(e)));
     }
-    const bytes = Buffer.from(db.serialize());
+    const bytes = await readFile(path);
     tx.head.indexSequence = tx.head.headSequence;
     tx.head.indexHash = digest(bytes);
     await immutable(clients.container, indexPath(tx, tx.head.indexSequence), bytes);
     await tx.finish('index.rebuild', why, { writeHead: true });
   } finally {
     db.close();
+    await rm(dir, { recursive: true, force: true });
   }
   expect((await search('FSS')).hits.map(h => h.id)).toEqual([start, target]);
   expect((await search('FSS', {}, owner)).hits.map(h => h.id)).toContain(hidden);

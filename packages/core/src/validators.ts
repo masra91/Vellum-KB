@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { CommitWorkInput, SensitivityLabel, SourceRecord } from './contracts.js';
-import { SENSITIVITY_LABELS } from './contracts.js';
-import { canPrincipalReadSensitivity } from './sensitivity.js';
+import { canPrincipalReadSensitivity, isSensitivityLabel } from './sensitivity.js';
 import { MAX_FILE_UPLOAD_BYTES } from './fileSources.js';
 
 export interface SourceContent {
@@ -37,6 +36,11 @@ export function assertText(value: string, field: string) {
   if (!value?.trim()) throw new Error(field + ' must not be empty');
 }
 
+export function validateConfidence(n: number) {
+  if (!Number.isFinite(n) || n < 0 || n > 1) throw new Error('Invalid confidence');
+  return n;
+}
+
 export function validateCommitResult(
   result: CommitWorkInput['result'],
   sourcesById: ReadonlyMap<string, SourceContent>,
@@ -59,20 +63,17 @@ export function validateCommitResult(
       throw new Error('Source exceeds sensitivity ceiling');
     return result.extractedText?.sourceId === id ? result.extractedText.text : row.rawContent;
   }
-  function confidence(n: number) {
-    if (!Number.isFinite(n) || n < 0 || n > 1) throw new Error('Invalid confidence');
-  }
   const extracted = result.extractedText;
   if (extracted !== undefined) {
     assertText(extracted?.sourceId, 'Extracted source id');
     source(extracted.sourceId);
     const record = sourcesById.get(extracted.sourceId)!.source;
-    if (!record.originalBlobRef || !record.textBlobRef || !SENSITIVITY_LABELS.includes(record.sensitivity))
+    if (!record.originalBlobRef || !record.textBlobRef || !isSensitivityLabel(record.sensitivity))
       throw new Error('Invalid file source for extraction');
     assertText(extracted.text, 'Extracted text');
     if (extracted.text.includes('\0') || Buffer.byteLength(extracted.text, 'utf8') > MAX_FILE_UPLOAD_BYTES)
       throw new Error('Invalid extracted text');
-    if (extracted.confidence !== undefined) confidence(extracted.confidence);
+    if (extracted.confidence !== undefined) validateConfidence(extracted.confidence);
     if (extracted.method !== undefined && !['agent_ocr', 'backend_parser'].includes(extracted.method))
       throw new Error('Invalid extraction method');
     if (extracted.pages !== undefined) {
@@ -98,12 +99,12 @@ export function validateCommitResult(
   for (const entity of result.entities ?? []) {
     assertText(entity.name, 'Entity name');
     assertText(entity.kind, 'Entity kind');
-    confidence(entity.confidence);
+    validateConfidence(entity.confidence);
     entity.derivedFrom.forEach(source);
   }
   for (const claim of result.claims ?? []) {
     assertText(claim.statement, 'Claim statement');
-    confidence(claim.confidence);
+    validateConfidence(claim.confidence);
     if (!claim.quotes.length) throw new Error('Claim requires a source quote');
     for (const citation of claim.quotes) {
       const raw = source(citation.sourceId);
@@ -129,7 +130,7 @@ export function validateCommitResult(
     }
   }
   for (const link of result.links ?? []) {
-    confidence(link.confidence);
+    validateConfidence(link.confidence);
     link.sourceIds.forEach(source);
   }
   for (const review of result.reviews ?? []) {
