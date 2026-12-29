@@ -33,11 +33,22 @@ Feature: Human viewer experience and recovery
     When the viewer is still opening
     Then it does not describe itself as the sample study
 
-  Scenario: Without a reachable server the sample study cannot take the owner's work
+  Scenario: Without a reachable server the owner is told the viewer is offline
     Given no server can be reached
     When the owner opens the viewer
+    Then the viewer says it is offline
+    And no sample library is loaded
+
+  Scenario: The sample study opens only when the owner asks for demo mode
+    Given no server can be reached
+    When the owner opens the viewer in demo mode
     Then the sample study is identified as a sample
-    And saving a note or a file asks the owner to reconnect
+
+  Scenario: A branded maintenance page does not start the sample study
+    Given a live server that answers every request with "a branded maintenance page"
+    When the owner opens the viewer
+    Then the viewer says it is offline
+    And no sample library is loaded
 
   Scenario: Demo mode never contacts a live server
     Given the owner opens demo mode while a live server is available
@@ -61,6 +72,24 @@ Feature: Human viewer experience and recovery
     And a library request is waiting for its reply
     When the owner signs out before the reply arrives
     Then the late reply is discarded
+
+  Scenario: Signing out of an expired session still signs the owner out
+    Given the owner is signed in to a live server
+    And a library request is waiting for its reply
+    When the owner signs out after the session has already expired
+    Then the owner is signed out
+    And the viewer forgets the session's write protection
+    And the late reply is discarded
+
+  Scenario Outline: A sign-out that meets <failure> is not reported as done
+    Given the owner is signed in to a live server
+    When the owner tries to sign out and meets <failure>
+    Then the owner is told the sign-out did not happen
+
+    Examples:
+      | failure                       |
+      | "a server error"              |
+      | "a lost connection"           |
 
   Scenario: An old session's write protection is never reused
     Given the owner is signed in while the server delays its write protection

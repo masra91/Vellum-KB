@@ -399,6 +399,58 @@ async function responsiveJourney(page, url) {
   console.log('PASS ' + checked + ' responsive checks, drawer inertness, Escape, focus and theme persistence');
 }
 
+// Failures are injected on separate pages, so their network diagnostics stay out of the clean-console check.
+async function recoveryJourney(browser, url) {
+  const offline = await browser.newPage({ viewport: desktop });
+  const demos = [];
+  offline.on('request', (req) => {
+    if (/\/assets\/syntheticFallback-.*\.js$/.test(req.url())) demos.push(req.url());
+  });
+  const notice = offline.getByRole('alert').filter({ hasText: 'You are offline' });
+  const maintenance = (route) => route.fulfill({ contentType: 'text/html', body: '<title>Vellum</title>' });
+  for (const failure of [(route) => route.abort(), maintenance]) {
+    await offline.route(url + '/health', failure);
+    await offline.goto('about:blank'); // a hash-only goto would not reload the app
+    await offline.goto(url + '/#sources');
+    await expect(notice).toBeVisible();
+    await expect(offline.locator('.sidebar__mode-pill')).toHaveText('Not connected');
+    await expect(offline.locator('.source-card')).toHaveCount(0);
+    await assertViewerLayout(offline, 'offline');
+    await offline.unroute(url + '/health');
+    await button(notice, 'Retry').click();
+    await expect(offline.locator('.source-card').first()).toBeVisible();
+    await expect(notice).toHaveCount(0);
+  }
+  await offline.route(url + '/health', (route) => route.abort());
+  await offline.reload();
+  await expect(notice).toBeVisible();
+  assert.deepEqual(demos, [], 'Offline must not request the fixture bundle');
+  await notice.getByRole('link', { name: /Open Demo Mode/ }).click();
+  await expect(offline.locator('.sidebar__mode-pill')).toHaveText('Synthetic Study Mode');
+  assert.equal(new URL(offline.url()).searchParams.get('demo'), '1');
+  await offline.close();
+  console.log('PASS offline and maintenance states, Retry recovery and explicit demo link');
+
+  const expired = await browser.newPage({ viewport: desktop });
+  await expired.goto(url + '/#sources');
+  await expect(expired.locator('.source-card').first()).toBeVisible();
+  const title = await expired.locator('.source-card').first().locator('.source-card__title').textContent();
+  await expired.route(url + '/auth/logout', (route) =>
+    route.fulfill({ status: 401, json: { error: 'Authentication required' } }));
+  await expired.locator('.account-btn').click();
+  await button(expired, 'Sign out').click();
+  await expect(expired.locator('.sidebar__mode-pill')).toHaveText('Live Server · Signed Out');
+  await expect(expired.locator('.account-meta__name')).toHaveText('Signed Out');
+  await expect(expired.getByRole('heading', { name: 'Sign in to Vellum' }).first()).toBeVisible();
+  await expect(expired.getByText('Active Principal Context')).toHaveCount(0);
+  await expect(expired.locator('.topbar__space-chip')).toHaveCount(0);
+  await expired.evaluate(() => { location.hash = '#sources'; });
+  await expect(expired.locator('.source-card')).toHaveCount(0);
+  assert.ok(title && !(await expired.locator('body').innerText()).includes(title));
+  await expired.close();
+  console.log('PASS expired-session 401 sign-out clears private data and returns to sign-in');
+}
+
 const standalone = process.argv.includes('--standalone');
 const withServer = standalone ? withPreviewServer : withLocalServer;
 await withServer(async (url) => {
@@ -461,6 +513,7 @@ await withServer(async (url) => {
     assert.deepEqual(errors, []);
     console.log('PASS demo chunk requested once, only after explicitly opening demo mode');
     console.log(`PASS zero application console/page errors (${deniedResources} intentional 403 network diagnostic)`);
+    await recoveryJourney(browser, url);
   } finally {
     await browser.close();
   }

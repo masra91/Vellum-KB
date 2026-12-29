@@ -6,7 +6,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, vi } from 'vitest';
 import { bindFeature } from '../../../../../specs/behavior/gherkin';
-import { VellumApiClient } from '../../api/client';
+import { ServerUnreachableError, VellumApiClient } from '../../api/client';
 import { App } from '../../App';
 import { splitHighlight, splitSnippet } from '../../lib/format';
 
@@ -56,6 +56,8 @@ const failures: Record<string, (res: ServerResponse) => void> = {
   'unreadable data': (res) => res.writeHead(200, { 'Content-Type': 'application/json' }).end('{not json'),
   'a maintenance page': (res) =>
     res.writeHead(200, { 'Content-Type': 'text/html' }).end('<title>Maintenance</title>'),
+  'a branded maintenance page': (res) =>
+    res.writeHead(200, { 'Content-Type': 'text/html' }).end('<title>Vellum — Maintenance</title>'),
 };
 
 const principal = { principalId: 'owner', authMethod: 'microsoft' };
@@ -170,19 +172,21 @@ bindFeature<World>(
       expect(w.shown[0]).not.toContain('Synthetic Study');
     });
 
-    // --- Sample study ---
+    // --- Offline and sample study ---
     bind('no server can be reached', (w) => {
       w.client = new VellumApiClient({ fetchImpl: async () => { throw new TypeError('fetch failed'); } });
+    });
+    bind('the viewer says it is offline', (w) => {
+      expect(w.error).toBeInstanceOf(ServerUnreachableError);
+      expect((w.error as Error).message).toContain('Cannot reach the Vellum server');
+    });
+    bind('the owner opens the viewer in demo mode', async (w) => {
+      vi.stubGlobal('window', { location: { search: '?demo=1' } });
+      await w.client.initSession();
     });
     bind('the sample study is identified as a sample', async (w) => {
       expect(w.client.getMode()).toBe('synthetic');
       expect((await w.client.listSpaces()).length).toBeGreaterThan(0);
-    });
-    bind('saving a note or a file asks the owner to reconnect', async (w) => {
-      const before = await w.client.listSources('personal-lab');
-      await expect(w.client.addSource(note('personal-lab'))).rejects.toThrow(/Reconnect/);
-      await expect(w.client.uploadFileSource(upload(files.PDF!()))).rejects.toThrow(/Reconnect/);
-      expect(await w.client.listSources('personal-lab')).toEqual(before);
     });
     bind('the owner opens demo mode while a live server is available', async (w) => {
       w.client = await liveServer(w);
@@ -261,6 +265,30 @@ bindFeature<World>(
     bind('the owner signs out before the reply arrives', async (w) => {
       await expect(w.client.logout()).resolves.toMatchObject({ ok: true });
       w.release!();
+    });
+    bind('the owner signs out after the session has already expired', async (w) => {
+      await vi.waitFor(() => expect(w.client.getCsrfToken()).toBe('current-proof'));
+      const pending = w.route!;
+      w.route = (seen, res) => seen.path === '/auth/logout'
+        ? failures['an expired sign-in']!(res)
+        : pending(seen, res);
+      w.error = await w.client.logout();
+      w.release!();
+    });
+    bind('the owner is signed out', (w) => { expect(w.error).toEqual({ ok: true, mode: 'live' }); });
+    bind("the viewer forgets the session's write protection", (w) => {
+      expect(w.client.getCsrfToken()).toBeNull();
+    });
+    bind('the owner tries to sign out and meets {failure}', async (w, _, failure) => {
+      await vi.waitFor(() => expect(w.client.getCsrfToken()).toBe('current-proof'));
+      w.route = (_seen, res) => failure === 'a lost connection'
+        ? void res.socket?.destroy()
+        : failures[failure]!(res);
+      w.error = await w.client.logout();
+    });
+    bind('the owner is told the sign-out did not happen', (w) => {
+      expect(w.error).toMatchObject({ ok: false, error: expect.any(String) });
+      expect(w.client.getCsrfToken()).toBe('current-proof');
     });
     bind('the late reply is discarded', async (w) => {
       expect(await w.result).toMatchObject({ name: 'AbortError' });

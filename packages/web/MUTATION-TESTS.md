@@ -13,7 +13,7 @@
 
 ## Findings
 
-The live client now drops results from canceled or superseded sessions, including delayed CSRF responses. It distinguishes timeouts from intentional cancellation so the viewer can display the timeout. An interrupted error body keeps its HTTP status. Unhealthy and malformed health responses no longer load demo data. Explicit demo mode, the standalone Vellum HTML preview and offline initialization remain available.
+The live client now drops results from canceled or superseded sessions, including delayed CSRF responses. It distinguishes timeouts from intentional cancellation so the viewer can display the timeout. An interrupted error body keeps its HTTP status. Unhealthy and malformed health responses no longer load demo data. Explicit demo mode remains available. At the time of this run, the standalone Vellum HTML preview and offline initialization also loaded demo data; both now report the viewer as offline instead.
 
 Both result views leave titles and entity text literal. Source and claim snippets must match their expected source, a canonical JSON identifier, and the collision suffix produced by core. Tests use the real core formatter for escaped identifiers and nested delimiters. Demo note and audit sizes now count UTF-8 bytes.
 
