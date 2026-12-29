@@ -1,4 +1,4 @@
-import { newUlid } from '@vellum/core';
+import { fenceUntrustedSource, newUlid } from '@vellum/core';
 import type {
   ClaimWorkInput,
   CommitWorkInput,
@@ -10,7 +10,7 @@ import type {
   WorkItemStatus,
   WorkCommitExtractedTextInput,
 } from '@vellum/core/contracts';
-import { check, compactPages, digest, fence, id, immutable, rank, segment, Tx } from './storage.js';
+import { check, compactPages, digest, id, immutable, rank, segment, Tx } from './storage.js';
 import { MAX_FILE_BYTES } from './fileExtraction.js';
 
 export const workKinds = ['work', 'source', 'entity', 'claim'] as const;
@@ -157,7 +157,7 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
           id: s.id,
           title: s.title,
           sensitivity: s.sensitivity,
-          fencedContent: fence(await tx.raw(s)),
+          fencedContent: fenceUntrustedSource(await tx.raw(s), s.id),
         });
     }
     const workItem: WorkItem = {

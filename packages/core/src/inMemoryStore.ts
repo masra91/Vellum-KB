@@ -717,9 +717,9 @@ export class InMemorySpaceStore implements SpaceStore {
       (op) => {
         const d = op.data;
         const prev = d.reviews.get(i.reviewId);
-        if (!prev || !op.visible(i.reviewId) || prev.status !== 'open')
-          throw new Error('Review unavailable or already resolved');
-        if (!prev.options.some((o) => o.id === i.optionId)) throw new Error('Unknown review option');
+        if (!prev || !op.visible(i.reviewId)) throw new Error('Review not found');
+        if (prev.status !== 'open') throw new Error('Review already resolved');
+        if (!prev.options.some((o) => o.id === i.optionId)) throw new Error('Invalid review option');
         const resolution = {
           optionId: i.optionId,
           note: i.note,
@@ -773,6 +773,7 @@ export class InMemorySpaceStore implements SpaceStore {
 
   async enqueueWork(p: PrincipalContext, input: EnqueueWorkInput): ReturnType<SpaceStore['enqueueWork']> {
     const i = structuredClone(input);
+    const scope = p.scopes.includes('queue_work') || p.scopes.includes('admin') ? 'queue_work' : 'queue_admin';
     return this.run(
       p,
       i.spaceId,
@@ -785,7 +786,7 @@ export class InMemorySpaceStore implements SpaceStore {
           op.seen = { type: workItem.type, depth: workItem.depth };
           return { workItem, idempotentReplay: false, auditEntryId: op.auditId };
         }),
-      { write: true },
+      { write: true, scope },
     );
   }
 
@@ -867,13 +868,13 @@ export class InMemorySpaceStore implements SpaceStore {
             const { leaseToken, ...safe } = w;
             return safe;
           }),
-      { scope: 'queue_read' },
+      { scope: p.scopes.includes('queue_work') ? 'queue_work' : 'queue_read' },
     );
   }
 
   async getQueueStats(p: PrincipalContext, spaceId: string) {
     return this.run(p, spaceId, 'kb.changes.read', 'Count tasks by queue state', (op) => op.stats(), {
-      scope: 'queue_read',
+      scope: p.scopes.includes('queue_work') ? 'queue_work' : 'queue_read',
     });
   }
 

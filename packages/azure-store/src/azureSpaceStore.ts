@@ -695,9 +695,11 @@ export class AzureSpaceStore implements SpaceStore {
       async (t) => {
         const { reviewId, optionId, note, why } = x;
         t.subjects.reviewId = reviewId;
+        const r = t.get('review', reviewId);
+        check(r, 'Review not found');
         t.require('review', reviewId);
-        const r = t.get('review', reviewId)!;
-        check(r.status === 'open' && r.options.some((o) => o.id === optionId), 'Invalid review decision');
+        check(r.status === 'open', 'Review already resolved');
+        check(r.options.some((o) => o.id === optionId), 'Invalid review option');
         t.bump();
         const i = r.subjectIds[0]!;
         r.status = 'resolved';

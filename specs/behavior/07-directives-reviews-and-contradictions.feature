@@ -1,0 +1,67 @@
+Feature: Directives, reviews and contradictions
+  Collaborators can propose guidance on shared knowledge for owner review.
+  Review decisions retain their rationale and attribution.
+  Conflicting accounts stay available with their supporting evidence.
+
+  Scenario Outline: An owner decides a proposed directive
+    Given a private library backed by <storage>
+    And a collaborator proposes guidance for a shared source
+    Then collaborators can list the proposed guidance among pending reviews
+    When the owner <decision> the directive with a rationale
+    Then the decision is attributed to the owner and retains the rationale
+    And the directive review leaves the pending queue
+    And a second decision on the same review is refused
+
+    Examples:
+      | storage | decision |
+      | memory  | accepts  |
+      | Azure   | accepts  |
+      | memory  | rejects  |
+      | Azure   | rejects  |
+
+  Scenario Outline: Guidance on a confidential source has restricted visibility
+    Given a private library backed by <storage>
+    And the owner proposes guidance for a confidential source
+    Then the owner can list the proposed guidance among pending reviews
+    And a lower-clearance collaborator cannot see the guidance in pending reviews
+    When the collaborator proposes guidance for the confidential source
+    Then the proposal is refused and no extra review is created
+    And a read-only collaborator cannot propose guidance even for a shared source
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
+  Scenario Outline: Conflicting accounts stay available while a reviewer decides
+    Given a private library backed by <storage>
+    And a worker records a claim supported by a source quotation
+    When a worker records a conflicting claim with a supporting quotation
+    Then both accounts remain available in evidence and the conflicting claim is flagged as disputed
+    And both claims are brought to the owner for review
+    When the owner resolves the conflict review by keeping both accounts
+    Then the decision is attributed to the owner and retains the rationale
+    And the conflict review leaves the pending queue
+    And the work that raised the review is complete
+    And both accounts remain available in evidence and the conflicting claim is flagged as disputed
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
+  Scenario Outline: Invalid and restricted review decisions leave the queue intact
+    Given a private library backed by <storage>
+    And the owner proposes guidance for a confidential source
+    When a reviewer tries to decide a missing review
+    Then the review appears unavailable without exposing its contents
+    When a reviewer with lower clearance tries to decide the confidential review
+    Then the review appears unavailable without exposing its contents
+    When the owner submits a decision outside the offered options
+    Then the decision is refused and the review remains open
+    And a collaborator without review permission cannot decide the review
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |

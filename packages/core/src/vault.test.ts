@@ -204,7 +204,7 @@ describe('ACL and sensitivity boundaries', () => {
     expect((await store.listReviews(restricted, spaceId)).map((r) => r.id)).not.toContain(reviewId);
     await expect(
       store.resolveReview(restricted, { spaceId, reviewId: reviewId!, optionId: 'accept', why }),
-    ).rejects.toThrow(/unavailable/);
+    ).rejects.toThrow('Review not found');
     await store.enqueueWork(p, { spaceId, type: 'custom', inputRefs: ['bid'], priority: 100, why });
     const { workItem } = (await store.claimWork(p, { spaceId }))!;
     await store.commitWork(p, {
