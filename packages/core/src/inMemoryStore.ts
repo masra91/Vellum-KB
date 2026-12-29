@@ -16,7 +16,6 @@ import type {
   ClaimWorkInput,
   CommitWorkInput,
   ConnectionScope,
-  DirectiveRecord,
   EnqueueWorkInput,
   FailWorkInput,
   HeartbeatWorkInput,
@@ -42,7 +41,7 @@ import { changesPage, cursorScope, sourceSummary } from './pagination.js';
 import { entityCandidates, evidenceContext, sourcePassage, sourceTiming } from './recall.js';
 import { searchKnowledge, searchMetadata } from './search.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
-import { citationResult, graphView, hasScope } from './storeRecords.js';
+import { citationResult, entityConnections, graphView, hasScope, proposedDirective } from './storeRecords.js';
 import { assertText } from './validators.js';
 
 const partitionKey = (tenantId: string, spaceId: string) => JSON.stringify([tenantId, spaceId]);
@@ -514,13 +513,8 @@ export class InMemorySpaceStore implements SpaceStore {
   }
 
   async getConnections(p: PrincipalContext, spaceId: string, entityId: string, why = 'Trace entity relationships') {
-    return this.run(p, spaceId, 'kb.connections.read', why, op => {
-      const links = [...op.readable(op.data.links.values())];
-      return {
-        incoming: links.filter(link => link.toEntityId === entityId),
-        outgoing: links.filter(link => link.fromEntityId === entityId),
-      };
-    }, { subjects: { entityId } });
+    return this.run(p, spaceId, 'kb.connections.read', why,
+      op => entityConnections(entityId, op.readable(op.data.links.values())), { subjects: { entityId } });
   }
 
   async getGraph(p: PrincipalContext, spaceId: string) {
@@ -573,19 +567,7 @@ export class InMemorySpaceStore implements SpaceStore {
           assertText(i.summary, 'Directive summary');
           op.requireVisible(i.targetId);
           const id = newUlid();
-          const directive: DirectiveRecord = {
-            ...d.key,
-            id,
-            targetId: i.targetId,
-            kind: i.kind,
-            summary: i.summary,
-            payload: i.payload,
-            idempotencyKey: i.idempotencyKey,
-            proposedBy: p.principalId,
-            connectionId: p.connectionId,
-            createdAt: now(),
-            status: 'pending_review',
-          };
+          const directive = proposedDirective(d.key, p, i, id, now());
           d.directives.set(id, directive);
           d.labels.set(id, d.classify([i.targetId]));
           const reviewId = newUlid();

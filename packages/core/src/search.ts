@@ -154,6 +154,32 @@ export interface SearchContext {
   read: (request: FtsRequest) => Iterable<SearchCandidate>;
 }
 
+// Reuse only the spelling of an entity's labels. Membership, provenance,
+// graph visibility and two-letter abbreviations are evaluated for each query.
+function tokenizeLabels({ name, aliases, tags }: SearchEntity) {
+  const canonical = words(name);
+  const initials = canonical.map(t => t[0]).join('');
+  const variants = [canonical, ...aliases.map(words)];
+  if (canonical.length >= 3) variants.push(words(initials));
+  return {
+    name, aliases: aliases.slice(), tags: tags.slice(), canonical,
+    names: variants.map(tokens => tokens.join(' ')),
+    shortCode: canonical.length === 2 ? initials : undefined,
+    labels: [...variants, ...tags.map(words)].map(tokens => ({ width: tokens.length, text: phrase(tokens) })),
+  };
+}
+const labelCache = new WeakMap<SearchEntity, ReturnType<typeof tokenizeLabels>>();
+const unchanged = (a: string[], b: string[]) => a.length === b.length && a.every((s, i) => s === b[i]);
+function entityLabels(entity: SearchEntity) {
+  const prior = labelCache.get(entity);
+  // Store rows are immutable, but direct SearchContext callers can edit arrays in place.
+  if (prior && prior.name === entity.name && unchanged(prior.aliases, entity.aliases) && unchanged(prior.tags, entity.tags))
+    return prior;
+  const parsed = tokenizeLabels(entity);
+  labelCache.set(entity, parsed);
+  return parsed;
+}
+
 // Prefer the longest complete entity phrase. Keep all homonyms and require
 // every non-name term even when following an explicit provenance link.
 function expansion(terms: string[], entities: SearchEntity[], query: string, graph?: SearchGraph) {
@@ -162,21 +188,22 @@ function expansion(terms: string[], entities: SearchEntity[], query: string, gra
   const shortCodes = new Set((query.match(/\b[A-Z]{2}\b/g) ?? []).map(code => code.toLowerCase()));
   let width = 0, start = -1, matches = 0;
   for (const entity of entities) {
-    const canonical = words(entity.name);
-    const variants = [canonical, ...entity.aliases.map(words)];
-    // Do not turn ordinary two-letter words into broad search synonyms.
-    // Short codes require uppercase input or a curated alias.
-    const initials = canonical.map(t => t[0]).join('');
-    if (canonical.length >= 3 || (canonical.length === 2 && shortCodes.has(initials))) variants.push(words(initials));
+    const parsed = entityLabels(entity);
+    const code = parsed.shortCode && shortCodes.has(parsed.shortCode) ? parsed.shortCode : undefined;
     let matched = false;
     // A tag can identify this entity, but generic tags are not synonyms
     // for the canonical name in unrelated documents.
-    for (const tokens of [...variants, ...entity.tags.map(words)]) {
-      if (!tokens.length || tokens.length < width) continue;
-      const index = text.indexOf(phrase(tokens));
+    let candidates = parsed.labels;
+    if (code) {
+      candidates = candidates.slice();
+      candidates.splice(parsed.names.length, 0, { width: 1, text: ' ' + code + ' ' });
+    }
+    for (const label of candidates) {
+      if (!label.width || label.width < width) continue;
+      const index = text.indexOf(label.text);
       if (index < 0 || (graph && !entity.derivedFrom.every(graph.visibleSource))) continue;
-      if (tokens.length > width || (tokens.length === width && index < start)) {
-        width = tokens.length;
+      if (label.width > width || (label.width === width && index < start)) {
+        width = label.width;
         start = index;
         matches = 0;
         matched = false;
@@ -188,10 +215,9 @@ function expansion(terms: string[], entities: SearchEntity[], query: string, gra
       matches++;
       matched = true;
       if (entity.id) anchors.add(entity.id);
-      for (const variant of variants) {
-        const label = variant.join(' ');
-        if (label && label.length <= 200 && names.size < 64) names.add(label);
-      }
+      for (const name of parsed.names)
+        if (name && name.length <= 200 && names.size < 64) names.add(name);
+      if (code && names.size < 64) names.add(code);
       for (const id of entity.derivedFrom) links.add(id);
     }
   }
@@ -377,7 +403,7 @@ export function searchKnowledge(context: SearchContext, query: string, opts: Sea
   // Never relax a resolved name's constraints or issue an unbounded OR query.
   if (!bridge && kinds.includes('source') && terms.length >= 3 && terms.length <= 8 &&
       !matchedSource &&
-      (/^\s*\p{Lu}/u.test(query) || context.visibleEntities.some(e => words(e.name).includes(terms[0]!)))) {
+      (/^\s*\p{Lu}/u.test(query) || context.visibleEntities.some(e => entityLabels(e).canonical.includes(terms[0]!)))) {
     // A generic attribute head (e.g. “number”) is meaningless alone.
     // Retain the qualifier as well (e.g. “invoice number”).
     const tail = genericAttribute.test(terms.at(-1)!) ? 2 : 1;

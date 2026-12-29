@@ -271,3 +271,30 @@ it('exposes the same engine for scoped FTS callers and reapplies visibility to g
   }, 'DSS', { kinds: ['source'] });
   expect(result.hits.map(h => h.id)).toEqual(['start']);
 });
+
+it('rechecks spellings, short codes and provenance when a scoped caller reuses an entity', () => {
+  const { d } = fixture();
+  store.installFixture(d);
+  const entity = { id: 'ship', name: 'Glass Pier', aliases: ['Old Jetty'], tags: ['harbor'], derivedFrom: ['start'] };
+  const find = (query: string, grant = true) => hybridSearchRrf({
+    scope: [spaceId], visibleEntities: [entity], superseded: new Set(),
+    graph: { visibleLinks: () => [], visibleSource: id => grant && id === 'start' },
+    read: request => d.index.read(request), visible: () => true,
+  }, query, { kinds: ['source'] }).hits.map(h => h.id);
+
+  expect(find('GP')).toEqual(['start']);
+  expect(find('gp')).toEqual([]);
+  expect(find('Old Jetty')).toEqual(['start']);
+  expect(find('Old Jetty', false)).toEqual([]);
+  entity.aliases[0] = 'North Jetty';
+  expect(find('Old Jetty')).toEqual([]);
+  expect(find('North Jetty')).toEqual(['start']);
+  entity.tags[0] = 'berth';
+  expect(find('harbor')).toEqual([]);
+  expect(find('berth')).toEqual(['start']);
+  entity.name = 'Port Landing';
+  expect(find('GP')).toEqual([]);
+  expect(find('PL')).toEqual(['start']);
+  entity.derivedFrom.push('private');
+  expect(find('PL')).toEqual([]);
+});

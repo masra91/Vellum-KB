@@ -166,6 +166,9 @@ export class Tx {
   // Row replacement invalidates the cache by identity. Work and review rows
   // are edited in-place by transaction handlers and must be decoded afresh.
   private readonly decoded = new WeakMap<Stored, Records[Kind]>();
+  // Only verified immutable content, per transaction and source object. A replacement
+  // row decodes to a different object. Snapshot builds still stream via indexContent.
+  private readonly texts = new WeakMap<SourceRecord, string>();
   readonly pk: string;
   readonly prefix: string;
   readonly auditId = newUlid();
@@ -221,16 +224,20 @@ export class Tx {
   async load(...kinds: Kind[]) {
     return this.loadSince(undefined, ...kinds);
   }
-  async loadSource(sourceId: string) {
-    const row = await findRow(this.db.table, this.pk, key('source', segment(sourceId)));
+  async loadPoint(kind: 'source' | 'claim' | 'entity' | 'work', id: string) {
+    // Out-of-domain IDs cannot be stored. Match the old scan's missing result.
+    if (!validSegment(id)) return;
+    const row = await findRow(this.db.table, this.pk, key(kind, id));
     if (row) this.rows.set(row.rowKey, row);
+  }
+  async loadSource(sourceId: string) {
+    await this.loadPoint('source', segment(sourceId));
     return this.visibleSource(sourceId);
   }
   async readSource(sourceId: string) {
     this.subjects.sourceId = sourceId;
-    // Out-of-domain IDs cannot be stored. Match the old scan's missing result.
-    if (!validSegment(sourceId)) return;
-    const source = await this.loadSource(sourceId);
+    await this.loadPoint('source', sourceId);
+    const source = this.visibleSource(sourceId);
     if (!source && this.row('source', sourceId)) this.outcome = 'withheld_by_sensitivity';
     return source;
   }
@@ -321,7 +328,11 @@ export class Tx {
   }
   async raw(s: SourceRecord) {
     this.require('source', s.id);
-    return this.indexContent(s);
+    const cached = this.texts.get(s);
+    if (cached !== undefined) return cached;
+    const text = await this.indexContent(s);
+    this.texts.set(s, text);
+    return text;
   }
   async withPages(s: StoredSource, raw?: string): Promise<SourceRecord> {
     if (!s.pageRanges) return s;

@@ -16,7 +16,19 @@ import type {
 import { check, compactPages, digest, id, immutable, rank, segment, Tx } from './storage.js';
 import { MAX_FILE_BYTES } from './fileExtraction.js';
 
-export const workKinds = ['work', 'source', 'entity', 'claim'] as const;
+// Idle queues need no knowledge rows. For one distinct reference, check both
+// possible kinds in parallel. Larger batches still use a single range query.
+export async function loadWorkInputs(tx: Tx, items: Pick<WorkItem, 'inputRefs'>[]) {
+  let first: string | undefined;
+  for (const { inputRefs } of items) {
+    for (const ref of inputRefs) {
+      if (first !== undefined && first !== ref) return tx.load('source', 'entity');
+      first = ref;
+    }
+  }
+  if (first !== undefined) await Promise.all([tx.loadPoint('source', first), tx.loadPoint('entity', first)]);
+}
+
 export function stats(tx: Tx): QueueStats {
   return queueStats(tx.spaceId, tx.all('work'));
 }
@@ -62,6 +74,7 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
         w.dependsOn.every((d) => tx.get('work', d)?.status === 'done'),
     )
     .sort(workOrder);
+  await loadWorkInputs(tx, candidates);
   let expired = 0;
   for (const w of candidates) {
     if (w.inputRefs.some((ref) => !tx.visible('entity', ref) && tx.get('source', ref)?.status !== 'accepted'))
@@ -271,8 +284,6 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   // Reserve work, receipt, audit and head, plus source and extraction audit for OCR.
   const items = entities.length + claims.length + links.length + reviews.length + followUpWork.length;
   check(items <= (updated ? 94 : 96), 'EGT exceeds 100 entities');
-  const blobs = new Map<string, string>();
-  if (extractedText) blobs.set(extractedText.sourceId, extractedText.text);
   function source(ref: string) {
     tx.require('source', ref);
     check(tx.get('source', ref)?.status === 'accepted', 'Unapproved source');
@@ -285,8 +296,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     check(c.statement.trim() && c.quotes.length, 'Missing statement or claim quote');
     for (const { sourceId, quote, startOffset, endOffset } of c.quotes) {
       source(sourceId);
-      if (!blobs.has(sourceId)) blobs.set(sourceId, await tx.raw(tx.get('source', sourceId)!));
-      const raw = blobs.get(sourceId)!;
+      const raw = extractedText?.sourceId === sourceId ? extractedText.text : await tx.raw(tx.get('source', sourceId)!);
       const offset = startOffset ?? (endOffset === undefined ? raw.indexOf(quote) : endOffset - quote.length);
       check(
         typeof quote === 'string' &&

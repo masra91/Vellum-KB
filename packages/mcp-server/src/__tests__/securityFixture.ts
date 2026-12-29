@@ -110,6 +110,8 @@ export async function startLab(options: Omit<VellumServerOptions, 'store' | 'aut
       expect(text.includes('Input validation error'), name).toBe(true);
       return text as T;
     }
+    // A denial comes from the tool and has a JSON error object. Wire validation returns plain text.
+    if (expected === 'denied') expect(text, name).toMatch(/^\s*\{/);
     return JSON.parse(text) as T;
   }
 

@@ -108,6 +108,19 @@ function behaviorRows(index: string) {
   });
 }
 
+// Only stop at proven exits. A return in a helper or one possible branch
+// does not prevent a later registration in the enclosing suite.
+function definitelyExits(stmt: ts.Statement): boolean {
+  if (ts.isReturnStatement(stmt) || ts.isThrowStatement(stmt)) return true;
+  if (ts.isBlock(stmt)) return stmt.statements.some(definitelyExits);
+  if (!ts.isIfStatement(stmt)) return false;
+  let condition = stmt.expression;
+  while (ts.isParenthesizedExpression(condition)) condition = condition.expression;
+  if (condition.kind === ts.SyntaxKind.TrueKeyword) return definitelyExits(stmt.thenStatement);
+  return !!stmt.elseStatement && definitelyExits(stmt.elseStatement) &&
+    (condition.kind === ts.SyntaxKind.FalseKeyword || definitelyExits(stmt.thenStatement));
+}
+
 // Recognize the repository's two registration forms: direct top-level calls
 // and calls inside describe.each. Ignore comments, strings and dormant helpers.
 function boundFeatures(path: string, text: string) {
@@ -123,7 +136,7 @@ function boundFeatures(path: string, text: string) {
   const paths: string[] = [];
   function registrations(statements: ts.NodeArray<ts.Statement>) {
     for (const stmt of statements) {
-      if (ts.isReturnStatement(stmt) || ts.isThrowStatement(stmt)) break;
+      if (definitelyExits(stmt)) break;
       if (!ts.isExpressionStatement(stmt) || !ts.isCallExpression(stmt.expression)) continue;
       const { expression: callee, arguments: [target, callback] } = stmt.expression;
       if (!target || !callback || !ts.isArrowFunction(callback)) continue;
@@ -171,10 +184,20 @@ test.each(['[]', '[...[]]', '[,]', '[1, , 2] as const', '[1, ...cases]'])(
   },
 );
 
-test.each(['return;', 'throw Error();'])('stops counting registrations after %s', stop => {
+test.each([
+  'return;', 'throw Error();', '{ return; }', '{ throw Error(); }', 'if (true) return;',
+  'if (flag) { return; } else { return; }', 'if (false) {} else throw Error();',
+  '{ setup(); if ((true)) { if (flag) return; else { throw Error(); } } }',
+])('stops counting registrations after %s', stop => {
   const suite = (body: string) => header + `describe.each([1] as const)('suite', () => { ${body} });`;
   expect(boundFeatures(path, suite(stop + call))).toEqual([]);
   expect(boundFeatures(path, suite(call + stop + call))).toEqual([join(behaviorDir, 'sample.feature')]);
+});
+
+test('keeps reachable registrations after conditional exits and nested functions', () => {
+  const body = '{ if (flag) return; } if (false) throw Error(); if (flag) {} else return; function helper() { return; }';
+  expect(boundFeatures(path, header + `describe.each([1])('suite', () => { ${body} ${call} })`))
+    .toEqual([join(behaviorDir, 'sample.feature')]);
 });
 
 test('specs/INDEX.md achieves 100% bound behavior coverage with clean observable Gherkin', () => {
