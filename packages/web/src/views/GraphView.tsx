@@ -1,18 +1,14 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ClaimQuotes } from '../components/ClaimQuotes';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FilterSelect, reviewOptions } from '../components/Filters';
+import { useCompactGraph } from '../lib/media';
+import { ClaimQuotes, SourceButtons } from '../components/ClaimQuotes';
 import { indexById } from '../lib/records';
-import type { ClaimRecord, EntityRecord, GraphResponse, LinkRecord, SourceRecord } from '@vellum/core';
+import type { EntityRecord, GraphResponse, SourceRecord } from '@vellum/core';
 import { vellumClient } from '../api/client';
 import { ENTITY_KINDS, getKindStyle } from '../lib/format';
 import { computeFitViewport, graphLayout, type PositionedNode } from '../lib/graphLayout';
 import { IconClose } from '../components/Icons';
-import {
-  ConfidenceMeter,
-  EntityKindPill,
-  EpistemicPill,
-  ReviewStatePill,
-  SensitivityPill,
-} from '../components/Pills';
+import { ClaimPills, ConfidenceMeter, EntityPills, EntityTags } from '../components/Pills';
 
 interface GraphViewProps {
   spaceId: string;
@@ -24,12 +20,9 @@ interface GraphViewProps {
   onOpenSource: (sourceId: string) => void;
 }
 
-const phone = typeof window !== 'undefined' ? window.matchMedia?.('(max-width: 640px)') : null;
-const isCompact = () => phone?.matches ?? false;
-function subscribeToWidth(listener: () => void) {
-  phone?.addEventListener('change', listener);
-  return () => phone?.removeEventListener('change', listener);
-}
+type EntityDetail = Awaited<ReturnType<typeof vellumClient.getEntity>>;
+
+const chipStyle = { minHeight: 28, padding: '3px 9px', fontSize: '0.73rem' };
 
 interface Gesture {
   pointerId: number;
@@ -52,9 +45,12 @@ interface RectBox {
   y2: number;
 }
 
-function boxesOverlap(a: RectBox, b: RectBox): boolean {
-  return !(a.x2 < b.x1 || a.x1 > b.x2 || a.y2 < b.y1 || a.y1 > b.y2);
-}
+// Try either side of the edge normal, interleaved with vertical offsets.
+const labelOffsets = [
+  { normal: 13, vertical: 0 }, { normal: -13, vertical: 0 }, { normal: 0, vertical: -14 },
+  { normal: 24, vertical: 0 }, { normal: -24, vertical: 0 }, { normal: 0, vertical: -26 },
+  { normal: 0, vertical: 26 },
+];
 
 function placeEdgeLabel(
   a: PositionedNode,
@@ -70,32 +66,61 @@ function placeEdgeLabel(
   const nx = -dy / len;
   const ny = dx / len;
   const halfW = relation.length * 3.1 + 7;
-  const halfH = 8.5;
 
-  const candidates: Array<{ x: number; y: number }> = [
-    { x: midX + nx * 13, y: midY + ny * 13 },
-    { x: midX - nx * 13, y: midY - ny * 13 },
-    { x: midX, y: midY - 14 },
-    { x: midX + nx * 24, y: midY + ny * 24 },
-    { x: midX - nx * 24, y: midY - ny * 24 },
-    { x: midX, y: midY - 26 },
-    { x: midX, y: midY + 26 },
-  ];
-
-  for (const pt of candidates) {
-    const pillBox: RectBox = {
-      x1: pt.x - halfW,
-      y1: pt.y - halfH,
-      x2: pt.x + halfW,
-      y2: pt.y + halfH,
-    };
-    if (!nodeAvoidBoxes.some((box) => boxesOverlap(pillBox, box))) {
-      return pt;
+  // Stop at the first clear position and allocate only the chosen point.
+  candidate: for (const { normal, vertical } of labelOffsets) {
+    const x = midX + nx * normal, y = midY + ny * normal + vertical;
+    const left = x - halfW, right = x + halfW;
+    const top = y - 8.5, bottom = y + 8.5;
+    for (let i = 0; i < nodeAvoidBoxes.length; i++) {
+      const box = nodeAvoidBoxes[i];
+      if (right >= box.x1 && left <= box.x2 && bottom >= box.y1 && top <= box.y2) continue candidate;
     }
+    return { x, y };
   }
-
-  return candidates[0]!;
+  return { x: midX + nx * 13, y: midY + ny * 13 };
 }
+
+// An unlabeled edge only needs to follow its own endpoints during a drag.
+const GraphEdge = React.memo(function GraphEdge({
+  a, b, relation, theme, isConnected, isDimmed, obstacles,
+}: {
+  a: PositionedNode;
+  b: PositionedNode;
+  relation: string;
+  theme: GraphViewProps['theme'];
+  isConnected: boolean;
+  isDimmed: boolean;
+  obstacles: readonly RectBox[] | null;
+}) {
+  const label = useMemo(() => obstacles && placeEdgeLabel(a, b, relation, obstacles),
+    [a, b, relation, obstacles]);
+  const halfWidth = relation.length * 3.1 + 6;
+  const dark = theme === 'dark';
+  return (
+    <g className="graph-edge" style={{ opacity: isDimmed ? 0.16 : 1 }}>
+      <line
+        x1={a.x} y1={a.y} x2={b.x} y2={b.y}
+        stroke={isConnected ? 'var(--gold)' : dark ? 'rgba(147,163,158,0.34)' : 'rgba(58,110,136,0.28)'}
+        strokeWidth={isConnected ? 2.4 : 1.3}
+      />
+      {label && (
+        <g transform={`translate(${label.x}, ${label.y})`}>
+          <rect
+            x={-halfWidth} y={-8} width={halfWidth * 2} height={15} rx={7}
+            fill={dark ? 'rgba(21,36,46,0.92)' : 'rgba(251,247,236,0.94)'}
+            stroke={isConnected ? 'var(--gold)' : 'var(--hair)'}
+            strokeWidth={0.8}
+          />
+          <text textAnchor="middle" y={2.8} fontSize="8.8" fontFamily="var(--mono)"
+            fill={isConnected ? 'var(--ink)' : 'var(--stone)'}>
+            {relation}
+          </text>
+        </g>
+      )}
+    </g>
+  );
+});
 
 const GraphNode = React.memo(function GraphNode({
   node, theme, compact, isSelected, isMatch, isDimmed, setHoveredNodeId, onSelectEntity,
@@ -111,6 +136,7 @@ const GraphNode = React.memo(function GraphNode({
 }) {
   const st = getKindStyle(node.kind);
   const fill = theme === 'dark' ? st.colorDark : st.colorLight;
+  const contrast = theme === 'dark' ? '#15242e' : '#fbf7ec';
   const lines = compact ? node.name.match(/.{1,16}(?:\s+|$)|\S+/g) ?? [node.name] : [node.name];
   return (
     <g
@@ -161,13 +187,7 @@ const GraphNode = React.memo(function GraphNode({
       <circle
         r={node.radius}
         fill={fill}
-        stroke={
-          isSelected
-            ? 'var(--gold)'
-            : theme === 'dark'
-              ? '#15242e'
-              : '#fbf7ec'
-        }
+        stroke={isSelected ? 'var(--gold)' : contrast}
         strokeWidth={isSelected ? 3 : 2.2}
       />
 
@@ -175,7 +195,7 @@ const GraphNode = React.memo(function GraphNode({
         textAnchor="middle"
         y={4}
         fontSize="10.5"
-        fill={theme === 'dark' ? '#15242e' : '#fbf7ec'}
+        fill={contrast}
         style={{ pointerEvents: 'none', fontWeight: 600 }}
       >
         {st.glyph}
@@ -213,7 +233,7 @@ export const GraphView = React.memo(function GraphView({
   onSelectEntity,
   onOpenSource,
 }: GraphViewProps) {
-  const compact = useSyncExternalStore(subscribeToWidth, isCompact);
+  const compact = useCompactGraph();
   const { nodes: baseLayout, width, height } = graphLayout(graph, compact);
   const availableKinds = useMemo(() => {
     const set = new Set<string>(ENTITY_KINDS);
@@ -224,7 +244,7 @@ export const GraphView = React.memo(function GraphView({
   }, [graph.nodes]);
 
   const [activeKinds, setActiveKinds] = useState<Set<string>>(() => new Set(availableKinds));
-  const [reviewFilter, setReviewFilter] = useState<'all' | 'reviewed' | 'unreviewed' | 'disputed'>('all');
+  const [reviewFilter, setReviewFilter] = useState<'all' | EntityRecord['reviewState']>('all');
   const [graphSearch, setGraphSearch] = useState('');
   const [showEdgeLabels, setShowEdgeLabels] = useState(false);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
@@ -232,15 +252,9 @@ export const GraphView = React.memo(function GraphView({
   // Include any newly encountered custom entity kinds from the active graph
   useEffect(() => {
     setActiveKinds((prev) => {
-      let changed = false;
       const next = new Set(prev);
-      for (const k of availableKinds) {
-        if (!next.has(k)) {
-          next.add(k);
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
+      for (const kind of availableKinds) next.add(kind);
+      return next.size === prev.size ? prev : next;
     });
   }, [availableKinds]);
 
@@ -252,11 +266,7 @@ export const GraphView = React.memo(function GraphView({
   const svgRef = useRef<SVGSVGElement>(null);
   const inspectorRef = useRef<HTMLElement>(null);
 
-  const [inspectorData, setInspectorData] = useState<{
-    entity: EntityRecord;
-    claims: ClaimRecord[];
-    links: LinkRecord[];
-  } | null>(null);
+  const [inspectorData, setInspectorData] = useState<EntityDetail>(null);
 
   useEffect(() => {
     setNodes(baseLayout);
@@ -314,60 +324,68 @@ export const GraphView = React.memo(function GraphView({
   const nodeMap = useMemo(() => indexById(nodes), [nodes]);
   const positioned = useMemo(() => nodes.filter((n) => neighbors.has(n.id)), [nodes, neighbors]);
   const sourceById = useMemo(() => indexById(sources), [sources]);
+  const focusNodeId = hoveredNodeId ?? selectedEntityId;
+  const connectedIds = focusNodeId ? neighbors.get(focusNodeId) : undefined;
+  const needsLabels = showEdgeLabels || focusNodeId !== null;
 
   // Bounding boxes for visible nodes and their labels so edge relation pills avoid collisions
   const nodeAvoidBoxes = useMemo<RectBox[]>(() => {
     const boxes: RectBox[] = [];
-    for (const n of positioned) {
-      // Node circle box
-      boxes.push({
-        x1: n.x - n.radius - 4,
-        y1: n.y - n.radius - 4,
-        x2: n.x + n.radius + 4,
-        y2: n.y + n.radius + 4,
-      });
-      // Label text box below node
-      const halfLabelW = Math.max(28, n.name.length * 3.4);
-      const labelY = n.y + n.radius + 14;
-      boxes.push({
-        x1: n.x - halfLabelW,
-        y1: labelY - 10,
-        x2: n.x + halfLabelW,
-        y2: labelY + 6,
-      });
+    if (!needsLabels) return boxes;
+    for (const { x, y, radius, name } of positioned) {
+      const halfWidth = Math.max(28, name.length * 3.4);
+      const labelY = y + radius + 14;
+      boxes.push(
+        { x1: x - radius - 4, y1: y - radius - 4, x2: x + radius + 4, y2: y + radius + 4 },
+        { x1: x - halfWidth, y1: labelY - 10, x2: x + halfWidth, y2: labelY + 6 },
+      );
     }
     return boxes;
-  }, [positioned]);
+  }, [needsLabels, positioned]);
 
   const searchLower = graphSearch.trim().toLowerCase();
   const searchMatches = useMemo(() => {
-    if (!searchLower) return new Set<string>();
-    return new Set(
-      visibleNodes
-        .filter(
-          (n) =>
-            n.name.toLowerCase().includes(searchLower) ||
-            n.summary.toLowerCase().includes(searchLower) ||
-            n.tags.some((t) => t.toLowerCase().includes(searchLower)),
-        )
-        .map((n) => n.id),
-    );
+    const matches = new Set<string>();
+    if (!searchLower) return matches;
+    for (const node of visibleNodes) {
+      if (node.name.toLowerCase().includes(searchLower) ||
+          node.summary.toLowerCase().includes(searchLower) ||
+          node.tags.some((tag) => tag.toLowerCase().includes(searchLower))) {
+        matches.add(node.id);
+      }
+    }
+    return matches;
   }, [visibleNodes, searchLower]);
 
-  const focusNodeId = hoveredNodeId ?? selectedEntityId;
-  const connectedIds = focusNodeId ? neighbors.get(focusNodeId) : undefined;
-
-  function toggleKind(kind: string) {
-    setActiveKinds((prev) => {
+  // The toolbar and legend share swatches. Neither changes on pan, drag, hover or search.
+  const { chips, legend } = useMemo(() => {
+    const toggle = (kind: string) => setActiveKinds((prev) => {
       const next = new Set(prev);
-      if (next.has(kind)) {
-        if (next.size > 1) next.delete(kind);
-      } else {
-        next.add(kind);
-      }
+      if (!next.has(kind)) next.add(kind);
+      else if (next.size > 1) next.delete(kind);
       return next;
     });
-  }
+    const chips = [];
+    const legend = [];
+    for (const kind of availableKinds) {
+      const { label, colorDark, colorLight } = getKindStyle(kind);
+      const background = theme === 'dark' ? colorDark : colorLight;
+      chips.push(
+        <button key={kind} type="button" className="filter-chip"
+          style={chipStyle} aria-pressed={activeKinds.has(kind)} onClick={() => toggle(kind)}>
+          <span className="filter-chip__dot" style={{ background }} />
+          {label}
+        </button>,
+      );
+      legend.push(
+        <span key={kind} className="graph-legend__item">
+          <span className="graph-legend__swatch" style={{ background }} />
+          {label}
+        </span>,
+      );
+    }
+    return { chips, legend };
+  }, [availableKinds, activeKinds, theme]);
 
   const zoomBy = useCallback((factor: number) => {
     setViewport((v) => {
@@ -416,11 +434,10 @@ export const GraphView = React.memo(function GraphView({
     onSelectEntity(entityId);
     const target = nodeMap.get(entityId);
     if (target) {
-      setViewport((v) => ({
-        scale: Math.max(v.scale, 1.0),
-        x: width / 2 - target.x * Math.max(v.scale, 1.0),
-        y: height / 2 - target.y * Math.max(v.scale, 1.0),
-      }));
+      setViewport((v) => {
+        const scale = Math.max(v.scale, 1);
+        return { scale, x: width / 2 - target.x * scale, y: height / 2 - target.y * scale };
+      });
     }
   }, [onSelectEntity, nodeMap, width, height]);
 
@@ -480,69 +497,18 @@ export const GraphView = React.memo(function GraphView({
     if (e.type === 'pointerup' && g.node && !g.moved) onSelectEntity(g.node.id);
   }
 
-  // With labels enabled, hover changes paint only. Otherwise place just the focused labels.
-  const labelPositions = useMemo(() => {
-    if (!showEdgeLabels) return null;
-    return visibleEdges.map((edge) => {
-      const a = nodeMap.get(edge.from);
-      const b = nodeMap.get(edge.to);
-      return a && b && placeEdgeLabel(a, b, edge.relation, nodeAvoidBoxes);
-    });
-  }, [showEdgeLabels, visibleEdges, nodeMap, nodeAvoidBoxes]);
-
   // Panning changes only the parent transform. Keep the scene intact.
-  const edgeElements = useMemo(() => visibleEdges.map((edge, i) => {
-    const a = nodeMap.get(edge.from);
-    const b = nodeMap.get(edge.to);
+  const edgeElements = useMemo(() => visibleEdges.map(({ id, from, to, relation }) => {
+    const a = nodeMap.get(from);
+    const b = nodeMap.get(to);
     if (!a || !b) return null;
-    const isConnected =
-      focusNodeId !== null && (edge.from === focusNodeId || edge.to === focusNodeId);
-    const isDimmed = focusNodeId !== null && !isConnected;
-    const pillPos = labelPositions ? labelPositions[i] :
-      isConnected && placeEdgeLabel(a, b, edge.relation, nodeAvoidBoxes);
-
+    const connected = focusNodeId === from || focusNodeId === to;
     return (
-      <g key={edge.id} className="graph-edge" style={{ opacity: isDimmed ? 0.16 : 1 }}>
-        <line
-          x1={a.x}
-          y1={a.y}
-          x2={b.x}
-          y2={b.y}
-          stroke={
-            isConnected
-              ? 'var(--gold)'
-              : theme === 'dark'
-                ? 'rgba(147,163,158,0.34)'
-                : 'rgba(58,110,136,0.28)'
-          }
-          strokeWidth={isConnected ? 2.4 : 1.3}
-        />
-        {pillPos && (
-          <g transform={`translate(${pillPos.x}, ${pillPos.y})`}>
-            <rect
-              x={-(edge.relation.length * 3.1 + 6)}
-              y={-8}
-              width={edge.relation.length * 6.2 + 12}
-              height={15}
-              rx={7}
-              fill={theme === 'dark' ? 'rgba(21,36,46,0.92)' : 'rgba(251,247,236,0.94)'}
-              stroke={isConnected ? 'var(--gold)' : 'var(--hair)'}
-              strokeWidth={0.8}
-            />
-            <text
-              textAnchor="middle"
-              y={2.8}
-              fontSize="8.8"
-              fontFamily="var(--mono)"
-              fill={isConnected ? 'var(--ink)' : 'var(--stone)'}
-            >
-              {edge.relation}
-            </text>
-          </g>
-        )}
-      </g>
+      <GraphEdge key={id} a={a} b={b} relation={relation} theme={theme}
+        isConnected={connected} isDimmed={focusNodeId !== null && !connected}
+        obstacles={showEdgeLabels || connected ? nodeAvoidBoxes : null} />
     );
-  }), [visibleEdges, nodeMap, focusNodeId, labelPositions, nodeAvoidBoxes, theme]);
+  }), [visibleEdges, nodeMap, focusNodeId, showEdgeLabels, nodeAvoidBoxes, theme]);
 
   const nodeElements = useMemo(() => positioned.map((node) => {
     const isSelected = selectedEntityId === node.id;
@@ -568,31 +534,30 @@ export const GraphView = React.memo(function GraphView({
   // Keep the quote cards and connection list out of hover, zoom and pan renders.
   const inspector = useMemo(() => {
     if (!inspectorData || inspectorData.entity.id !== selectedEntityId) return null;
-    const incomingLinks = inspectorData.links.filter((l) => l.toEntityId === inspectorData.entity.id);
-    const outgoingLinks = inspectorData.links.filter((l) => l.fromEntityId === inspectorData.entity.id);
+    const { entity, claims, links } = inspectorData;
+    const incomingLinks = links.filter((l) => l.toEntityId === entity.id);
+    const outgoingLinks = links.filter((l) => l.fromEntityId === entity.id);
 
     return (
       <aside
         ref={inspectorRef}
-        key={inspectorData.entity.id}
+        key={entity.id}
         tabIndex={-1}
-        className="graph-inspector"
-        aria-label={`Entity inspector for ${inspectorData.entity.name}`}
+        className="graph-inspector column"
+        aria-label={`Entity inspector for ${entity.name}`}
         onKeyDown={(e) => {
           if (e.key === 'Escape') closeInspector();
         }}
       >
         <div className="graph-inspector__header">
           <div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-              <EntityKindPill kind={inspectorData.entity.kind} />
-              <SensitivityPill value={inspectorData.entity.sensitivity} />
-              <ReviewStatePill state={inspectorData.entity.reviewState} />
+            <div className="tag-list">
+              <EntityPills entity={entity} />
             </div>
-            <h2 className="graph-inspector__title">{inspectorData.entity.name}</h2>
-            {inspectorData.entity.aliases.length > 0 && (
+            <h2 className="graph-inspector__title">{entity.name}</h2>
+            {entity.aliases.length > 0 && (
               <div style={{ fontSize: '0.75rem', color: 'var(--stone)', marginTop: 3 }}>
-                Also known as: {inspectorData.entity.aliases.join(' · ')}
+                Also known as: {entity.aliases.join(' · ')}
               </div>
             )}
           </div>
@@ -606,51 +571,35 @@ export const GraphView = React.memo(function GraphView({
           </button>
         </div>
 
-        <div className="graph-inspector__body">
+        <div className="graph-inspector__body detail-body">
           <div>
             <p style={{ margin: '0 0 10px', fontSize: '0.86rem', color: 'var(--ink-2)', lineHeight: 1.55 }}>
-              {inspectorData.entity.summary}
+              {entity.summary}
             </p>
-            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-              <ConfidenceMeter value={inspectorData.entity.confidence} />
-              {inspectorData.entity.tags.map((tag) => (
-                <span key={tag} className="pill pill--mono pill--stone">
-                  #{tag}
-                </span>
-              ))}
+            <div className="chip-group" style={{ gap: 8 }}>
+              <ConfidenceMeter value={entity.confidence} />
+              <EntityTags entity={entity} />
             </div>
           </div>
 
           {/* Verified Claims with Verbatim Quotes */}
           <div>
             <h3 className="inspector-section__title">
-              Verified Claims ({inspectorData.claims.length})
+              Verified Claims ({claims.length})
             </h3>
-            {inspectorData.claims.length === 0 ? (
-              <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--stone)' }}>
+            {claims.length === 0 ? (
+              <p className="muted-note">
                 No claims recorded directly on this entity yet.
               </p>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {inspectorData.claims.map((claim) => (
-                  <div
-                    key={claim.id}
-                    style={{
-                      padding: '11px 12px',
-                      borderRadius: 10,
-                      background: 'var(--vellum)',
-                      border: '1px solid var(--hair)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 7,
-                    }}
-                  >
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
-                      <EpistemicPill status={claim.status} />
-                      <ReviewStatePill state={claim.reviewState} />
+              <div className="stack">
+                {claims.map((claim) => (
+                  <div key={claim.id} className="stack inspector-claim">
+                    <div className="chip-group" style={{ gap: 5 }}>
+                      <ClaimPills claim={claim} />
                       <ConfidenceMeter value={claim.confidence} />
                     </div>
-                    <p style={{ margin: 0, fontSize: '0.84rem', fontWeight: 500, lineHeight: 1.45 }}>
+                    <p style={{ fontSize: '0.84rem', fontWeight: 500, lineHeight: 1.45 }}>
                       {claim.statement}
                     </p>
                     <ClaimQuotes claim={claim} sources={sourceById} onOpenSource={onOpenSource}>
@@ -667,14 +616,14 @@ export const GraphView = React.memo(function GraphView({
             <h3 className="inspector-section__title">
               Connections ({incomingLinks.length + outgoingLinks.length})
             </h3>
-            <div className="hop-list">
+            <div className="hop-list stack">
               {[outgoingLinks, incomingLinks].map((links, direction) => links.map((link) => {
                 const incoming = direction === 1;
                 const id = incoming ? link.fromEntityId : link.toEntityId;
                 const name = <strong>{nodeMap.get(id)?.name ?? id}</strong>;
                 const relation = <span className="hop-btn__rel">→ {link.relation}</span>;
                 return (
-                  <button key={link.id} type="button" className="hop-btn" onClick={() => hopToEntity(id)}>
+                  <button key={link.id} type="button" className="hop-btn split-row" onClick={() => hopToEntity(id)}>
                     <span>{incoming ? name : relation}{' '}{incoming ? relation : name}</span>
                     <span style={{ color: 'var(--slate-ink)', fontSize: '0.75rem' }}>Hop →</span>
                   </button>
@@ -686,19 +635,10 @@ export const GraphView = React.memo(function GraphView({
           {/* Provenance Sources */}
           <div>
             <h3 className="inspector-section__title">
-              Provenance Sources ({inspectorData.entity.derivedFrom.length})
+              Provenance Sources ({entity.derivedFrom.length})
             </h3>
             <div className="chip-group">
-              {inspectorData.entity.derivedFrom.map((sid) => (
-                <button
-                  key={sid}
-                  type="button"
-                  className="btn btn--sm"
-                  onClick={() => onOpenSource(sid)}
-                >
-                  {sourceById.get(sid)?.title ?? sid}
-                </button>
-              ))}
+              <SourceButtons ids={entity.derivedFrom} sources={sourceById} onOpenSource={onOpenSource} />
             </div>
           </div>
         </div>
@@ -708,9 +648,9 @@ export const GraphView = React.memo(function GraphView({
 
   return (
     <div className={`graph-workspace view-enter ${inspectorData && selectedEntityId ? 'has-inspector' : ''}`}>
-      <div className="graph-canvas-card">
+      <div className="graph-canvas-card column">
         {/* Floating Toolbar */}
-        <div className="graph-toolbar">
+        <div className="graph-toolbar split-row wrap">
           <div className="graph-toolbar__group">
             <input
               type="search"
@@ -721,45 +661,19 @@ export const GraphView = React.memo(function GraphView({
               aria-label="Highlight nodes in graph"
             />
             <div className="chip-group" role="group" aria-label="Filter entity kinds">
-              {availableKinds.map((kind) => {
-                const st = getKindStyle(kind);
-                const swatch = theme === 'dark' ? st.colorDark : st.colorLight;
-                return (
-                  <button
-                    key={kind}
-                    type="button"
-                    className="filter-chip"
-                    style={{ minHeight: 28, padding: '3px 9px', fontSize: '0.73rem' }}
-                    aria-pressed={activeKinds.has(kind)}
-                    onClick={() => toggleKind(kind)}
-                  >
-                    <span className="filter-chip__dot" style={{ background: swatch }} />
-                    {st.label}
-                  </button>
-                );
-              })}
+              {chips}
             </div>
           </div>
 
           <div className="graph-toolbar__group">
-            <select
-              className="select"
-              style={{ height: 28, padding: '2px 8px', fontSize: '0.75rem', width: 'auto' }}
-              aria-label="Filter by review state"
-              value={reviewFilter}
-              onChange={(e) =>
-                setReviewFilter(e.target.value as 'all' | 'reviewed' | 'unreviewed' | 'disputed')
-              }
-            >
-              <option value="all">All states</option>
-              <option value="reviewed">Reviewed</option>
-              <option value="unreviewed">Unreviewed</option>
-              <option value="disputed">Disputed</option>
-            </select>
+            <FilterSelect label="Filter by review state" all="All states" value={reviewFilter}
+              onChange={setReviewFilter} style={{ height: 28, padding: '2px 8px', fontSize: '0.75rem' }}>
+              {reviewOptions}
+            </FilterSelect>
             <button
               type="button"
               className="filter-chip"
-              style={{ minHeight: 28, padding: '3px 9px', fontSize: '0.73rem' }}
+              style={chipStyle}
               aria-pressed={showEdgeLabels}
               onClick={() => setShowEdgeLabels((v) => !v)}
             >
@@ -807,18 +721,7 @@ export const GraphView = React.memo(function GraphView({
 
         {/* Bottom-left Legend Pill */}
         <div className="graph-legend" aria-label="Graph legend">
-          {availableKinds.map((kind) => {
-            const st = getKindStyle(kind);
-            return (
-              <span key={kind} className="graph-legend__item">
-                <span
-                  className="graph-legend__swatch"
-                  style={{ background: theme === 'dark' ? st.colorDark : st.colorLight }}
-                />
-                {st.label}
-              </span>
-            );
-          })}
+          {legend}
           <span className="graph-legend__item" style={{ color: 'var(--oxide-ink)' }}>
             ◌ Disputed
           </span>
@@ -826,40 +729,12 @@ export const GraphView = React.memo(function GraphView({
 
         {/* Bottom-right Zoom & Fit Controls */}
         <div className="graph-controls" role="group" aria-label="Graph viewport controls">
-          <button
-            type="button"
-            className="graph-controls__btn"
-            onClick={() => zoomBy(1.18)}
-            aria-label="Zoom in"
-            title="Zoom in"
-          >
-            +
-          </button>
-          <button
-            type="button"
-            className="graph-controls__btn"
-            onClick={() => zoomBy(0.84)}
-            aria-label="Zoom out"
-            title="Zoom out"
-          >
-            −
-          </button>
-          <button
-            type="button"
-            className="graph-controls__btn"
-            onClick={fitGraph}
-            title="Fit visible nodes"
-          >
-            Fit
-          </button>
-          <button
-            type="button"
-            className="graph-controls__btn"
-            onClick={resetGraph}
-            title="Reset layout and filters"
-          >
-            Reset
-          </button>
+          <button type="button" className="graph-controls__btn" onClick={() => zoomBy(1.18)}
+            aria-label="Zoom in" title="Zoom in">+</button>
+          <button type="button" className="graph-controls__btn" onClick={() => zoomBy(0.84)}
+            aria-label="Zoom out" title="Zoom out">−</button>
+          <button type="button" className="graph-controls__btn" onClick={fitGraph} title="Fit visible nodes">Fit</button>
+          <button type="button" className="graph-controls__btn" onClick={resetGraph} title="Reset layout and filters">Reset</button>
         </div>
       </div>
 

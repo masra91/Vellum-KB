@@ -442,7 +442,8 @@ bindFeature<World>(
     });
     bind('none draws a thick left-hand accent stripe', (w) => {
       for (const css of w.styles) {
-        expect(css).not.toMatch(/border-(left|inline-start)(-width)?\s*:\s*([2-9]|\d\d)/i);
+        // Disallow the side itself, independent of shorthand order, width units or variables.
+        expect(css).not.toMatch(/border-(?:left|inline-start)\b/i);
         expect(css).not.toMatch(/inset\s+([2-9]|\d\d)px\s+0(px)?\s+0/i);
       }
     });

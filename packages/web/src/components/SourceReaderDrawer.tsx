@@ -5,9 +5,9 @@ import { errorMessage, isAbortError } from '../lib/errors';
 import { vellumClient } from '../api/client';
 import { formatBytes, formatShortDate } from '../lib/format';
 import { isFileSource, isRasterImage } from '../lib/sourceFiles';
-import { useFocusTrap } from '../lib/useFocusTrap';
+import { useEscape, useFocusTrap } from '../lib/useFocusTrap';
 import { IconClose, IconDownload, IconShield } from './Icons';
-import { ExtractionStatusPill, SensitivityPill, SourceStatusPill } from './Pills';
+import { SourcePills } from './Pills';
 import { TabList } from './TabList';
 
 interface SourceReaderDrawerProps {
@@ -49,7 +49,7 @@ function SourceContent({ source, rawContent, ocrWork }: {
   const state = source.extractionStatus;
   const extracted = (
     <div className="untrusted-frame">
-      <div className="untrusted-frame__banner">
+      <div className="untrusted-frame__banner split-row wrap">
         <span className="untrusted-frame__banner-title">
           <IconShield size={14} />
           Untrusted Source Data — {isFileSource(source) ? 'Extracted Text' : 'Immutable Verbatim Payload'}
@@ -93,18 +93,11 @@ function SourceContent({ source, rawContent, ocrWork }: {
       )}
       {pdf ? (
         <>
-          <TabList label="PDF reading mode">
-            {[false, true].map((preview) => (
-              <button
-                key={String(preview)} type="button" role="tab" className="segmented__btn"
-                id={preview ? 'pdf-tab' : 'text-tab'} aria-controls="pdf-panel"
-                aria-selected={preview === showPdf} tabIndex={preview === showPdf ? 0 : -1}
-                onClick={() => setShowPdf(preview)}
-              >
-                {preview ? 'PDF Preview' : 'Extracted Text (Pages)'}
-              </button>
-            ))}
-          </TabList>
+          <TabList label="PDF reading mode" controls="pdf-panel" value={showPdf} onChange={setShowPdf}
+            tabs={[
+              { value: false, id: 'text-tab', label: 'Extracted Text (Pages)' },
+              { value: true, id: 'pdf-tab', label: 'PDF Preview' },
+            ]} />
           <div id="pdf-panel" role="tabpanel" aria-labelledby={showPdf ? 'pdf-tab' : 'text-tab'}>
             {showPdf ? (
               <>
@@ -157,13 +150,7 @@ export const SourceReaderDrawer = React.memo(function SourceReaderDrawer({
     return () => controller.abort();
   }, [spaceId, sourceId]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  useEscape(true, onClose);
 
   return (
     <div
@@ -180,14 +167,8 @@ export const SourceReaderDrawer = React.memo(function SourceReaderDrawer({
           <div>
             {data ? (
               <>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
-                  <span className="pill pill--stone">{data.source.kind}</span>
-                  <SensitivityPill value={data.source.sensitivity} />
-                  <SourceStatusPill status={data.source.status} />
-                  {isFileSource(data.source) && data.source.extractionStatus && (
-                    <ExtractionStatusPill status={data.source.extractionStatus} />
-                  )}
-                  {data.source.authoredByAgent && <span className="pill pill--gold">Agent-authored</span>}
+                <div className="tag-list" style={{ gap: 6, marginBottom: 6 }}>
+                  <SourcePills source={data.source} />
                 </div>
                 <h2 id="source-drawer-title" className="modal-panel__title">
                   {data.source.title}
@@ -211,7 +192,7 @@ export const SourceReaderDrawer = React.memo(function SourceReaderDrawer({
           </button>
         </div>
 
-        <div className="drawer-panel__body">
+        <div className="drawer-panel__body detail-body">
           {error && (
             <ErrorBanner>{error}</ErrorBanner>
           )}

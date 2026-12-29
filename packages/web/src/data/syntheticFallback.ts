@@ -90,62 +90,144 @@ function makeFutureIso(minutesAhead: number): string {
   return new Date(Date.now() + minutesAhead * 60_000).toISOString();
 }
 
-function seedDefaults(spaceId: string, auditPrefix: string) {
+const WEB = 'web-owner-session';
+const MACBOOK = 'claude-code-macbook';
+const STUDIO = 'codex-cli-studio';
+const RESEARCH = 'claude-research-worker';
+
+function timestamps(created: number, updated = created) {
+  return { createdAt: makeIso(created), updatedAt: makeIso(updated) };
+}
+
+const sonnet = { agentProgram: 'claude-code', model: 'claude-sonnet-4-6' };
+const opus = { agentProgram: 'claude-code', model: 'claude-opus-4-6' };
+const codex = { agentProgram: 'codex-cli', model: 'gpt-5.3-codex' };
+
+function option(id: string, label: string, description: string, effect?: string) {
+  return { id, label, description, ...(effect && { effect }) };
+}
+
+function leaseFields(leaseToken: string, leasedByConnection: string, hoursAgo: number, minutesLeft: number) {
+  return {
+    leaseToken, leasedByConnection, leasedByPrincipal: OWNER,
+    leasedAt: makeIso(hoursAgo), leaseExpiresAt: makeFutureIso(minutesLeft),
+  };
+}
+
+function failure(attempt: number, hoursAgo: number, connectionId: string, message: string, retryable: boolean) {
+  return { attempt, at: makeIso(hoursAgo), connectionId, message, retryable };
+}
+
+// Build fresh mutable records and nested arrays for each study. Times in the
+// seed are hours before seedTime, except for the two live lease countdowns.
+function seed<Id extends string>(spaceId: string, auditPrefix: string, raw: Record<Id, string>) {
   const scope = { tenantId: TENANT, spaceId };
-  const workDefaults = { ...scope, maxAttempts: 3, createdBy: OWNER };
-  const event = (sequence: number, hoursAgo: number) => ({
-    ...scope, id: `${auditPrefix}-${sequence}`, sequence, ts: makeIso(hoursAgo),
-  });
-  return { scope, workDefaults, event };
-}
 
-function seedSources(
-  spaceId: string,
-  rawContents: Record<string, string>,
-  records: Omit<SourceRecord, 'tenantId' | 'spaceId' | 'addedBy' | 'byteLength' | 'blobRef'>[],
-): SourceRecord[] {
-  return records.map((record) => ({
-    tenantId: TENANT,
-    spaceId,
-    ...record,
-    addedBy: OWNER,
-    byteLength: utf8Length(rawContents[record.id]),
-    blobRef: `blobs/${spaceId}/${record.id}.txt`,
-  }));
-}
+  function study(name: string, description: string, visibility: SpaceRecord['visibility'],
+    defaultSensitivity: SensitivityLabel, headSequence: number, created: number, updated: number): SpaceRecord {
+    return {
+      ...scope, name, description, ownerId: OWNER, visibility, defaultSensitivity,
+      members: [{
+        principalId: OWNER, role: 'owner', maxSensitivity: 'embargoed', addedAt: makeIso(created), addedBy: OWNER,
+      }],
+      headSequence, indexSequence: headSequence, ...timestamps(created, updated),
+    };
+  }
 
-// A single verbatim quote can support a claim derived from several sources.
-function citation(sourceId: string, quote: string, derivedFrom = [sourceId]) {
-  return { quotes: [{ sourceId, quote }], derivedFrom };
+  function source(id: Id, kind: SourceRecord['kind'], title: string, origin: string, preview: string,
+    sensitivity: SensitivityLabel, connectionId: string, contentHash: string, created: number,
+    { authoredByAgent = false, status = 'accepted' }: Partial<Pick<SourceRecord, 'authoredByAgent' | 'status'>> = {},
+  ): SourceRecord {
+    return {
+      ...scope, id, title, kind, origin, sensitivity, status, authoredByAgent, connectionId,
+      contentHash, preview, createdAt: makeIso(created), addedBy: OWNER,
+      byteLength: utf8Length(raw[id]), blobRef: `blobs/${spaceId}/${id}.txt`,
+    };
+  }
+
+  function entity(id: string, kind: string, name: string, aliases: string[], summary: string, tags: string[],
+    sensitivity: SensitivityLabel, confidence: number, reviewState: EntityRecord['reviewState'],
+    derivedFrom: Id[], times: ReturnType<typeof timestamps>, version = 1,
+  ): EntityRecord {
+    return {
+      ...scope, id, kind, name, aliases, summary, tags, sensitivity, confidence, reviewState,
+      derivedFrom, ...times, version,
+    };
+  }
+
+  // Cite a whole line (one-based) or a verbatim excerpt. A claim may derive
+  // from several sources even when it quotes only one of them.
+  function cite(sourceId: Id, line: number | string, derivedFrom: Id[] = [sourceId]) {
+    const quote = typeof line === 'string' ? line : raw[sourceId].split('\n')[line - 1];
+    if (!quote) throw new Error(`Missing citation in ${sourceId} at line ${line}`);
+    return { quotes: [{ sourceId, quote }], derivedFrom };
+  }
+
+  function claim(id: string, subjectEntityId: string, statement: string,
+    status: ClaimRecord['status'], confidence: number, sensitivity: SensitivityLabel,
+    reviewState: ClaimRecord['reviewState'], citation: ReturnType<typeof cite>, relatedEntityIds: string[],
+    createdByConnection: string, times: ReturnType<typeof timestamps>,
+    { contradictsClaimIds, workItemId }: Pick<ClaimRecord, 'contradictsClaimIds' | 'workItemId'> = {},
+  ): ClaimRecord {
+    return {
+      ...scope, id, subjectEntityId, statement, status, confidence, sensitivity, reviewState,
+      ...citation, relatedEntityIds, ...(contradictsClaimIds && { contradictsClaimIds }),
+      createdByConnection, ...(workItemId && { workItemId }), ...times,
+    };
+  }
+
+  function link(id: string, fromEntityId: string, relation: string, toEntityId: string,
+    reason: string, sourceIds: Id[], confidence: number, created: number,
+    reviewState: LinkRecord['reviewState'] = 'reviewed',
+  ): LinkRecord {
+    return {
+      ...scope, id, fromEntityId, toEntityId, relation, reason, sourceIds, confidence, reviewState,
+      createdAt: makeIso(created),
+    };
+  }
+
+  function review(id: string, kind: ReviewRecord['kind'], raisedByConnection: string, created: number,
+    question: string, detail: string, subjectIds: string[], sourceIds: Id[], options: ReviewRecord['options'],
+    { workItemId, resolution }: Pick<ReviewRecord, 'workItemId' | 'resolution'> = {},
+  ): ReviewRecord {
+    return {
+      ...scope, id, kind, status: resolution ? 'resolved' : 'open', question, detail, subjectIds, sourceIds,
+      options, raisedByConnection, ...(workItemId && { workItemId }), createdAt: makeIso(created),
+      ...(resolution && { resolution }),
+    };
+  }
+
+  function work(id: string, type: WorkItem['type'], status: WorkItemStatus, priority: number,
+    depth: number, inputRefs: string[], instructionVersion: string, payload: WorkItem['payload'],
+    { dependsOn = [], baseSequence, attempt, available, etag, commitSequence, errors = [], lease }:
+      Pick<WorkItem, 'baseSequence' | 'attempt' | 'etag' | 'commitSequence'> &
+      Partial<Pick<WorkItem, 'errors' | 'dependsOn'>> & { available: number; lease?: ReturnType<typeof leaseFields> },
+    times: ReturnType<typeof timestamps>,
+  ): WorkItem {
+    return {
+      ...scope, maxAttempts: 3, createdBy: OWNER, id, type, status, priority, depth,
+      inputRefs, instructionVersion, payload, dependsOn, baseSequence, attempt, ...lease,
+      availableAt: makeIso(available), etag, ...(commitSequence !== undefined && { commitSequence }), ...times, errors,
+    };
+  }
+
+  function event(sequence: number, hoursAgo: number, action: AuditEntry['action'], connectionId: string,
+    why: string, subjectIds: AuditEntry['subjectIds'], serverSeen: AuditEntry['serverSeen'],
+    { agentClaimed, outcome = 'ok', principalId = OWNER }:
+      Partial<Pick<AuditEntry, 'agentClaimed' | 'outcome' | 'principalId'>> = {},
+  ): AuditEntry {
+    return {
+      ...scope, id: `${auditPrefix}-${sequence}`, sequence, ts: makeIso(hoursAgo),
+      action, principalId, connectionId, why, subjectIds, outcome, serverSeen,
+      ...(agentClaimed && { agentClaimed }),
+    };
+  }
+
+  return { study, source, entity, cite, claim, link, review, work, event };
 }
 
 function buildPersonalLabDataset(): SpaceDataset {
-  const spaceId = 'personal-lab';
-  const { scope, workDefaults, event } = seedDefaults(spaceId, 'aud');
-  const space: SpaceRecord = {
-    ...scope,
-    name: 'Marrow Bay Study',
-    description:
-      'Ferry electrification, shore-power megawatt charging, battery thermal envelopes, and distributed telemetry architecture across Marrow Bay.',
-    ownerId: OWNER,
-    visibility: 'private',
-    defaultSensitivity: 'internal',
-    members: [
-      {
-        principalId: OWNER,
-        role: 'owner',
-        maxSensitivity: 'embargoed',
-        addedAt: makeIso(720),
-        addedBy: OWNER,
-      },
-    ],
-    headSequence: 412,
-    indexSequence: 412,
-    createdAt: makeIso(720),
-    updatedAt: makeIso(0.2),
-  };
-
-  const rawContents: Record<string, string> = {
+  const rawContents = {
     'src-01':
       'MARROW BAY FERRY ELECTRIFICATION — PHASE 2 ENGINEERING CHARTER\n' +
       'Author: Elena Vance (Chief Marine Architect)\n' +
@@ -227,1413 +309,463 @@ function buildPersonalLabDataset(): SpaceDataset {
       'Requires site wetland setback verification before adding to official engineering baseline.',
   };
 
-  const sources = seedSources(spaceId, rawContents, [
-    {
-      id: 'src-01',
-      title: 'Marrow Bay Ferry Electrification — Phase 2 Charter',
-      kind: 'document',
-      origin: 'docs/charters/phase2-electrification.md',
-      sensitivity: 'internal',
-      status: 'accepted',
-      authoredByAgent: false,
-      connectionId: 'web-owner-session',
-      contentHash: 'sha256:9f3b1e8c4d2a',
-      preview:
-        'MV Solstice will transition from twin diesel-electric generators to a 4.2 MWh LFP battery pack by Q3 2027 with 2.4 MW MCS shore charging.',
-      createdAt: makeIso(180),
-    },
-    {
-      id: 'src-02',
-      title: 'Field Log — Cold Water Sea Trials (Dec 14)',
-      kind: 'note',
-      origin: 'field-notes/sea-trials-2026-12-14.md',
-      sensitivity: 'internal',
-      status: 'accepted',
-      authoredByAgent: false,
-      connectionId: 'web-owner-session',
-      contentHash: 'sha256:4a7c8201e9fb',
-      preview:
-        'Cell-to-cell delta stayed under 2.8°C at 6.2°C sea temp; cabin heating drew 148 kW reducing SoC reserve margin to 17.4%.',
-      createdAt: makeIso(124),
-    },
-    {
-      id: 'src-03',
-      title: 'Harbor Grid Interconnect Review — Minutes',
-      kind: 'meeting',
-      origin: 'meetings/harbor-grid-substation4.md',
-      sensitivity: 'internal',
-      status: 'accepted',
-      authoredByAgent: false,
-      connectionId: 'claude-code-macbook',
-      contentHash: 'sha256:1c9e55d0a312',
-      preview:
-        'Transformer T-19 delayed until Nov 2027; utility engineers cap Cascadia Shore Charger at 1.9 MW continuous until upgrade completes.',
-      createdAt: makeIso(96),
-    },
-    {
-      id: 'src-04',
-      title: 'Telemetry Edge Bus RFC-014 — Marrow Pulse Protocol',
-      kind: 'document',
-      origin: 'rfcs/rfc-014-marrow-pulse.md',
-      sensitivity: 'shareable',
-      status: 'accepted',
-      authoredByAgent: false,
-      connectionId: 'codex-cli-studio',
-      contentHash: 'sha256:7d20b8f19c4e',
-      preview:
-        'Deterministic 20 Hz CBOR frame stream with Ed25519 signing, 72h NVMe buffering, and sub-400ms alert latency.',
-      createdAt: makeIso(84),
-    },
-    {
-      id: 'src-05',
-      title: 'Agent Synthesis — Battery Cell Supplier Benchmark',
-      kind: 'agent-note',
-      origin: 'agent://claude-research-worker/benchmark-lfp',
-      sensitivity: 'internal',
-      status: 'accepted',
-      authoredByAgent: true,
-      connectionId: 'claude-research-worker',
-      contentHash: 'sha256:5e04d7a8b119',
-      preview:
-        'Northstar LFP-314Ah passes DNV propagation tests with 4,800 cycles to 80% SoH; Borealis Sodium-Ion lacks Subchapter K approval.',
-      createdAt: makeIso(62),
-    },
-    {
-      id: 'src-06',
-      title: 'Cedar Point Slip Structural Survey',
-      kind: 'document',
-      origin: 'reports/cedar-point-geotech.pdf',
-      sensitivity: 'internal',
-      status: 'accepted',
-      authoredByAgent: false,
-      connectionId: 'web-owner-session',
-      contentHash: 'sha256:812fa639ce10',
-      preview:
-        'Seismic collar reinforcement needed before automated vacuum mooring cuts berth alignment from 2m 40s to 38 seconds.',
-      createdAt: makeIso(54),
-    },
-    {
-      id: 'src-07',
-      title: 'ADR-09 — Telemetry Storage & Audit Invariant',
-      kind: 'note',
-      origin: 'adr/adr-09-audit-invariant.md',
-      sensitivity: 'shareable',
-      status: 'accepted',
-      authoredByAgent: false,
-      connectionId: 'claude-code-macbook',
-      contentHash: 'sha256:3b907f4c6e22',
-      preview:
-        'Raw vessel telemetry frames remain immutable in cold storage; agent corrections require human review with explicit rationale.',
-      createdAt: makeIso(44),
-    },
-    {
-      id: 'src-08',
-      title: 'Coast Guard Safety Briefing — Thermal Containment',
-      kind: 'meeting',
-      origin: 'compliance/uscg-thermal-b2.md',
-      sensitivity: 'confidential',
-      status: 'accepted',
-      authoredByAgent: false,
-      connectionId: 'web-owner-session',
-      contentHash: 'sha256:a91c4e72f051',
-      preview:
-        'Bulkhead B-2 requires A-60 mineral wool insulation, zoned water-mist drenching, and 1.5s exhaust response on HF detection.',
-      createdAt: makeIso(35),
-    },
-    {
-      id: 'src-09',
-      title: 'Weather & Current Model — Marrow Bay Winter Crossings',
-      kind: 'article',
-      origin: 'research/marrow-narrows-hydrodynamics.md',
-      sensitivity: 'shareable',
-      status: 'accepted',
-      authoredByAgent: false,
-      connectionId: 'claude-research-worker',
-      contentHash: 'sha256:c04d819e22b7',
-      preview:
-        '4.6-knot ebb currents raise westbound drag 19%; Tide-Aware Dispatch trims peak draw 11% within 45s schedule tolerance.',
-      createdAt: makeIso(26),
-    },
-    {
-      id: 'src-10',
-      title: 'Procurement Memo — Shore Charger Thermal Cabling',
-      kind: 'note',
-      origin: 'procurement/mcs-umbilical-quote.md',
-      sensitivity: 'confidential',
-      status: 'accepted',
-      authoredByAgent: false,
-      connectionId: 'web-owner-session',
-      contentHash: 'sha256:e4410a9d883c',
-      preview:
-        'Liquid-cooled MCS umbilical quoted at $312,000 per berth (14% under budget); heated reel sleeves required for freezing spray.',
-      createdAt: makeIso(18),
-    },
-    {
-      id: 'src-11',
-      title: 'Clip — Nordic Electric Ferry Turnaround Study (2026)',
-      kind: 'clip',
-      origin: 'https://marine-electrification.example/nordic-turnaround-2026',
-      sensitivity: 'shareable',
-      status: 'accepted',
-      authoredByAgent: false,
-      connectionId: 'web-owner-session',
-      contentHash: 'sha256:6b80e3f21a09',
-      preview:
-        '99.4% schedule reliability using automated pantographs + dockside buffer batteries; show headroom in crossing minutes.',
-      createdAt: makeIso(11),
-    },
-    {
-      id: 'src-12',
-      title: 'Agent Draft — Cedar Point Microgrid Option',
-      kind: 'agent-note',
-      origin: 'agent://codex-worker/cedar-point-solar-draft',
-      sensitivity: 'internal',
-      status: 'pending_review',
-      authoredByAgent: true,
-      connectionId: 'codex-cli-studio',
-      contentHash: 'sha256:d772c5e0914a',
-      preview:
-        '900 kW rooftop solar canopy + tidal micro-turbine trial could offset 24% of Cedar Point auxiliary load; awaiting owner approval.',
-      createdAt: makeIso(3),
-    },
-  ]);
+  const { study, source, entity, cite, claim, link, review, work, event } =
+    seed('personal-lab', 'aud', rawContents);
 
-  const entities: EntityRecord[] = [
-    {
-      ...scope,
-      id: 'ent-solstice',
-      kind: 'project',
-      name: 'MV Solstice Electrification',
-      aliases: ['Solstice Phase 2', 'Hull 14 Retrofit'],
-      summary:
-        'Flagship conversion of commuter ferry MV Solstice from twin diesel-electric generators to a 4.2 MWh LFP battery pack and automated rapid charging.',
-      tags: ['ferry', 'electrification', 'phase-2'],
-      sensitivity: 'internal',
-      confidence: 0.97,
-      reviewState: 'reviewed',
-      derivedFrom: ['src-01', 'src-02', 'src-08'],
-      createdAt: makeIso(178),
-      updatedAt: makeIso(4),
-      version: 5,
-    },
-    {
-      ...scope,
-      id: 'ent-elena',
-      kind: 'person',
-      name: 'Elena Vance',
-      aliases: ['E. Vance'],
-      summary: 'Chief Marine Architect authoring the Phase 2 electrification charter and co-signing ADR-09 telemetry audit invariants.',
-      tags: ['architecture', 'lead'],
-      sensitivity: 'internal',
-      confidence: 0.98,
-      reviewState: 'reviewed',
-      derivedFrom: ['src-01', 'src-03', 'src-07'],
-      createdAt: makeIso(178),
-      updatedAt: makeIso(40),
-      version: 3,
-    },
-    {
-      ...scope,
-      id: 'ent-kenji',
-      kind: 'person',
-      name: 'Dr. Kenji Sato',
-      aliases: ['Kenji Sato'],
-      summary: 'Thermal Systems Lead overseeing cold-water sea trials, glycol pre-conditioning validation, and cabin heating load budgets.',
-      tags: ['thermal', 'battery', 'sea-trials'],
-      sensitivity: 'internal',
-      confidence: 0.96,
-      reviewState: 'reviewed',
-      derivedFrom: ['src-02'],
-      createdAt: makeIso(122),
-      updatedAt: makeIso(22),
-      version: 2,
-    },
-    {
-      ...scope,
-      id: 'ent-marcus',
-      kind: 'person',
-      name: 'Marcus Holt',
-      aliases: ['M. Holt'],
-      summary: 'Distributed Telemetry Lead designing the Marrow Pulse 20 Hz CBOR bus and offline NVMe signing buffers.',
-      tags: ['telemetry', 'edge', 'security'],
-      sensitivity: 'shareable',
-      confidence: 0.95,
-      reviewState: 'reviewed',
-      derivedFrom: ['src-03', 'src-04', 'src-07'],
-      createdAt: makeIso(95),
-      updatedAt: makeIso(19),
-      version: 3,
-    },
-    {
-      ...scope,
-      id: 'ent-priya',
-      kind: 'person',
-      name: 'Priya Nair',
-      aliases: ['P. Nair'],
-      summary: 'Utility Liaison coordinating Harbor Grid Substation 4 interconnect headroom and MCS umbilical procurement.',
-      tags: ['grid', 'procurement', 'utility'],
-      sensitivity: 'internal',
-      confidence: 0.93,
-      reviewState: 'reviewed',
-      derivedFrom: ['src-03', 'src-10'],
-      createdAt: makeIso(94),
-      updatedAt: makeIso(17),
-      version: 2,
-    },
-    {
-      ...scope,
-      id: 'ent-hannah',
-      kind: 'person',
-      name: 'Dr. Hannah Lindqvist',
-      aliases: ['H. Lindqvist'],
-      summary: 'Oceanography Advisor modeling Marrow Narrows winter king-tide ebb currents and hydrodynamic drag curves.',
-      tags: ['oceanography', 'hydrodynamics'],
-      sensitivity: 'shareable',
-      confidence: 0.92,
-      reviewState: 'unreviewed',
-      derivedFrom: ['src-09'],
-      createdAt: makeIso(25),
-      updatedAt: makeIso(25),
-      version: 1,
-    },
-    {
-      ...scope,
-      id: 'ent-marrow-terminal',
-      kind: 'place',
-      name: 'Marrow Bay Terminal',
-      aliases: ['MBT Berth 1'],
-      summary: 'Primary commuter ferry berth hosting the Cascadia Shore Charger, 1.8 MWh buffer bank, and 11-minute turnaround loop.',
-      tags: ['berth', 'terminal', 'charging'],
-      sensitivity: 'internal',
-      confidence: 0.97,
-      reviewState: 'reviewed',
-      derivedFrom: ['src-01', 'src-03', 'src-10'],
-      createdAt: makeIso(177),
-      updatedAt: makeIso(16),
-      version: 4,
-    },
-    {
-      ...scope,
-      id: 'ent-cedar-slip',
-      kind: 'place',
-      name: 'Cedar Point Slip',
-      aliases: ['Cedar Point Berth'],
-      summary: 'Eastbound ferry landing requiring seismic piling collar upgrades ahead of automated vacuum mooring installation.',
-      tags: ['berth', 'mooring', 'structural'],
-      sensitivity: 'internal',
-      confidence: 0.94,
-      reviewState: 'unreviewed',
-      derivedFrom: ['src-01', 'src-06', 'src-12'],
-      createdAt: makeIso(176),
-      updatedAt: makeIso(3),
-      version: 3,
-    },
-    {
-      ...scope,
-      id: 'ent-substation4',
-      kind: 'place',
-      name: 'Harbor Grid Substation 4',
-      aliases: ['Substation 4', 'HG-S4'],
-      summary: 'Utility distribution substation feeding Marrow Bay Terminal with 3.1 MW daytime headroom; transformer T-19 delayed until Nov 2027.',
-      tags: ['grid', 'utility', 'bottleneck'],
-      sensitivity: 'internal',
-      confidence: 0.95,
-      reviewState: 'disputed',
-      derivedFrom: ['src-01', 'src-03'],
-      createdAt: makeIso(96),
-      updatedAt: makeIso(8),
-      version: 2,
-    },
-    {
-      ...scope,
-      id: 'ent-cascadia-charger',
-      kind: 'system',
-      name: 'Cascadia Shore Charger',
-      aliases: ['Cascadia MCS-2400', 'Berth 1 Charger'],
-      summary:
-        'High-power liquid-cooled Megawatt Charging System at Marrow Bay Terminal; continuous rating is currently disputed between 2.4 MW charter spec and 1.9 MW harmonic limit.',
-      tags: ['mcs', 'charging', 'power'],
-      sensitivity: 'internal',
-      confidence: 0.91,
-      reviewState: 'disputed',
-      derivedFrom: ['src-01', 'src-03', 'src-10'],
-      createdAt: makeIso(175),
-      updatedAt: makeIso(5),
-      version: 4,
-    },
-    {
-      ...scope,
-      id: 'ent-marrow-pulse',
-      kind: 'system',
-      name: 'Marrow Pulse Edge Bus',
-      aliases: ['RFC-014 Telemetry Bus', 'Pulse CBOR Stream'],
-      summary: '20 Hz Ed25519-signed CBOR telemetry fabric over redundant fiber + private 5G with 72h NVMe buffering and <400ms thermal alert SLA.',
-      tags: ['telemetry', 'cbor', 'ed25519'],
-      sensitivity: 'shareable',
-      confidence: 0.96,
-      reviewState: 'reviewed',
-      derivedFrom: ['src-04', 'src-07'],
-      createdAt: makeIso(83),
-      updatedAt: makeIso(14),
-      version: 3,
-    },
-    {
-      ...scope,
-      id: 'ent-lfp-pack',
-      kind: 'system',
-      name: 'Northstar LFP-314Ah Pack',
-      aliases: ['4.2 MWh Battery Pack', 'LFP Marine Array'],
-      summary: 'DNV-certified 4.2 MWh lithium iron phosphate marine propulsion battery with glycol thermal loop and A-60 bulkhead containment.',
-      tags: ['battery', 'lfp', 'safety'],
-      sensitivity: 'confidential',
-      confidence: 0.94,
-      reviewState: 'reviewed',
-      derivedFrom: ['src-01', 'src-02', 'src-05', 'src-08'],
-      createdAt: makeIso(174),
-      updatedAt: makeIso(12),
-      version: 4,
-    },
-    {
-      ...scope,
-      id: 'ent-vacuum-mooring',
-      kind: 'system',
-      name: 'Automated Vacuum Mooring',
-      aliases: ['Auto-Mooring Arms'],
-      summary: 'Hydraulic vacuum pads that cut berth alignment from 2m 40s to 38 seconds, recovering two minutes of megawatt charge dwell per turnaround.',
-      tags: ['mooring', 'turnaround'],
-      sensitivity: 'internal',
-      confidence: 0.91,
-      reviewState: 'unreviewed',
-      derivedFrom: ['src-06', 'src-11'],
-      createdAt: makeIso(53),
-      updatedAt: makeIso(11),
-      version: 2,
-    },
-    {
-      ...scope,
-      id: 'ent-buffer-bank',
-      kind: 'system',
-      name: 'Terminal Peak-Shaving Buffer',
-      aliases: ['1.8 MWh Flywheel Buffer'],
-      summary: '1.8 MWh stationary flywheel-assisted dockside battery absorbing fast-charge spikes to prevent Substation 4 peak demand penalties.',
-      tags: ['storage', 'peak-shaving', 'grid'],
-      sensitivity: 'internal',
-      confidence: 0.93,
-      reviewState: 'reviewed',
-      derivedFrom: ['src-01', 'src-11'],
-      createdAt: makeIso(170),
-      updatedAt: makeIso(11),
-      version: 2,
-    },
-    {
-      ...scope,
-      id: 'ent-tide-dispatch',
-      kind: 'concept',
-      name: 'Tide-Aware Dispatch',
-      aliases: ['Dynamic Speed-Curve Optimization'],
-      summary: 'Hydrodynamic routing policy adjusting propulsion draw against 4.6-knot Marrow Narrows ebb currents to cut peak power 11%.',
-      tags: ['dispatch', 'energy-model'],
-      sensitivity: 'shareable',
-      confidence: 0.89,
-      reviewState: 'unreviewed',
-      derivedFrom: ['src-09'],
-      createdAt: makeIso(25),
-      updatedAt: makeIso(25),
-      version: 1,
-    },
-    {
-      ...scope,
-      id: 'ent-heat-recovery',
-      kind: 'concept',
-      name: 'Waste-Heat Recovery Loop',
-      aliases: ['Glycol Cabin Recovery'],
-      summary: 'Thermal coupling that reclaims inverter & rapid-charge glycol heat to offset the 148 kW winter cabin heating penalty.',
-      tags: ['thermal', 'efficiency'],
-      sensitivity: 'internal',
-      confidence: 0.86,
-      reviewState: 'unreviewed',
-      derivedFrom: ['src-02'],
-      createdAt: makeIso(121),
-      updatedAt: makeIso(121),
-      version: 1,
-    },
-    {
-      ...scope,
-      id: 'ent-adr09',
-      kind: 'decision',
-      name: 'ADR-09 Immutable Telemetry Audit',
-      aliases: ['Telemetry Audit Invariant'],
-      summary: 'Binding architectural decision prohibiting agents from mutating raw calibration logs; all proposed changes enter human review with rationale.',
-      tags: ['adr', 'governance', 'audit'],
-      sensitivity: 'shareable',
-      confidence: 0.99,
-      reviewState: 'reviewed',
-      derivedFrom: ['src-07'],
-      createdAt: makeIso(43),
-      updatedAt: makeIso(43),
-      version: 1,
-    },
-    {
-      ...scope,
-      id: 'ent-margin-ui',
-      kind: 'decision',
-      name: 'Crossing-Minute SoC Telemetry UI',
-      aliases: ['Bridge Headroom Metric'],
-      summary: 'Crew-facing display convention presenting reserve energy as remaining crossing minutes rather than raw kilowatt-hours.',
-      tags: ['ux', 'bridge', 'decision'],
-      sensitivity: 'shareable',
-      confidence: 0.88,
-      reviewState: 'unreviewed',
-      derivedFrom: ['src-11', 'src-02'],
-      createdAt: makeIso(10),
-      updatedAt: makeIso(10),
-      version: 1,
-    },
+  const sources = [
+    source('src-01', 'document', 'Marrow Bay Ferry Electrification — Phase 2 Charter',
+      'docs/charters/phase2-electrification.md',
+      'MV Solstice will transition from twin diesel-electric generators to a 4.2 MWh LFP battery pack by Q3 2027 with 2.4 MW MCS shore charging.',
+      'internal', WEB, 'sha256:9f3b1e8c4d2a', 180),
+    source('src-02', 'note', 'Field Log — Cold Water Sea Trials (Dec 14)',
+      'field-notes/sea-trials-2026-12-14.md',
+      'Cell-to-cell delta stayed under 2.8°C at 6.2°C sea temp; cabin heating drew 148 kW reducing SoC reserve margin to 17.4%.',
+      'internal', WEB, 'sha256:4a7c8201e9fb', 124),
+    source('src-03', 'meeting', 'Harbor Grid Interconnect Review — Minutes',
+      'meetings/harbor-grid-substation4.md',
+      'Transformer T-19 delayed until Nov 2027; utility engineers cap Cascadia Shore Charger at 1.9 MW continuous until upgrade completes.',
+      'internal', MACBOOK, 'sha256:1c9e55d0a312', 96),
+    source('src-04', 'document', 'Telemetry Edge Bus RFC-014 — Marrow Pulse Protocol',
+      'rfcs/rfc-014-marrow-pulse.md',
+      'Deterministic 20 Hz CBOR frame stream with Ed25519 signing, 72h NVMe buffering, and sub-400ms alert latency.',
+      'shareable', STUDIO, 'sha256:7d20b8f19c4e', 84),
+    source('src-05', 'agent-note', 'Agent Synthesis — Battery Cell Supplier Benchmark',
+      'agent://claude-research-worker/benchmark-lfp',
+      'Northstar LFP-314Ah passes DNV propagation tests with 4,800 cycles to 80% SoH; Borealis Sodium-Ion lacks Subchapter K approval.',
+      'internal', RESEARCH, 'sha256:5e04d7a8b119', 62, { authoredByAgent: true }),
+    source('src-06', 'document', 'Cedar Point Slip Structural Survey',
+      'reports/cedar-point-geotech.pdf',
+      'Seismic collar reinforcement needed before automated vacuum mooring cuts berth alignment from 2m 40s to 38 seconds.',
+      'internal', WEB, 'sha256:812fa639ce10', 54),
+    source('src-07', 'note', 'ADR-09 — Telemetry Storage & Audit Invariant',
+      'adr/adr-09-audit-invariant.md',
+      'Raw vessel telemetry frames remain immutable in cold storage; agent corrections require human review with explicit rationale.',
+      'shareable', MACBOOK, 'sha256:3b907f4c6e22', 44),
+    source('src-08', 'meeting', 'Coast Guard Safety Briefing — Thermal Containment',
+      'compliance/uscg-thermal-b2.md',
+      'Bulkhead B-2 requires A-60 mineral wool insulation, zoned water-mist drenching, and 1.5s exhaust response on HF detection.',
+      'confidential', WEB, 'sha256:a91c4e72f051', 35),
+    source('src-09', 'article', 'Weather & Current Model — Marrow Bay Winter Crossings',
+      'research/marrow-narrows-hydrodynamics.md',
+      '4.6-knot ebb currents raise westbound drag 19%; Tide-Aware Dispatch trims peak draw 11% within 45s schedule tolerance.',
+      'shareable', RESEARCH, 'sha256:c04d819e22b7', 26),
+    source('src-10', 'note', 'Procurement Memo — Shore Charger Thermal Cabling',
+      'procurement/mcs-umbilical-quote.md',
+      'Liquid-cooled MCS umbilical quoted at $312,000 per berth (14% under budget); heated reel sleeves required for freezing spray.',
+      'confidential', WEB, 'sha256:e4410a9d883c', 18),
+    source('src-11', 'clip', 'Clip — Nordic Electric Ferry Turnaround Study (2026)',
+      'https://marine-electrification.example/nordic-turnaround-2026',
+      '99.4% schedule reliability using automated pantographs + dockside buffer batteries; show headroom in crossing minutes.',
+      'shareable', WEB, 'sha256:6b80e3f21a09', 11),
+    source('src-12', 'agent-note', 'Agent Draft — Cedar Point Microgrid Option',
+      'agent://codex-worker/cedar-point-solar-draft',
+      '900 kW rooftop solar canopy + tidal micro-turbine trial could offset 24% of Cedar Point auxiliary load; awaiting owner approval.',
+      'internal', STUDIO, 'sha256:d772c5e0914a', 3, { authoredByAgent: true, status: 'pending_review' }),
   ];
 
-  const claims: ClaimRecord[] = [
-    {
-      ...scope,
-      id: 'clm-01',
-      subjectEntityId: 'ent-solstice',
-      statement: 'MV Solstice transitions from twin diesel-electric generators to a 4.2 MWh LFP battery pack by Q3 2027.',
-      status: 'fact',
-      confidence: 0.97,
-      sensitivity: 'internal',
-      reviewState: 'reviewed',
-      ...citation('src-01', 'MV Solstice will transition from twin diesel-electric generators to a 4.2 MWh LFP battery pack by Q3 2027.'),
-      relatedEntityIds: ['ent-lfp-pack'],
-      createdByConnection: 'claude-code-macbook',
-      workItemId: 'wrk-101',
-      createdAt: makeIso(170),
-      updatedAt: makeIso(150),
-    },
-    {
-      ...scope,
-      id: 'clm-02',
-      subjectEntityId: 'ent-solstice',
-      statement: 'The vessel runs 18 daily round trips with a strict 11-minute turnaround window at Marrow Bay Terminal.',
-      status: 'fact',
-      confidence: 0.96,
-      sensitivity: 'internal',
-      reviewState: 'reviewed',
-      ...citation('src-01', 'The vessel operates 18 daily round trips between Marrow Bay Terminal and Cedar Point Slip, with a strict 11-minute turnaround window at Marrow Bay.'),
-      relatedEntityIds: ['ent-marrow-terminal', 'ent-cedar-slip'],
-      createdByConnection: 'claude-code-macbook',
-      workItemId: 'wrk-101',
-      createdAt: makeIso(170),
-      updatedAt: makeIso(150),
-    },
-    // CONTRADICTION PAIR 1: Cascadia Shore Charger continuous power rating (2.4 MW vs 1.9 MW)
-    {
-      ...scope,
-      id: 'clm-03',
-      subjectEntityId: 'ent-cascadia-charger',
-      statement: 'Phase 2 Charter specifies the Cascadia Shore Charger at 2.4 MW continuous output using liquid-cooled MCS couplers.',
-      status: 'fact',
-      confidence: 0.93,
-      sensitivity: 'internal',
-      reviewState: 'disputed',
-      ...citation('src-01', 'Shore-side charging relies on the Cascadia Shore Charger rated at 2.4 MW continuous output using liquid-cooled MCS couplers.'),
-      relatedEntityIds: ['ent-marrow-terminal', 'ent-substation4'],
-      contradictsClaimIds: ['clm-04'],
-      createdByConnection: 'claude-code-macbook',
-      workItemId: 'wrk-101',
-      createdAt: makeIso(169),
-      updatedAt: makeIso(8),
-    },
-    {
-      ...scope,
-      id: 'clm-04',
-      subjectEntityId: 'ent-cascadia-charger',
-      statement: 'Harbor Grid harmonic audit caps Cascadia Shore Charger at 1.9 MW continuous until transformer T-19 commissions in November 2027.',
-      status: 'fact',
-      confidence: 0.95,
-      sensitivity: 'internal',
-      reviewState: 'disputed',
-      ...citation('src-03', 'Independent audit by Harbor Grid engineers concluded the Cascadia Shore Charger can safely sustain only 1.9 MW continuous without breaching harmonic distortion limits until T-19 commissions.'),
-      relatedEntityIds: ['ent-substation4', 'ent-priya'],
-      contradictsClaimIds: ['clm-03'],
-      createdByConnection: 'codex-cli-studio',
-      workItemId: 'wrk-103',
-      createdAt: makeIso(92),
-      updatedAt: makeIso(8),
-    },
-    {
-      ...scope,
-      id: 'clm-05',
-      subjectEntityId: 'ent-buffer-bank',
-      statement: 'A 1.8 MWh stationary flywheel-assisted battery bank buffers peak demand at Marrow Bay Terminal.',
-      status: 'fact',
-      confidence: 0.94,
-      sensitivity: 'internal',
-      reviewState: 'reviewed',
-      ...citation('src-01', 'the terminal buffer will pair with a 1.8 MWh stationary flywheel-assisted battery bank.'),
-      relatedEntityIds: ['ent-marrow-terminal', 'ent-substation4'],
-      createdByConnection: 'claude-code-macbook',
-      createdAt: makeIso(168),
-      updatedAt: makeIso(168),
-    },
-    {
-      ...scope,
-      id: 'clm-06',
-      subjectEntityId: 'ent-lfp-pack',
-      statement: 'Glycol pre-conditioning kept cell-to-cell thermal delta below 2.8°C during 2.1 MW cycles in 6.2°C sea water.',
-      status: 'fact',
-      confidence: 0.96,
-      sensitivity: 'internal',
-      reviewState: 'reviewed',
-      ...citation('src-02', 'Under 2.1 MW regenerative braking and rapid-charge cycles, cell-to-cell delta remained below 2.8°C thanks to the glycol pre-conditioning loop.'),
-      relatedEntityIds: ['ent-kenji', 'ent-solstice'],
-      createdByConnection: 'claude-research-worker',
-      createdAt: makeIso(120),
-      updatedAt: makeIso(90),
-    },
-    // CONTRADICTION PAIR 2: Reserve SoC margin / winter schedule feasibility
-    {
-      ...scope,
-      id: 'clm-07',
-      subjectEntityId: 'ent-heat-recovery',
-      statement: 'Winter auxiliary cabin heating drew 148 kW in fog, dropping reserve SoC margin from 22% to 17.4% (below the 20% charter floor).',
-      status: 'fact',
-      confidence: 0.95,
-      sensitivity: 'internal',
-      reviewState: 'disputed',
-      ...citation('src-02', 'auxiliary cabin heating drew 148 kW during morning fog crossings, reducing effective state-of-charge reserve margin from 22% to 17.4%.'),
-      relatedEntityIds: ['ent-solstice', 'ent-kenji'],
-      contradictsClaimIds: ['clm-08'],
-      createdByConnection: 'claude-research-worker',
-      createdAt: makeIso(119),
-      updatedAt: makeIso(14),
-    },
-    {
-      ...scope,
-      id: 'clm-08',
-      subjectEntityId: 'ent-tide-dispatch',
-      statement: 'Tide-Aware Dispatch trims peak propulsion draw by 11% on winter runs, potentially restoring reserve SoC margin without hardware retrofit.',
-      status: 'hypothesis',
-      confidence: 0.81,
-      sensitivity: 'shareable',
-      reviewState: 'disputed',
-      ...citation('src-09', 'Dynamic speed-curve optimization ("Tide-Aware Dispatch") trims peak propulsion draw by 11% while arriving within 45 seconds of schedule.'),
-      relatedEntityIds: ['ent-hannah', 'ent-solstice'],
-      contradictsClaimIds: ['clm-07'],
-      createdByConnection: 'claude-research-worker',
-      createdAt: makeIso(24),
-      updatedAt: makeIso(14),
-    },
-    {
-      ...scope,
-      id: 'clm-09',
-      subjectEntityId: 'ent-substation4',
-      statement: 'Substation 4 currently holds 3.1 MW of unallocated daytime feeder headroom.',
-      status: 'fact',
-      confidence: 0.94,
-      sensitivity: 'internal',
-      reviewState: 'reviewed',
-      ...citation('src-03', 'Substation 4 currently has 3.1 MW of unallocated feeder headroom during daytime crossings.'),
-      relatedEntityIds: ['ent-priya'],
-      createdByConnection: 'codex-cli-studio',
-      createdAt: makeIso(92),
-      updatedAt: makeIso(92),
-    },
-    {
-      ...scope,
-      id: 'clm-10',
-      subjectEntityId: 'ent-substation4',
-      statement: 'Utility transformer upgrade T-19 is delayed until November 2027 due to switchgear lead times.',
-      status: 'fact',
-      confidence: 0.95,
-      sensitivity: 'internal',
-      reviewState: 'reviewed',
-      ...citation('src-03', 'utility transformer upgrade T-19 is delayed until November 2027 due to switchgear lead times.'),
-      relatedEntityIds: ['ent-priya', 'ent-cascadia-charger'],
-      createdByConnection: 'codex-cli-studio',
-      createdAt: makeIso(92),
-      updatedAt: makeIso(92),
-    },
-    {
-      ...scope,
-      id: 'clm-11',
-      subjectEntityId: 'ent-marrow-pulse',
-      statement: 'Marrow Pulse streams deterministic 20 Hz CBOR frames over redundant fiber with private 5G fallback.',
-      status: 'fact',
-      confidence: 0.97,
-      sensitivity: 'shareable',
-      reviewState: 'reviewed',
-      ...citation('src-04', 'Marrow Pulse replaces legacy NMEA-2000 polling with a deterministic CBOR frame stream at 20 Hz over dual-redundant fiber and private 5G fallback.'),
-      relatedEntityIds: ['ent-marcus'],
-      createdByConnection: 'codex-cli-studio',
-      createdAt: makeIso(80),
-      updatedAt: makeIso(80),
-    },
-    {
-      ...scope,
-      id: 'clm-12',
-      subjectEntityId: 'ent-marrow-pulse',
-      statement: 'Edge nodes sign batches with Ed25519 hardware keys and retain 72 hours of local NVMe buffer near Orcas Bluff.',
-      status: 'fact',
-      confidence: 0.96,
-      sensitivity: 'shareable',
-      reviewState: 'reviewed',
-      ...citation('src-04', 'Every vessel edge node signs batches with Ed25519 hardware keys and buffers up to 72 hours locally on NVMe in case cellular backhaul drops near Orcas Bluff.'),
-      relatedEntityIds: ['ent-marcus', 'ent-adr09'],
-      createdByConnection: 'codex-cli-studio',
-      createdAt: makeIso(80),
-      updatedAt: makeIso(80),
-    },
-    {
-      ...scope,
-      id: 'clm-13',
-      subjectEntityId: 'ent-marrow-pulse',
-      statement: 'Thermal runaway alerts must reach Shore Operations Desk in under 400 milliseconds end-to-end.',
-      status: 'fact',
-      confidence: 0.95,
-      sensitivity: 'shareable',
-      reviewState: 'reviewed',
-      ...citation('src-04', 'Target end-to-end alert latency from thermal runaway sensor to Shore Operations Desk is under 400 milliseconds.'),
-      relatedEntityIds: ['ent-lfp-pack'],
-      createdByConnection: 'codex-cli-studio',
-      createdAt: makeIso(80),
-      updatedAt: makeIso(80),
-    },
-    {
-      ...scope,
-      id: 'clm-14',
-      subjectEntityId: 'ent-lfp-pack',
-      statement: 'Northstar LFP-314Ah prismatic cells pass DNV propagation tests with 4,800 cycles to 80% state-of-health at 1C.',
-      status: 'fact',
-      confidence: 0.91,
-      sensitivity: 'internal',
-      reviewState: 'unreviewed',
-      ...citation('src-05', 'Northstar LFP-314Ah passes DNV marine propagation tests with 4,800 cycles to 80% SoH at 1C continuous.'),
-      relatedEntityIds: ['ent-solstice'],
-      createdByConnection: 'claude-research-worker',
-      createdAt: makeIso(60),
-      updatedAt: makeIso(60),
-    },
-    {
-      ...scope,
-      id: 'clm-15',
-      subjectEntityId: 'ent-lfp-pack',
-      statement: 'Borealis Sodium-Ion lacks Coast Guard Subchapter K type approval despite stronger -10°C cold-cranking.',
-      status: 'interpretation',
-      confidence: 0.87,
-      sensitivity: 'internal',
-      reviewState: 'unreviewed',
-      ...citation('src-05', 'Borealis Sodium-Ion shows stronger cold-cranking at -10°C but lacks Coast Guard Subchapter K type approval for passenger ferries.'),
-      relatedEntityIds: ['ent-solstice'],
-      createdByConnection: 'claude-research-worker',
-      createdAt: makeIso(60),
-      updatedAt: makeIso(60),
-    },
-    {
-      ...scope,
-      id: 'clm-16',
-      subjectEntityId: 'ent-cedar-slip',
-      statement: 'Timber wing-wall pilings at Cedar Point Slip require seismic collar reinforcement before installing mooring arms.',
-      status: 'fact',
-      confidence: 0.94,
-      sensitivity: 'internal',
-      reviewState: 'reviewed',
-      ...citation('src-06', 'Timber wing-wall pilings at Cedar Point Slip require seismic collar reinforcement prior to installing automated mooring arms.'),
-      relatedEntityIds: ['ent-vacuum-mooring'],
-      createdByConnection: 'claude-code-macbook',
-      createdAt: makeIso(52),
-      updatedAt: makeIso(52),
-    },
-    {
-      ...scope,
-      id: 'clm-17',
-      subjectEntityId: 'ent-vacuum-mooring',
-      statement: 'Automated vacuum mooring cuts berth alignment from 2m 40s to 38 seconds, recovering nearly 2 minutes per turnaround.',
-      status: 'fact',
-      confidence: 0.95,
-      sensitivity: 'internal',
-      reviewState: 'reviewed',
-      ...citation('src-06', 'Automated vacuum mooring cuts berth alignment time from 2m 40s down to 38 seconds, recovering nearly 2 minutes per turnaround for shore charging.'),
-      relatedEntityIds: ['ent-cedar-slip', 'ent-cascadia-charger'],
-      createdByConnection: 'claude-code-macbook',
-      createdAt: makeIso(52),
-      updatedAt: makeIso(52),
-    },
-    {
-      ...scope,
-      id: 'clm-18',
-      subjectEntityId: 'ent-adr09',
-      statement: 'Raw vessel telemetry frames remain immutable in cold object storage while derived summaries feed Shore Operations Desk.',
-      status: 'fact',
-      confidence: 0.99,
-      sensitivity: 'shareable',
-      reviewState: 'reviewed',
-      ...citation('src-07', 'All raw vessel telemetry frames are stored immutable in cold object storage while derived operational summaries feed the Shore Operations Desk.'),
-      relatedEntityIds: ['ent-marrow-pulse', 'ent-elena', 'ent-marcus'],
-      createdByConnection: 'claude-code-macbook',
-      createdAt: makeIso(43),
-      updatedAt: makeIso(43),
-    },
-    {
-      ...scope,
-      id: 'clm-19',
-      subjectEntityId: 'ent-adr09',
-      statement: 'Autonomous agents cannot overwrite raw calibration logs; proposed corrections queue for human review with explicit rationale.',
-      status: 'fact',
-      confidence: 0.99,
-      sensitivity: 'shareable',
-      reviewState: 'reviewed',
-      ...citation('src-07', 'No autonomous agent may overwrite raw calibration logs; proposed corrections enter a human review queue with explicit rationale.'),
-      relatedEntityIds: ['ent-elena', 'ent-marcus'],
-      createdByConnection: 'claude-code-macbook',
-      createdAt: makeIso(43),
-      updatedAt: makeIso(43),
-    },
-    {
-      ...scope,
-      id: 'clm-20',
-      subjectEntityId: 'ent-lfp-pack',
-      statement: 'Compartment bulkhead B-2 requires A-60 mineral wool insulation and zoned water-mist drenching per battery string.',
-      status: 'fact',
-      confidence: 0.98,
-      sensitivity: 'confidential',
-      reviewState: 'reviewed',
-      ...citation('src-08', 'Compartment bulkhead B-2 requires A-60 fire-rated mineral wool insulation plus dedicated water-mist drenching zoned per battery string.'),
-      relatedEntityIds: ['ent-solstice'],
-      createdByConnection: 'web-owner-session',
-      createdAt: makeIso(34),
-      updatedAt: makeIso(34),
-    },
-    {
-      ...scope,
-      id: 'clm-21',
-      subjectEntityId: 'ent-lfp-pack',
-      statement: 'Off-gassing sensors must activate forced deck exhaust within 1.5 seconds of hydrogen-fluoride threshold detection.',
-      status: 'fact',
-      confidence: 0.97,
-      sensitivity: 'confidential',
-      reviewState: 'reviewed',
-      ...citation('src-08', 'Gas-detection off-gassing sensors must trigger forced deck exhaust within 1.5 seconds of hydrogen-fluoride threshold detection.'),
-      relatedEntityIds: ['ent-marrow-pulse'],
-      createdByConnection: 'web-owner-session',
-      createdAt: makeIso(34),
-      updatedAt: makeIso(34),
-    },
-    {
-      ...scope,
-      id: 'clm-22',
-      subjectEntityId: 'ent-tide-dispatch',
-      statement: 'December king-tide ebb currents through Marrow Narrows reach 4.6 knots, raising westbound hull drag energy 19%.',
-      status: 'fact',
-      confidence: 0.93,
-      sensitivity: 'shareable',
-      reviewState: 'reviewed',
-      ...citation('src-09', 'King-tide ebb currents through Marrow Narrows peak at 4.6 knots in December, increasing hull drag energy expenditure by 19% on westbound runs.'),
-      relatedEntityIds: ['ent-hannah', 'ent-solstice'],
-      createdByConnection: 'claude-research-worker',
-      createdAt: makeIso(24),
-      updatedAt: makeIso(24),
-    },
-    {
-      ...scope,
-      id: 'clm-23',
-      subjectEntityId: 'ent-cascadia-charger',
-      statement: 'Liquid-cooled MCS umbilical assembly came in 14% below estimate at $312,000 per berth.',
-      status: 'fact',
-      confidence: 0.95,
-      sensitivity: 'confidential',
-      reviewState: 'unreviewed',
-      ...citation('src-10', 'Vendor quote for 2.4 MW liquid-cooled MCS umbilical assembly came in 14% below estimate at $312,000 per berth.'),
-      relatedEntityIds: ['ent-priya', 'ent-marrow-terminal'],
-      createdByConnection: 'claude-code-macbook',
-      createdAt: makeIso(17),
-      updatedAt: makeIso(17),
-    },
-    {
-      ...scope,
-      id: 'clm-24',
-      subjectEntityId: 'ent-cascadia-charger',
-      statement: 'MCS cable reel articulation requires heated sleeves to avoid ice glaze lockup in freezing spray.',
-      status: 'interpretation',
-      confidence: 0.9,
-      sensitivity: 'confidential',
-      reviewState: 'unreviewed',
-      ...citation('src-10', 'Cable reel articulation requires heated sleeves to prevent ice glaze lockup during freezing spray events.'),
-      relatedEntityIds: ['ent-marrow-terminal'],
-      createdByConnection: 'claude-code-macbook',
-      createdAt: makeIso(17),
-      updatedAt: makeIso(17),
-    },
-    {
-      ...scope,
-      id: 'clm-25',
-      subjectEntityId: 'ent-buffer-bank',
-      statement: 'Nordic operators achieved 99.4% schedule reliability pairing optical pantographs with dockside peak-shaving batteries.',
-      status: 'fact',
-      confidence: 0.92,
-      sensitivity: 'shareable',
-      reviewState: 'reviewed',
-      ...citation('src-11', 'Norwegian fjord operators achieved 99.4% schedule reliability using automated optical pantographs paired with dockside peak-shaving batteries.'),
-      relatedEntityIds: ['ent-vacuum-mooring'],
-      createdByConnection: 'claude-research-worker',
-      createdAt: makeIso(10),
-      updatedAt: makeIso(10),
-    },
-    {
-      ...scope,
-      id: 'clm-26',
-      subjectEntityId: 'ent-margin-ui',
-      statement: 'Bridge energy displays should report state-of-charge headroom in minutes of crossing margin rather than abstract kWh.',
-      status: 'interpretation',
-      confidence: 0.9,
-      sensitivity: 'shareable',
-      reviewState: 'unreviewed',
-      ...citation('src-11', 'crew UI must show live state-of-charge headroom in minutes of crossing margin, not abstract kilowatt-hours.'),
-      relatedEntityIds: ['ent-solstice', 'ent-marrow-pulse'],
-      createdByConnection: 'claude-research-worker',
-      createdAt: makeIso(10),
-      updatedAt: makeIso(10),
-    },
-    {
-      ...scope,
-      id: 'clm-27',
-      subjectEntityId: 'ent-cedar-slip',
-      statement: 'A 900 kW rooftop solar canopy plus tidal micro-turbine trial could offset 24% of Cedar Point auxiliary terminal load.',
-      status: 'hypothesis',
-      confidence: 0.72,
-      sensitivity: 'internal',
-      reviewState: 'unreviewed',
-      ...citation('src-12', 'a 900 kW rooftop solar canopy over the Cedar Point holding lanes plus tidal micro-turbine trials could offset 24% of auxiliary terminal load.'),
-      relatedEntityIds: ['ent-buffer-bank'],
-      createdByConnection: 'codex-cli-studio',
-      createdAt: makeIso(2.8),
-      updatedAt: makeIso(2.8),
-    },
-    {
-      ...scope,
-      id: 'clm-28',
-      subjectEntityId: 'ent-elena',
-      statement: 'Elena Vance leads the Phase 2 electrification charter and jointly approved ADR-09 with Marcus Holt.',
-      status: 'fact',
-      confidence: 0.98,
-      sensitivity: 'internal',
-      reviewState: 'reviewed',
-      ...citation('src-07', 'Status: Accepted by Elena Vance & Marcus Holt', ['src-01', 'src-07']),
-      relatedEntityIds: ['ent-solstice', 'ent-marcus', 'ent-adr09'],
-      createdByConnection: 'claude-code-macbook',
-      createdAt: makeIso(42),
-      updatedAt: makeIso(42),
-    },
-    {
-      ...scope,
-      id: 'clm-29',
-      subjectEntityId: 'ent-kenji',
-      statement: 'Dr. Kenji Sato recommends adopting Waste-Heat Recovery Loop before winter schedules lock.',
-      status: 'interpretation',
-      confidence: 0.91,
-      sensitivity: 'internal',
-      reviewState: 'unreviewed',
-      ...citation('src-02', 'Recommendation: adopt Waste-Heat Recovery Loop before winter schedules lock.'),
-      relatedEntityIds: ['ent-heat-recovery', 'ent-solstice'],
-      createdByConnection: 'claude-research-worker',
-      createdAt: makeIso(118),
-      updatedAt: makeIso(118),
-    },
-    {
-      ...scope,
-      id: 'clm-30',
-      subjectEntityId: 'ent-priya',
-      statement: 'Priya Nair coordinates both Substation 4 feeder upgrades and the $312k MCS umbilical procurement.',
-      status: 'fact',
-      confidence: 0.94,
-      sensitivity: 'internal',
-      reviewState: 'reviewed',
-      ...citation('src-03', 'Attendees: Elena Vance, Priya Nair (Utility Liaison), Marcus Holt', ['src-03', 'src-10']),
-      relatedEntityIds: ['ent-substation4', 'ent-cascadia-charger'],
-      createdByConnection: 'codex-cli-studio',
-      createdAt: makeIso(16),
-      updatedAt: makeIso(16),
-    },
+  const entities = [
+    entity('ent-solstice', 'project', 'MV Solstice Electrification', ['Solstice Phase 2', 'Hull 14 Retrofit'],
+      'Flagship conversion of commuter ferry MV Solstice from twin diesel-electric generators to a 4.2 MWh LFP battery pack and automated rapid charging.',
+      ['ferry', 'electrification', 'phase-2'], 'internal', 0.97, 'reviewed',
+      ['src-01', 'src-02', 'src-08'], timestamps(178, 4), 5),
+    entity('ent-elena', 'person', 'Elena Vance', ['E. Vance'],
+      'Chief Marine Architect authoring the Phase 2 electrification charter and co-signing ADR-09 telemetry audit invariants.',
+      ['architecture', 'lead'], 'internal', 0.98, 'reviewed',
+      ['src-01', 'src-03', 'src-07'], timestamps(178, 40), 3),
+    entity('ent-kenji', 'person', 'Dr. Kenji Sato', ['Kenji Sato'],
+      'Thermal Systems Lead overseeing cold-water sea trials, glycol pre-conditioning validation, and cabin heating load budgets.',
+      ['thermal', 'battery', 'sea-trials'], 'internal', 0.96, 'reviewed',
+      ['src-02'], timestamps(122, 22), 2),
+    entity('ent-marcus', 'person', 'Marcus Holt', ['M. Holt'],
+      'Distributed Telemetry Lead designing the Marrow Pulse 20 Hz CBOR bus and offline NVMe signing buffers.',
+      ['telemetry', 'edge', 'security'], 'shareable', 0.95, 'reviewed',
+      ['src-03', 'src-04', 'src-07'], timestamps(95, 19), 3),
+    entity('ent-priya', 'person', 'Priya Nair', ['P. Nair'],
+      'Utility Liaison coordinating Harbor Grid Substation 4 interconnect headroom and MCS umbilical procurement.',
+      ['grid', 'procurement', 'utility'], 'internal', 0.93, 'reviewed',
+      ['src-03', 'src-10'], timestamps(94, 17), 2),
+    entity('ent-hannah', 'person', 'Dr. Hannah Lindqvist', ['H. Lindqvist'],
+      'Oceanography Advisor modeling Marrow Narrows winter king-tide ebb currents and hydrodynamic drag curves.',
+      ['oceanography', 'hydrodynamics'], 'shareable', 0.92, 'unreviewed',
+      ['src-09'], timestamps(25)),
+    entity('ent-marrow-terminal', 'place', 'Marrow Bay Terminal', ['MBT Berth 1'],
+      'Primary commuter ferry berth hosting the Cascadia Shore Charger, 1.8 MWh buffer bank, and 11-minute turnaround loop.',
+      ['berth', 'terminal', 'charging'], 'internal', 0.97, 'reviewed',
+      ['src-01', 'src-03', 'src-10'], timestamps(177, 16), 4),
+    entity('ent-cedar-slip', 'place', 'Cedar Point Slip', ['Cedar Point Berth'],
+      'Eastbound ferry landing requiring seismic piling collar upgrades ahead of automated vacuum mooring installation.',
+      ['berth', 'mooring', 'structural'], 'internal', 0.94, 'unreviewed',
+      ['src-01', 'src-06', 'src-12'], timestamps(176, 3), 3),
+    entity('ent-substation4', 'place', 'Harbor Grid Substation 4', ['Substation 4', 'HG-S4'],
+      'Utility distribution substation feeding Marrow Bay Terminal with 3.1 MW daytime headroom; transformer T-19 delayed until Nov 2027.',
+      ['grid', 'utility', 'bottleneck'], 'internal', 0.95, 'disputed',
+      ['src-01', 'src-03'], timestamps(96, 8), 2),
+    entity('ent-cascadia-charger', 'system', 'Cascadia Shore Charger', ['Cascadia MCS-2400', 'Berth 1 Charger'],
+      'High-power liquid-cooled Megawatt Charging System at Marrow Bay Terminal; continuous rating is currently disputed between 2.4 MW charter spec and 1.9 MW harmonic limit.',
+      ['mcs', 'charging', 'power'], 'internal', 0.91, 'disputed',
+      ['src-01', 'src-03', 'src-10'], timestamps(175, 5), 4),
+    entity('ent-marrow-pulse', 'system', 'Marrow Pulse Edge Bus', ['RFC-014 Telemetry Bus', 'Pulse CBOR Stream'],
+      '20 Hz Ed25519-signed CBOR telemetry fabric over redundant fiber + private 5G with 72h NVMe buffering and <400ms thermal alert SLA.',
+      ['telemetry', 'cbor', 'ed25519'], 'shareable', 0.96, 'reviewed',
+      ['src-04', 'src-07'], timestamps(83, 14), 3),
+    entity('ent-lfp-pack', 'system', 'Northstar LFP-314Ah Pack', ['4.2 MWh Battery Pack', 'LFP Marine Array'],
+      'DNV-certified 4.2 MWh lithium iron phosphate marine propulsion battery with glycol thermal loop and A-60 bulkhead containment.',
+      ['battery', 'lfp', 'safety'], 'confidential', 0.94, 'reviewed',
+      ['src-01', 'src-02', 'src-05', 'src-08'], timestamps(174, 12), 4),
+    entity('ent-vacuum-mooring', 'system', 'Automated Vacuum Mooring', ['Auto-Mooring Arms'],
+      'Hydraulic vacuum pads that cut berth alignment from 2m 40s to 38 seconds, recovering two minutes of megawatt charge dwell per turnaround.',
+      ['mooring', 'turnaround'], 'internal', 0.91, 'unreviewed',
+      ['src-06', 'src-11'], timestamps(53, 11), 2),
+    entity('ent-buffer-bank', 'system', 'Terminal Peak-Shaving Buffer', ['1.8 MWh Flywheel Buffer'],
+      '1.8 MWh stationary flywheel-assisted dockside battery absorbing fast-charge spikes to prevent Substation 4 peak demand penalties.',
+      ['storage', 'peak-shaving', 'grid'], 'internal', 0.93, 'reviewed',
+      ['src-01', 'src-11'], timestamps(170, 11), 2),
+    entity('ent-tide-dispatch', 'concept', 'Tide-Aware Dispatch', ['Dynamic Speed-Curve Optimization'],
+      'Hydrodynamic routing policy adjusting propulsion draw against 4.6-knot Marrow Narrows ebb currents to cut peak power 11%.',
+      ['dispatch', 'energy-model'], 'shareable', 0.89, 'unreviewed',
+      ['src-09'], timestamps(25)),
+    entity('ent-heat-recovery', 'concept', 'Waste-Heat Recovery Loop', ['Glycol Cabin Recovery'],
+      'Thermal coupling that reclaims inverter & rapid-charge glycol heat to offset the 148 kW winter cabin heating penalty.',
+      ['thermal', 'efficiency'], 'internal', 0.86, 'unreviewed',
+      ['src-02'], timestamps(121)),
+    entity('ent-adr09', 'decision', 'ADR-09 Immutable Telemetry Audit', ['Telemetry Audit Invariant'],
+      'Binding architectural decision prohibiting agents from mutating raw calibration logs; all proposed changes enter human review with rationale.',
+      ['adr', 'governance', 'audit'], 'shareable', 0.99, 'reviewed',
+      ['src-07'], timestamps(43)),
+    entity('ent-margin-ui', 'decision', 'Crossing-Minute SoC Telemetry UI', ['Bridge Headroom Metric'],
+      'Crew-facing display convention presenting reserve energy as remaining crossing minutes rather than raw kilowatt-hours.',
+      ['ux', 'bridge', 'decision'], 'shareable', 0.88, 'unreviewed',
+      ['src-11', 'src-02'], timestamps(10)),
   ];
 
-  const links: LinkRecord[] = [
-    { ...scope, id: 'lnk-01', fromEntityId: 'ent-elena', toEntityId: 'ent-solstice', relation: 'architects', reason: 'Authored Phase 2 Electrification Charter', sourceIds: ['src-01'], confidence: 0.98, reviewState: 'reviewed', createdAt: makeIso(170) },
-    { ...scope, id: 'lnk-02', fromEntityId: 'ent-solstice', toEntityId: 'ent-lfp-pack', relation: 'powered_by', reason: '4.2 MWh Northstar LFP propulsion pack', sourceIds: ['src-01', 'src-05'], confidence: 0.97, reviewState: 'reviewed', createdAt: makeIso(170) },
-    { ...scope, id: 'lnk-03', fromEntityId: 'ent-solstice', toEntityId: 'ent-marrow-terminal', relation: 'berths_at', reason: '11-minute rapid charge turnaround berth', sourceIds: ['src-01'], confidence: 0.97, reviewState: 'reviewed', createdAt: makeIso(170) },
-    { ...scope, id: 'lnk-04', fromEntityId: 'ent-solstice', toEntityId: 'ent-cedar-slip', relation: 'berths_at', reason: 'Eastbound landing across Marrow Bay', sourceIds: ['src-01', 'src-06'], confidence: 0.96, reviewState: 'reviewed', createdAt: makeIso(170) },
-    { ...scope, id: 'lnk-05', fromEntityId: 'ent-marrow-terminal', toEntityId: 'ent-cascadia-charger', relation: 'hosts', reason: 'Primary MCS shore-power coupler installation', sourceIds: ['src-01', 'src-10'], confidence: 0.96, reviewState: 'reviewed', createdAt: makeIso(168) },
-    { ...scope, id: 'lnk-06', fromEntityId: 'ent-marrow-terminal', toEntityId: 'ent-buffer-bank', relation: 'buffered_by', reason: '1.8 MWh flywheel-assisted peak shaving bank', sourceIds: ['src-01'], confidence: 0.94, reviewState: 'reviewed', createdAt: makeIso(168) },
-    { ...scope, id: 'lnk-07', fromEntityId: 'ent-substation4', toEntityId: 'ent-cascadia-charger', relation: 'feeds', reason: 'Feeder supply constrained to 1.9 MW until T-19', sourceIds: ['src-03'], confidence: 0.95, reviewState: 'reviewed', createdAt: makeIso(92) },
-    { ...scope, id: 'lnk-08', fromEntityId: 'ent-buffer-bank', toEntityId: 'ent-substation4', relation: 'shields', reason: 'Prevents peak demand surcharges on Substation 4', sourceIds: ['src-01'], confidence: 0.93, reviewState: 'reviewed', createdAt: makeIso(92) },
-    { ...scope, id: 'lnk-09', fromEntityId: 'ent-priya', toEntityId: 'ent-substation4', relation: 'liaises', reason: 'Utility interconnect and transformer T-19 tracking', sourceIds: ['src-03'], confidence: 0.94, reviewState: 'reviewed', createdAt: makeIso(92) },
-    { ...scope, id: 'lnk-10', fromEntityId: 'ent-priya', toEntityId: 'ent-cascadia-charger', relation: 'procures', reason: 'Liquid-cooled MCS umbilical procurement', sourceIds: ['src-10'], confidence: 0.93, reviewState: 'reviewed', createdAt: makeIso(17) },
-    { ...scope, id: 'lnk-11', fromEntityId: 'ent-kenji', toEntityId: 'ent-lfp-pack', relation: 'validates', reason: 'Led cold-water sea trial thermal envelope tests', sourceIds: ['src-02'], confidence: 0.96, reviewState: 'reviewed', createdAt: makeIso(120) },
-    { ...scope, id: 'lnk-12', fromEntityId: 'ent-kenji', toEntityId: 'ent-heat-recovery', relation: 'proposes', reason: 'Offsets 148 kW fog cabin heating load', sourceIds: ['src-02'], confidence: 0.91, reviewState: 'unreviewed', createdAt: makeIso(119) },
-    { ...scope, id: 'lnk-13', fromEntityId: 'ent-heat-recovery', toEntityId: 'ent-lfp-pack', relation: 'reclaims_from', reason: 'Reuses glycol rapid-charge & inverter thermal loop', sourceIds: ['src-02'], confidence: 0.88, reviewState: 'unreviewed', createdAt: makeIso(119) },
-    { ...scope, id: 'lnk-14', fromEntityId: 'ent-marcus', toEntityId: 'ent-marrow-pulse', relation: 'designs', reason: 'Authored RFC-014 CBOR edge telemetry protocol', sourceIds: ['src-04'], confidence: 0.97, reviewState: 'reviewed', createdAt: makeIso(80) },
-    { ...scope, id: 'lnk-15', fromEntityId: 'ent-marrow-pulse', toEntityId: 'ent-solstice', relation: 'instruments', reason: '20 Hz telemetry & sub-400ms thermal alert stream', sourceIds: ['src-04'], confidence: 0.96, reviewState: 'reviewed', createdAt: makeIso(80) },
-    { ...scope, id: 'lnk-16', fromEntityId: 'ent-marrow-pulse', toEntityId: 'ent-lfp-pack', relation: 'monitors', reason: 'Streams cell deltas & off-gassing thresholds', sourceIds: ['src-04', 'src-08'], confidence: 0.95, reviewState: 'reviewed', createdAt: makeIso(34) },
-    { ...scope, id: 'lnk-17', fromEntityId: 'ent-adr09', toEntityId: 'ent-marrow-pulse', relation: 'governs', reason: 'Enforces immutable raw frame storage & audit', sourceIds: ['src-07'], confidence: 0.99, reviewState: 'reviewed', createdAt: makeIso(43) },
-    { ...scope, id: 'lnk-18', fromEntityId: 'ent-elena', toEntityId: 'ent-adr09', relation: 'approved', reason: 'Co-signed ADR-09 telemetry audit invariant', sourceIds: ['src-07'], confidence: 0.98, reviewState: 'reviewed', createdAt: makeIso(43) },
-    { ...scope, id: 'lnk-19', fromEntityId: 'ent-marcus', toEntityId: 'ent-adr09', relation: 'approved', reason: 'Co-signed ADR-09 telemetry audit invariant', sourceIds: ['src-07'], confidence: 0.98, reviewState: 'reviewed', createdAt: makeIso(43) },
-    { ...scope, id: 'lnk-20', fromEntityId: 'ent-cedar-slip', toEntityId: 'ent-vacuum-mooring', relation: 'installs', reason: 'Automated mooring following seismic piling collars', sourceIds: ['src-06'], confidence: 0.93, reviewState: 'reviewed', createdAt: makeIso(52) },
-    { ...scope, id: 'lnk-21', fromEntityId: 'ent-vacuum-mooring', toEntityId: 'ent-cascadia-charger', relation: 'extends_dwell', reason: 'Recovers 2 minutes of megawatt charging dwell', sourceIds: ['src-06', 'src-11'], confidence: 0.91, reviewState: 'unreviewed', createdAt: makeIso(52) },
-    { ...scope, id: 'lnk-22', fromEntityId: 'ent-hannah', toEntityId: 'ent-tide-dispatch', relation: 'models', reason: 'Derived 11% drag reduction against 4.6-knot ebb', sourceIds: ['src-09'], confidence: 0.92, reviewState: 'unreviewed', createdAt: makeIso(24) },
-    { ...scope, id: 'lnk-23', fromEntityId: 'ent-tide-dispatch', toEntityId: 'ent-solstice', relation: 'optimizes', reason: 'Speed-curve policy for winter westbound runs', sourceIds: ['src-09'], confidence: 0.9, reviewState: 'unreviewed', createdAt: makeIso(24) },
-    { ...scope, id: 'lnk-24', fromEntityId: 'ent-margin-ui', toEntityId: 'ent-marrow-pulse', relation: 'consumes', reason: 'Translates live SoC telemetry to crossing minutes', sourceIds: ['src-11', 'src-04'], confidence: 0.87, reviewState: 'unreviewed', createdAt: makeIso(10) },
-    { ...scope, id: 'lnk-25', fromEntityId: 'ent-margin-ui', toEntityId: 'ent-solstice', relation: 'guides_crew', reason: 'Bridge situational awareness on winter crossings', sourceIds: ['src-11'], confidence: 0.88, reviewState: 'unreviewed', createdAt: makeIso(10) },
-    { ...scope, id: 'lnk-26', fromEntityId: 'ent-cascadia-charger', toEntityId: 'ent-solstice', relation: 'charges', reason: 'Megawatt turnaround charging at Berth 1', sourceIds: ['src-01'], confidence: 0.97, reviewState: 'reviewed', createdAt: makeIso(168) },
+  const claims = [
+    claim('clm-01', 'ent-solstice',
+      'MV Solstice transitions from twin diesel-electric generators to a 4.2 MWh LFP battery pack by Q3 2027.',
+      'fact', 0.97, 'internal', 'reviewed', cite('src-01', 5),
+      ['ent-lfp-pack'], MACBOOK, timestamps(170, 150), { workItemId: 'wrk-101' }),
+    claim('clm-02', 'ent-solstice',
+      'The vessel runs 18 daily round trips with a strict 11-minute turnaround window at Marrow Bay Terminal.',
+      'fact', 0.96, 'internal', 'reviewed', cite('src-01', 6),
+      ['ent-marrow-terminal', 'ent-cedar-slip'], MACBOOK, timestamps(170, 150), { workItemId: 'wrk-101' }),
+    // Conflicting charger ratings: charter vs. grid limit.
+    claim('clm-03', 'ent-cascadia-charger',
+      'Phase 2 Charter specifies the Cascadia Shore Charger at 2.4 MW continuous output using liquid-cooled MCS couplers.',
+      'fact', 0.93, 'internal', 'disputed', cite('src-01', 7),
+      ['ent-marrow-terminal', 'ent-substation4'], MACBOOK, timestamps(169, 8), { workItemId: 'wrk-101', contradictsClaimIds: ['clm-04'] }),
+    claim('clm-04', 'ent-cascadia-charger',
+      'Harbor Grid harmonic audit caps Cascadia Shore Charger at 1.9 MW continuous until transformer T-19 commissions in November 2027.',
+      'fact', 0.95, 'internal', 'disputed', cite('src-03', 6),
+      ['ent-substation4', 'ent-priya'], STUDIO, timestamps(92, 8), { workItemId: 'wrk-103', contradictsClaimIds: ['clm-03'] }),
+    claim('clm-05', 'ent-buffer-bank',
+      'A 1.8 MWh stationary flywheel-assisted battery bank buffers peak demand at Marrow Bay Terminal.',
+      'fact', 0.94, 'internal', 'reviewed',
+      cite('src-01', 'the terminal buffer will pair with a 1.8 MWh stationary flywheel-assisted battery bank.'),
+      ['ent-marrow-terminal', 'ent-substation4'], MACBOOK, timestamps(168)),
+    claim('clm-06', 'ent-lfp-pack',
+      'Glycol pre-conditioning kept cell-to-cell thermal delta below 2.8°C during 2.1 MW cycles in 6.2°C sea water.',
+      'fact', 0.96, 'internal', 'reviewed', cite('src-02', 5),
+      ['ent-kenji', 'ent-solstice'], RESEARCH, timestamps(120, 90)),
+    // Disputed winter reserve margin.
+    claim('clm-07', 'ent-heat-recovery',
+      'Winter auxiliary cabin heating drew 148 kW in fog, dropping reserve SoC margin from 22% to 17.4% (below the 20% charter floor).',
+      'fact', 0.95, 'internal', 'disputed',
+      cite('src-02', 'auxiliary cabin heating drew 148 kW during morning fog crossings, reducing effective state-of-charge reserve margin from 22% to 17.4%.'),
+      ['ent-solstice', 'ent-kenji'], RESEARCH, timestamps(119, 14), { contradictsClaimIds: ['clm-08'] }),
+    claim('clm-08', 'ent-tide-dispatch',
+      'Tide-Aware Dispatch trims peak propulsion draw by 11% on winter runs, potentially restoring reserve SoC margin without hardware retrofit.',
+      'hypothesis', 0.81, 'shareable', 'disputed', cite('src-09', 5),
+      ['ent-hannah', 'ent-solstice'], RESEARCH, timestamps(24, 14), { contradictsClaimIds: ['clm-07'] }),
+    claim('clm-09', 'ent-substation4',
+      'Substation 4 currently holds 3.1 MW of unallocated daytime feeder headroom.',
+      'fact', 0.94, 'internal', 'reviewed', cite('src-03', 4),
+      ['ent-priya'], STUDIO, timestamps(92)),
+    claim('clm-10', 'ent-substation4',
+      'Utility transformer upgrade T-19 is delayed until November 2027 due to switchgear lead times.',
+      'fact', 0.95, 'internal', 'reviewed',
+      cite('src-03', 'utility transformer upgrade T-19 is delayed until November 2027 due to switchgear lead times.'),
+      ['ent-priya', 'ent-cascadia-charger'], STUDIO, timestamps(92)),
+    claim('clm-11', 'ent-marrow-pulse',
+      'Marrow Pulse streams deterministic 20 Hz CBOR frames over redundant fiber with private 5G fallback.',
+      'fact', 0.97, 'shareable', 'reviewed', cite('src-04', 4),
+      ['ent-marcus'], STUDIO, timestamps(80)),
+    claim('clm-12', 'ent-marrow-pulse',
+      'Edge nodes sign batches with Ed25519 hardware keys and retain 72 hours of local NVMe buffer near Orcas Bluff.',
+      'fact', 0.96, 'shareable', 'reviewed', cite('src-04', 5),
+      ['ent-marcus', 'ent-adr09'], STUDIO, timestamps(80)),
+    claim('clm-13', 'ent-marrow-pulse',
+      'Thermal runaway alerts must reach Shore Operations Desk in under 400 milliseconds end-to-end.',
+      'fact', 0.95, 'shareable', 'reviewed', cite('src-04', 6),
+      ['ent-lfp-pack'], STUDIO, timestamps(80)),
+    claim('clm-14', 'ent-lfp-pack',
+      'Northstar LFP-314Ah prismatic cells pass DNV propagation tests with 4,800 cycles to 80% state-of-health at 1C.',
+      'fact', 0.91, 'internal', 'unreviewed', cite('src-05', 5),
+      ['ent-solstice'], RESEARCH, timestamps(60)),
+    claim('clm-15', 'ent-lfp-pack',
+      'Borealis Sodium-Ion lacks Coast Guard Subchapter K type approval despite stronger -10°C cold-cranking.',
+      'interpretation', 0.87, 'internal', 'unreviewed', cite('src-05', 6),
+      ['ent-solstice'], RESEARCH, timestamps(60)),
+    claim('clm-16', 'ent-cedar-slip',
+      'Timber wing-wall pilings at Cedar Point Slip require seismic collar reinforcement before installing mooring arms.',
+      'fact', 0.94, 'internal', 'reviewed', cite('src-06', 4),
+      ['ent-vacuum-mooring'], MACBOOK, timestamps(52)),
+    claim('clm-17', 'ent-vacuum-mooring',
+      'Automated vacuum mooring cuts berth alignment from 2m 40s to 38 seconds, recovering nearly 2 minutes per turnaround.',
+      'fact', 0.95, 'internal', 'reviewed', cite('src-06', 5),
+      ['ent-cedar-slip', 'ent-cascadia-charger'], MACBOOK, timestamps(52)),
+    claim('clm-18', 'ent-adr09',
+      'Raw vessel telemetry frames remain immutable in cold object storage while derived summaries feed Shore Operations Desk.',
+      'fact', 0.99, 'shareable', 'reviewed', cite('src-07', 4),
+      ['ent-marrow-pulse', 'ent-elena', 'ent-marcus'], MACBOOK, timestamps(43)),
+    claim('clm-19', 'ent-adr09',
+      'Autonomous agents cannot overwrite raw calibration logs; proposed corrections queue for human review with explicit rationale.',
+      'fact', 0.99, 'shareable', 'reviewed', cite('src-07', 5),
+      ['ent-elena', 'ent-marcus'], MACBOOK, timestamps(43)),
+    claim('clm-20', 'ent-lfp-pack',
+      'Compartment bulkhead B-2 requires A-60 mineral wool insulation and zoned water-mist drenching per battery string.',
+      'fact', 0.98, 'confidential', 'reviewed', cite('src-08', 4),
+      ['ent-solstice'], WEB, timestamps(34)),
+    claim('clm-21', 'ent-lfp-pack',
+      'Off-gassing sensors must activate forced deck exhaust within 1.5 seconds of hydrogen-fluoride threshold detection.',
+      'fact', 0.97, 'confidential', 'reviewed', cite('src-08', 5),
+      ['ent-marrow-pulse'], WEB, timestamps(34)),
+    claim('clm-22', 'ent-tide-dispatch',
+      'December king-tide ebb currents through Marrow Narrows reach 4.6 knots, raising westbound hull drag energy 19%.',
+      'fact', 0.93, 'shareable', 'reviewed', cite('src-09', 4),
+      ['ent-hannah', 'ent-solstice'], RESEARCH, timestamps(24)),
+    claim('clm-23', 'ent-cascadia-charger',
+      'Liquid-cooled MCS umbilical assembly came in 14% below estimate at $312,000 per berth.',
+      'fact', 0.95, 'confidential', 'unreviewed', cite('src-10', 4),
+      ['ent-priya', 'ent-marrow-terminal'], MACBOOK, timestamps(17)),
+    claim('clm-24', 'ent-cascadia-charger',
+      'MCS cable reel articulation requires heated sleeves to avoid ice glaze lockup in freezing spray.',
+      'interpretation', 0.9, 'confidential', 'unreviewed', cite('src-10', 5),
+      ['ent-marrow-terminal'], MACBOOK, timestamps(17)),
+    claim('clm-25', 'ent-buffer-bank',
+      'Nordic operators achieved 99.4% schedule reliability pairing optical pantographs with dockside peak-shaving batteries.',
+      'fact', 0.92, 'shareable', 'reviewed', cite('src-11', 4),
+      ['ent-vacuum-mooring'], RESEARCH, timestamps(10)),
+    claim('clm-26', 'ent-margin-ui',
+      'Bridge energy displays should report state-of-charge headroom in minutes of crossing margin rather than abstract kWh.',
+      'interpretation', 0.9, 'shareable', 'unreviewed',
+      cite('src-11', 'crew UI must show live state-of-charge headroom in minutes of crossing margin, not abstract kilowatt-hours.'),
+      ['ent-solstice', 'ent-marrow-pulse'], RESEARCH, timestamps(10)),
+    claim('clm-27', 'ent-cedar-slip',
+      'A 900 kW rooftop solar canopy plus tidal micro-turbine trial could offset 24% of Cedar Point auxiliary terminal load.',
+      'hypothesis', 0.72, 'internal', 'unreviewed',
+      cite('src-12', 'a 900 kW rooftop solar canopy over the Cedar Point holding lanes plus tidal micro-turbine trials could offset 24% of auxiliary terminal load.'),
+      ['ent-buffer-bank'], STUDIO, timestamps(2.8)),
+    claim('clm-28', 'ent-elena',
+      'Elena Vance leads the Phase 2 electrification charter and jointly approved ADR-09 with Marcus Holt.',
+      'fact', 0.98, 'internal', 'reviewed', cite('src-07', 2, ['src-01', 'src-07']),
+      ['ent-solstice', 'ent-marcus', 'ent-adr09'], MACBOOK, timestamps(42)),
+    claim('clm-29', 'ent-kenji',
+      'Dr. Kenji Sato recommends adopting Waste-Heat Recovery Loop before winter schedules lock.',
+      'interpretation', 0.91, 'internal', 'unreviewed', cite('src-02', 7),
+      ['ent-heat-recovery', 'ent-solstice'], RESEARCH, timestamps(118)),
+    claim('clm-30', 'ent-priya',
+      'Priya Nair coordinates both Substation 4 feeder upgrades and the $312k MCS umbilical procurement.',
+      'fact', 0.94, 'internal', 'reviewed', cite('src-03', 2, ['src-03', 'src-10']),
+      ['ent-substation4', 'ent-cascadia-charger'], STUDIO, timestamps(16)),
   ];
 
-  const reviews: ReviewRecord[] = [
-    {
-      ...scope,
-      id: 'rev-01',
-      kind: 'contradiction',
-      status: 'open',
-      question: 'Reconcile Cascadia Shore Charger continuous rating: 2.4 MW charter vs. 1.9 MW Substation 4 harmonic cap',
-      detail:
-        'Phase 2 Charter (src-01) budgets 2.4 MW continuous shore charging for the 11-minute turnaround, while Harbor Grid Interconnect Minutes (src-03) cap continuous draw at 1.9 MW until Transformer T-19 commissions in November 2027.',
-      subjectIds: ['ent-cascadia-charger', 'clm-03', 'clm-04'],
-      sourceIds: ['src-01', 'src-03'],
-      options: [
-        {
-          id: 'adopt-phased-cap',
-          label: 'Adopt 1.9 MW interim cap + buffer boost',
-          description: 'Keep 2.4 MW hardware spec, record 1.9 MW grid limit until Nov 2027, and bridge the 0.5 MW delta with the 1.8 MWh terminal buffer.',
-          effect: 'Marks clm-04 active interim constraint; clears dispute.',
-        },
-        {
-          id: 'supersede-charter',
-          label: 'Supersede 2.4 MW charter claim',
-          description: 'Downgrade clm-03 to superseded and re-plan turnaround dwell around 1.9 MW max charging.',
-          effect: 'Marks clm-03 superseded; flags schedule review.',
-        },
-        {
-          id: 'keep-disputed',
-          label: 'Keep disputed pending harmonic filter quote',
-          description: 'Defer resolution until Priya Nair confirms active harmonic filter cost from vendor.',
-          effect: 'Leaves claims disputed; adds follow-up note.',
-        },
-      ],
-      raisedByConnection: 'codex-cli-studio',
-      workItemId: 'wrk-103',
-      createdAt: makeIso(8),
-    },
-    {
-      ...scope,
-      id: 'rev-02',
-      kind: 'entity_merge',
-      status: 'open',
-      question: 'Merge candidate "Cascadia MCS-2400" into canonical entity "Cascadia Shore Charger"?',
-      detail:
-        'Procurement Memo (src-10) mentions "2.4 MW liquid-cooled MCS umbilical assembly" and "Cascadia MCS-2400" as the berth coupler hardware. Automated entity resolution scored 0.91 cosine similarity with "Cascadia Shore Charger".',
-      subjectIds: ['ent-cascadia-charger'],
-      sourceIds: ['src-01', 'src-10'],
-      options: [
-        {
-          id: 'merge-alias',
-          label: 'Merge as alias of Cascadia Shore Charger',
-          description: 'Consolidate claims and procurement quotes under ent-cascadia-charger while retaining MCS-2400 as an alias.',
-          effect: 'Adds alias + consolidates 2 procurement claims.',
-        },
-        {
-          id: 'keep-separate',
-          label: 'Keep MCS Umbilical as distinct subsystem',
-          description: 'Model the liquid-cooled cable umbilical separately from the power electronics cabinet.',
-          effect: 'Creates child system entity linked via component_of.',
-        },
-      ],
-      raisedByConnection: 'claude-code-macbook',
-      workItemId: 'wrk-105',
-      createdAt: makeIso(6.5),
-    },
-    {
-      ...scope,
-      id: 'rev-03',
-      kind: 'source_approval',
-      status: 'open',
-      question: 'Approve agent-authored draft "Cedar Point Microgrid Option" (src-12) for indexing?',
-      detail:
-        'Connection codex-cli-studio submitted a speculative 900 kW rooftop solar + tidal micro-turbine note. Because trustedDirectAdd is off for exploratory agent notes, owner approval is required before promotion to accepted sources.',
-      subjectIds: ['src-12', 'ent-cedar-slip'],
-      sourceIds: ['src-12'],
-      options: [
-        {
-          id: 'approve-source',
-          label: 'Approve and index into study',
-          description: 'Promote src-12 to accepted status and retain hypothesis epistemic labels on extracted claims.',
-          effect: 'Marks src-12 accepted; enqueues verify_claims.',
-        },
-        {
-          id: 'block-source',
-          label: 'Hold out of baseline (block)',
-          description: 'Keep raw text archived in audit history without promoting to the active knowledge graph.',
-          effect: 'Marks src-12 blocked; preserves audit trail.',
-        },
-      ],
-      raisedByConnection: 'codex-cli-studio',
-      workItemId: 'wrk-109',
-      createdAt: makeIso(3),
-    },
-    {
-      ...scope,
-      id: 'rev-04',
-      kind: 'directive',
-      status: 'open',
-      question: 'Accept directive: Require winter SoC margin mitigation before Phase 2 schedule freeze',
-      detail:
-        'Proposed guidance directive pairing Dr. Kenji Sato’s Waste-Heat Recovery recommendation (clm-07) with Dr. Hannah Lindqvist’s Tide-Aware Dispatch model (clm-08) to close the 17.4% reserve margin gap.',
-      subjectIds: ['ent-heat-recovery', 'ent-tide-dispatch', 'clm-07', 'clm-08'],
-      sourceIds: ['src-02', 'src-09'],
-      options: [
-        {
-          id: 'accept-both',
-          label: 'Accept directive (pair both mitigations)',
-          description: 'Require both Waste-Heat Recovery and Tide-Aware Dispatch in winter simulation sign-off.',
-          effect: 'Resolves clm-07/clm-08 tension as complementary.',
-        },
-        {
-          id: 'software-first',
-          label: 'Prioritize Tide-Aware Dispatch trial first',
-          description: 'Test software speed-curve optimization in sea trials before committing hull plumbing changes.',
-          effect: 'Marks clm-08 active trial; defers hardware retrofit.',
-        },
-        {
-          id: 'reject-directive',
-          label: 'Reject directive',
-          description: 'Dismiss guidance and maintain current 17.4% winter floor review independently.',
-          effect: 'Closes directive as rejected.',
-        },
-      ],
-      raisedByConnection: 'claude-research-worker',
-      createdAt: makeIso(2.1),
-    },
-    {
-      ...scope,
-      id: 'rev-05',
-      kind: 'directive',
-      status: 'resolved',
-      question: 'Ratify ADR-09 immutable telemetry storage & human-gated agent corrections',
-      detail: 'Confirm that all agent workers operate strictly append-only on calibration and sea-trial records.',
-      subjectIds: ['ent-adr09', 'ent-marrow-pulse'],
-      sourceIds: ['src-07'],
-      options: [
-        { id: 'ratify', label: 'Ratify ADR-09', description: 'Lock immutable storage invariant for all space workers.' },
-        { id: 'revise', label: 'Request revisions', description: 'Return to Marcus Holt for narrower scope.' },
-      ],
-      raisedByConnection: 'claude-code-macbook',
-      createdAt: makeIso(43),
-      resolution: {
-        optionId: 'ratify',
-        note: 'Matches Vellum core audit invariant and USCG inspection expectations.',
+  const links = [
+    link('lnk-01', 'ent-elena', 'architects', 'ent-solstice',
+      'Authored Phase 2 Electrification Charter', ['src-01'], 0.98, 170),
+    link('lnk-02', 'ent-solstice', 'powered_by', 'ent-lfp-pack',
+      '4.2 MWh Northstar LFP propulsion pack', ['src-01', 'src-05'], 0.97, 170),
+    link('lnk-03', 'ent-solstice', 'berths_at', 'ent-marrow-terminal',
+      '11-minute rapid charge turnaround berth', ['src-01'], 0.97, 170),
+    link('lnk-04', 'ent-solstice', 'berths_at', 'ent-cedar-slip',
+      'Eastbound landing across Marrow Bay', ['src-01', 'src-06'], 0.96, 170),
+    link('lnk-05', 'ent-marrow-terminal', 'hosts', 'ent-cascadia-charger',
+      'Primary MCS shore-power coupler installation', ['src-01', 'src-10'], 0.96, 168),
+    link('lnk-06', 'ent-marrow-terminal', 'buffered_by', 'ent-buffer-bank',
+      '1.8 MWh flywheel-assisted peak shaving bank', ['src-01'], 0.94, 168),
+    link('lnk-07', 'ent-substation4', 'feeds', 'ent-cascadia-charger',
+      'Feeder supply constrained to 1.9 MW until T-19', ['src-03'], 0.95, 92),
+    link('lnk-08', 'ent-buffer-bank', 'shields', 'ent-substation4',
+      'Prevents peak demand surcharges on Substation 4', ['src-01'], 0.93, 92),
+    link('lnk-09', 'ent-priya', 'liaises', 'ent-substation4',
+      'Utility interconnect and transformer T-19 tracking', ['src-03'], 0.94, 92),
+    link('lnk-10', 'ent-priya', 'procures', 'ent-cascadia-charger',
+      'Liquid-cooled MCS umbilical procurement', ['src-10'], 0.93, 17),
+    link('lnk-11', 'ent-kenji', 'validates', 'ent-lfp-pack',
+      'Led cold-water sea trial thermal envelope tests', ['src-02'], 0.96, 120),
+    link('lnk-12', 'ent-kenji', 'proposes', 'ent-heat-recovery',
+      'Offsets 148 kW fog cabin heating load', ['src-02'], 0.91, 119, 'unreviewed'),
+    link('lnk-13', 'ent-heat-recovery', 'reclaims_from', 'ent-lfp-pack',
+      'Reuses glycol rapid-charge & inverter thermal loop', ['src-02'], 0.88, 119, 'unreviewed'),
+    link('lnk-14', 'ent-marcus', 'designs', 'ent-marrow-pulse',
+      'Authored RFC-014 CBOR edge telemetry protocol', ['src-04'], 0.97, 80),
+    link('lnk-15', 'ent-marrow-pulse', 'instruments', 'ent-solstice',
+      '20 Hz telemetry & sub-400ms thermal alert stream', ['src-04'], 0.96, 80),
+    link('lnk-16', 'ent-marrow-pulse', 'monitors', 'ent-lfp-pack',
+      'Streams cell deltas & off-gassing thresholds', ['src-04', 'src-08'], 0.95, 34),
+    link('lnk-17', 'ent-adr09', 'governs', 'ent-marrow-pulse',
+      'Enforces immutable raw frame storage & audit', ['src-07'], 0.99, 43),
+    link('lnk-18', 'ent-elena', 'approved', 'ent-adr09',
+      'Co-signed ADR-09 telemetry audit invariant', ['src-07'], 0.98, 43),
+    link('lnk-19', 'ent-marcus', 'approved', 'ent-adr09',
+      'Co-signed ADR-09 telemetry audit invariant', ['src-07'], 0.98, 43),
+    link('lnk-20', 'ent-cedar-slip', 'installs', 'ent-vacuum-mooring',
+      'Automated mooring following seismic piling collars', ['src-06'], 0.93, 52),
+    link('lnk-21', 'ent-vacuum-mooring', 'extends_dwell', 'ent-cascadia-charger',
+      'Recovers 2 minutes of megawatt charging dwell', ['src-06', 'src-11'], 0.91, 52, 'unreviewed'),
+    link('lnk-22', 'ent-hannah', 'models', 'ent-tide-dispatch',
+      'Derived 11% drag reduction against 4.6-knot ebb', ['src-09'], 0.92, 24, 'unreviewed'),
+    link('lnk-23', 'ent-tide-dispatch', 'optimizes', 'ent-solstice',
+      'Speed-curve policy for winter westbound runs', ['src-09'], 0.9, 24, 'unreviewed'),
+    link('lnk-24', 'ent-margin-ui', 'consumes', 'ent-marrow-pulse',
+      'Translates live SoC telemetry to crossing minutes', ['src-11', 'src-04'], 0.87, 10, 'unreviewed'),
+    link('lnk-25', 'ent-margin-ui', 'guides_crew', 'ent-solstice',
+      'Bridge situational awareness on winter crossings', ['src-11'], 0.88, 10, 'unreviewed'),
+    link('lnk-26', 'ent-cascadia-charger', 'charges', 'ent-solstice',
+      'Megawatt turnaround charging at Berth 1', ['src-01'], 0.97, 168),
+  ];
+
+  const reviews = [
+    review('rev-01', 'contradiction', STUDIO, 8,
+      'Reconcile Cascadia Shore Charger continuous rating: 2.4 MW charter vs. 1.9 MW Substation 4 harmonic cap',
+      'Phase 2 Charter (src-01) budgets 2.4 MW continuous shore charging for the 11-minute turnaround, while Harbor Grid Interconnect Minutes (src-03) cap continuous draw at 1.9 MW until Transformer T-19 commissions in November 2027.',
+      ['ent-cascadia-charger', 'clm-03', 'clm-04'], ['src-01', 'src-03'],
+      [
+        option('adopt-phased-cap', 'Adopt 1.9 MW interim cap + buffer boost',
+          'Keep 2.4 MW hardware spec, record 1.9 MW grid limit until Nov 2027, and bridge the 0.5 MW delta with the 1.8 MWh terminal buffer.',
+          'Marks clm-04 active interim constraint; clears dispute.'),
+        option('supersede-charter', 'Supersede 2.4 MW charter claim',
+          'Downgrade clm-03 to superseded and re-plan turnaround dwell around 1.9 MW max charging.',
+          'Marks clm-03 superseded; flags schedule review.'),
+        option('keep-disputed', 'Keep disputed pending harmonic filter quote',
+          'Defer resolution until Priya Nair confirms active harmonic filter cost from vendor.',
+          'Leaves claims disputed; adds follow-up note.'),
+      ], { workItemId: 'wrk-103' }),
+    review('rev-02', 'entity_merge', MACBOOK, 6.5,
+      'Merge candidate "Cascadia MCS-2400" into canonical entity "Cascadia Shore Charger"?',
+      'Procurement Memo (src-10) mentions "2.4 MW liquid-cooled MCS umbilical assembly" and "Cascadia MCS-2400" as the berth coupler hardware. Automated entity resolution scored 0.91 cosine similarity with "Cascadia Shore Charger".',
+      ['ent-cascadia-charger'], ['src-01', 'src-10'],
+      [
+        option('merge-alias', 'Merge as alias of Cascadia Shore Charger',
+          'Consolidate claims and procurement quotes under ent-cascadia-charger while retaining MCS-2400 as an alias.',
+          'Adds alias + consolidates 2 procurement claims.'),
+        option('keep-separate', 'Keep MCS Umbilical as distinct subsystem',
+          'Model the liquid-cooled cable umbilical separately from the power electronics cabinet.',
+          'Creates child system entity linked via component_of.'),
+      ], { workItemId: 'wrk-105' }),
+    review('rev-03', 'source_approval', STUDIO, 3,
+      'Approve agent-authored draft "Cedar Point Microgrid Option" (src-12) for indexing?',
+      'Connection codex-cli-studio submitted a speculative 900 kW rooftop solar + tidal micro-turbine note. Because trustedDirectAdd is off for exploratory agent notes, owner approval is required before promotion to accepted sources.',
+      ['src-12', 'ent-cedar-slip'], ['src-12'],
+      [
+        option('approve-source', 'Approve and index into study',
+          'Promote src-12 to accepted status and retain hypothesis epistemic labels on extracted claims.',
+          'Marks src-12 accepted; enqueues verify_claims.'),
+        option('block-source', 'Hold out of baseline (block)',
+          'Keep raw text archived in audit history without promoting to the active knowledge graph.',
+          'Marks src-12 blocked; preserves audit trail.'),
+      ], { workItemId: 'wrk-109' }),
+    review('rev-04', 'directive', RESEARCH, 2.1,
+      'Accept directive: Require winter SoC margin mitigation before Phase 2 schedule freeze',
+      'Proposed guidance directive pairing Dr. Kenji Sato’s Waste-Heat Recovery recommendation (clm-07) with Dr. Hannah Lindqvist’s Tide-Aware Dispatch model (clm-08) to close the 17.4% reserve margin gap.',
+      ['ent-heat-recovery', 'ent-tide-dispatch', 'clm-07', 'clm-08'], ['src-02', 'src-09'],
+      [
+        option('accept-both', 'Accept directive (pair both mitigations)',
+          'Require both Waste-Heat Recovery and Tide-Aware Dispatch in winter simulation sign-off.',
+          'Resolves clm-07/clm-08 tension as complementary.'),
+        option('software-first', 'Prioritize Tide-Aware Dispatch trial first',
+          'Test software speed-curve optimization in sea trials before committing hull plumbing changes.',
+          'Marks clm-08 active trial; defers hardware retrofit.'),
+        option('reject-directive', 'Reject directive',
+          'Dismiss guidance and maintain current 17.4% winter floor review independently.',
+          'Closes directive as rejected.'),
+      ]),
+    review('rev-05', 'directive', MACBOOK, 43,
+      'Ratify ADR-09 immutable telemetry storage & human-gated agent corrections',
+      'Confirm that all agent workers operate strictly append-only on calibration and sea-trial records.',
+      ['ent-adr09', 'ent-marrow-pulse'], ['src-07'],
+      [
+        option('ratify', 'Ratify ADR-09',
+          'Lock immutable storage invariant for all space workers.'),
+        option('revise', 'Request revisions',
+          'Return to Marcus Holt for narrower scope.'),
+      ], { resolution: {
+        optionId: 'ratify', note: 'Matches Vellum core audit invariant and USCG inspection expectations.',
         why: 'Raw sensor logs must remain verifiable for Coast Guard Subchapter K audits.',
-        resolvedBy: OWNER,
-        resolvedAt: makeIso(41),
-      },
-    },
-    {
-      ...scope,
-      id: 'rev-06',
-      kind: 'disambiguation',
-      status: 'resolved',
-      question: 'Disambiguate "Marrow Bay Terminal" vs "Cedar Point Slip" berth turnarounds',
-      detail: 'Ensure the 11-minute charging window attaches solely to Marrow Bay Terminal (Berth 1).',
-      subjectIds: ['ent-marrow-terminal', 'ent-cedar-slip'],
-      sourceIds: ['src-01', 'src-06'],
-      options: [
-        { id: 'split-berths', label: 'Keep berths distinct', description: 'Attach MCS charging to Marrow Bay Terminal and vacuum mooring pilot to Cedar Point Slip.' },
-      ],
-      raisedByConnection: 'claude-research-worker',
-      createdAt: makeIso(50),
-      resolution: {
+        resolvedBy: OWNER, resolvedAt: makeIso(41),
+      } }),
+    review('rev-06', 'disambiguation', RESEARCH, 50,
+      'Disambiguate "Marrow Bay Terminal" vs "Cedar Point Slip" berth turnarounds',
+      'Ensure the 11-minute charging window attaches solely to Marrow Bay Terminal (Berth 1).',
+      ['ent-marrow-terminal', 'ent-cedar-slip'], ['src-01', 'src-06'],
+      [
+        option('split-berths', 'Keep berths distinct',
+          'Attach MCS charging to Marrow Bay Terminal and vacuum mooring pilot to Cedar Point Slip.'),
+      ], { resolution: {
         optionId: 'split-berths',
         why: 'Charging infrastructure is only funded for Marrow Bay Berth 1 in Phase 2.',
-        resolvedBy: OWNER,
-        resolvedAt: makeIso(48),
-      },
-    },
+        resolvedBy: OWNER, resolvedAt: makeIso(48),
+      } }),
   ];
 
-  const workItems: WorkItem[] = [
-    {
-      ...workDefaults,
-      id: 'wrk-111',
-      type: 'verify_claims',
-      status: 'queued',
-      priority: 85,
-      depth: 1,
-      inputRefs: ['src-11', 'clm-25', 'clm-26'],
-      instructionVersion: 'v1.4.2',
-      payload: { checkVerbatimQuotes: true, topic: 'nordic-turnaround' },
-      dependsOn: [],
-      baseSequence: 412,
-      attempt: 0,
-      availableAt: makeIso(0.1),
-      etag: 'etag-412-b9a1',
-      createdAt: makeIso(1.2),
-      updatedAt: makeIso(0.2),
-      errors: [],
-    },
-    {
-      ...workDefaults,
-      id: 'wrk-110',
-      type: 'compose_summary',
-      status: 'queued',
-      priority: 60,
-      depth: 1,
-      inputRefs: ['ent-solstice', 'ent-cascadia-charger', 'ent-substation4'],
-      instructionVersion: 'v1.4.2',
-      payload: { focus: 'winter-turnaround-readiness' },
-      dependsOn: ['wrk-108'],
-      baseSequence: 411,
-      attempt: 0,
-      availableAt: makeIso(0.5),
-      etag: 'etag-411-f02e',
-      createdAt: makeIso(2.0),
-      updatedAt: makeIso(0.8),
-      errors: [],
-    },
-    {
-      ...workDefaults,
-      id: 'wrk-108',
-      type: 'extract_source',
-      status: 'leased',
-      priority: 95,
-      depth: 0,
-      inputRefs: ['src-10'],
-      instructionVersion: 'v1.4.2',
-      payload: { extractEntities: true, extractClaims: true },
-      dependsOn: [],
-      baseSequence: 410,
-      attempt: 1,
-      leaseToken: 'lease-9d81c4',
-      leasedByConnection: 'claude-code-macbook',
-      leasedByPrincipal: OWNER,
-      leasedAt: makeIso(0.08),
-      leaseExpiresAt: makeFutureIso(11),
-      availableAt: makeIso(0.3),
-      etag: 'etag-410-81cc',
-      createdAt: makeIso(0.6),
-      updatedAt: makeIso(0.08),
-      errors: [],
-    },
-    {
-      ...workDefaults,
-      id: 'wrk-107',
-      type: 'resolve_entities',
-      status: 'leased',
-      priority: 75,
-      depth: 1,
-      inputRefs: ['ent-lfp-pack', 'src-05', 'src-08'],
-      instructionVersion: 'v1.4.2',
-      payload: { similarityThreshold: 0.88 },
-      dependsOn: [],
-      baseSequence: 409,
-      attempt: 1,
-      leaseToken: 'lease-4a7e19',
-      leasedByConnection: 'claude-research-worker',
-      leasedByPrincipal: OWNER,
-      leasedAt: makeIso(0.04),
-      leaseExpiresAt: makeFutureIso(14),
-      availableAt: makeIso(0.4),
-      etag: 'etag-409-33de',
-      createdAt: makeIso(0.9),
-      updatedAt: makeIso(0.04),
-      errors: [],
-    },
-    {
-      ...workDefaults,
-      id: 'wrk-109',
-      type: 'extract_source',
-      status: 'needs_review',
-      priority: 70,
-      depth: 0,
-      inputRefs: ['src-12'],
-      instructionVersion: 'v1.4.2',
-      payload: { gatedReviewId: 'rev-03' },
-      dependsOn: [],
-      baseSequence: 408,
-      attempt: 1,
-      availableAt: makeIso(3),
-      etag: 'etag-408-c120',
-      createdAt: makeIso(3.1),
-      updatedAt: makeIso(3),
-      errors: [],
-    },
-    {
-      ...workDefaults,
-      id: 'wrk-106',
-      type: 'reprocess_source',
-      status: 'dead_letter',
-      priority: 90,
-      depth: 1,
-      inputRefs: ['src-08'],
-      instructionVersion: 'v1.3.9',
-      payload: { reason: 'verbatim-citation-strict-recheck' },
-      dependsOn: [],
-      baseSequence: 398,
-      attempt: 3,
-      availableAt: makeIso(12),
-      etag: 'etag-398-dead',
-      createdAt: makeIso(18),
-      updatedAt: makeIso(5.2),
-      errors: [
-        {
-          attempt: 1,
-          at: makeIso(16.5),
-          connectionId: 'codex-cli-studio',
-          message: 'Citation validation failed: proposed quote "A-60 fire bulkhead + 2s exhaust" did not appear verbatim in src-08.',
-          retryable: true,
-        },
-        {
-          attempt: 2,
-          at: makeIso(11.1),
-          connectionId: 'codex-cli-studio',
-          message: 'Optimistic concurrency conflict: expectedBaseSequence 398 stale against headSequence 405.',
-          retryable: true,
-        },
-        {
-          attempt: 3,
-          at: makeIso(5.2),
-          connectionId: 'claude-research-worker',
-          message: 'Sensitivity ceiling exceeded: worker connection maxSensitivity=internal cannot read confidential source src-08.',
-          retryable: false,
-        },
-      ],
-    },
-    {
-      ...workDefaults,
-      id: 'wrk-105',
-      type: 'resolve_entities',
-      status: 'dead_letter',
-      priority: 65,
-      depth: 1,
-      inputRefs: ['src-03', 'src-10'],
-      instructionVersion: 'v1.4.0',
-      payload: { candidatePair: ['Cascadia MCS-2400', 'Cascadia Shore Charger'] },
-      dependsOn: [],
-      baseSequence: 401,
-      attempt: 3,
-      availableAt: makeIso(9),
-      etag: 'etag-401-dead',
-      createdAt: makeIso(14),
-      updatedAt: makeIso(6.4),
-      errors: [
-        {
-          attempt: 1,
-          at: makeIso(13.2),
-          connectionId: 'claude-code-macbook',
-          message: 'Lease expired before commitWork after 600s without heartbeat.',
-          retryable: true,
-        },
-        {
-          attempt: 2,
-          at: makeIso(9.8),
-          connectionId: 'claude-code-macbook',
-          message: 'Auto-merge blocked by policy: entity merge requires owner review (raised rev-02).',
-          retryable: true,
-        },
-        {
-          attempt: 3,
-          at: makeIso(6.4),
-          connectionId: 'claude-code-macbook',
-          message: 'Max attempts reached while waiting on unresolved entity merge rev-02.',
-          retryable: false,
-        },
-      ],
-    },
-    {
-      ...workDefaults,
-      id: 'wrk-104',
-      type: 'extract_source',
-      status: 'done',
-      priority: 80,
-      depth: 0,
-      inputRefs: ['src-09'],
-      instructionVersion: 'v1.4.1',
-      payload: { extractEntities: true },
-      dependsOn: [],
-      baseSequence: 402,
-      attempt: 1,
-      availableAt: makeIso(26),
-      etag: 'etag-404-99a0',
-      commitSequence: 404,
-      createdAt: makeIso(26),
-      updatedAt: makeIso(24),
-      errors: [],
-    },
-    {
-      ...workDefaults,
-      id: 'wrk-103',
-      type: 'verify_claims',
-      status: 'done',
-      priority: 90,
-      depth: 1,
-      inputRefs: ['src-03', 'clm-03', 'clm-04'],
-      instructionVersion: 'v1.4.0',
-      payload: { detectContradictions: true },
-      dependsOn: [],
-      baseSequence: 391,
-      attempt: 1,
-      availableAt: makeIso(95),
-      etag: 'etag-395-18bf',
-      commitSequence: 395,
-      createdAt: makeIso(95),
-      updatedAt: makeIso(92),
-      errors: [],
-    },
-    {
-      ...workDefaults,
-      id: 'wrk-102',
-      type: 'extract_source',
-      status: 'done',
-      priority: 80,
-      depth: 0,
-      inputRefs: ['src-04'],
-      instructionVersion: 'v1.3.9',
-      payload: { extractEntities: true },
-      dependsOn: [],
-      baseSequence: 382,
-      attempt: 1,
-      availableAt: makeIso(84),
-      etag: 'etag-385-77c2',
-      commitSequence: 385,
-      createdAt: makeIso(84),
-      updatedAt: makeIso(80),
-      errors: [],
-    },
-    {
-      ...workDefaults,
-      id: 'wrk-101',
-      type: 'extract_source',
-      status: 'done',
-      priority: 95,
-      depth: 0,
-      inputRefs: ['src-01'],
-      instructionVersion: 'v1.3.8',
-      payload: { extractEntities: true, extractClaims: true },
-      dependsOn: [],
-      baseSequence: 360,
-      attempt: 1,
-      availableAt: makeIso(180),
-      etag: 'etag-364-110d',
-      commitSequence: 364,
-      createdAt: makeIso(180),
-      updatedAt: makeIso(170),
-      errors: [],
-    },
+  const workItems = [
+    work('wrk-111', 'verify_claims', 'queued', 85, 1, ['src-11', 'clm-25', 'clm-26'], 'v1.4.2',
+      { checkVerbatimQuotes: true, topic: 'nordic-turnaround' },
+      { baseSequence: 412, attempt: 0, available: 0.1, etag: 'etag-412-b9a1' }, timestamps(1.2, 0.2)),
+    work('wrk-110', 'compose_summary', 'queued', 60, 1, ['ent-solstice', 'ent-cascadia-charger', 'ent-substation4'], 'v1.4.2',
+      { focus: 'winter-turnaround-readiness' },
+      { baseSequence: 411, attempt: 0, available: 0.5, etag: 'etag-411-f02e', dependsOn: ['wrk-108'] }, timestamps(2, 0.8)),
+    work('wrk-108', 'extract_source', 'leased', 95, 0, ['src-10'], 'v1.4.2',
+      { extractEntities: true, extractClaims: true },
+      { baseSequence: 410, attempt: 1, available: 0.3, etag: 'etag-410-81cc',
+        lease: leaseFields('lease-9d81c4', MACBOOK, 0.08, 11) }, timestamps(0.6, 0.08)),
+    work('wrk-107', 'resolve_entities', 'leased', 75, 1, ['ent-lfp-pack', 'src-05', 'src-08'], 'v1.4.2',
+      { similarityThreshold: 0.88 },
+      { baseSequence: 409, attempt: 1, available: 0.4, etag: 'etag-409-33de',
+        lease: leaseFields('lease-4a7e19', RESEARCH, 0.04, 14) }, timestamps(0.9, 0.04)),
+    work('wrk-109', 'extract_source', 'needs_review', 70, 0, ['src-12'], 'v1.4.2',
+      { gatedReviewId: 'rev-03' },
+      { baseSequence: 408, attempt: 1, available: 3, etag: 'etag-408-c120' }, timestamps(3.1, 3)),
+    work('wrk-106', 'reprocess_source', 'dead_letter', 90, 1, ['src-08'], 'v1.3.9',
+      { reason: 'verbatim-citation-strict-recheck' },
+      { baseSequence: 398, attempt: 3, available: 12, etag: 'etag-398-dead',
+        errors: [
+          failure(1, 16.5, STUDIO,
+            'Citation validation failed: proposed quote "A-60 fire bulkhead + 2s exhaust" did not appear verbatim in src-08.', true),
+          failure(2, 11.1, STUDIO,
+            'Optimistic concurrency conflict: expectedBaseSequence 398 stale against headSequence 405.', true),
+          failure(3, 5.2, RESEARCH,
+            'Sensitivity ceiling exceeded: worker connection maxSensitivity=internal cannot read confidential source src-08.', false),
+        ] }, timestamps(18, 5.2)),
+    work('wrk-105', 'resolve_entities', 'dead_letter', 65, 1, ['src-03', 'src-10'], 'v1.4.0',
+      { candidatePair: ['Cascadia MCS-2400', 'Cascadia Shore Charger'] },
+      { baseSequence: 401, attempt: 3, available: 9, etag: 'etag-401-dead',
+        errors: [
+          failure(1, 13.2, MACBOOK,
+            'Lease expired before commitWork after 600s without heartbeat.', true),
+          failure(2, 9.8, MACBOOK,
+            'Auto-merge blocked by policy: entity merge requires owner review (raised rev-02).', true),
+          failure(3, 6.4, MACBOOK,
+            'Max attempts reached while waiting on unresolved entity merge rev-02.', false),
+        ] }, timestamps(14, 6.4)),
+    work('wrk-104', 'extract_source', 'done', 80, 0, ['src-09'], 'v1.4.1',
+      { extractEntities: true },
+      { baseSequence: 402, attempt: 1, available: 26, etag: 'etag-404-99a0', commitSequence: 404 }, timestamps(26, 24)),
+    work('wrk-103', 'verify_claims', 'done', 90, 1, ['src-03', 'clm-03', 'clm-04'], 'v1.4.0',
+      { detectContradictions: true },
+      { baseSequence: 391, attempt: 1, available: 95, etag: 'etag-395-18bf', commitSequence: 395 }, timestamps(95, 92)),
+    work('wrk-102', 'extract_source', 'done', 80, 0, ['src-04'], 'v1.3.9',
+      { extractEntities: true },
+      { baseSequence: 382, attempt: 1, available: 84, etag: 'etag-385-77c2', commitSequence: 385 }, timestamps(84, 80)),
+    work('wrk-101', 'extract_source', 'done', 95, 0, ['src-01'], 'v1.3.8',
+      { extractEntities: true, extractClaims: true },
+      { baseSequence: 360, attempt: 1, available: 180, etag: 'etag-364-110d', commitSequence: 364 }, timestamps(180, 170)),
   ];
 
-  const audit: AuditEntry[] = [
-    {
-      ...event(412, 0.04),
-      action: 'queue.claim',
-      principalId: OWNER,
-      connectionId: 'claude-research-worker',
-      why: 'Claimed entity resolution pass for Northstar LFP pack & Coast Guard thermal notes.',
-      subjectIds: { workItemId: 'wrk-107', entityId: 'ent-lfp-pack' },
-      outcome: 'ok',
-      serverSeen: {
-        connectionId: 'claude-research-worker',
+  const audit = [
+    event(412, 0.04, 'queue.claim', RESEARCH,
+      'Claimed entity resolution pass for Northstar LFP pack & Coast Guard thermal notes.',
+      { workItemId: 'wrk-107', entityId: 'ent-lfp-pack' },
+      {
+        connectionId: RESEARCH,
         workItemId: 'wrk-107',
         leaseToken: 'lease-4a7e19',
         attempt: 1,
@@ -1641,531 +773,209 @@ function buildPersonalLabDataset(): SpaceDataset {
         fencedInputs: ['src-05'],
         withheldInputs: ['src-08'],
       },
-      agentClaimed: {
-        agentProgram: 'claude-code',
-        agentVersion: '2.1.14',
-        model: 'claude-sonnet-4-6',
-        effort: 'medium',
-        toolsUsed: ['queue_claim', 'kb_get_entity'],
-      },
-    },
-    {
-      ...event(411, 0.08),
-      action: 'queue.claim',
-      principalId: OWNER,
-      connectionId: 'claude-code-macbook',
-      why: 'Extracting MCS umbilical procurement pricing and icing constraints from src-10.',
-      subjectIds: { workItemId: 'wrk-108', sourceId: 'src-10' },
-      outcome: 'ok',
-      serverSeen: {
-        connectionId: 'claude-code-macbook',
+      { agentClaimed: {
+        agentProgram: 'claude-code', agentVersion: '2.1.14', model: 'claude-sonnet-4-6',
+        effort: 'medium', toolsUsed: ['queue_claim', 'kb_get_entity'],
+      } }),
+    event(411, 0.08, 'queue.claim', MACBOOK,
+      'Extracting MCS umbilical procurement pricing and icing constraints from src-10.',
+      { workItemId: 'wrk-108', sourceId: 'src-10' },
+      {
+        connectionId: MACBOOK,
         workItemId: 'wrk-108',
         leaseToken: 'lease-9d81c4',
         attempt: 1,
         sensitivityGranted: 'confidential',
       },
-      agentClaimed: {
-        agentProgram: 'claude-code',
-        agentVersion: '2.1.14',
-        model: 'claude-opus-4-6',
-        effort: 'high',
-        tokensUsed: 18420,
-      },
-    },
-    {
-      ...event(410, 0.35),
-      action: 'kb.search',
-      principalId: OWNER,
-      connectionId: 'claude-research-worker',
-      why: 'Checking existing thermal containment claims before summarizing winter crossings.',
-      subjectIds: { entityId: 'ent-lfp-pack' },
-      outcome: 'withheld_by_sensitivity',
-      serverSeen: {
+      { agentClaimed: {
+        agentProgram: 'claude-code', agentVersion: '2.1.14', model: 'claude-opus-4-6',
+        effort: 'high', tokensUsed: 18420,
+      } }),
+    event(410, 0.35, 'kb.search', RESEARCH,
+      'Checking existing thermal containment claims before summarizing winter crossings.',
+      { entityId: 'ent-lfp-pack' },
+      {
         query: 'bulkhead thermal hydrogen fluoride',
         hitsReturned: 3,
         withheldCount: 2,
         connectionMaxSensitivity: 'internal',
       },
-      agentClaimed: {
-        agentProgram: 'claude-code',
-        model: 'claude-sonnet-4-6',
-        toolsUsed: ['kb_search'],
-      },
-    },
-    {
-      ...event(409, 1.2),
-      action: 'queue.enqueue',
-      principalId: OWNER,
-      connectionId: 'web-owner-session',
-      why: 'Queued strict verbatim quote verification on Nordic turnaround claims.',
-      subjectIds: { workItemId: 'wrk-111', sourceId: 'src-11' },
-      outcome: 'ok',
-      serverSeen: {
-        workItemId: 'wrk-111',
-        priority: 85,
-        depth: 1,
-        instructionVersion: 'v1.4.2',
-      },
-    },
-    {
-      ...event(408, 2.1),
-      action: 'kb.directive.add',
-      principalId: OWNER,
-      connectionId: 'claude-research-worker',
-      why: 'Proposed winter SoC margin mitigation directive pairing heat recovery with Tide-Aware Dispatch.',
-      subjectIds: { directiveId: 'dir-04', reviewId: 'rev-04', entityId: 'ent-heat-recovery' },
-      outcome: 'ok',
-      serverSeen: {
-        directiveKind: 'guidance',
-        reviewQueued: true,
-        reviewId: 'rev-04',
-      },
-      agentClaimed: {
-        agentProgram: 'claude-code',
-        model: 'claude-sonnet-4-6',
-        effort: 'medium',
-        tokensUsed: 9320,
-      },
-    },
-    {
-      ...event(407, 3.0),
-      action: 'kb.source.add',
-      principalId: OWNER,
-      connectionId: 'codex-cli-studio',
-      why: 'Submitted exploratory Cedar Point solar canopy & micro-turbine sizing draft for owner review.',
-      subjectIds: { sourceId: 'src-12', reviewId: 'rev-03', workItemId: 'wrk-109' },
-      outcome: 'ok',
-      serverSeen: {
+      {
+        outcome: 'withheld_by_sensitivity',
+        agentClaimed: { ...sonnet, toolsUsed: ['kb_search'] },
+      }),
+    event(409, 1.2, 'queue.enqueue', WEB,
+      'Queued strict verbatim quote verification on Nordic turnaround claims.',
+      { workItemId: 'wrk-111', sourceId: 'src-11' },
+      { workItemId: 'wrk-111', priority: 85, depth: 1, instructionVersion: 'v1.4.2' }),
+    event(408, 2.1, 'kb.directive.add', RESEARCH,
+      'Proposed winter SoC margin mitigation directive pairing heat recovery with Tide-Aware Dispatch.',
+      { directiveId: 'dir-04', reviewId: 'rev-04', entityId: 'ent-heat-recovery' },
+      { directiveKind: 'guidance', reviewQueued: true, reviewId: 'rev-04' },
+      { agentClaimed: { ...sonnet, effort: 'medium', tokensUsed: 9320 } }),
+    event(407, 3, 'kb.source.add', STUDIO,
+      'Submitted exploratory Cedar Point solar canopy & micro-turbine sizing draft for owner review.',
+      { sourceId: 'src-12', reviewId: 'rev-03', workItemId: 'wrk-109' },
+      {
         sourceId: 'src-12',
         status: 'pending_review',
         authoredByAgent: true,
         trustedDirectAdd: false,
         contentHash: 'sha256:d772c5e0914a',
       },
-      agentClaimed: {
-        agentProgram: 'codex-cli',
-        agentVersion: '0.42.0',
-        model: 'gpt-5.3-codex',
-        effort: 'medium',
-        tokensUsed: 14110,
-      },
-    },
-    {
-      ...event(406, 5.2),
-      action: 'queue.dead_letter',
-      principalId: OWNER,
-      connectionId: 'claude-research-worker',
-      why: 'Moved wrk-106 to dead_letter after non-retryable sensitivity ceiling denial on confidential src-08.',
-      subjectIds: { workItemId: 'wrk-106', sourceId: 'src-08' },
-      outcome: 'rejected',
-      serverSeen: {
+      { agentClaimed: {
+        agentProgram: 'codex-cli', agentVersion: '0.42.0', model: 'gpt-5.3-codex',
+        effort: 'medium', tokensUsed: 14110,
+      } }),
+    event(406, 5.2, 'queue.dead_letter', RESEARCH,
+      'Moved wrk-106 to dead_letter after non-retryable sensitivity ceiling denial on confidential src-08.',
+      { workItemId: 'wrk-106', sourceId: 'src-08' },
+      {
         attempt: 3,
         maxAttempts: 3,
         requiredSensitivity: 'confidential',
         connectionMaxSensitivity: 'internal',
         retryable: false,
       },
-      agentClaimed: {
-        agentProgram: 'claude-code',
-        model: 'claude-sonnet-4-6',
-      },
-    },
-    {
-      ...event(405, 6.4),
-      action: 'queue.dead_letter',
-      principalId: OWNER,
-      connectionId: 'claude-code-macbook',
-      why: 'Dead-lettered entity merge worker wrk-105 after max attempts pending human decision on rev-02.',
-      subjectIds: { workItemId: 'wrk-105', reviewId: 'rev-02', entityId: 'ent-cascadia-charger' },
-      outcome: 'rejected',
-      serverSeen: {
-        attempt: 3,
-        maxAttempts: 3,
-        raisedReviewId: 'rev-02',
-        policy: 'no-auto-merge-without-owner',
-      },
-      agentClaimed: {
-        agentProgram: 'claude-code',
-        model: 'claude-opus-4-6',
-        tokensUsed: 12050,
-      },
-    },
-    {
-      ...event(404, 8.0),
-      action: 'queue.commit',
-      principalId: OWNER,
-      connectionId: 'codex-cli-studio',
-      why: 'Committed Substation 4 harmonic constraint claim and opened contradiction review rev-01 against Phase 2 Charter.',
-      subjectIds: { workItemId: 'wrk-103', claimId: 'clm-04', reviewId: 'rev-01' },
-      outcome: 'ok',
-      serverSeen: {
+      { outcome: 'rejected', agentClaimed: { ...sonnet } }),
+    event(405, 6.4, 'queue.dead_letter', MACBOOK,
+      'Dead-lettered entity merge worker wrk-105 after max attempts pending human decision on rev-02.',
+      { workItemId: 'wrk-105', reviewId: 'rev-02', entityId: 'ent-cascadia-charger' },
+      { attempt: 3, maxAttempts: 3, raisedReviewId: 'rev-02', policy: 'no-auto-merge-without-owner' },
+      {
+        outcome: 'rejected',
+        agentClaimed: { ...opus, tokensUsed: 12050 },
+      }),
+    event(404, 8, 'queue.commit', STUDIO,
+      'Committed Substation 4 harmonic constraint claim and opened contradiction review rev-01 against Phase 2 Charter.',
+      { workItemId: 'wrk-103', claimId: 'clm-04', reviewId: 'rev-01' },
+      {
         commitSequence: 395,
         checksPassed: ['lease_valid', 'base_sequence_fresh', 'verbatim_quotes_100pct', 'sensitivity_ok'],
         savedClaimIds: ['clm-04', 'clm-09', 'clm-10'],
         raisedReviewIds: ['rev-01'],
       },
-      agentClaimed: {
-        agentProgram: 'codex-cli',
-        agentVersion: '0.42.0',
-        model: 'gpt-5.3-codex',
-        effort: 'high',
-        tokensUsed: 24800,
-      },
-    },
-    {
-      ...event(403, 10.0),
-      action: 'kb.citations.check',
-      principalId: OWNER,
-      connectionId: 'claude-research-worker',
-      why: 'Verified verbatim quote offsets for Nordic turnaround claims before commit.',
-      subjectIds: { sourceId: 'src-11', claimId: 'clm-25' },
-      outcome: 'ok',
-      serverSeen: {
-        citationsChecked: 2,
-        validCount: 2,
-        invalidCount: 0,
-      },
-      agentClaimed: {
-        agentProgram: 'claude-code',
-        model: 'claude-sonnet-4-6',
-      },
-    },
-    {
-      ...event(402, 11.1),
-      action: 'queue.fail',
-      principalId: OWNER,
-      connectionId: 'codex-cli-studio',
-      why: 'Attempt 2 on wrk-106 rejected due to stale baseSequence during concurrent index rebuild.',
-      subjectIds: { workItemId: 'wrk-106', sourceId: 'src-08' },
-      outcome: 'rejected',
-      serverSeen: {
-        attempt: 2,
-        expectedBaseSequence: 398,
-        actualHeadSequence: 405,
-        retryable: true,
-      },
-      agentClaimed: {
-        agentProgram: 'codex-cli',
-        model: 'gpt-5.3-codex',
-      },
-    },
-    {
-      ...event(401, 14.0),
-      action: 'index.rebuild',
-      principalId: OWNER,
-      connectionId: 'system-maintenance',
-      why: 'Rebuilt SQLite FTS5 snapshot for personal-lab through headSequence 405.',
-      subjectIds: {},
-      outcome: 'ok',
-      serverSeen: {
-        indexSequence: 405,
-        documentsIndexed: 60,
-        elapsedMs: 38,
-      },
-    },
-    {
-      ...event(400, 16.5),
-      action: 'queue.fail',
-      principalId: OWNER,
-      connectionId: 'codex-cli-studio',
-      why: 'Server rejected paraphrased citation on wrk-106; verbatim substring check failed.',
-      subjectIds: { workItemId: 'wrk-106', sourceId: 'src-08' },
-      outcome: 'rejected',
-      serverSeen: {
-        attempt: 1,
-        checkFailed: 'verbatim_quote_mismatch',
-        retryable: true,
-      },
-      agentClaimed: {
-        agentProgram: 'codex-cli',
-        model: 'gpt-5.3-codex',
-        tokensUsed: 8410,
-      },
-    },
-    {
-      ...event(399, 18.0),
-      action: 'kb.source.add',
-      principalId: OWNER,
-      connectionId: 'web-owner-session',
-      why: 'Added confidential MCS umbilical procurement quote memo for berth budgeting.',
-      subjectIds: { sourceId: 'src-10' },
-      outcome: 'ok',
-      serverSeen: {
-        sourceId: 'src-10',
-        sensitivity: 'confidential',
-        byteLength: utf8Length(rawContents['src-10']),
-      },
-    },
-    {
-      ...event(398, 21.0),
-      action: 'auth.denied',
-      principalId: 'unknown-caller',
-      connectionId: 'unauthenticated',
-      why: 'Blocked unauthenticated request to /api/spaces/personal-lab/sources under fail-closed allowlist.',
-      subjectIds: {},
-      outcome: 'rejected',
-      serverSeen: {
+      { agentClaimed: {
+        agentProgram: 'codex-cli', agentVersion: '0.42.0', model: 'gpt-5.3-codex',
+        effort: 'high', tokensUsed: 24800,
+      } }),
+    event(403, 10, 'kb.citations.check', RESEARCH,
+      'Verified verbatim quote offsets for Nordic turnaround claims before commit.',
+      { sourceId: 'src-11', claimId: 'clm-25' },
+      { citationsChecked: 2, validCount: 2, invalidCount: 0 },
+      { agentClaimed: { ...sonnet } }),
+    event(402, 11.1, 'queue.fail', STUDIO,
+      'Attempt 2 on wrk-106 rejected due to stale baseSequence during concurrent index rebuild.',
+      { workItemId: 'wrk-106', sourceId: 'src-08' },
+      { attempt: 2, expectedBaseSequence: 398, actualHeadSequence: 405, retryable: true },
+      { outcome: 'rejected', agentClaimed: { ...codex } }),
+    event(401, 14, 'index.rebuild', 'system-maintenance',
+      'Rebuilt SQLite FTS5 snapshot for personal-lab through headSequence 405.',
+      {},
+      { indexSequence: 405, documentsIndexed: 60, elapsedMs: 38 }),
+    event(400, 16.5, 'queue.fail', STUDIO,
+      'Server rejected paraphrased citation on wrk-106; verbatim substring check failed.',
+      { workItemId: 'wrk-106', sourceId: 'src-08' },
+      { attempt: 1, checkFailed: 'verbatim_quote_mismatch', retryable: true },
+      { outcome: 'rejected', agentClaimed: { ...codex, tokensUsed: 8410 } }),
+    event(399, 18, 'kb.source.add', WEB,
+      'Added confidential MCS umbilical procurement quote memo for berth budgeting.',
+      { sourceId: 'src-10' },
+      { sourceId: 'src-10', sensitivity: 'confidential', byteLength: 287 }),
+    event(398, 21, 'auth.denied', 'unauthenticated',
+      'Blocked unauthenticated request to /api/spaces/personal-lab/sources under fail-closed allowlist.',
+      {},
+      {
         reason: 'missing_bearer_or_session',
         allowlistPolicy: 'single-user-fail-closed',
         remoteIpMasked: '203.0.113.x',
       },
-    },
-    {
-      ...event(397, 24.0),
-      action: 'queue.commit',
-      principalId: OWNER,
-      connectionId: 'claude-research-worker',
-      why: 'Extracted Marrow Narrows winter current drag model and Tide-Aware Dispatch hypothesis from src-09.',
-      subjectIds: { workItemId: 'wrk-104', sourceId: 'src-09', entityId: 'ent-tide-dispatch' },
-      outcome: 'ok',
-      serverSeen: {
+      { outcome: 'rejected', principalId: 'unknown-caller' }),
+    event(397, 24, 'queue.commit', RESEARCH,
+      'Extracted Marrow Narrows winter current drag model and Tide-Aware Dispatch hypothesis from src-09.',
+      { workItemId: 'wrk-104', sourceId: 'src-09', entityId: 'ent-tide-dispatch' },
+      {
         commitSequence: 404,
         savedEntityIds: ['ent-hannah', 'ent-tide-dispatch'],
         savedClaimIds: ['clm-08', 'clm-22'],
         checksPassed: ['lease_valid', 'verbatim_quotes_100pct'],
       },
-      agentClaimed: {
-        agentProgram: 'claude-code',
-        model: 'claude-sonnet-4-6',
-        effort: 'medium',
-        tokensUsed: 15620,
-      },
-    },
-    {
-      ...event(396, 28.5),
-      action: 'kb.evidence',
-      principalId: OWNER,
-      connectionId: 'claude-code-macbook',
-      why: 'Assembled fenced evidence bundle for winter crossing reserve SoC margin analysis.',
-      subjectIds: { entityId: 'ent-solstice' },
-      outcome: 'ok',
-      serverSeen: {
-        query: 'winter reserve SoC margin cabin heating',
-        claimsBundled: 4,
-        fencedPassages: 4,
-      },
-      agentClaimed: {
-        agentProgram: 'claude-code',
-        model: 'claude-opus-4-6',
-        toolsUsed: ['kb_evidence'],
-      },
-    },
-    {
-      ...event(395, 34.0),
-      action: 'kb.source.add',
-      principalId: OWNER,
-      connectionId: 'web-owner-session',
-      why: 'Recorded Coast Guard A-60 thermal containment briefing under confidential classification.',
-      subjectIds: { sourceId: 'src-08' },
-      outcome: 'ok',
-      serverSeen: {
-        sourceId: 'src-08',
-        sensitivity: 'confidential',
-        status: 'accepted',
-      },
-    },
-    {
-      ...event(394, 41.0),
-      action: 'review.resolve',
-      principalId: OWNER,
-      connectionId: 'web-owner-session',
-      why: 'Raw sensor logs must remain verifiable for Coast Guard Subchapter K audits.',
-      subjectIds: { reviewId: 'rev-05', entityId: 'ent-adr09' },
-      outcome: 'ok',
-      serverSeen: {
-        optionId: 'ratify',
-        resolvedBy: OWNER,
-      },
-    },
-    {
-      ...event(393, 43.0),
-      action: 'kb.source.add',
-      principalId: OWNER,
-      connectionId: 'claude-code-macbook',
-      why: 'Captured ADR-09 immutable telemetry storage decision record.',
-      subjectIds: { sourceId: 'src-07', entityId: 'ent-adr09' },
-      outcome: 'ok',
-      serverSeen: {
-        sourceId: 'src-07',
-        sensitivity: 'shareable',
-        idempotentReplay: false,
-      },
-      agentClaimed: {
-        agentProgram: 'claude-code',
-        model: 'claude-opus-4-6',
-      },
-    },
-    {
-      ...event(392, 48.0),
-      action: 'review.resolve',
-      principalId: OWNER,
-      connectionId: 'web-owner-session',
-      why: 'Charging infrastructure is only funded for Marrow Bay Berth 1 in Phase 2.',
-      subjectIds: { reviewId: 'rev-06', entityId: 'ent-marrow-terminal' },
-      outcome: 'ok',
-      serverSeen: {
-        optionId: 'split-berths',
-        resolvedBy: OWNER,
-      },
-    },
-    {
-      ...event(391, 52.0),
-      action: 'kb.connections.read',
-      principalId: OWNER,
-      connectionId: 'claude-code-macbook',
-      why: 'Mapped berth turnaround dependencies between Cedar Point Slip and Cascadia Shore Charger.',
-      subjectIds: { entityId: 'ent-cedar-slip' },
-      outcome: 'ok',
-      serverSeen: {
-        incomingCount: 1,
-        outgoingCount: 1,
-      },
-    },
-    {
-      ...event(390, 60.0),
-      action: 'kb.source.add',
-      principalId: OWNER,
-      connectionId: 'claude-research-worker',
-      why: 'Added supplier cell benchmark comparing Northstar LFP-314Ah against Borealis Sodium-Ion.',
-      subjectIds: { sourceId: 'src-05' },
-      outcome: 'ok',
-      serverSeen: {
-        sourceId: 'src-05',
-        authoredByAgent: true,
-        sensitivity: 'internal',
-      },
-      agentClaimed: {
-        agentProgram: 'claude-code',
-        model: 'claude-sonnet-4-6',
-      },
-    },
-    {
-      ...event(389, 78.0),
-      action: 'queue.commit',
-      principalId: OWNER,
-      connectionId: 'codex-cli-studio',
-      why: 'Replayed commit idempotency key after transient network timeout on wrk-102.',
-      subjectIds: { workItemId: 'wrk-102', sourceId: 'src-04' },
-      outcome: 'idempotent_replay',
-      serverSeen: {
-        commitSequence: 385,
-        idempotencyKey: 'idem-wrk102-1',
-        replayed: true,
-      },
-      agentClaimed: {
-        agentProgram: 'codex-cli',
-        model: 'gpt-5.3-codex',
-      },
-    },
-    {
-      ...event(388, 80.0),
-      action: 'queue.commit',
-      principalId: OWNER,
-      connectionId: 'codex-cli-studio',
-      why: 'Extracted Marrow Pulse 20 Hz CBOR bus and Ed25519 buffering specs from RFC-014.',
-      subjectIds: { workItemId: 'wrk-102', sourceId: 'src-04', entityId: 'ent-marrow-pulse' },
-      outcome: 'ok',
-      serverSeen: {
+      { agentClaimed: { ...sonnet, effort: 'medium', tokensUsed: 15620 } }),
+    event(396, 28.5, 'kb.evidence', MACBOOK,
+      'Assembled fenced evidence bundle for winter crossing reserve SoC margin analysis.',
+      { entityId: 'ent-solstice' },
+      { query: 'winter reserve SoC margin cabin heating', claimsBundled: 4, fencedPassages: 4 },
+      { agentClaimed: { ...opus, toolsUsed: ['kb_evidence'] } }),
+    event(395, 34, 'kb.source.add', WEB,
+      'Recorded Coast Guard A-60 thermal containment briefing under confidential classification.',
+      { sourceId: 'src-08' },
+      { sourceId: 'src-08', sensitivity: 'confidential', status: 'accepted' }),
+    event(394, 41, 'review.resolve', WEB,
+      'Raw sensor logs must remain verifiable for Coast Guard Subchapter K audits.',
+      { reviewId: 'rev-05', entityId: 'ent-adr09' },
+      { optionId: 'ratify', resolvedBy: OWNER }),
+    event(393, 43, 'kb.source.add', MACBOOK,
+      'Captured ADR-09 immutable telemetry storage decision record.',
+      { sourceId: 'src-07', entityId: 'ent-adr09' },
+      { sourceId: 'src-07', sensitivity: 'shareable', idempotentReplay: false },
+      { agentClaimed: { ...opus } }),
+    event(392, 48, 'review.resolve', WEB,
+      'Charging infrastructure is only funded for Marrow Bay Berth 1 in Phase 2.',
+      { reviewId: 'rev-06', entityId: 'ent-marrow-terminal' },
+      { optionId: 'split-berths', resolvedBy: OWNER }),
+    event(391, 52, 'kb.connections.read', MACBOOK,
+      'Mapped berth turnaround dependencies between Cedar Point Slip and Cascadia Shore Charger.',
+      { entityId: 'ent-cedar-slip' },
+      { incomingCount: 1, outgoingCount: 1 }),
+    event(390, 60, 'kb.source.add', RESEARCH,
+      'Added supplier cell benchmark comparing Northstar LFP-314Ah against Borealis Sodium-Ion.',
+      { sourceId: 'src-05' },
+      { sourceId: 'src-05', authoredByAgent: true, sensitivity: 'internal' },
+      { agentClaimed: { ...sonnet } }),
+    event(389, 78, 'queue.commit', STUDIO,
+      'Replayed commit idempotency key after transient network timeout on wrk-102.',
+      { workItemId: 'wrk-102', sourceId: 'src-04' },
+      { commitSequence: 385, idempotencyKey: 'idem-wrk102-1', replayed: true },
+      { outcome: 'idempotent_replay', agentClaimed: { ...codex } }),
+    event(388, 80, 'queue.commit', STUDIO,
+      'Extracted Marrow Pulse 20 Hz CBOR bus and Ed25519 buffering specs from RFC-014.',
+      { workItemId: 'wrk-102', sourceId: 'src-04', entityId: 'ent-marrow-pulse' },
+      {
         commitSequence: 385,
         savedClaimIds: ['clm-11', 'clm-12', 'clm-13'],
         checksPassed: ['lease_valid', 'verbatim_quotes_100pct'],
       },
-      agentClaimed: {
-        agentProgram: 'codex-cli',
-        model: 'gpt-5.3-codex',
-        tokensUsed: 19240,
-      },
-    },
-    {
-      ...event(387, 82.0),
-      action: 'queue.heartbeat',
-      principalId: OWNER,
-      connectionId: 'codex-cli-studio',
-      why: 'Extended lease while cross-checking RFC-014 alert latency claims.',
-      subjectIds: { workItemId: 'wrk-102' },
-      outcome: 'ok',
-      serverSeen: {
-        extendSeconds: 300,
-        attempt: 1,
-      },
-    },
-    {
-      ...event(386, 120.0),
-      action: 'kb.source.read_passage',
-      principalId: OWNER,
-      connectionId: 'claude-research-worker',
-      why: 'Fetched fenced passage from Dec 14 sea trials to verify 148 kW cabin heating draw.',
-      subjectIds: { sourceId: 'src-02', claimId: 'clm-07' },
-      outcome: 'ok',
-      serverSeen: {
-        matched: true,
-        fencedWithUntrustedDelimiter: true,
-      },
-    },
-    {
-      ...event(385, 170.0),
-      action: 'queue.commit',
-      principalId: OWNER,
-      connectionId: 'claude-code-macbook',
-      why: 'Initial Phase 2 Charter extraction establishing MV Solstice, Marrow Bay Terminal, and Cascadia Shore Charger.',
-      subjectIds: { workItemId: 'wrk-101', sourceId: 'src-01', entityId: 'ent-solstice' },
-      outcome: 'ok',
-      serverSeen: {
+      { agentClaimed: { ...codex, tokensUsed: 19240 } }),
+    event(387, 82, 'queue.heartbeat', STUDIO,
+      'Extended lease while cross-checking RFC-014 alert latency claims.',
+      { workItemId: 'wrk-102' },
+      { extendSeconds: 300, attempt: 1 }),
+    event(386, 120, 'kb.source.read_passage', RESEARCH,
+      'Fetched fenced passage from Dec 14 sea trials to verify 148 kW cabin heating draw.',
+      { sourceId: 'src-02', claimId: 'clm-07' },
+      { matched: true, fencedWithUntrustedDelimiter: true }),
+    event(385, 170, 'queue.commit', MACBOOK,
+      'Initial Phase 2 Charter extraction establishing MV Solstice, Marrow Bay Terminal, and Cascadia Shore Charger.',
+      { workItemId: 'wrk-101', sourceId: 'src-01', entityId: 'ent-solstice' },
+      {
         commitSequence: 364,
         savedEntityIds: ['ent-solstice', 'ent-elena', 'ent-marrow-terminal', 'ent-cascadia-charger'],
         savedClaimIds: ['clm-01', 'clm-02', 'clm-03', 'clm-05'],
       },
-      agentClaimed: {
-        agentProgram: 'claude-code',
-        model: 'claude-opus-4-6',
-        effort: 'high',
-        tokensUsed: 27410,
-      },
-    },
+      { agentClaimed: { ...opus, effort: 'high', tokensUsed: 27410 } }),
   ];
 
   return {
-    space,
-    sources,
-    rawContents,
-    entities,
-    claims,
-    links,
-    reviews,
-    workItems,
-    audit,
-    withheldSources: 1,
-    withheldEntities: 1,
-    withheldClaims: 2,
+    space: study('Marrow Bay Study',
+      'Ferry electrification, shore-power megawatt charging, battery thermal envelopes, and distributed telemetry architecture across Marrow Bay.',
+      'private', 'internal', 412, 720, 0.2),
+    sources, rawContents, entities, claims, links, reviews, workItems, audit,
+    withheldSources: 1, withheldEntities: 1, withheldClaims: 2,
   };
 }
 
 function buildHarborResearchDataset(): SpaceDataset {
-  const spaceId = 'harbor-research';
-  const { scope, workDefaults, event } = seedDefaults(spaceId, 'haud');
-  const space: SpaceRecord = {
-    ...scope,
-    name: 'Harbor Research',
-    description: 'Regional Puget Sound utility tariffs, berth lease covenants, and shore-power standards across neighboring crossings.',
-    ownerId: OWNER,
-    visibility: 'shared',
-    defaultSensitivity: 'shareable',
-    members: [
-      {
-        principalId: OWNER,
-        role: 'owner',
-        maxSensitivity: 'embargoed',
-        addedAt: makeIso(500),
-        addedBy: OWNER,
-      },
-    ],
-    headSequence: 108,
-    indexSequence: 108,
-    createdAt: makeIso(500),
-    updatedAt: makeIso(5),
-  };
-
-  const rawContents: Record<string, string> = {
+  const rawContents = {
     'hsrc-01':
       'PUGET MARINE TARIFF SCHEDULE 44-E\n\n' +
       'Off-peak maritime rapid charging between 22:00 and 05:30 qualifies for a 38% demand-charge rebate when paired with automated load shedding.\n' +
@@ -2182,337 +992,133 @@ function buildHarborResearchDataset(): SpaceDataset {
       'Active front-end inverters keep total harmonic distortion below 3.2% even on older 13.8 kV coastal feeders.',
   };
 
-  const sources = seedSources(spaceId, rawContents, [
-    {
-      id: 'hsrc-01',
-      title: 'Puget Marine Tariff Schedule 44-E',
-      kind: 'document',
-      origin: 'tariffs/schedule-44e.md',
-      sensitivity: 'shareable',
-      status: 'accepted',
-      authoredByAgent: false,
-      connectionId: 'web-owner-session',
-      contentHash: 'sha256:aa10b4c9',
-      preview: 'Off-peak maritime rapid charging qualifies for 38% demand-charge rebate with automated load shedding.',
-      createdAt: makeIso(90),
-    },
-    {
-      id: 'hsrc-02',
-      title: 'Bainbridge Berth Shore-Power Retrofit Notes',
-      kind: 'note',
-      origin: 'notes/bainbridge-berth.md',
-      sensitivity: 'shareable',
-      status: 'accepted',
-      authoredByAgent: false,
-      connectionId: 'claude-code-macbook',
-      contentHash: 'sha256:bb21d8f3',
-      preview: 'Standardized MCS couplers cut crew training overhead; Port Authority favors OCPP 2.1 bridges.',
-      createdAt: makeIso(64),
-    },
-    {
-      id: 'hsrc-03',
-      title: 'Olympic Ferry Battery Recycling Memorandum',
-      kind: 'article',
-      origin: 'research/second-life-lfp.md',
-      sensitivity: 'internal',
-      status: 'accepted',
-      authoredByAgent: true,
-      connectionId: 'claude-research-worker',
-      contentHash: 'sha256:cc32e7a1',
-      preview: 'Second-life LFP marine modules retain 78% capacity and serve as dockside peak-shaving banks.',
-      createdAt: makeIso(32),
-    },
-    {
-      id: 'hsrc-04',
-      title: 'Regional Grid Harmonics Bulletin 2026-Q4',
-      kind: 'clip',
-      origin: 'https://puget-grid.example/harmonics-2026-q4',
-      sensitivity: 'shareable',
-      status: 'accepted',
-      authoredByAgent: false,
-      connectionId: 'web-owner-session',
-      contentHash: 'sha256:dd43f0b2',
-      preview: 'Active front-end inverters keep THD under 3.2% on 13.8 kV coastal feeders.',
-      createdAt: makeIso(12),
-    },
-  ]);
+  const { study, source, entity, cite, claim, link, review, work, event } =
+    seed('harbor-research', 'haud', rawContents);
 
-  const entities: EntityRecord[] = [
-    {
-      ...scope,
-      id: 'hent-tariff',
-      kind: 'concept',
-      name: 'Tariff Schedule 44-E',
-      aliases: ['Maritime Off-Peak Rebate'],
-      summary: 'Regional utility rate offering 38% demand-charge rebates for automated off-peak maritime charging.',
-      tags: ['tariff', 'grid'],
-      sensitivity: 'shareable',
-      confidence: 0.96,
-      reviewState: 'reviewed',
-      derivedFrom: ['hsrc-01'],
-      createdAt: makeIso(88),
-      updatedAt: makeIso(88),
-      version: 1,
-    },
-    {
-      ...scope,
-      id: 'hent-bainbridge',
-      kind: 'place',
-      name: 'Bainbridge Berth',
-      aliases: ['Bainbridge Terminal'],
-      summary: 'Neighboring commuter berth standardizing on MCS couplers and OCPP 2.1 settlement bridges.',
-      tags: ['berth', 'standards'],
-      sensitivity: 'shareable',
-      confidence: 0.94,
-      reviewState: 'reviewed',
-      derivedFrom: ['hsrc-02'],
-      createdAt: makeIso(62),
-      updatedAt: makeIso(62),
-      version: 1,
-    },
-    {
-      ...scope,
-      id: 'hent-ocpp',
-      kind: 'system',
-      name: 'OCPP 2.1 Settlement Bridge',
-      aliases: ['Port OCPP Gateway'],
-      summary: 'Open charging telemetry bridge favored by Port Authority for utility tariff reconciliation.',
-      tags: ['protocol', 'charging'],
-      sensitivity: 'shareable',
-      confidence: 0.91,
-      reviewState: 'unreviewed',
-      derivedFrom: ['hsrc-02'],
-      createdAt: makeIso(62),
-      updatedAt: makeIso(62),
-      version: 1,
-    },
-    {
-      ...scope,
-      id: 'hent-secondlife',
-      kind: 'project',
-      name: 'Second-Life Dockside Storage',
-      aliases: ['Retired Marine LFP Reuse'],
-      summary: 'Circular storage program repurposing 78% SoH marine LFP packs for terminal peak shaving.',
-      tags: ['battery', 'storage'],
-      sensitivity: 'internal',
-      confidence: 0.89,
-      reviewState: 'unreviewed',
-      derivedFrom: ['hsrc-03'],
-      createdAt: makeIso(30),
-      updatedAt: makeIso(30),
-      version: 1,
-    },
-    {
-      ...scope,
-      id: 'hent-afe',
-      kind: 'system',
-      name: 'Active Front-End Inverter',
-      aliases: ['AFE Harmonic Filter'],
-      summary: 'Power electronics stage keeping total harmonic distortion under 3.2% on legacy coastal feeders.',
-      tags: ['harmonics', 'power'],
-      sensitivity: 'shareable',
-      confidence: 0.93,
-      reviewState: 'reviewed',
-      derivedFrom: ['hsrc-04'],
-      createdAt: makeIso(11),
-      updatedAt: makeIso(11),
-      version: 1,
-    },
-    {
-      ...scope,
-      id: 'hent-mcs-std',
-      kind: 'decision',
-      name: 'Fleet MCS Coupler Standard',
-      aliases: ['Unified MCS Policy'],
-      summary: 'Regional preference for standardized MCS couplers to cut crew cross-training overhead.',
-      tags: ['standard', 'mcs'],
-      sensitivity: 'shareable',
-      confidence: 0.92,
-      reviewState: 'reviewed',
-      derivedFrom: ['hsrc-02'],
-      createdAt: makeIso(60),
-      updatedAt: makeIso(60),
-      version: 1,
-    },
+  const sources = [
+    source('hsrc-01', 'document', 'Puget Marine Tariff Schedule 44-E',
+      'tariffs/schedule-44e.md',
+      'Off-peak maritime rapid charging qualifies for 38% demand-charge rebate with automated load shedding.',
+      'shareable', WEB, 'sha256:aa10b4c9', 90),
+    source('hsrc-02', 'note', 'Bainbridge Berth Shore-Power Retrofit Notes',
+      'notes/bainbridge-berth.md',
+      'Standardized MCS couplers cut crew training overhead; Port Authority favors OCPP 2.1 bridges.',
+      'shareable', MACBOOK, 'sha256:bb21d8f3', 64),
+    source('hsrc-03', 'article', 'Olympic Ferry Battery Recycling Memorandum',
+      'research/second-life-lfp.md',
+      'Second-life LFP marine modules retain 78% capacity and serve as dockside peak-shaving banks.',
+      'internal', RESEARCH, 'sha256:cc32e7a1', 32, { authoredByAgent: true }),
+    source('hsrc-04', 'clip', 'Regional Grid Harmonics Bulletin 2026-Q4',
+      'https://puget-grid.example/harmonics-2026-q4',
+      'Active front-end inverters keep THD under 3.2% on 13.8 kV coastal feeders.',
+      'shareable', WEB, 'sha256:dd43f0b2', 12),
   ];
 
-  const claims: ClaimRecord[] = [
-    {
-      ...scope,
-      id: 'hclm-01',
-      subjectEntityId: 'hent-tariff',
-      statement: 'Off-peak maritime rapid charging qualifies for a 38% demand-charge rebate with automated load shedding.',
-      status: 'fact',
-      confidence: 0.96,
-      sensitivity: 'shareable',
-      reviewState: 'reviewed',
-      ...citation('hsrc-01', 'Off-peak maritime rapid charging between 22:00 and 05:30 qualifies for a 38% demand-charge rebate when paired with automated load shedding.'),
-      relatedEntityIds: ['hent-ocpp'],
-      createdByConnection: 'web-owner-session',
-      createdAt: makeIso(88),
-      updatedAt: makeIso(88),
-    },
-    {
-      ...scope,
-      id: 'hclm-02',
-      subjectEntityId: 'hent-mcs-std',
-      statement: 'Standardized MCS couplers reduce crew training overhead across multi-vessel commuter fleets.',
-      status: 'interpretation',
-      confidence: 0.92,
-      sensitivity: 'shareable',
-      reviewState: 'reviewed',
-      ...citation('hsrc-02', 'Standardized MCS mechanical couplers reduce crew training overhead across multi-vessel fleets.'),
-      relatedEntityIds: ['hent-bainbridge'],
-      createdByConnection: 'claude-code-macbook',
-      createdAt: makeIso(62),
-      updatedAt: makeIso(62),
-    },
-    {
-      ...scope,
-      id: 'hclm-03',
-      subjectEntityId: 'hent-secondlife',
-      statement: 'Retired marine LFP modules retain 78% capacity and work well as stationary dockside peak-shaving banks.',
-      status: 'fact',
-      confidence: 0.9,
-      sensitivity: 'internal',
-      reviewState: 'unreviewed',
-      ...citation('hsrc-03', 'Second-life LFP marine modules retain 78% capacity after retirement and serve well as stationary dockside peak-shaving banks.'),
-      relatedEntityIds: ['hent-tariff'],
-      createdByConnection: 'claude-research-worker',
-      createdAt: makeIso(30),
-      updatedAt: makeIso(30),
-    },
-    {
-      ...scope,
-      id: 'hclm-04',
-      subjectEntityId: 'hent-afe',
-      statement: 'Active front-end inverters hold total harmonic distortion under 3.2% on 13.8 kV coastal feeders.',
-      status: 'fact',
-      confidence: 0.95,
-      sensitivity: 'shareable',
-      reviewState: 'reviewed',
-      ...citation('hsrc-04', 'Active front-end inverters keep total harmonic distortion below 3.2% even on older 13.8 kV coastal feeders.'),
-      relatedEntityIds: ['hent-bainbridge'],
-      createdByConnection: 'web-owner-session',
-      createdAt: makeIso(11),
-      updatedAt: makeIso(11),
-    },
+  const entities = [
+    entity('hent-tariff', 'concept', 'Tariff Schedule 44-E', ['Maritime Off-Peak Rebate'],
+      'Regional utility rate offering 38% demand-charge rebates for automated off-peak maritime charging.',
+      ['tariff', 'grid'], 'shareable', 0.96, 'reviewed',
+      ['hsrc-01'], timestamps(88)),
+    entity('hent-bainbridge', 'place', 'Bainbridge Berth', ['Bainbridge Terminal'],
+      'Neighboring commuter berth standardizing on MCS couplers and OCPP 2.1 settlement bridges.',
+      ['berth', 'standards'], 'shareable', 0.94, 'reviewed',
+      ['hsrc-02'], timestamps(62)),
+    entity('hent-ocpp', 'system', 'OCPP 2.1 Settlement Bridge', ['Port OCPP Gateway'],
+      'Open charging telemetry bridge favored by Port Authority for utility tariff reconciliation.',
+      ['protocol', 'charging'], 'shareable', 0.91, 'unreviewed',
+      ['hsrc-02'], timestamps(62)),
+    entity('hent-secondlife', 'project', 'Second-Life Dockside Storage', ['Retired Marine LFP Reuse'],
+      'Circular storage program repurposing 78% SoH marine LFP packs for terminal peak shaving.',
+      ['battery', 'storage'], 'internal', 0.89, 'unreviewed',
+      ['hsrc-03'], timestamps(30)),
+    entity('hent-afe', 'system', 'Active Front-End Inverter', ['AFE Harmonic Filter'],
+      'Power electronics stage keeping total harmonic distortion under 3.2% on legacy coastal feeders.',
+      ['harmonics', 'power'], 'shareable', 0.93, 'reviewed',
+      ['hsrc-04'], timestamps(11)),
+    entity('hent-mcs-std', 'decision', 'Fleet MCS Coupler Standard', ['Unified MCS Policy'],
+      'Regional preference for standardized MCS couplers to cut crew cross-training overhead.',
+      ['standard', 'mcs'], 'shareable', 0.92, 'reviewed',
+      ['hsrc-02'], timestamps(60)),
   ];
 
-  const links: LinkRecord[] = [
-    { ...scope, id: 'hlnk-01', fromEntityId: 'hent-bainbridge', toEntityId: 'hent-mcs-std', relation: 'adopts', reason: 'Unified crew training across berths', sourceIds: ['hsrc-02'], confidence: 0.94, reviewState: 'reviewed', createdAt: makeIso(60) },
-    { ...scope, id: 'hlnk-02', fromEntityId: 'hent-bainbridge', toEntityId: 'hent-ocpp', relation: 'uses', reason: 'Tariff telemetry settlement bridge', sourceIds: ['hsrc-02'], confidence: 0.92, reviewState: 'unreviewed', createdAt: makeIso(60) },
-    { ...scope, id: 'hlnk-03', fromEntityId: 'hent-ocpp', toEntityId: 'hent-tariff', relation: 'settles', reason: 'Automates 44-E off-peak rebate verification', sourceIds: ['hsrc-01', 'hsrc-02'], confidence: 0.9, reviewState: 'unreviewed', createdAt: makeIso(55) },
-    { ...scope, id: 'hlnk-04', fromEntityId: 'hent-secondlife', toEntityId: 'hent-tariff', relation: 'captures_rebate', reason: 'Peak-shaving reduces coincident demand charges', sourceIds: ['hsrc-01', 'hsrc-03'], confidence: 0.88, reviewState: 'unreviewed', createdAt: makeIso(30) },
-    { ...scope, id: 'hlnk-05', fromEntityId: 'hent-afe', toEntityId: 'hent-bainbridge', relation: 'stabilizes', reason: 'Keeps coastal feeder THD under 3.2%', sourceIds: ['hsrc-04'], confidence: 0.93, reviewState: 'reviewed', createdAt: makeIso(11) },
+  const claims = [
+    claim('hclm-01', 'hent-tariff',
+      'Off-peak maritime rapid charging qualifies for a 38% demand-charge rebate with automated load shedding.',
+      'fact', 0.96, 'shareable', 'reviewed', cite('hsrc-01', 3),
+      ['hent-ocpp'], WEB, timestamps(88)),
+    claim('hclm-02', 'hent-mcs-std',
+      'Standardized MCS couplers reduce crew training overhead across multi-vessel commuter fleets.',
+      'interpretation', 0.92, 'shareable', 'reviewed', cite('hsrc-02', 3),
+      ['hent-bainbridge'], MACBOOK, timestamps(62)),
+    claim('hclm-03', 'hent-secondlife',
+      'Retired marine LFP modules retain 78% capacity and work well as stationary dockside peak-shaving banks.',
+      'fact', 0.9, 'internal', 'unreviewed', cite('hsrc-03', 3),
+      ['hent-tariff'], RESEARCH, timestamps(30)),
+    claim('hclm-04', 'hent-afe',
+      'Active front-end inverters hold total harmonic distortion under 3.2% on 13.8 kV coastal feeders.',
+      'fact', 0.95, 'shareable', 'reviewed', cite('hsrc-04', 3),
+      ['hent-bainbridge'], WEB, timestamps(11)),
   ];
 
-  const reviews: ReviewRecord[] = [
-    {
-      ...scope,
-      id: 'hrev-01',
-      kind: 'directive',
-      status: 'open',
-      question: 'Cross-link Active Front-End Inverter harmonic specs into Marrow Bay Study?',
-      detail: 'Bulletin 2026-Q4 indicates AFE inverters hold THD < 3.2% on 13.8 kV feeders, which may unlock Marrow Bay Substation 4 headroom.',
-      subjectIds: ['hent-afe'],
-      sourceIds: ['hsrc-04'],
-      options: [
-        { id: 'cite-afe', label: 'Promote reference note', description: 'Record approved cross-study citation pointer.' },
-        { id: 'keep-local', label: 'Keep scoped to Harbor Research', description: 'Do not cross-reference until utility review.' },
-      ],
-      raisedByConnection: 'claude-research-worker',
-      createdAt: makeIso(9),
-    },
+  const links = [
+    link('hlnk-01', 'hent-bainbridge', 'adopts', 'hent-mcs-std',
+      'Unified crew training across berths', ['hsrc-02'], 0.94, 60),
+    link('hlnk-02', 'hent-bainbridge', 'uses', 'hent-ocpp',
+      'Tariff telemetry settlement bridge', ['hsrc-02'], 0.92, 60, 'unreviewed'),
+    link('hlnk-03', 'hent-ocpp', 'settles', 'hent-tariff',
+      'Automates 44-E off-peak rebate verification', ['hsrc-01', 'hsrc-02'], 0.9, 55, 'unreviewed'),
+    link('hlnk-04', 'hent-secondlife', 'captures_rebate', 'hent-tariff',
+      'Peak-shaving reduces coincident demand charges', ['hsrc-01', 'hsrc-03'], 0.88, 30, 'unreviewed'),
+    link('hlnk-05', 'hent-afe', 'stabilizes', 'hent-bainbridge',
+      'Keeps coastal feeder THD under 3.2%', ['hsrc-04'], 0.93, 11),
   ];
 
-  const workItems: WorkItem[] = [
-    {
-      ...workDefaults,
-      id: 'hwrk-01',
-      type: 'verify_claims',
-      status: 'queued',
-      priority: 70,
-      depth: 0,
-      inputRefs: ['hsrc-04'],
-      instructionVersion: 'v1.4.2',
-      payload: { checkVerbatimQuotes: true },
-      dependsOn: [],
-      baseSequence: 108,
-      attempt: 0,
-      availableAt: makeIso(1),
-      etag: 'etag-108-a1',
-      createdAt: makeIso(2),
-      updatedAt: makeIso(1),
-      errors: [],
-    },
-    {
-      ...workDefaults,
-      id: 'hwrk-02',
-      type: 'extract_source',
-      status: 'done',
-      priority: 80,
-      depth: 0,
-      inputRefs: ['hsrc-01'],
-      instructionVersion: 'v1.4.1',
-      payload: {},
-      dependsOn: [],
-      baseSequence: 102,
-      attempt: 1,
-      availableAt: makeIso(90),
-      etag: 'etag-104-b2',
-      commitSequence: 104,
-      createdAt: makeIso(90),
-      updatedAt: makeIso(88),
-      errors: [],
-    },
+  const reviews = [
+    review('hrev-01', 'directive', RESEARCH, 9,
+      'Cross-link Active Front-End Inverter harmonic specs into Marrow Bay Study?',
+      'Bulletin 2026-Q4 indicates AFE inverters hold THD < 3.2% on 13.8 kV feeders, which may unlock Marrow Bay Substation 4 headroom.',
+      ['hent-afe'], ['hsrc-04'],
+      [
+        option('cite-afe', 'Promote reference note',
+          'Record approved cross-study citation pointer.'),
+        option('keep-local', 'Keep scoped to Harbor Research',
+          'Do not cross-reference until utility review.'),
+      ]),
   ];
 
-  const audit: AuditEntry[] = [
-    {
-      ...event(108, 9),
-      action: 'kb.directive.add',
-      principalId: OWNER,
-      connectionId: 'claude-research-worker',
-      why: 'Suggested linking AFE harmonic findings to Marrow Bay Study Substation 4 investigation.',
-      subjectIds: { reviewId: 'hrev-01', entityId: 'hent-afe' },
-      outcome: 'ok',
-      serverSeen: { reviewId: 'hrev-01' },
-      agentClaimed: { agentProgram: 'claude-code', model: 'claude-sonnet-4-6' },
-    },
-    {
-      ...event(107, 12),
-      action: 'kb.source.add',
-      principalId: OWNER,
-      connectionId: 'web-owner-session',
-      why: 'Clipped Regional Grid Harmonics Bulletin 2026-Q4 for feeder comparison.',
-      subjectIds: { sourceId: 'hsrc-04' },
-      outcome: 'ok',
-      serverSeen: { sourceId: 'hsrc-04', sensitivity: 'shareable' },
-    },
+  const workItems = [
+    work('hwrk-01', 'verify_claims', 'queued', 70, 0, ['hsrc-04'], 'v1.4.2',
+      { checkVerbatimQuotes: true },
+      { baseSequence: 108, attempt: 0, available: 1, etag: 'etag-108-a1' }, timestamps(2, 1)),
+    work('hwrk-02', 'extract_source', 'done', 80, 0, ['hsrc-01'], 'v1.4.1',
+      {},
+      { baseSequence: 102, attempt: 1, available: 90, etag: 'etag-104-b2', commitSequence: 104 }, timestamps(90, 88)),
+  ];
+
+  const audit = [
+    event(108, 9, 'kb.directive.add', RESEARCH,
+      'Suggested linking AFE harmonic findings to Marrow Bay Study Substation 4 investigation.',
+      { reviewId: 'hrev-01', entityId: 'hent-afe' },
+      { reviewId: 'hrev-01' },
+      { agentClaimed: { ...sonnet } }),
+    event(107, 12, 'kb.source.add', WEB,
+      'Clipped Regional Grid Harmonics Bulletin 2026-Q4 for feeder comparison.',
+      { sourceId: 'hsrc-04' },
+      { sourceId: 'hsrc-04', sensitivity: 'shareable' }),
   ];
 
   return {
-    space,
-    sources,
-    rawContents,
-    entities,
-    claims,
-    links,
-    reviews,
-    workItems,
-    audit,
-    withheldSources: 0,
-    withheldEntities: 0,
-    withheldClaims: 0,
+    space: study('Harbor Research',
+      'Regional Puget Sound utility tariffs, berth lease covenants, and shore-power standards across neighboring crossings.',
+      'shared', 'shareable', 108, 500, 5),
+    sources, rawContents, entities, claims, links, reviews, workItems, audit,
+    withheldSources: 0, withheldEntities: 0, withheldClaims: 0,
   };
 }
 
 export function createSyntheticStore() {
-  const datasets = new Map<string, SpaceDataset>();
-  for (const dataset of [buildPersonalLabDataset(), buildHarborResearchDataset()]) {
-    datasets.set(dataset.space.spaceId, dataset);
-  }
+  const datasets = new Map([buildPersonalLabDataset(), buildHarborResearchDataset()]
+    .map((ds) => [ds.space.spaceId, ds]));
 
   let idCounter = 500;
 
@@ -2525,7 +1131,7 @@ export function createSyntheticStore() {
       principalId: OWNER,
       displayName: 'Mason Allen',
       authMethod: 'microsoft',
-      connectionId: 'web-owner-session',
+      connectionId: WEB,
       federated: {
         provider: 'microsoft',
         issuer: 'https://login.microsoftonline.com/common/v2.0',
@@ -2570,7 +1176,7 @@ export function createSyntheticStore() {
     ],
     tokens: [
       {
-        connectionId: 'claude-code-macbook',
+        connectionId: MACBOOK,
         label: 'Claude Code — MacBook Pro',
         hashPrefix: 'sha256:8f41c2…e91a',
         allowedSpaces: ['personal-lab', 'harbor-research'],
@@ -2583,7 +1189,7 @@ export function createSyntheticStore() {
         lastUsedAt: makeIso(0.08),
       },
       {
-        connectionId: 'codex-cli-studio',
+        connectionId: STUDIO,
         label: 'Codex CLI — Studio Workstation',
         hashPrefix: 'sha256:3d90a7…41bc',
         allowedSpaces: ['personal-lab'],
@@ -2596,7 +1202,7 @@ export function createSyntheticStore() {
         lastUsedAt: makeIso(3.0),
       },
       {
-        connectionId: 'claude-research-worker',
+        connectionId: RESEARCH,
         label: 'Background Research Worker (Scoped)',
         hashPrefix: 'sha256:b712e4…08fd',
         allowedSpaces: ['personal-lab', 'harbor-research'],
@@ -2618,55 +1224,41 @@ export function createSyntheticStore() {
   }
 
   function computeQueueStats(ds: SpaceDataset): QueueStats {
-    const counts = {
-      queued: 0,
-      leased: 0,
-      done: 0,
-      needsReview: 0,
-      deadLetter: 0,
-      cancelled: 0,
-    };
+    const counts = { queued: 0, leased: 0, done: 0, needsReview: 0, deadLetter: 0, cancelled: 0 };
     let oldestQueuedAt: string | null = null;
-    for (const item of ds.workItems) {
-      if (item.status === 'queued') {
-        counts.queued++;
-        if (!oldestQueuedAt || item.createdAt < oldestQueuedAt) {
-          oldestQueuedAt = item.createdAt;
-        }
-      } else if (item.status === 'leased') counts.leased++;
-      else if (item.status === 'done') counts.done++;
-      else if (item.status === 'needs_review') counts.needsReview++;
-      else if (item.status === 'dead_letter') counts.deadLetter++;
-      else if (item.status === 'cancelled') counts.cancelled++;
+    for (const { status, createdAt } of ds.workItems) {
+      if (status === 'needs_review') counts.needsReview++;
+      else if (status === 'dead_letter') counts.deadLetter++;
+      else counts[status]++;
+      if (status === 'queued' && (!oldestQueuedAt || createdAt < oldestQueuedAt)) oldestQueuedAt = createdAt;
     }
-    return {
-      spaceId: ds.space.spaceId,
-      ...counts,
-      oldestQueuedAt,
-    };
+    return { spaceId: ds.space.spaceId, ...counts, oldestQueuedAt };
   }
 
+  // All demo mutations below are successful actions by the viewer owner.
   function appendAudit(
-    ds: SpaceDataset,
-    entry: Omit<AuditEntry, 'tenantId' | 'spaceId' | 'id' | 'sequence' | 'ts'>,
+    { space, audit }: SpaceDataset,
+    { action, why, subjectIds, serverSeen }: Pick<AuditEntry, 'action' | 'why' | 'subjectIds' | 'serverSeen'>,
     ts = new Date().toISOString(),
-  ): AuditEntry {
-    ds.space.headSequence += 1;
-    ds.space.indexSequence = ds.space.headSequence;
-    ds.space.updatedAt = ts;
-    const created: AuditEntry = {
-      tenantId: TENANT,
-      spaceId: ds.space.spaceId,
-      id: `aud-${ds.space.headSequence}`,
-      sequence: ds.space.headSequence,
-      ts,
-      ...entry,
-    };
-    ds.audit.unshift(created);
-    return created;
+  ): string {
+    const sequence = ++space.headSequence;
+    space.indexSequence = sequence;
+    space.updatedAt = ts;
+    const id = `aud-${sequence}`;
+    audit.unshift({
+      tenantId: TENANT, spaceId: space.spaceId, id, sequence, ts,
+      action, principalId: OWNER, connectionId: WEB, why, subjectIds, outcome: 'ok', serverSeen,
+    });
+    return id;
   }
 
-  function enqueue(ds: SpaceDataset, source: SourceRecord, type: 'extract_text' | 'extract_source'): string {
+  function recordSource(
+    ds: SpaceDataset, source: SourceRecord, text: string, type?: 'extract_text' | 'extract_source',
+  ): string | undefined {
+    ds.sources.unshift(source);
+    ds.rawContents[source.id] = text;
+    if (!type) return;
+
     const id = `wrk-${++idCounter}`;
     ds.workItems.unshift({
       tenantId: TENANT,
@@ -2724,7 +1316,7 @@ export function createSyntheticStore() {
       status: 'accepted',
       authoredByAgent: false,
       addedBy: OWNER,
-      connectionId: 'web-owner-session',
+      connectionId: WEB,
       contentHash: hash,
       byteLength: bytes.byteLength,
       blobRef: base + '/original',
@@ -2741,23 +1333,18 @@ export function createSyntheticStore() {
     };
     const safeType = isRasterImage(mimeType) || mimeType === 'application/pdf' ? mimeType : 'application/octet-stream';
     originals.set(base + '/original', { blob: new Blob([bytes], { type: safeType }) });
-    ds.sources.unshift(source);
-    ds.rawContents[id] = text;
     const workItemType = input.autoEnqueue === false ? undefined : ready ? 'extract_source' : 'extract_text';
-    const workItemId = workItemType && enqueue(ds, source, workItemType);
-    const audit = appendAudit(ds, {
+    const workItemId = recordSource(ds, source, text, workItemType);
+    const auditEntryId = appendAudit(ds, {
       action: 'kb.source.upload_file',
-      principalId: OWNER,
-      connectionId: source.connectionId,
       why: input.why.trim(),
       subjectIds: { sourceId: id, workItemId },
-      outcome: 'ok',
       serverSeen: {
         mimeType, sha256: hash, byteSize: bytes.length, sensitivity: source.sensitivity,
         extractionStatus: source.extractionStatus, originalFilename: source.originalFilename,
       },
     }, createdAt);
-    return { source, workItemId, workItemType, idempotentReplay: false, auditEntryId: audit.id };
+    return { source, workItemId, workItemType, idempotentReplay: false, auditEntryId };
   }
 
   for (const [index, seed] of demoFiles.entries()) {
@@ -2831,83 +1418,57 @@ export function createSyntheticStore() {
     search(
       spaceId: string,
       query: string,
-      opts?: { kinds?: Array<'entity' | 'claim' | 'source'>; limit?: number },
+      opts?: { kinds?: SearchHitItem['kind'][]; limit?: number },
     ): SearchResponse {
       const started = performance.now();
       const ds = getDataset(spaceId);
       const q = query.trim().toLowerCase();
-      const allowedKinds = new Set(opts?.kinds && opts.kinds.length > 0 ? opts.kinds : ['entity', 'claim', 'source']);
+      const kinds = opts?.kinds;
       const limit = opts?.limit ?? 30;
-      const tokens = q ? q.split(/\s+/) : [];
-
-      const scoreText = (haystack: string): number => {
-        if (tokens.length === 0) return 1;
-        const lower = haystack.toLowerCase();
+      const wants = (kind: SearchHitItem['kind']) => !kinds?.length || kinds.includes(kind);
+      const tokens = q.split(/\s+/);
+      function scoreText(text: string) {
+        const lower = text.toLowerCase();
         let score = 0;
-        for (const tok of tokens) {
-          if (lower.includes(tok)) {
-            score += lower.startsWith(tok) ? 3 : 1.5;
-          }
+        for (const token of tokens) {
+          if (lower.startsWith(token)) score += 3;
+          else if (lower.includes(token)) score += 1.5;
         }
         return score;
-      };
+      }
 
+      // Preserve dataset order for ties. Empty queries don't need to read or
+      // concatenate the raw source bodies, which can be much larger than previews.
       const hits: SearchHitItem[] = [];
-
-      if (allowedKinds.has('entity')) {
+      if (wants('entity')) {
         for (const e of ds.entities) {
-          const score = scoreText(`${e.name} ${e.aliases.join(' ')} ${e.summary} ${e.tags.join(' ')} ${e.kind}`);
-          if (score > 0) {
-            hits.push({
-              kind: 'entity',
-              id: e.id,
-              title: e.name,
-              snippet: e.summary,
-              rank: score + (e.name.toLowerCase().includes(q) && q ? 4 : 0),
-              sensitivity: e.sensitivity,
-              entityKind: e.kind,
-              reviewState: e.reviewState,
-              sourceIds: e.derivedFrom,
-            });
-          }
+          const score = q ? scoreText(`${e.name} ${e.aliases.join(' ')} ${e.summary} ${e.tags.join(' ')} ${e.kind}`) : 1;
+          if (!score) continue;
+          hits.push({
+            kind: 'entity', id: e.id, title: e.name, snippet: e.summary,
+            rank: score + (q && e.name.toLowerCase().includes(q) ? 4 : 0),
+            sensitivity: e.sensitivity, entityKind: e.kind, reviewState: e.reviewState, sourceIds: e.derivedFrom,
+          });
         }
       }
-
-      if (allowedKinds.has('claim')) {
+      if (wants('claim')) {
         for (const c of ds.claims) {
-          const quoteText = c.quotes.map((qt) => qt.quote).join(' ');
-          const score = scoreText(`${c.statement} ${quoteText} ${c.status} ${c.reviewState}`);
-          if (score > 0) {
-            hits.push({
-              kind: 'claim',
-              id: c.id,
-              title: c.statement,
-              snippet: c.quotes[0]?.quote ?? c.statement,
-              rank: score,
-              sensitivity: c.sensitivity,
-              reviewState: c.reviewState,
-              sourceIds: c.derivedFrom,
-            });
-          }
+          const rank = q ? scoreText(`${c.statement} ${c.quotes.map((qt) => qt.quote).join(' ')} ${c.status} ${c.reviewState}`) : 1;
+          if (!rank) continue;
+          hits.push({
+            kind: 'claim', id: c.id, title: c.statement, snippet: c.quotes[0]?.quote ?? c.statement,
+            rank, sensitivity: c.sensitivity, reviewState: c.reviewState, sourceIds: c.derivedFrom,
+          });
         }
       }
-
-      if (allowedKinds.has('source')) {
+      if (wants('source')) {
         for (const s of ds.sources) {
-          const raw = ds.rawContents[s.id] ?? '';
-          const score = scoreText(`${s.title} ${s.preview} ${s.origin} ${raw}`);
-          if (score > 0) {
-            hits.push({
-              kind: 'source',
-              id: s.id,
-              title: s.title,
-              snippet: s.preview,
-              rank: score,
-              sensitivity: s.sensitivity,
-              reviewState: s.status,
-              sourceIds: [s.id],
-            });
-          }
+          const rank = q ? scoreText(`${s.title} ${s.preview} ${s.origin} ${ds.rawContents[s.id] ?? ''}`) : 1;
+          if (!rank) continue;
+          hits.push({
+            kind: 'source', id: s.id, title: s.title, snippet: s.preview,
+            rank, sensitivity: s.sensitivity, reviewState: s.status, sourceIds: [s.id],
+          });
         }
       }
 
@@ -2969,8 +1530,7 @@ export function createSyntheticStore() {
 
     addSource(input: AddSourceInput): AddSourceResult {
       const ds = getDataset(input.spaceId);
-      idCounter += 1;
-      const sourceId = `src-${idCounter}`;
+      const sourceId = `src-${++idCounter}`;
       const now = new Date().toISOString();
       const source: SourceRecord = {
         tenantId: TENANT,
@@ -2983,25 +1543,20 @@ export function createSyntheticStore() {
         status: 'accepted',
         authoredByAgent: Boolean(input.authoredByAgent),
         addedBy: OWNER,
-        connectionId: 'web-owner-session',
+        connectionId: WEB,
         contentHash: `sha256:${idCounter.toString(16)}a94e`,
         byteLength: utf8Length(input.content),
         blobRef: `blobs/${ds.space.spaceId}/${sourceId}.txt`,
         preview: input.content.trim().slice(0, 180),
         createdAt: now,
       };
-      ds.sources.unshift(source);
-      ds.rawContents[sourceId] = input.content;
+      const type = input.autoEnqueueExtract === false ? undefined : 'extract_source';
+      const workItemId = recordSource(ds, source, input.content, type);
 
-      const workItemId = input.autoEnqueueExtract === false ? undefined : enqueue(ds, source, 'extract_source');
-
-      const auditEntry = appendAudit(ds, {
+      const auditEntryId = appendAudit(ds, {
         action: 'kb.source.add',
-        principalId: OWNER,
-        connectionId: 'web-owner-session',
         why: input.why.trim() || `Added source "${source.title}" from Human Viewer.`,
         subjectIds: { sourceId, workItemId },
-        outcome: 'ok',
         serverSeen: {
           sourceId,
           sensitivity: source.sensitivity,
@@ -3010,12 +1565,7 @@ export function createSyntheticStore() {
         },
       });
 
-      return {
-        source,
-        workItemId,
-        idempotentReplay: false,
-        auditEntryId: auditEntry.id,
-      };
+      return { source, workItemId, idempotentReplay: false, auditEntryId };
     },
 
     listEntities(spaceId: string): { entities: EntityRecord[]; withheldCount: number } {
@@ -3081,7 +1631,8 @@ export function createSyntheticStore() {
           wrk.status = payload.optionId === 'block-source' ? 'cancelled' : 'queued';
           wrk.updatedAt = now;
         }
-      } else if (target.kind === 'contradiction' && payload.optionId !== 'keep-disputed') {
+      } else if ((target.kind === 'contradiction' && payload.optionId !== 'keep-disputed') ||
+                 (target.kind === 'directive' && payload.optionId === 'accept-both')) {
         for (const c of ds.claims) {
           if (target.subjectIds.includes(c.id)) {
             c.reviewState =
@@ -3089,28 +1640,20 @@ export function createSyntheticStore() {
             c.updatedAt = now;
           }
         }
-        for (const e of ds.entities) {
-          if (target.subjectIds.includes(e.id) && e.reviewState === 'disputed') {
-            e.reviewState = 'reviewed';
-            e.updatedAt = now;
-          }
-        }
-      } else if (target.kind === 'directive' && payload.optionId === 'accept-both') {
-        for (const c of ds.claims) {
-          if (target.subjectIds.includes(c.id)) {
-            c.reviewState = 'reviewed';
-            c.updatedAt = now;
+        if (target.kind === 'contradiction') {
+          for (const e of ds.entities) {
+            if (target.subjectIds.includes(e.id) && e.reviewState === 'disputed') {
+              e.reviewState = 'reviewed';
+              e.updatedAt = now;
+            }
           }
         }
       }
 
-      const auditEntry = appendAudit(ds, {
+      const auditEntryId = appendAudit(ds, {
         action: 'review.resolve',
-        principalId: OWNER,
-        connectionId: 'web-owner-session',
         why: payload.why.trim(),
         subjectIds: { reviewId: target.id, entityId: target.subjectIds.find((id) => id.startsWith('ent-')) },
-        outcome: 'ok',
         serverSeen: {
           reviewId: target.id,
           kind: target.kind,
@@ -3120,7 +1663,7 @@ export function createSyntheticStore() {
         },
       });
 
-      return { review: { ...target }, auditEntryId: auditEntry.id };
+      return { review: { ...target }, auditEntryId };
     },
 
     getQueue(spaceId: string, status?: WorkItemStatus): { stats: QueueStats; items: WorkItem[] } {
@@ -3148,13 +1691,10 @@ export function createSyntheticStore() {
       item.etag = `etag-${ds.space.headSequence + 1}-rq`;
       item.updatedAt = now;
 
-      const auditEntry = appendAudit(ds, {
+      const auditEntryId = appendAudit(ds, {
         action: 'queue.requeue',
-        principalId: OWNER,
-        connectionId: 'web-owner-session',
         why: why.trim(),
         subjectIds: { workItemId: item.id },
-        outcome: 'ok',
         serverSeen: {
           workItemId: item.id,
           previousStatus: 'dead_letter',
@@ -3163,42 +1703,32 @@ export function createSyntheticStore() {
         },
       });
 
-      return { workItem: { ...item }, auditEntryId: auditEntry.id };
+      return { workItem: { ...item }, auditEntryId };
     },
 
     queryAudit(filter: AuditQueryFilter): AuditQueryResult {
       const ds = getDataset(filter.spaceId);
-      let list = ds.audit;
-      if (filter.action) list = list.filter((e) => e.action === filter.action);
-      if (filter.connectionId) list = list.filter((e) => e.connectionId === filter.connectionId);
-      if (filter.subjectId?.trim()) {
-        const s = filter.subjectId.trim().toLowerCase();
-        list = list.filter((e) =>
-          Object.values(e.subjectIds).some((v) => typeof v === 'string' && v.toLowerCase().includes(s)),
-        );
-      }
-      if (filter.since) {
-        const sinceMs = Date.parse(filter.since);
-        if (!Number.isNaN(sinceMs)) {
-          list = list.filter((e) => Date.parse(e.ts) >= sinceMs);
+      const subject = filter.subjectId?.trim().toLowerCase();
+      const text = filter.text?.trim().toLowerCase();
+      const since = filter.since ? Date.parse(filter.since) : NaN;
+      const until = filter.until ? Date.parse(filter.until) : NaN;
+      const checkTime = !Number.isNaN(since) || !Number.isNaN(until);
+      function matches(entry: AuditEntry) {
+        if (filter.action && entry.action !== filter.action) return false;
+        if (filter.connectionId && entry.connectionId !== filter.connectionId) return false;
+        if (checkTime) {
+          const time = Date.parse(entry.ts);
+          // A missing or invalid bound compares false, leaving that end open.
+          if (Number.isNaN(time) || time < since || time > until) return false;
         }
+        if (subject && !Object.values(entry.subjectIds).some((v) =>
+          typeof v === 'string' && v.toLowerCase().includes(subject))) return false;
+        return !text || entry.why.toLowerCase().includes(text) ||
+          entry.action.toLowerCase().includes(text) || entry.connectionId.toLowerCase().includes(text) ||
+          JSON.stringify(entry.serverSeen).toLowerCase().includes(text);
       }
-      if (filter.until) {
-        const untilMs = Date.parse(filter.until);
-        if (!Number.isNaN(untilMs)) {
-          list = list.filter((e) => Date.parse(e.ts) <= untilMs);
-        }
-      }
-      if (filter.text?.trim()) {
-        const q = filter.text.trim().toLowerCase();
-        list = list.filter(
-          (e) =>
-            e.why.toLowerCase().includes(q) ||
-            e.action.toLowerCase().includes(q) ||
-            e.connectionId.toLowerCase().includes(q) ||
-            JSON.stringify(e.serverSeen).toLowerCase().includes(q),
-        );
-      }
+      const list = filter.action || filter.connectionId || checkTime || subject || text
+        ? ds.audit.filter(matches) : ds.audit;
       const totalMatched = list.length;
       const offset = filter.cursor ? Math.max(0, Number.parseInt(filter.cursor, 10) || 0) : 0;
       const limit = filter.limit ?? 100;

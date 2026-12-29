@@ -1,12 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { PageHeader } from '../components/PageHeader';
 import { EmptyState } from '../components/Feedback';
-import { SearchField, SensitivityFilter } from '../components/Filters';
+import { FilterChips, FilterSelect, SearchField, SensitivityFilter } from '../components/Filters';
 import type { SensitivityLabel, SourceKind, SourceRecord, SourceStatus } from '@vellum/core';
 import { formatBytes, formatShortDate } from '../lib/format';
-import { EXTRACTION_LABELS, fileBadge, isFileSource } from '../lib/sourceFiles';
+import { EXTRACTION_LABELS, isFileSource } from '../lib/sourceFiles';
 import { IconPlus, IconShield } from '../components/Icons';
-import { ExtractionStatusPill, SensitivityPill, SourceStatusPill } from '../components/Pills';
+import { SourcePills } from '../components/Pills';
 
 interface SourcesViewProps {
   sources: SourceRecord[];
@@ -58,44 +58,24 @@ export const SourcesView = React.memo(function SourcesView({
         <SearchField label="Filter sources" value={search} onChange={setSearch}
           placeholder="Filter sources by title, origin, or text…" />
 
-        <select
-          className="select"
-          style={{ width: 'auto' }}
-          aria-label="Filter by source kind"
-          value={kindFilter}
-          onChange={(e) => setKindFilter(e.target.value as SourceKind | 'all')}
-        >
-          <option value="all">All kinds</option>
+        <FilterSelect label="Filter by source kind" all="All kinds" value={kindFilter} onChange={setKindFilter}>
           <option value="document">Document</option>
           <option value="note">Note</option>
           <option value="meeting">Meeting</option>
           <option value="article">Article</option>
           <option value="clip">Clip</option>
           <option value="agent-note">Agent note</option>
-        </select>
+        </FilterSelect>
 
         <SensitivityFilter value={sensitivityFilter} onChange={setSensitivityFilter} />
 
-        <select
-          className="select"
-          style={{ width: 'auto' }}
-          aria-label="Filter by status"
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value as SourceStatus | 'all')}
-        >
-          <option value="all">All statuses</option>
+        <FilterSelect label="Filter by status" all="All statuses" value={statusFilter} onChange={setStatusFilter}>
           <option value="accepted">Accepted</option>
           <option value="pending_review">Pending review</option>
           <option value="blocked">Blocked</option>
-        </select>
-        <div className="chip-group" role="group" aria-label="Filter by extraction status">
-          {(['all', 'needs_ocr', 'ready'] as const).map((value) => (
-            <button key={value} className="filter-chip" type="button"
-              aria-pressed={value === extraction} onClick={() => setExtraction(value)}>
-              {value === 'all' ? 'All' : EXTRACTION_LABELS[value]}
-            </button>
-          ))}
-        </div>
+        </FilterSelect>
+        <FilterChips label="Filter by extraction status" value={extraction} onChange={setExtraction}
+          labels={{ all: 'All', needs_ocr: EXTRACTION_LABELS.needs_ocr, ready: EXTRACTION_LABELS.ready }} />
       </div>
 
       {withheldCount > 0 && (
@@ -112,25 +92,19 @@ export const SourcesView = React.memo(function SourcesView({
           Clear your filters or add a new immutable source to this space.
         </EmptyState>
       ) : (
-        <div className="sources-grid">
+        <div className="sources-grid paired-grid">
           {filtered.map((src) => (
             <button
               key={src.id}
               type="button"
-              className="vellum-card vellum-card--lift source-card"
+              className="vellum-card vellum-card--lift source-card stack"
               onClick={() => onOpenSource(src.id)}
             >
-              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                  {isFileSource(src)
-                    ? <span className="pill pill--deep pill--mono">{fileBadge(src)}</span>
-                    : <span className="pill pill--stone">{src.kind}</span>}
-                  <SensitivityPill value={src.sensitivity} />
-                  <SourceStatusPill status={src.status} />
-                  {isFileSource(src) && src.extractionStatus && <ExtractionStatusPill status={src.extractionStatus} />}
-                  {src.authoredByAgent && <span className="pill pill--gold">Agent-authored</span>}
+              <div className="split-row wrap" style={{ gap: 6 }}>
+                <div className="tag-list" style={{ gap: 6 }}>
+                  <SourcePills source={src} showFileType />
                 </div>
-                <span className="font-mono" style={{ fontSize: '0.72rem', color: 'var(--stone)' }}>
+                <span className="font-mono mono-caption">
                   {src.id}
                 </span>
               </div>

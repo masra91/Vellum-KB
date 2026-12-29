@@ -2,8 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { EmptyState, ErrorBanner } from './Feedback';
 import type { SearchHitItem } from '@vellum/core';
 import { useSearch, type ResultKind } from '../lib/useSearch';
-import { HitPills, HitText, KindChips } from './SearchResults';
-import { useFocusTrap } from '../lib/useFocusTrap';
+import { HitPills, HitText } from './SearchResults';
+import { FilterChips } from './Filters';
+import { useEscape, useFocusTrap } from '../lib/useFocusTrap';
 import { IconClose, IconSearch, IconShield } from './Icons';
 
 interface CommandPaletteProps {
@@ -38,17 +39,13 @@ export const CommandPalette = React.memo(function CommandPalette({
   const inputRef = useRef<HTMLInputElement>(null);
 
   useFocusTrap(open, panelRef, inputRef);
+  useEscape(open, onClose, true);
 
   useEffect(() => setSelectedIdx(0), [open, result]);
 
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-        return;
-      }
       const target = e.target as HTMLElement | null;
       const isInInput = target === inputRef.current;
       const isInOption = Boolean(target?.closest('[role="option"]'));
@@ -114,10 +111,10 @@ export const CommandPalette = React.memo(function CommandPalette({
           </button>
         </div>
 
-        <div className="palette-filters">
-          <KindChips label="Filter result kind" labels={KIND_LABELS} kind={kindFilter} onChange={setKindFilter} />
+        <div className="palette-filters split-row wrap">
+          <FilterChips label="Filter result kind" labels={KIND_LABELS} value={kindFilter} onChange={setKindFilter} />
           {result && (
-            <span className="font-mono" role="status" style={{ fontSize: '0.72rem', color: 'var(--stone)' }}>
+            <span className="font-mono mono-caption" role="status">
               {result.hits.length} {result.hits.length === 1 ? 'hit' : 'hits'} · {result.elapsedMs.toFixed(1)}ms
             </span>
           )}
@@ -141,7 +138,7 @@ export const CommandPalette = React.memo(function CommandPalette({
           </div>
         )}
 
-        <div className="palette-results" id="search-options" role="listbox" aria-label="Search results">
+        <div className="palette-results stack" id="search-options" role="listbox" aria-label="Search results">
           {!trimmedQuery ? (
             <EmptyState title={`Start typing to search ${spaceName}`} card={false} style={{ padding: '28px 16px' }}>
               Try searching for &ldquo;ferry&rdquo;, &ldquo;Cascadia&rdquo;, &ldquo;Substation 4&rdquo;, or &ldquo;Ed25519&rdquo;.
@@ -161,14 +158,14 @@ export const CommandPalette = React.memo(function CommandPalette({
                 tabIndex={-1}
                 id={`search-option-${idx}`}
                 aria-selected={idx === selectedIdx}
-                className={`palette-item ${idx === selectedIdx ? 'is-selected' : ''}`}
+                className={`palette-item stack ${idx === selectedIdx ? 'is-selected' : ''}`}
                 onMouseMove={() => setSelectedIdx(idx)}
                 onClick={() => {
                   onSelectHit(hit);
                   onClose();
                 }}
               >
-                <div className="palette-item__top">
+                <div className="palette-item__top split-row">
                   <span className="palette-item__title">
                     <HitText hit={hit} query={query} title />
                   </span>
@@ -184,7 +181,7 @@ export const CommandPalette = React.memo(function CommandPalette({
           )}
         </div>
 
-        <div className="palette-footer">
+        <div className="palette-footer split-row">
           <span>↑↓ navigate · Enter open · Esc close</span>
           <button
             type="button"

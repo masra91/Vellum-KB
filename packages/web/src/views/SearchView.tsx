@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { PageHeader } from '../components/PageHeader';
 import { EmptyState, ErrorBanner } from '../components/Feedback';
-import { SearchField, SensitivityFilter } from '../components/Filters';
+import { FilterChips, SearchField, SensitivityFilter } from '../components/Filters';
 import type { SearchHitItem, SensitivityLabel } from '@vellum/core';
 import { useSearch, type ResultKind } from '../lib/useSearch';
-import { HitPills, HitText, KindChips } from '../components/SearchResults';
+import { HitPills, HitText } from '../components/SearchResults';
 import { IconShield } from '../components/Icons';
 
 interface SearchViewProps {
@@ -58,7 +58,7 @@ export const SearchView = React.memo(function SearchView({ spaceId, initialQuery
           <SensitivityFilter value={sensitivityFilter} onChange={setSensitivityFilter} minWidth={160} />
         </div>
 
-        <KindChips label="Result kind filter" labels={KIND_LABELS} kind={kindFilter} onChange={setKindFilter} />
+        <FilterChips label="Result kind filter" labels={KIND_LABELS} value={kindFilter} onChange={setKindFilter} />
       </div>
 
       {error && (
@@ -85,27 +85,26 @@ export const SearchView = React.memo(function SearchView({ spaceId, initialQuery
           Try clearing a filter or searching for a person, system, or measurement like &ldquo;Substation 4&rdquo; or &ldquo;glycol&rdquo;.
         </EmptyState>
       ) : (
-        <div className="claims-list">
+        <div className="claims-list stack">
           {filteredHits.map((hit) => (
             <button
               key={`${hit.kind}-${hit.id}`}
               type="button"
-              className="vellum-card vellum-card--lift claim-card"
-              style={{ textAlign: 'left', cursor: 'pointer', width: '100%' }}
+              className="vellum-card vellum-card--lift claim-card stack"
               onClick={() => onSelectHit(hit)}
             >
-              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+              <div className="split-row wrap">
+                <div className="chip-group">
                   <HitPills hit={hit} showSuperseded />
                 </div>
-                <span className="font-mono" style={{ fontSize: '0.72rem', color: 'var(--stone)' }}>
+                <span className="font-mono mono-caption">
                   {hit.id}
                 </span>
               </div>
               <p className="claim-card__statement" style={{ fontFamily: hit.kind === 'entity' ? 'var(--voice)' : undefined }}>
                 <HitText hit={hit} query={query} title />
               </p>
-              <p style={{ margin: 0, fontSize: '0.83rem', color: 'var(--stone)', lineHeight: 1.5 }}>
+              <p className="record-summary">
                 <HitText hit={hit} query={query} />
               </p>
             </button>

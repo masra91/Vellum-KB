@@ -36,7 +36,8 @@ export function useFocusTrap(
 
     const focusTimer = window.setTimeout(() => {
       const container = containerRef.current;
-      if (!container) return;
+      // A fast click or Tab may have already placed focus in another field.
+      if (!container || container.contains(document.activeElement)) return;
       const preferred = initialFocusRef?.current;
       if (preferred && !preferred.hasAttribute('disabled')) {
         preferred.focus();
@@ -85,4 +86,17 @@ export function useFocusTrap(
       if (previousFocus?.isConnected && typeof previousFocus.focus === 'function') previousFocus.focus();
     };
   }, [active, containerRef, initialFocusRef]);
+}
+
+export function useEscape(active: boolean, close: () => void, preventDefault = false) {
+  useEffect(() => {
+    if (!active) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (preventDefault) e.preventDefault();
+      close();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [active, close, preventDefault]);
 }

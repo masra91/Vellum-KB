@@ -1,25 +1,7 @@
 import { memo } from 'react';
 import type { SearchHitItem } from '@vellum/core';
 import { splitHighlight, splitSnippet } from '../lib/format';
-import type { ResultKind } from '../lib/useSearch';
 import { EntityKindPill, ReviewStatePill, SensitivityPill } from './Pills';
-
-export function KindChips({ label, labels, kind, onChange }: {
-  label: string;
-  labels: Record<ResultKind, string>;
-  kind: ResultKind;
-  onChange: (kind: ResultKind) => void;
-}) {
-  return (
-    <div className="chip-group" role="group" aria-label={label}>
-      {(['all', 'entity', 'claim', 'source'] as const).map((k) => (
-        <button key={k} type="button" className="filter-chip" aria-pressed={kind === k} onClick={() => onChange(k)}>
-          {labels[k]}
-        </button>
-      ))}
-    </div>
-  );
-}
 
 export const HitPills = memo(function HitPills({ hit, showSuperseded }: {
   hit: SearchHitItem;

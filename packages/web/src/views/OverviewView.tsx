@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import type { AppViewId } from '../App';
 import { EmptyState } from '../components/Feedback';
 import type { GraphResponse, ReviewRecord, ViewerOverviewResponse } from '@vellum/core';
 import { formatRelativeTime, getKindStyle } from '../lib/format';
@@ -7,17 +8,6 @@ import { graphLayout } from '../lib/graphLayout';
 import { IconArrowRight, IconPlus } from '../components/Icons';
 import { MetricCard } from '../components/MetricCard';
 import { AuditOutcomePill, ReviewKindPill } from '../components/Pills';
-
-export type AppViewId =
-  | 'overview'
-  | 'graph'
-  | 'search'
-  | 'sources'
-  | 'claims'
-  | 'reviews'
-  | 'queue'
-  | 'audit'
-  | 'signin';
 
 interface OverviewViewProps {
   overview: ViewerOverviewResponse;
@@ -52,21 +42,16 @@ export const OverviewView = React.memo(function OverviewView({
     }));
     const placed: Array<{ x: number; y: number }> = [];
     const labeledIds = new Set<string>();
-    const ranked = [...miniNodes].sort(
-      (a, b) =>
-        (b.reviewState === 'disputed' ? 10 : 0) +
-        b.claimCount -
-        ((a.reviewState === 'disputed' ? 10 : 0) + a.claimCount),
-    );
-    for (const n of ranked) {
+    const priority = (node: typeof miniNodes[number]) =>
+      node.claimCount + (node.reviewState === 'disputed' ? 10 : 0);
+    for (const n of [...miniNodes].sort((a, b) => priority(b) - priority(a))) {
       if (labeledIds.size >= 7) break;
-      const collides = placed.some((p) => Math.abs(p.x - n.x) < 130 && Math.abs(p.y - n.y) < 28);
-      const nearNode = miniNodes.some((p) =>
-        p.id !== n.id && Math.abs(p.x - n.x) < 72 && Math.abs(p.y - n.y - 18) < 18);
-      if (!collides && !nearNode && n.x > 64 && n.x < 616 && n.y < 292) {
-        labeledIds.add(n.id);
-        placed.push(n);
-      }
+      if (n.x <= 64 || n.x >= 616 || n.y >= 292) continue;
+      if (placed.some((p) => Math.abs(p.x - n.x) < 130 && Math.abs(p.y - n.y) < 28)) continue;
+      if (miniNodes.some((p) =>
+        p.id !== n.id && Math.abs(p.x - n.x) < 72 && Math.abs(p.y - n.y - 18) < 18)) continue;
+      labeledIds.add(n.id);
+      placed.push(n);
     }
     return { miniNodes, nodeById: indexById(miniNodes), labeledIds };
   }, [graph]);
@@ -137,12 +122,12 @@ export const OverviewView = React.memo(function OverviewView({
       {/* Bento: Mini Interactive Graph Preview + Needs-Your-Decision Spotlight */}
       <div className="overview-bento">
         <section className="vellum-card vellum-card--pad" aria-labelledby="mini-graph-heading">
-          <div className="section-head">
+          <div className="section-head split-row">
             <div>
               <h2 id="mini-graph-heading" className="section-head__title">
                 Knowledge Graph Preview
               </h2>
-              <p style={{ margin: '2px 0 0', fontSize: '0.78rem', color: 'var(--stone)' }}>
+              <p className="section-head__desc">
                 Click any node to inspect its verified claims, quotes, and connections
               </p>
             </div>
@@ -188,7 +173,6 @@ export const OverviewView = React.memo(function OverviewView({
                   <g
                     key={node.id}
                     transform={`translate(${node.x}, ${node.y})`}
-                    style={{ cursor: 'pointer' }}
                     tabIndex={0}
                     role="button"
                     aria-label={`Inspect ${node.name}`}
@@ -240,7 +224,7 @@ export const OverviewView = React.memo(function OverviewView({
 
         {/* Needs-Your-Decision Spotlight */}
         <section className="vellum-card vellum-card--pad" aria-labelledby="spotlight-heading">
-          <div className="section-head">
+          <div className="section-head split-row">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <h2 id="spotlight-heading" className="section-head__title">
                 Needs Your Decision
@@ -259,12 +243,12 @@ export const OverviewView = React.memo(function OverviewView({
               No open contradictions, merges, or pending agent drafts require your sign-off.
             </EmptyState>
           ) : (
-            <div className="spotlight-list">
+            <div className="spotlight-list stack">
               {openReviews.slice(0, 3).map((rev) => (
                 <button
                   key={rev.id}
                   type="button"
-                  className="spotlight-item"
+                  className="spotlight-item stack"
                   onClick={() => onNavigate('reviews')}
                 >
                   <div className="spotlight-item__meta">
@@ -282,12 +266,12 @@ export const OverviewView = React.memo(function OverviewView({
 
       {/* Recent Audit Trail Preview */}
       <section className="vellum-card vellum-card--pad" aria-labelledby="recent-audit-heading">
-        <div className="section-head">
+        <div className="section-head split-row">
           <div>
             <h2 id="recent-audit-heading" className="section-head__title">
               Recent Audit Trail
             </h2>
-            <p style={{ margin: '2px 0 0', fontSize: '0.78rem', color: 'var(--stone)' }}>
+            <p className="section-head__desc">
               Every read, ingest, review decision, and queue transition records an immutable “Why”
             </p>
           </div>
@@ -296,7 +280,7 @@ export const OverviewView = React.memo(function OverviewView({
           </button>
         </div>
 
-        <div className="audit-preview-list">
+        <div className="audit-preview-list stack">
           {overview.recentAudit.map((entry) => (
             <div key={entry.id} className="audit-preview-row">
               <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>

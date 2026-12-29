@@ -13,7 +13,7 @@ import { SensitivityPill } from '../components/Pills';
 interface SignInViewProps {
   session: SessionInfo;
   onNotify: (msg: string) => void;
-  onSignOut: () => Promise<{ ok: boolean; error?: string }>;
+  onSignOut: () => Promise<string | null>;
 }
 
 function formatAuthMethod(method: AuthProvider): string {
@@ -38,25 +38,20 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
 
+  const live = session.mode === 'live';
+
   function handleProviderAction(provider: FederatedProviderStatus['provider']) {
     setActiveProvider(provider);
-    if (session.mode === 'live') {
-      window.location.assign(getAuthLoginUrl(provider));
-      return;
-    }
-    onNotify(
-      `Standalone synthetic preview has no live OIDC server (live mode navigates to ${getAuthLoginUrl(provider)}).`,
-    );
+    const url = getAuthLoginUrl(provider);
+    if (live) window.location.assign(url);
+    else onNotify(`Standalone synthetic preview has no live OIDC server (live mode navigates to ${url}).`);
   }
 
   async function handleSignOut() {
     setSigningOut(true);
     setSignOutError(null);
     try {
-      const res = await onSignOut();
-      if (!res.ok) {
-        setSignOutError(res.error ?? 'Sign-out failed on the server. Your session was not cleared.');
-      }
+      setSignOutError(await onSignOut());
     } catch (err) {
       setSignOutError(errorMessage(err, 'Sign-out failed on the server.'));
     } finally {
@@ -64,14 +59,13 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
     }
   }
 
-  const isSignedIn = session.authenticated && session.principal !== null;
-  const principal = session.principal;
+  const principal = session.authenticated ? session.principal : null;
 
   return (
     <div className="view-enter">
       <PageHeader
         eyebrow="Identity &amp; Scoped Access"
-        title={isSignedIn ? 'Account, Sign-In & MCP Tokens' : 'Sign in to Vellum'}
+        title={principal ? 'Account, Sign-In & MCP Tokens' : 'Sign in to Vellum'}
         subtitle="Microsoft-first federated OIDC/PKCE authentication with Google and Apple ready to plug in, fail-closed to your single-user allowlist."
       >
         <div className="page-header__actions">
@@ -80,14 +74,14 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
             Single-user allowlist · Fail-closed
           </span>
           <span className="pill pill--mono pill--slate">
-            {session.mode === 'live' ? 'Live @vellum/mcp-server' : 'Standalone synthetic study'}
+            {live ? 'Live @vellum/mcp-server' : 'Standalone synthetic study'}
           </span>
         </div>
       </PageHeader>
 
       <div className="signin-grid">
         {/* Left: Calm Warm-Vellum Sign-In Card */}
-        <section className="vellum-card auth-card" aria-labelledby="auth-card-heading">
+        <section className="vellum-card auth-card stack" aria-labelledby="auth-card-heading">
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <div
               style={{
@@ -105,11 +99,11 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
               <LatticeMark size={26} />
             </div>
             <div>
-              <h2 id="auth-card-heading" className="font-voice" style={{ margin: 0, fontSize: '1.25rem' }}>
-                {isSignedIn ? 'Active Vellum Session' : 'Sign in to Vellum'}
+              <h2 id="auth-card-heading" style={{ fontSize: '1.25rem' }}>
+                {principal ? 'Active Vellum Session' : 'Sign in to Vellum'}
               </h2>
               <p style={{ margin: '2px 0 0', fontSize: '0.8rem', color: 'var(--stone)' }}>
-                {isSignedIn && principal ? (
+                {principal ? (
                   <>
                     Signed in as <strong>{principal.displayName}</strong> via{' '}
                     <span className="font-mono">{formatAuthMethod(principal.authMethod)}</span>
@@ -121,7 +115,7 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
             </div>
           </div>
 
-          {!isSignedIn && (
+          {!principal && (
             <div className="notice-banner notice-banner--ember" role="status">
               <IconShield size={15} />
               <span>
@@ -130,7 +124,7 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
             </div>
           )}
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div className="stack">
             {ALL_FEDERATED_PROVIDERS.map(({ provider, label, primary }) => {
               const Icon = providerIcons[provider];
               const configured = session.providers.find((p) => p.provider === provider)?.configured;
@@ -143,7 +137,7 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
                   </span>
                   <span className={primary ? 'pill pill--mono' : 'pill pill--stone'}
                     style={primary ? { background: 'rgba(255,255,255,0.16)', color: 'inherit' } : undefined}>
-                    {configured ? 'Enabled' : primary && session.mode !== 'live' ? 'Primary' : 'Not configured'}
+                    {configured ? 'Enabled' : primary && !live ? 'Primary' : 'Not configured'}
                   </span>
                 </button>
               );
@@ -154,9 +148,9 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
             <ErrorBanner>{signOutError}</ErrorBanner>
           )}
 
-          {isSignedIn && (
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-              <span className="font-mono" style={{ fontSize: '0.72rem', color: 'var(--stone)' }}>
+          {principal && (
+            <div className="split-row">
+              <span className="font-mono mono-caption">
                 CSRF header: X-CSRF-Token · Login: /auth/login/:provider
               </span>
               <button
@@ -170,12 +164,12 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
             </div>
           )}
 
-          {isSignedIn && principal && (
+          {principal && (
             <div
-              className="vellum-card vellum-card--recessed"
-              style={{ padding: '13px 15px', display: 'flex', flexDirection: 'column', gap: 8 }}
+              className="vellum-card vellum-card--recessed stack"
+              style={{ padding: '13px 15px', gap: 8 }}
             >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <div className="split-row">
                 <span style={{ fontSize: '0.78rem', fontWeight: 600 }}>Active Principal Context</span>
                 <SensitivityPill value={principal.maxSensitivity} />
               </div>
@@ -185,16 +179,13 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
                   ['Auth Method', principal.authMethod],
                   ['Tenant', principal.tenantId],
                   ['Connection', principal.connectionId],
+                  ['Allowed Spaces', principal.allowedSpaces.join(', ')],
                 ].map(([label, value]) => (
-                  <div key={label}>
+                  <div key={label} style={label === 'Allowed Spaces' ? { gridColumn: '1 / -1' } : undefined}>
                     <div style={{ color: 'var(--stone)', fontSize: '0.69rem' }}>{label}</div>
                     <div className="font-mono">{value}</div>
                   </div>
                 ))}
-                <div style={{ gridColumn: '1 / -1' }}>
-                  <div style={{ color: 'var(--stone)', fontSize: '0.69rem' }}>Allowed Spaces</div>
-                  <div className="font-mono">{principal.allowedSpaces.join(', ')}</div>
-                </div>
               </div>
             </div>
           )}
@@ -209,45 +200,44 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
         </section>
 
         {/* Right: Scoped MCP Connection Tokens Summary (ZERO real secrets) */}
-        <section className="vellum-card auth-card" aria-labelledby="tokens-heading">
+        <section className="vellum-card auth-card stack" aria-labelledby="tokens-heading">
           <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
             <div>
-              <h2 id="tokens-heading" className="font-voice" style={{ margin: 0, fontSize: '1.22rem' }}>
+              <h2 id="tokens-heading" style={{ fontSize: '1.22rem' }}>
                 Scoped MCP Connection Tokens
               </h2>
               <p style={{ margin: '3px 0 0', fontSize: '0.8rem', color: 'var(--stone)' }}>
                 Only SHA-256 digests are persisted on the server. Raw bearer secrets are never stored or rendered.
               </p>
             </div>
-            {session.mode === 'synthetic' && (
-              <span className="pill pill--mono pill--viridian">{session.tokens.length} demo</span>
-            )}
-            {session.mode === 'live' && (
+            {live ? (
               <span className="pill pill--mono pill--slate">Server-managed</span>
+            ) : (
+              <span className="pill pill--mono pill--viridian">{session.tokens.length} demo</span>
             )}
           </div>
 
-          {session.mode === 'live' && session.tokens.length === 0 ? (
-            <div className="vellum-card vellum-card--recessed" style={{ padding: '18px 18px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {live && session.tokens.length === 0 ? (
+            <div className="vellum-card vellum-card--recessed stack" style={{ padding: '18px 18px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: '0.88rem' }}>
                 <IconShield size={16} />
                 <span>Server-side hashed token registry</span>
               </div>
-              <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--ink-2)', lineHeight: 1.55 }}>
+              <p style={{ fontSize: '0.84rem', color: 'var(--ink-2)', lineHeight: 1.55 }}>
                 Managed server-side via hashed connection token table — raw tokens are never exposed to the browser.
               </p>
-              <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--stone)', lineHeight: 1.5 }}>
+              <p style={{ fontSize: '0.78rem', color: 'var(--stone)', lineHeight: 1.5 }}>
                 Agent connections authenticate directly to <code className="font-mono">/mcp</code> using OAuth 2.1 or scoped bearer tokens verified via SHA-256 + timing-safe comparison.
               </p>
             </div>
           ) : (
-            <div className="token-list">
+            <div className="token-list stack">
               {session.tokens.map((tok) => (
-                <article key={tok.connectionId} className="token-item">
-                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <article key={tok.connectionId} className="token-item stack">
+                  <div className="split-row wrap">
                     <div>
                       <div style={{ fontWeight: 600, fontSize: '0.88rem' }}>{tok.label}</div>
-                      <div className="font-mono" style={{ fontSize: '0.72rem', color: 'var(--stone)' }}>
+                      <div className="font-mono mono-caption">
                         {tok.connectionId} · {tok.hashPrefix}
                       </div>
                     </div>
@@ -259,7 +249,7 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
                     </div>
                   </div>
 
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                  <div className="tag-list">
                     {tok.scopes.map((sc) => (
                       <span key={sc} className="pill pill--mono pill--slate">
                         {sc}
