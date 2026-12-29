@@ -5,7 +5,7 @@ import { deterministicEval, intactFence, rankHits } from '../src/deterministicEv
 import { generateCorpus } from '../src/generator.js';
 import { startHarness } from '../src/harness.js';
 import { assertMcpOnlyTools, assertNoLeaks, EVAL_TOOLS, connectMcp, READ_TOOLS } from '../src/mcpClient.js';
-import { compactBaseline, diffBaseline, markdown, scorecard, separation, type Manifest } from '../src/scorecard.js';
+import { compactBaseline, diffBaseline, markdown, retrieval, scorecard, separation, type Manifest } from '../src/scorecard.js';
 import { classes, MAIN } from '../src/types.js';
 
 describe('retrieval metrics and guards', () => {
@@ -15,6 +15,9 @@ describe('retrieval metrics and guards', () => {
     expect(rankHits(hits, ['c'])).toMatchObject({ rank: 3, recall: [0,1,1] });
     expect(rankHits([], ['a'])).toMatchObject({ rank: 0, recall: [0,0,0] });
     expect(rankHits(hits, []).rank).toBeNull();
+    expect(retrieval([rankHits(hits, ['a','c']), rankHits(hits, [])])).toEqual({
+      questions: 2, ranked: 1, r1: 0.5, r5: 1, r10: 1, mrr: 1,
+    });
     expect(separation([1, 2], [1])).toBe(0.75);
     expect(() => separation([], [1])).toThrow();
   });
