@@ -5,7 +5,7 @@ import { errorMessage } from '../lib/errors';
 import { vellumClient } from '../api/client';
 import { formatBytes } from '../lib/format';
 import { EXTRACTION_LABELS, isFileSource, FILE_ACCEPT, fileMime, fileProblem } from '../lib/sourceFiles';
-import { useFocusTrap } from '../lib/useFocusTrap';
+import { useEscape, useFocusTrap } from '../lib/useFocusTrap';
 import { IconClose, IconSources, IconUpload } from './Icons';
 import { TabList } from './TabList';
 
@@ -73,18 +73,10 @@ export const AddSourceModal = React.memo(function AddSourceModal({
 
   useFocusTrap(open, panelRef, titleInputRef);
 
+  useEscape(open && !submitting, onClose);
   useEffect(() => {
-    if (!open) {
-      setDragging(false);
-      return;
-    }
-    if (submitting) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose, submitting]);
+    if (!open) setDragging(false);
+  }, [open]);
 
   const issue = upload && file ? fileProblem(file) : null;
   useEffect(() => {

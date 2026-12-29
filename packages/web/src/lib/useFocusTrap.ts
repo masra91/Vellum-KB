@@ -86,3 +86,16 @@ export function useFocusTrap(
     };
   }, [active, containerRef, initialFocusRef]);
 }
+
+export function useEscape(active: boolean, close: () => void, preventDefault = false) {
+  useEffect(() => {
+    if (!active) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (preventDefault) e.preventDefault();
+      close();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [active, close, preventDefault]);
+}

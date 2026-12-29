@@ -5,7 +5,7 @@ import { errorMessage, isAbortError } from '../lib/errors';
 import { vellumClient } from '../api/client';
 import { formatBytes, formatShortDate } from '../lib/format';
 import { isFileSource, isRasterImage } from '../lib/sourceFiles';
-import { useFocusTrap } from '../lib/useFocusTrap';
+import { useEscape, useFocusTrap } from '../lib/useFocusTrap';
 import { IconClose, IconDownload, IconShield } from './Icons';
 import { SourcePills } from './Pills';
 import { TabList } from './TabList';
@@ -150,13 +150,7 @@ export const SourceReaderDrawer = React.memo(function SourceReaderDrawer({
     return () => controller.abort();
   }, [spaceId, sourceId]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  useEscape(true, onClose);
 
   return (
     <div

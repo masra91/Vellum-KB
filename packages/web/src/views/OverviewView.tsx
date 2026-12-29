@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import type { AppViewId } from '../App';
 import { EmptyState } from '../components/Feedback';
 import type { GraphResponse, ReviewRecord, ViewerOverviewResponse } from '@vellum/core';
 import { formatRelativeTime, getKindStyle } from '../lib/format';
@@ -7,17 +8,6 @@ import { graphLayout } from '../lib/graphLayout';
 import { IconArrowRight, IconPlus } from '../components/Icons';
 import { MetricCard } from '../components/MetricCard';
 import { AuditOutcomePill, ReviewKindPill } from '../components/Pills';
-
-export type AppViewId =
-  | 'overview'
-  | 'graph'
-  | 'search'
-  | 'sources'
-  | 'claims'
-  | 'reviews'
-  | 'queue'
-  | 'audit'
-  | 'signin';
 
 interface OverviewViewProps {
   overview: ViewerOverviewResponse;

@@ -1,17 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type {
-  AuditQueryResult,
-  ClaimRecord,
-  EntityRecord,
-  GraphResponse,
-  QueueStats,
-  ReviewRecord,
-  SearchHitItem,
-  SourceRecord,
-  SpaceRecord,
-  ViewerOverviewResponse,
-  WorkItem,
-} from '@vellum/core';
+import type { ReviewRecord, SearchHitItem, SpaceRecord } from '@vellum/core';
 import { errorMessage, isAbortError } from './lib/errors';
 import { vellumClient } from './api/client';
 import type { SessionInfo } from './data/syntheticFallback';
@@ -36,30 +24,35 @@ import {
 import { LatticeMark } from './components/LatticeMark';
 import { SourceReaderDrawer } from './components/SourceReaderDrawer';
 import { ErrorBanner } from './components/Feedback';
-import { useFocusTrap } from './lib/useFocusTrap';
-import { AuditView } from './views/AuditView';
+import { useEscape, useFocusTrap } from './lib/useFocusTrap';
+import { AuditView, AUDIT_PAGE_LIMIT } from './views/AuditView';
 import { EntitiesClaimsView, type EntitiesClaimsTab } from './views/EntitiesClaimsView';
 import { GraphView } from './views/GraphView';
-import { OverviewView, type AppViewId } from './views/OverviewView';
+import { OverviewView } from './views/OverviewView';
 import { QueueView } from './views/QueueView';
 import { ReviewsView } from './views/ReviewsView';
 import { SearchView } from './views/SearchView';
 import { SignInView } from './views/SignInView';
 import { SourcesView } from './views/SourcesView';
 
-interface SpaceBundle {
-  spaceId: string;
-  overview: ViewerOverviewResponse;
-  graph: GraphResponse;
-  sources: SourceRecord[];
-  sourcesWithheld: number;
-  entities: EntityRecord[];
-  claims: ClaimRecord[];
-  openReviews: ReviewRecord[];
-  resolvedReviews: ReviewRecord[];
-  queueStats: QueueStats;
-  queueItems: WorkItem[];
-  auditResult: AuditQueryResult;
+async function readSpace(spaceId: string, signal: AbortSignal) {
+  const [overview, graph, { sources, withheldCount }, { entities }, { claims }, reviews, queue, auditResult] =
+    await Promise.all([
+      vellumClient.getOverview(spaceId, signal),
+      vellumClient.getGraph(spaceId, signal),
+      vellumClient.listSources(spaceId, signal),
+      vellumClient.listEntities(spaceId, signal),
+      vellumClient.listClaims(spaceId, { signal }),
+      vellumClient.listReviews(spaceId, undefined, signal),
+      vellumClient.getQueue(spaceId, undefined, signal),
+      vellumClient.queryAudit({ spaceId, limit: AUDIT_PAGE_LIMIT }, signal),
+    ]);
+  const openReviews: ReviewRecord[] = [];
+  const resolvedReviews: ReviewRecord[] = [];
+  for (const review of reviews) {
+    (review.status === 'open' ? openReviews : resolvedReviews).push(review);
+  }
+  return { spaceId, overview, graph, sources, withheldCount, entities, claims, openReviews, resolvedReviews, queue, auditResult };
 }
 
 const NAV_ITEMS = [
@@ -73,15 +66,17 @@ const NAV_ITEMS = [
   { id: 'audit', label: 'Audit Explorer', icon: <IconAudit /> },
 ] as const;
 
+export type AppViewId = typeof NAV_ITEMS[number]['id'] | 'signin';
+type RouteOptions = { tab?: EntitiesClaimsTab; entity?: string };
+
 const VALID_VIEWS = new Set<string>([...NAV_ITEMS.map(({ id }) => id), 'signin']);
 
-function readHashRoute(): { view: AppViewId; tab?: EntitiesClaimsTab; entity?: string } {
+function readHashRoute(): { view: AppViewId } & RouteOptions {
   if (typeof window === 'undefined') return { view: 'overview' };
   const raw = window.location.hash.replace(/^#\/?/, '');
-  if (!raw) return { view: 'overview' };
   const [pathPart, queryPart] = raw.split('?');
   const view = VALID_VIEWS.has(pathPart) ? (pathPart as AppViewId) : 'overview';
-  const params = new URLSearchParams(queryPart ?? '');
+  const params = new URLSearchParams(queryPart);
   const tabParam = params.get('tab');
   const tab: EntitiesClaimsTab | undefined =
     tabParam === 'entities' || tabParam === 'claims' || tabParam === 'contradictions'
@@ -98,33 +93,26 @@ export const App: React.FC = () => {
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(initialRoute.entity ?? null);
   const [searchSeed, setSearchSeed] = useState('');
 
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    if (typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark') {
-      return 'dark';
-    }
-    return 'light';
-  });
+  const [theme, setTheme] = useState<'light' | 'dark'>(() =>
+    typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
 
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [spaces, setSpaces] = useState<SpaceRecord[]>([]);
   const [spaceId, setSpaceId] = useState<string>('');
-  const [loadedBundle, setBundle] = useState<SpaceBundle | null>(null);
+  const [loadedBundle, setBundle] = useState<Awaited<ReturnType<typeof readSpace>> | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [addSourceOpen, setAddSourceOpen] = useState(false);
   const [readerSourceId, setReaderSourceId] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
-    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia('(max-width: 800px)').matches
-      : false,
-  );
+  const [mobileQuery] = useState(() => typeof window === 'undefined' ? null : window.matchMedia?.('(max-width: 800px)'));
+  const [isMobileViewport, setIsMobileViewport] = useState(mobileQuery?.matches ?? false);
+  const sidebarHidden = isMobileViewport && !mobileNavOpen;
   const [markThinking, setMarkThinking] = useState(false);
   const [toast, notify] = useState<string | null>(null);
   const [sessionGen, setSessionGen] = useState(0);
 
-  const loadGenRef = useRef(0);
   const sessionGenRef = useRef(0);
   const activeSpaceRef = useRef('');
   const loadAbortRef = useRef<AbortController | null>(null);
@@ -144,16 +132,15 @@ export const App: React.FC = () => {
 
   // Track mobile viewport for sidebar inertness
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mq = window.matchMedia('(max-width: 800px)');
+    if (!mobileQuery) return;
     const onChange = (e: MediaQueryListEvent) => {
       setIsMobileViewport(e.matches);
       if (!e.matches) setMobileNavOpen(false);
     };
-    setIsMobileViewport(mq.matches);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, []);
+    setIsMobileViewport(mobileQuery.matches);
+    mobileQuery.addEventListener('change', onChange);
+    return () => mobileQuery.removeEventListener('change', onChange);
+  }, [mobileQuery]);
 
   useFocusTrap(mobileNavOpen, sidebarRef);
 
@@ -162,18 +149,7 @@ export const App: React.FC = () => {
     mobileMenuBtnRef.current?.focus();
   }, []);
 
-  // Escape closes mobile drawer and restores focus to mobile menu trigger
-  useEffect(() => {
-    if (!mobileNavOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        closeMobileNav();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [mobileNavOpen, closeMobileNav]);
+  useEscape(mobileNavOpen, closeMobileNav, true);
 
   const loadSpaceData = useCallback(async (targetSpaceId: string) => {
     if (!targetSpaceId) return;
@@ -181,55 +157,18 @@ export const App: React.FC = () => {
     loadAbortRef.current?.abort();
     const controller = new AbortController();
     loadAbortRef.current = controller;
-    const gen = ++loadGenRef.current;
-
+    const { signal } = controller;
     setLoadError(null);
-
     try {
-      const [overview, graph, srcRes, entRes, clmRes, reviews, queueRes, auditResult] =
-        await Promise.all([
-          vellumClient.getOverview(targetSpaceId, controller.signal),
-          vellumClient.getGraph(targetSpaceId, controller.signal),
-          vellumClient.listSources(targetSpaceId, controller.signal),
-          vellumClient.listEntities(targetSpaceId, controller.signal),
-          vellumClient.listClaims(targetSpaceId, { signal: controller.signal }),
-          vellumClient.listReviews(targetSpaceId, undefined, controller.signal),
-          vellumClient.getQueue(targetSpaceId, undefined, controller.signal),
-          vellumClient.queryAudit({ spaceId: targetSpaceId, limit: 50 }, controller.signal),
-        ]);
-
-      if (gen !== loadGenRef.current || controller.signal.aborted) {
-        return;
-      }
-
-      const openReviews: ReviewRecord[] = [];
-      const resolvedReviews: ReviewRecord[] = [];
-      for (const review of reviews) {
-        (review.status === 'open' ? openReviews : resolvedReviews).push(review);
-      }
-      setBundle({
-        spaceId: targetSpaceId,
-        overview,
-        graph,
-        sources: srcRes.sources,
-        sourcesWithheld: srcRes.withheldCount,
-        entities: entRes.entities,
-        claims: clmRes.claims,
-        openReviews,
-        resolvedReviews,
-        queueStats: queueRes.stats,
-        queueItems: queueRes.items,
-        auditResult,
-      });
+      const data = await readSpace(targetSpaceId, signal);
+      if (!signal.aborted) setBundle(data);
     } catch (err) {
-      if (gen !== loadGenRef.current || controller.signal.aborted || isAbortError(err)) {
-        return;
-      }
+      if (signal.aborted || isAbortError(err)) return;
       setLoadError(errorMessage(err, 'Unable to load space data from server.'));
     }
   }, []);
 
-  // Bootstrap session + spaces ONCE (space bundle is loaded by the single effect below)
+  // Bootstrap the session before loading the selected space.
   useEffect(() => {
     const controller = new AbortController();
     void (async () => {
@@ -265,14 +204,11 @@ export const App: React.FC = () => {
     return () => controller.abort();
   }, []);
 
-  // Single deduplicated space loader: triggers once on initial auth+spaceId and whenever spaceId switches
   useEffect(() => {
     if (!session?.authenticated || !spaceId) return;
     setBundle(null);
     void loadSpaceData(spaceId);
-    return () => {
-      loadAbortRef.current?.abort();
-    };
+    return () => loadAbortRef.current?.abort();
   }, [session?.authenticated, spaceId, loadSpaceData]);
 
   // Sync theme to document root & localStorage
@@ -289,17 +225,20 @@ export const App: React.FC = () => {
     }
   }, [theme]);
 
-  // Sync hash changes (browser back/forward or deep-link)
+  const applyRoute = useCallback((nextView: AppViewId, opts?: RouteOptions) => {
+    setView(nextView);
+    if (opts?.tab) setClaimsTab(opts.tab);
+    setSelectedEntityId(opts?.entity ?? null);
+  }, []);
+
   useEffect(() => {
     const onHash = () => {
-      const parsed = readHashRoute();
-      setView(parsed.view);
-      if (parsed.tab) setClaimsTab(parsed.tab);
-      setSelectedEntityId(parsed.entity ?? null);
+      const route = readHashRoute();
+      applyRoute(route.view, route);
     };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
-  }, []);
+  }, [applyRoute]);
 
   // Global ⌘K / Ctrl+K shortcut for instant Command Palette (only when signed in with an active space)
   useLayoutEffect(() => {
@@ -324,10 +263,8 @@ export const App: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [markThinking]);
 
-  const navigate = useCallback((nextView: AppViewId, opts?: { tab?: EntitiesClaimsTab; entity?: string }) => {
-    setView(nextView);
-    if (opts?.tab) setClaimsTab(opts.tab);
-    setSelectedEntityId(opts?.entity ?? null);
+  const navigate = useCallback((nextView: AppViewId, opts?: RouteOptions) => {
+    applyRoute(nextView, opts);
     setMobileNavOpen(false);
     if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) setMarkThinking(true);
 
@@ -339,13 +276,12 @@ export const App: React.FC = () => {
     if (window.location.hash !== targetHash) {
       window.history.replaceState(null, '', targetHash);
     }
-  }, []);
+  }, [applyRoute]);
 
   // Invalidate old requests immediately, before the next space's effects run.
   const resetSpace = useCallback((nextId: string) => {
     loadAbortRef.current?.abort();
     loadAbortRef.current = null;
-    loadGenRef.current += 1;
     activeSpaceRef.current = nextId;
     setSpaceId(nextId);
     setBundle(null);
@@ -357,12 +293,12 @@ export const App: React.FC = () => {
     notify(null);
   }, []);
 
-  const handleSignOut = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+  const handleSignOut = useCallback(async () => {
     const res = await vellumClient.logout();
     if (!res.ok) {
       const errMsg = res.error ?? 'Sign-out failed on the server.';
       notify(errMsg);
-      return { ok: false, error: errMsg };
+      return errMsg;
     }
 
     sessionGenRef.current += 1;
@@ -370,23 +306,14 @@ export const App: React.FC = () => {
     setSpaces([]);
     resetSpace('');
 
-    setSession((prev) =>
-      prev
-        ? {
-            ...prev,
-            authenticated: false,
-            principal: null,
-            tokens: [],
-          }
-        : null,
-    );
+    setSession((prev) => prev && { ...prev, authenticated: false, principal: null, tokens: [] });
     navigate('signin');
     notify(
       res.mode === 'live'
         ? 'Signed out and cleared local session state.'
         : 'Signed out of standalone synthetic session.',
     );
-    return { ok: true };
+    return null;
   }, [navigate, resetSpace]);
 
   const handleSelectSearchHit = useCallback(
@@ -440,12 +367,12 @@ export const App: React.FC = () => {
     navigate(view);
   }
 
-  const ocrWork = useMemo(() => readerSourceId ? bundle?.queueItems.find((item) =>
+  const ocrWork = useMemo(() => readerSourceId ? bundle?.queue.items.find((item) =>
     item.type === 'extract_text' && item.inputRefs.includes(readerSourceId) &&
     (item.status === 'queued' || item.status === 'leased')) : undefined, [bundle, readerSourceId]);
 
   const reviewCount = bundle?.openReviews.length ?? 0;
-  const queue = bundle?.queueStats;
+  const queue = bundle?.queue.stats;
   const activeCount = queue ? queue.queued + queue.leased : 0;
   const navItems = useMemo(() => NAV_ITEMS.map((item) => {
     let badge;
@@ -466,14 +393,10 @@ export const App: React.FC = () => {
   }), [isAuthenticated, view, navigate, reviewCount, queue, activeCount]);
 
   const displayName = session?.principal?.displayName ?? 'Signed Out';
-  const initials = isAuthenticated
-    ? displayName
-        .split(' ')
-        .map((p) => p[0])
-        .slice(0, 2)
-        .join('')
-        .toUpperCase()
-    : 'SO';
+  const initials = isAuthenticated ? displayName.split(' ', 2).map((p) => p[0]).join('').toUpperCase() : 'SO';
+  const spaceKey = `${sessionGen}:${spaceId}`;
+  const spaceName = activeSpace?.name ?? spaceId;
+  const mutations = { spaceId, onError: onMutationError, onSuccess: onMutationSuccess };
 
   return (
     <div className="app-shell">
@@ -485,16 +408,15 @@ export const App: React.FC = () => {
         />
       )}
 
-      {/* Left Warm-Vellum Sidebar (248px desktop, slide-over drawer on mobile) */}
       <aside
         id="primary-navigation"
         ref={sidebarRef}
-        inert={isMobileViewport && !mobileNavOpen}
+        inert={sidebarHidden}
         role={mobileNavOpen ? 'dialog' : undefined}
         aria-modal={mobileNavOpen || undefined}
         className={`sidebar ${mobileNavOpen ? 'is-open' : ''}`}
         aria-label="Primary navigation"
-        aria-hidden={isMobileViewport && !mobileNavOpen ? true : undefined}
+        aria-hidden={sidebarHidden || undefined}
       >
         <div className="sidebar__wmark" aria-hidden="true">
           <LatticeMark size={136} watermark />
@@ -523,7 +445,6 @@ export const App: React.FC = () => {
           </button>
         </div>
 
-        {/* Space Selector Pill */}
         <div className="space-picker">
           <label htmlFor="space-selector" className="space-picker__label">
             Active Space
@@ -552,12 +473,10 @@ export const App: React.FC = () => {
           </div>
         </div>
 
-        {/* Navigation Links (quiet full-row fill, stronger weight, aria-current="page") */}
         <nav className="sidebar__nav" aria-label="Views">
           {navItems}
         </nav>
 
-        {/* Footer: Mode Pill + Account/Sign-In + Theme Toggle */}
         <div className="sidebar__footer">
           <div className="sidebar__mode-pill">
             <span
@@ -605,7 +524,6 @@ export const App: React.FC = () => {
         </div>
       </aside>
 
-      {/* Main Column */}
       <div className="workspace" inert={mobileNavOpen}>
         <header className="topbar">
           <div className="topbar__left">
@@ -681,7 +599,7 @@ export const App: React.FC = () => {
             <div className="empty-state" style={{ paddingTop: 96 }}>
               <LatticeMark size={40} stroke="var(--viridian)" />
               <p className="empty-state__title">
-                {!session ? 'Opening your study…' : spaceId ? `Loading ${activeSpace?.name ?? spaceId}…` : 'No accessible spaces found'}
+                {!session ? 'Opening your study…' : spaceId ? `Loading ${spaceName}…` : 'No accessible spaces found'}
               </p>
             </div>
           ) : (
@@ -722,7 +640,7 @@ export const App: React.FC = () => {
               {view === 'sources' && (
                 <SourcesView
                   sources={bundle.sources}
-                  withheldCount={bundle.sourcesWithheld}
+                  withheldCount={bundle.withheldCount}
                   onOpenSource={setReaderSourceId}
                   onOpenAddSource={openAddSource}
                 />
@@ -742,33 +660,20 @@ export const App: React.FC = () => {
 
               {view === 'reviews' && (
                 <ReviewsView
-                  key={`${sessionGen}:${spaceId}`}
-                  spaceId={spaceId}
+                  key={spaceKey}
+                  {...mutations}
                   openList={bundle.openReviews}
                   resolvedList={bundle.resolvedReviews}
                   onOpenSource={setReaderSourceId}
-                  onError={onMutationError}
-                  onSuccess={onMutationSuccess}
                 />
               )}
 
               {view === 'queue' && (
-                <QueueView
-                  key={`${sessionGen}:${spaceId}`}
-                  spaceId={spaceId}
-                  stats={bundle.queueStats}
-                  items={bundle.queueItems}
-                  onError={onMutationError}
-                  onSuccess={onMutationSuccess}
-                />
+                <QueueView key={spaceKey} {...mutations} stats={bundle.queue.stats} items={bundle.queue.items} />
               )}
 
               {view === 'audit' && (
-                <AuditView
-                  key={`${sessionGen}:${spaceId}`}
-                  spaceId={spaceId}
-                  initialResult={bundle.auditResult}
-                />
+                <AuditView key={spaceKey} spaceId={spaceId} initialResult={bundle.auditResult} />
               )}
             </>
           )}
@@ -777,28 +682,26 @@ export const App: React.FC = () => {
 
       {/* Global Overlays */}
       <CommandPalette
-        key={`palette:${sessionGen}:${spaceId}`}
+        key={`palette:${spaceKey}`}
         open={paletteOpen && spaceReady}
         spaceId={spaceId}
-        spaceName={activeSpace?.name ?? spaceId}
+        spaceName={spaceName}
         onClose={closePalette}
         onSelectHit={handleSelectSearchHit}
         onOpenFullSearch={openFullSearch}
       />
 
       <AddSourceModal
-        key={`add-source:${sessionGen}:${spaceId}`}
+        key={`add-source:${spaceKey}`}
         open={addSourceOpen && spaceReady}
-        spaceId={spaceId}
-        spaceName={activeSpace?.name ?? spaceId}
+        {...mutations}
+        spaceName={spaceName}
         onClose={closeAddSource}
-        onError={onMutationError}
-        onSuccess={onMutationSuccess}
       />
 
       {bundle && readerSourceId && (
         <SourceReaderDrawer
-          key={`${sessionGen}:${spaceId}:${readerSourceId}`}
+          key={`${spaceKey}:${readerSourceId}`}
           spaceId={spaceId}
           sourceId={readerSourceId}
           ocrWork={ocrWork}

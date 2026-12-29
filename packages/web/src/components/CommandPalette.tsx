@@ -4,7 +4,7 @@ import type { SearchHitItem } from '@vellum/core';
 import { useSearch, type ResultKind } from '../lib/useSearch';
 import { HitPills, HitText } from './SearchResults';
 import { FilterChips } from './Filters';
-import { useFocusTrap } from '../lib/useFocusTrap';
+import { useEscape, useFocusTrap } from '../lib/useFocusTrap';
 import { IconClose, IconSearch, IconShield } from './Icons';
 
 interface CommandPaletteProps {
@@ -39,17 +39,13 @@ export const CommandPalette = React.memo(function CommandPalette({
   const inputRef = useRef<HTMLInputElement>(null);
 
   useFocusTrap(open, panelRef, inputRef);
+  useEscape(open, onClose, true);
 
   useEffect(() => setSelectedIdx(0), [open, result]);
 
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-        return;
-      }
       const target = e.target as HTMLElement | null;
       const isInInput = target === inputRef.current;
       const isInOption = Boolean(target?.closest('[role="option"]'));

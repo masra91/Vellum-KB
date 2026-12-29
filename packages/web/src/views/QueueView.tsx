@@ -51,18 +51,23 @@ export const QueueView = React.memo(function QueueView({
     [statusFilter, items],
   );
 
+  function resetRequeue(target: string | null = null) {
+    setRequeueTarget(target);
+    setRequeueWhy('');
+    setRequeueError(null);
+  }
+
   async function submitRequeue(workItemId: string) {
-    if (!requeueWhy.trim()) {
+    const why = requeueWhy.trim();
+    if (!why) {
       setRequeueError('Please enter a rationale ("Why") before requeuing.');
       return;
     }
     setBusyId(workItemId);
     setRequeueError(null);
     try {
-      const res = await vellumClient.requeueWorkItem(spaceId, workItemId, requeueWhy.trim());
-      setRequeueTarget(null);
-      setRequeueWhy('');
-      setRequeueError(null);
+      const res = await vellumClient.requeueWorkItem(spaceId, workItemId, why);
+      resetRequeue();
       onSuccess(`Requeued ${workItemId} and logged audit entry ${res.auditEntryId}.`);
     } catch (err) {
       const msg = errorMessage(err, 'Unable to requeue work item.');
@@ -147,11 +152,7 @@ export const QueueView = React.memo(function QueueView({
                     <button
                       type="button"
                       className="btn btn--viridian btn--sm"
-                      onClick={() => {
-                        setRequeueError(null);
-                        setRequeueTarget(isRequeuing ? null : item.id);
-                        setRequeueWhy('');
-                      }}
+                      onClick={() => resetRequeue(isRequeuing ? null : item.id)}
                     >
                       <IconRefresh size={13} />
                       Requeue
@@ -213,10 +214,7 @@ export const QueueView = React.memo(function QueueView({
                     <button
                       type="button"
                       className="btn btn--sm"
-                      onClick={() => {
-                        setRequeueTarget(null);
-                        setRequeueError(null);
-                      }}
+                      onClick={() => resetRequeue()}
                     >
                       Cancel
                     </button>

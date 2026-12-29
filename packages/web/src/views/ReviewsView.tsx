@@ -8,6 +8,13 @@ import { vellumClient } from '../api/client';
 import { formatRelativeTime, formatShortDate } from '../lib/format';
 import { ReviewKindPill } from '../components/Pills';
 
+interface ReviewDraft {
+  optionId?: string;
+  why?: string;
+  note?: string;
+  error?: string;
+}
+
 interface ReviewsViewProps {
   spaceId: string;
   openList: ReviewRecord[];
@@ -26,49 +33,35 @@ export const ReviewsView = React.memo(function ReviewsView({
   onOpenSource,
 }: ReviewsViewProps) {
   const [tab, setTab] = useState<'open' | 'resolved'>('open');
-  const [selectedOptions, setSelectedOptions] = useState<Record<string, string>>({});
-  const [whyByReview, setWhyByReview] = useState<Record<string, string>>({});
-  const [noteByReview, setNoteByReview] = useState<Record<string, string>>({});
+  const [drafts, setDrafts] = useState<Record<string, ReviewDraft>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [errorByReview, setErrorByReview] = useState<Record<string, string>>({});
-
   const shown = tab === 'open' ? openList : resolvedList;
 
-  async function handleResolve(rev: ReviewRecord) {
-    const optionId = selectedOptions[rev.id] ?? rev.options[0]?.id;
-    const why = (whyByReview[rev.id] ?? '').trim();
+  function update(id: string, patch: ReviewDraft) {
+    setDrafts((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } }));
+  }
+
+  async function handleResolve(id: string, optionId: string) {
+    const draft = drafts[id];
+    const why = draft?.why?.trim();
     if (!optionId) return;
     if (!why) {
-      setErrorByReview((prev) => ({
-        ...prev,
-        [rev.id]: 'Please enter a short “Why” rationale — Vellum records every decision in the immutable audit trail.',
-      }));
+      update(id, { error: 'Please enter a short “Why” rationale — Vellum records every decision in the immutable audit trail.' });
       return;
     }
 
-    setBusyId(rev.id);
-    setErrorByReview((prev) => ({ ...prev, [rev.id]: '' }));
+    setBusyId(id);
+    update(id, { error: '' });
     try {
-      const res = await vellumClient.resolveReview(spaceId, rev.id, {
-        optionId,
-        note: noteByReview[rev.id]?.trim() || undefined,
-        why,
+      const res = await vellumClient.resolveReview(spaceId, id, {
+        optionId, note: draft.note?.trim() || undefined, why,
       });
-      setWhyByReview((prev) => {
-        const next = { ...prev };
-        delete next[rev.id];
-        return next;
-      });
-      setNoteByReview((prev) => {
-        const next = { ...prev };
-        delete next[rev.id];
-        return next;
-      });
+      update(id, { why: '', note: '' });
       onSuccess(`Decision recorded & logged to Audit Explorer (${res.auditEntryId}).`);
     } catch (err) {
       const msg = errorMessage(err, 'Unable to resolve review.');
       // Preserve user draft rationale & note on error
-      setErrorByReview((prev) => ({ ...prev, [rev.id]: msg }));
+      update(id, { error: msg });
       onError(`Unable to record review decision: ${msg}`);
     } finally {
       setBusyId(null);
@@ -97,7 +90,8 @@ export const ReviewsView = React.memo(function ReviewsView({
       ) : (
         <div className="review-list">
           {shown.map((rev) => {
-            const chosenOption = selectedOptions[rev.id] ?? rev.options[0]?.id ?? '';
+            const draft = drafts[rev.id];
+            const chosenOption = draft?.optionId ?? rev.options[0]?.id ?? '';
             return (
               <article
                 key={rev.id}
@@ -152,9 +146,7 @@ export const ReviewsView = React.memo(function ReviewsView({
                           type="button"
                           className="review-option"
                           aria-pressed={chosenOption === opt.id}
-                          onClick={() =>
-                            setSelectedOptions((prev) => ({ ...prev, [rev.id]: opt.id }))
-                          }
+                          onClick={() => update(rev.id, { optionId: opt.id })}
                         >
                           <span className="review-option__label">{opt.label}</span>
                           {opt.description && (
@@ -166,50 +158,29 @@ export const ReviewsView = React.memo(function ReviewsView({
                     </div>
 
                     <div className="review-decision-box">
-                      <div className="field">
-                        <label htmlFor={`why-${rev.id}`} className="field__label">
-                          Decision rationale (“Why” — required for Audit Trail)
-                        </label>
-                        <textarea
-                          id={`why-${rev.id}`}
-                          required
-                          className="textarea"
-                          style={{ minHeight: 62 }}
-                          value={whyByReview[rev.id] ?? ''}
-                          onChange={(e) =>
-                            setWhyByReview((prev) => ({ ...prev, [rev.id]: e.target.value }))
-                          }
-                          placeholder="Explain why you chose this resolution so future agents and audits understand the reasoning…"
-                        />
-                      </div>
-
-                      <div className="field">
-                        <label htmlFor={`note-${rev.id}`} className="field__label">
-                          Optional follow-up note
-                        </label>
-                        <textarea
-                          id={`note-${rev.id}`}
-                          className="textarea"
-                          style={{ minHeight: 62 }}
-                          value={noteByReview[rev.id] ?? ''}
-                          onChange={(e) =>
-                            setNoteByReview((prev) => ({ ...prev, [rev.id]: e.target.value }))
-                          }
-                          placeholder="Optional nuance or next step…"
-                        />
-                      </div>
+                      {(['why', 'note'] as const).map((key) => (
+                        <div key={key} className="field">
+                          <label htmlFor={`${key}-${rev.id}`} className="field__label">
+                            {key === 'why' ? 'Decision rationale (“Why” — required for Audit Trail)' : 'Optional follow-up note'}
+                          </label>
+                          <textarea id={`${key}-${rev.id}`} required={key === 'why'} className="textarea"
+                            style={{ minHeight: 62 }} value={draft?.[key] ?? ''}
+                            onChange={(e) => update(rev.id, { [key]: e.target.value })}
+                            placeholder={key === 'why'
+                              ? 'Explain why you chose this resolution so future agents and audits understand the reasoning…'
+                              : 'Optional nuance or next step…'} />
+                        </div>
+                      ))}
                     </div>
 
-                    {errorByReview[rev.id] && (
-                      <ErrorBanner>{errorByReview[rev.id]}</ErrorBanner>
-                    )}
+                    {draft?.error && <ErrorBanner>{draft.error}</ErrorBanner>}
 
                     <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
                       <button
                         type="button"
                         className="btn btn--ember"
                         disabled={busyId === rev.id}
-                        onClick={() => void handleResolve(rev)}
+                        onClick={() => void handleResolve(rev.id, chosenOption)}
                       >
                         {busyId === rev.id ? 'Recording decision…' : 'Record decision & log audit'}
                       </button>

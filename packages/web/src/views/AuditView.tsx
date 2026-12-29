@@ -35,7 +35,7 @@ const KNOWN_AUDIT_ACTIONS: readonly AuditAction[] = [
   'auth.denied',
 ];
 
-const PAGE_LIMIT = 50;
+export const AUDIT_PAGE_LIMIT = 50;
 
 function toIsoBoundary(dateTimeLocal: string, endOfDay = false): string | undefined {
   const trimmed = dateTimeLocal.trim();
@@ -48,27 +48,32 @@ function toIsoBoundary(dateTimeLocal: string, endOfDay = false): string | undefi
   return new Date(parsed).toISOString();
 }
 
+const initialFilters = {
+  text: '', subjectId: '', action: 'all' as AuditAction | 'all', connection: 'all', since: '', until: '',
+};
+
+function firstExpanded({ entries }: AuditQueryResult): Record<string, boolean> {
+  const id = entries[0]?.id;
+  return id ? { [id]: true } : {};
+}
+
 interface AuditViewProps {
   spaceId: string;
   initialResult: AuditQueryResult;
 }
 
 export const AuditView = React.memo(function AuditView({ spaceId, initialResult }: AuditViewProps) {
-  const [text, setText] = useState('');
-  const [subjectId, setSubjectId] = useState('');
-  const [actionFilter, setActionFilter] = useState<AuditAction | 'all'>('all');
-  const [connectionFilter, setConnectionFilter] = useState<string>('all');
-  const [sinceInput, setSinceInput] = useState('');
-  const [untilInput, setUntilInput] = useState('');
+  const [fields, setFields] = useState(initialFilters);
+  const { text, subjectId, action, connection, since, until } = fields;
+  function change<K extends keyof typeof fields>(key: K, value: typeof fields[K]) {
+    setFields((prev) => ({ ...prev, [key]: value }));
+  }
 
   const [result, setResult] = useState(initialResult);
   const { entries, totalMatched, nextCursor } = result;
   const [loading, setLoading] = useState<'query' | 'more' | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>(() => {
-    const first = initialResult.entries[0]?.id;
-    return first ? { [first]: true } : {};
-  });
+  const [expandedIds, setExpandedIds] = useState(() => firstExpanded(initialResult));
 
   const knownConnectionsRef = useRef(new Set<string>());
   const moreRequest = useRef<AbortController | null>(null);
@@ -80,8 +85,7 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
     }
     setResult(initialResult);
     setError(null);
-    const first = initialResult.entries[0]?.id;
-    setExpandedIds(first ? { [first]: true } : {});
+    setExpandedIds(firstExpanded(initialResult));
   }, [spaceId, initialResult]);
 
   const { actions, connections } = useMemo(() => {
@@ -96,22 +100,16 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
 
   const filter = useMemo<AuditQueryFilter>(() => ({
     spaceId,
-    action: actionFilter === 'all' ? undefined : actionFilter,
-    connectionId: connectionFilter === 'all' ? undefined : connectionFilter,
+    action: action === 'all' ? undefined : action,
+    connectionId: connection === 'all' ? undefined : connection,
     text: text.trim() || undefined,
     subjectId: subjectId.trim() || undefined,
-    since: toIsoBoundary(sinceInput, false),
-    until: toIsoBoundary(untilInput, true),
-    limit: PAGE_LIMIT,
-  }), [spaceId, actionFilter, connectionFilter, text, subjectId, sinceInput, untilInput]);
+    since: toIsoBoundary(since),
+    until: toIsoBoundary(until, true),
+    limit: AUDIT_PAGE_LIMIT,
+  }), [spaceId, action, connection, text, subjectId, since, until]);
 
-  const hasActiveFilters =
-    actionFilter !== 'all' ||
-    connectionFilter !== 'all' ||
-    text.trim().length > 0 ||
-    subjectId.trim().length > 0 ||
-    sinceInput.trim().length > 0 ||
-    untilInput.trim().length > 0;
+  const hasActiveFilters = action !== 'all' || connection !== 'all' || [text, subjectId, since, until].some((v) => v.trim());
 
   const query = useCallback(async (signal: AbortSignal, cursor?: string) => {
     setError(null);
@@ -176,15 +174,6 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
     void query(controller.signal, nextCursor);
   }
 
-  function clearFilters() {
-    setText('');
-    setSubjectId('');
-    setActionFilter('all');
-    setConnectionFilter('all');
-    setSinceInput('');
-    setUntilInput('');
-  }
-
   return (
     <div className="view-enter">
       <PageHeader
@@ -199,7 +188,7 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
               : `${totalMatched} matched`}
           </span>
           {hasActiveFilters && (
-            <button type="button" className="btn btn--sm" onClick={clearFilters}>
+            <button type="button" className="btn btn--sm" onClick={() => setFields(initialFilters)}>
               Clear filters
             </button>
           )}
@@ -208,7 +197,7 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
 
       <div className="vellum-card vellum-card--pad" style={{ marginBottom: 16 }}>
         <div className="filter-bar" style={{ marginBottom: 10 }}>
-          <SearchField label="Search audit trail text" value={text} onChange={setText}
+          <SearchField label="Search audit trail text" value={text} onChange={(v) => change('text', v)}
             placeholder="Search rationale (“Why”) or server facts…" />
 
           <input
@@ -216,43 +205,29 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
             type="search"
             style={{ width: 170 }}
             value={subjectId}
-            onChange={(e) => setSubjectId(e.target.value)}
+            onChange={(e) => change('subjectId', e.target.value)}
             placeholder="Subject ID (e.g. ent-…)"
             aria-label="Filter by subject ID"
           />
 
-          <FilterSelect label="Filter by audit action" all="All actions" value={actionFilter} onChange={setActionFilter}>
+          <FilterSelect label="Filter by audit action" all="All actions" value={action} onChange={(v) => change('action', v)}>
             {actions.map((a) => <option key={a} value={a}>{a}</option>)}
           </FilterSelect>
-          <FilterSelect label="Filter by connection" all="All connections" value={connectionFilter} onChange={setConnectionFilter}>
+          <FilterSelect label="Filter by connection" all="All connections" value={connection} onChange={(v) => change('connection', v)}>
             {connections.map((c) => <option key={c} value={c}>{c}</option>)}
           </FilterSelect>
         </div>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.78rem', color: 'var(--stone)' }}>
-            <span>Since</span>
-            <input
-              type="datetime-local"
-              className="input"
-              style={{ width: 'auto', padding: '5px 8px', fontSize: '0.78rem' }}
-              value={sinceInput}
-              onChange={(e) => setSinceInput(e.target.value)}
-              aria-label="Filter audit entries since timestamp"
-            />
-          </label>
-
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.78rem', color: 'var(--stone)' }}>
-            <span>Until</span>
-            <input
-              type="datetime-local"
-              className="input"
-              style={{ width: 'auto', padding: '5px 8px', fontSize: '0.78rem' }}
-              value={untilInput}
-              onChange={(e) => setUntilInput(e.target.value)}
-              aria-label="Filter audit entries until timestamp"
-            />
-          </label>
+          {(['since', 'until'] as const).map((key) => (
+            <label key={key} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.78rem', color: 'var(--stone)' }}>
+              <span>{key === 'since' ? 'Since' : 'Until'}</span>
+              <input type="datetime-local" className="input"
+                style={{ width: 'auto', padding: '5px 8px', fontSize: '0.78rem' }}
+                value={fields[key]} onChange={(e) => change(key, e.target.value)}
+                aria-label={`Filter audit entries ${key} timestamp`} />
+            </label>
+          ))}
 
           {loading === 'query' && (
             <span className="font-mono" style={{ fontSize: '0.74rem', color: 'var(--stone)' }}>
