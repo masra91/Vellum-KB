@@ -81,6 +81,14 @@ Feature: Human viewer experience and recovery
     And the viewer forgets the session's write protection
     And the late reply is discarded
 
+  Scenario: An ended session refused with a sign-in page still signs the owner out
+    Given the owner is signed in to a live server
+    And a library request is waiting for its reply
+    When the owner signs out and the server answers with a sign-in page for the ended session
+    Then the owner is signed out
+    And the viewer forgets the session's write protection
+    And the late reply is discarded
+
   Scenario Outline: A sign-out that meets <failure> is not reported as done
     Given the owner is signed in to a live server
     When the owner tries to sign out and meets <failure>
@@ -90,6 +98,7 @@ Feature: Human viewer experience and recovery
       | failure                       |
       | "a server error"              |
       | "a lost connection"           |
+      | "a rejected write protection" |
 
   Scenario: An old session's write protection is never reused
     Given the owner is signed in while the server delays its write protection

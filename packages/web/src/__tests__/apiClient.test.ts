@@ -94,6 +94,76 @@ describe('VellumApiClient live-mode integrity, auth, and error propagation', () 
     await before;
   });
 
+  // The hosted auth resolver answers a rejected sign-out with an HTML recovery page.
+  const refused = () => new Response('<!doctype html><title>Sign in</title>', {
+    status: 403, headers: { 'Content-Type': 'text/html; charset=utf-8' },
+  });
+
+  it.each([
+    ['session 401', () => jsonResponse({ error: 'Authentication required' }, 401), true],
+    ['signed-out session', () => jsonResponse({ authenticated: false }), true],
+    ['active session', () => jsonResponse({ authenticated: true }), false],
+    ['session 403', () => jsonResponse({ error: 'Forbidden' }, 403), false],
+    ['session 500', () => jsonResponse({ error: 'Broken' }, 500), false],
+    ['session page', refused, false],
+    ['network failure', (): Response => { throw new TypeError('offline'); }, false],
+  ])('on a refused sign-out checks the session: %s', async (_label, probe, signedOut) => {
+    let loggingOut = false;
+    let release!: (res: Response) => void;
+    const held = new Promise<Response>((done) => { release = done; });
+    const client = new VellumApiClient({
+      fetchImpl: async url => {
+        if (url === '/health') return jsonResponse({ ok: true });
+        if (url === '/auth/providers') return jsonResponse({ enabledProviders: [] });
+        if (url === '/auth/csrf') return jsonResponse({ csrfToken: 'proof' });
+        if (url === '/auth/logout') { loggingOut = true; return refused(); }
+        if (url === '/api/spaces') return held;
+        if (loggingOut) return probe();
+        return jsonResponse({ authenticated: true, principal: { ...LIVE_PRINCIPAL, authMethod: 'microsoft' } });
+      },
+    });
+    await client.initSession();
+    await vi.waitFor(() => expect(client.getCsrfToken()).toBe('proof'));
+    const before = client.listSpaces().then(() => 'delivered', () => 'discarded');
+    await expect(client.logout()).resolves.toMatchObject(
+      signedOut ? { ok: true, mode: 'live' } : { ok: false, mode: 'live', error: 'HTTP 403' },
+    );
+    expect(client.getCsrfToken()).toBe(signedOut ? null : 'proof');
+    release(jsonResponse([]));
+    await expect(before).resolves.toBe(signedOut ? 'discarded' : 'delivered');
+  });
+
+  it('gives up on an unanswered session check after three seconds and stays signed in', async () => {
+    vi.useFakeTimers();
+    try {
+      let loggingOut = false;
+      const client = new VellumApiClient({
+        fetchImpl: async (url, init) => {
+          if (url === '/auth/logout') { loggingOut = true; return refused(); }
+          if (url === '/api/auth/session' && loggingOut) {
+            return new Promise<Response>((_, reject) => {
+              init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason), { once: true });
+            });
+          }
+          return jsonResponse({
+            ok: true, csrfToken: 'proof', principal: { ...LIVE_PRINCIPAL, authMethod: 'microsoft' },
+          });
+        },
+      });
+      await client.initSession();
+      await vi.advanceTimersByTimeAsync(0);
+      const settled = vi.fn();
+      void client.logout().then(settled);
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+      expect(client.getCsrfToken()).toBe('proof');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('reprobes after a cancelled mount without activating the synthetic store', async () => {
     const controller = new AbortController();
     const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {

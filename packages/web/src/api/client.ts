@@ -347,8 +347,10 @@ export class VellumApiClient {
       try {
         await this.post('/auth/logout', {}, 3000);
       } catch (err) {
-        // 401 means the session already expired, so the owner is signed out.
-        if (!(err instanceof ApiHttpError && err.status === 401)) {
+        // 401 means the session already expired. A 403 is ambiguous: the hosted
+        // server answers it both for an expired session and for a rejected proof.
+        const status = err instanceof ApiHttpError ? err.status : undefined;
+        if (status !== 401 && !(status === 403 && await this.sessionHasEnded())) {
           return { ok: false, mode: 'live', error: errorMessage(err, 'Unable to sign out.') };
         }
       }
@@ -361,6 +363,16 @@ export class VellumApiClient {
     this.store?.releaseOriginals();
     this.store = undefined;
     return { ok: true, mode: 'synthetic' };
+  }
+
+  /** True only when the server positively says there is no session. */
+  private async sessionHasEnded(): Promise<boolean> {
+    try {
+      const data = await this.fetchJson<{ authenticated?: boolean }>('/api/auth/session', undefined, 3000);
+      return data.authenticated === false;
+    } catch (err) {
+      return err instanceof ApiHttpError && err.status === 401;
+    }
   }
 
   async listSpaces(signal?: AbortSignal): Promise<SpaceRecord[]> {

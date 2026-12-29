@@ -449,6 +449,32 @@ async function recoveryJourney(browser, url) {
   assert.ok(title && !(await expired.locator('body').innerText()).includes(title));
   await expired.close();
   console.log('PASS expired-session 401 sign-out clears private data and returns to sign-in');
+
+  for (const ended of [false, true]) {
+    const refused = await browser.newPage({ viewport: desktop });
+    await refused.goto(url + '/#sources');
+    await expect(refused.locator('.source-card').first()).toBeVisible();
+    await refused.route(url + '/auth/logout', (route) =>
+      route.fulfill({ status: 403, contentType: 'text/html', body: '<title>Sign in</title>' }));
+    await refused.route(url + '/api/auth/session', (route) => ended
+      ? route.fulfill({ status: 401, json: { error: 'Authentication required' } })
+      : route.fulfill({ json: { authenticated: true } }));
+    await refused.locator('.account-btn').click();
+    const checked = refused.waitForResponse(url + '/api/auth/session');
+    await button(refused, 'Sign out').click();
+    await checked;
+    if (ended) {
+      await expect(refused.locator('.sidebar__mode-pill')).toHaveText('Live Server · Signed Out');
+    } else {
+      await expect(refused.getByRole('alert')).toHaveText('HTTP 403');
+      await expect(refused.locator('.sidebar__mode-pill')).not.toContainText('Signed Out');
+    }
+    await refused.evaluate(() => { location.hash = '#sources'; });
+    if (ended) await expect(refused.locator('.source-card')).toHaveCount(0);
+    else await expect(refused.locator('.source-card').first()).toBeVisible();
+    await refused.close();
+  }
+  console.log('PASS refused 403 sign-out stays signed in on a live session and signs out an ended one');
 }
 
 const standalone = process.argv.includes('--standalone');

@@ -60,6 +60,9 @@ const failures: Record<string, (res: ServerResponse) => void> = {
     res.writeHead(200, { 'Content-Type': 'text/html' }).end('<title>Vellum — Maintenance</title>'),
 };
 
+const signInPage = (res: ServerResponse) =>
+  res.writeHead(403, { 'Content-Type': 'text/html' }).end('<title>Sign in to Vellum</title>');
+
 const principal = { principalId: 'owner', authMethod: 'microsoft' };
 
 /** A real loopback server. Each scenario may answer any request before these defaults do. */
@@ -275,15 +278,29 @@ bindFeature<World>(
       w.error = await w.client.logout();
       w.release!();
     });
+    bind('the owner signs out and the server answers with a sign-in page for the ended session', async (w) => {
+      await vi.waitFor(() => expect(w.client.getCsrfToken()).toBe('current-proof'));
+      const pending = w.route!;
+      w.route = (seen, res) => {
+        if (seen.path === '/auth/logout') return void signInPage(res);
+        if (seen.path === '/api/auth/session') return void failures['an expired sign-in']!(res);
+        pending(seen, res);
+      };
+      w.error = await w.client.logout();
+      w.release!();
+    });
     bind('the owner is signed out', (w) => { expect(w.error).toEqual({ ok: true, mode: 'live' }); });
     bind("the viewer forgets the session's write protection", (w) => {
       expect(w.client.getCsrfToken()).toBeNull();
     });
     bind('the owner tries to sign out and meets {failure}', async (w, _, failure) => {
       await vi.waitFor(() => expect(w.client.getCsrfToken()).toBe('current-proof'));
-      w.route = (_seen, res) => failure === 'a lost connection'
-        ? void res.socket?.destroy()
-        : failures[failure]!(res);
+      w.route = (seen, res) => {
+        if (failure === 'a lost connection') return void res.socket?.destroy();
+        if (failure !== 'a rejected write protection') return void failures[failure]!(res);
+        if (seen.path === '/auth/logout') return void signInPage(res);
+        answer(seen, res);
+      };
       w.error = await w.client.logout();
     });
     bind('the owner is told the sign-out did not happen', (w) => {
