@@ -14,6 +14,7 @@ import {
   validateFileUpload,
   type CommitWorkInput,
   type PrincipalContext,
+  type WorkItem,
 } from './index.js';
 import { berthSpec, wiringScan } from './syntheticFiles.js';
 
@@ -183,6 +184,14 @@ describe('immutable originals and transactional OCR', () => {
   });
   afterEach(() => store.close());
 
+  async function claim(capability: 'extract_text' | 'custom') {
+    return (await store.claimWork(p, { spaceId, capabilities: [capability] }))!.workItem;
+  }
+
+  function proof(item: WorkItem, idempotencyKey: string) {
+    return { spaceId, workItemId: item.id, leaseToken: item.leaseToken!, why, idempotencyKey };
+  }
+
   it('seeds a real PDF with correct xref offsets and a decodable PNG with CRCs and scanlines', async () => {
     const spec = (await store.getSourceFile(p, spaceId, 'src-file-pdf', why))!;
     expect(spec.source).toMatchObject({
@@ -217,7 +226,7 @@ describe('immutable originals and transactional OCR', () => {
       if (chunk.subarray(0, 4).toString() === 'IDAT') expect(inflateSync(chunk.subarray(4))).toHaveLength(301 * 144);
       offset += len + 12;
     }
-    const work = (await store.claimWork(p, { spaceId, capabilities: ['extract_text'] }))!.workItem;
+    const work = await claim('extract_text');
     expect(work.payload).toEqual({
       sourceId: scan.source.id,
       mimeType: scan.mimeType,
@@ -305,14 +314,10 @@ describe('immutable originals and transactional OCR', () => {
     async (sourceId) => {
       const before = await store.getSource(p, spaceId, sourceId);
       await store.enqueueWork(p, { spaceId, inputRefs: [sourceId], type: 'custom', why });
-      const { workItem } = (await store.claimWork(p, { spaceId, capabilities: ['custom'] }))!;
+      const workItem = await claim('custom');
       await expect(
         store.commitWork(p, {
-          spaceId,
-          workItemId: workItem.id,
-          leaseToken: workItem.leaseToken!,
-          why,
-          idempotencyKey: 'overwrite',
+          ...proof(workItem, 'overwrite'),
           result: { extractedText: { sourceId, text: 'replacement' } },
         }),
       ).rejects.toThrow();
@@ -322,15 +327,11 @@ describe('immutable originals and transactional OCR', () => {
 
   it('rejects invalid OCR and rolls back text, audit, FTS and sequence on a late commit failure', async () => {
     const sourceId = 'src-file-png';
-    const { workItem } = (await store.claimWork(p, { spaceId, capabilities: ['extract_text'] }))!;
+    const workItem = await claim('extract_text');
     const text = 'Switchboard 48 V';
     const extractedText = { sourceId, text, confidence: 0.99, pages: [{ page: 1, section: 'Label', text }] };
     const request: CommitWorkInput = {
-      spaceId,
-      why,
-      workItemId: workItem.id,
-      leaseToken: workItem.leaseToken!,
-      idempotencyKey: 'ocr-1',
+      ...proof(workItem, 'ocr-1'),
       result: {
         extractedText,
         claims: [
@@ -407,27 +408,19 @@ describe('immutable originals and transactional OCR', () => {
   it('requires extract_text work type and bounded text size when committing extractedText', async () => {
     const added = await store.addFileSource(p, { ...png(), autoEnqueue: false });
     await store.enqueueWork(p, { spaceId, inputRefs: [added.source.id], type: 'custom', why });
-    const customClaim = (await store.claimWork(p, { spaceId, capabilities: ['custom'] }))!;
+    const custom = await claim('custom');
     await expect(
       store.commitWork(p, {
-        spaceId,
-        workItemId: customClaim.workItem.id,
-        leaseToken: customClaim.workItem.leaseToken!,
-        why,
-        idempotencyKey: 'wrong-work-type',
+        ...proof(custom, 'wrong-work-type'),
         result: { extractedText: { sourceId: added.source.id, text: 'OCR on custom work' } },
       }),
     ).rejects.toThrow(/extraction work item type/i);
 
-    const ocrClaim = (await store.claimWork(p, { spaceId, capabilities: ['extract_text'] }))!;
-    const targetSourceId = ocrClaim.workItem.inputRefs[0]!;
+    const ocr = await claim('extract_text');
+    const targetSourceId = ocr.inputRefs[0]!;
     await expect(
       store.commitWork(p, {
-        spaceId,
-        workItemId: ocrClaim.workItem.id,
-        leaseToken: ocrClaim.workItem.leaseToken!,
-        why,
-        idempotencyKey: 'oversized-ocr',
+        ...proof(ocr, 'oversized-ocr'),
         result: {
           extractedText: {
             sourceId: targetSourceId,

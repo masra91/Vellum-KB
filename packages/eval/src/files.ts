@@ -8,6 +8,7 @@ const font: Record<string, number[]> = {
   0: [7,5,5,5,7], 1: [2,6,2,2,7], 2: [7,1,7,4,7], 3: [7,1,7,1,7], 4: [5,5,7,1,1],
   5: [7,4,7,1,7], 6: [7,4,7,5,7], 7: [7,1,2,2,2], 8: [7,5,7,5,7], 9: [7,5,7,1,7],
 };
+const glyphs = new Map(Object.entries(font).map(([letter, rows]) => [rows.join(','), letter]));
 const unit = 6, width = 16 * 4 * unit, height = 7 * unit;
 function raster(text: string) {
   if (text.length > 16) throw new Error('Oversize tag');
@@ -99,7 +100,7 @@ export function readTag(file: Buffer, mimeType: string) {
       }
       rows.push(mask);
     }
-    const glyph = Object.keys(font).find(k => font[k]!.every((row, j) => rows[j] === row));
+    const glyph = glyphs.get(rows.join(','));
     if (!glyph) throw new Error('Unrecognized glyph');
     text += glyph;
   }

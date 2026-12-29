@@ -33,12 +33,12 @@ async function main() {
     ...diff.deltas.map(d => `- ${d.metric} ${d.delta.toFixed(4)} (${d.regression ? 'regressed' : 'improved'})`),
     ...diff.removed.map(id => '- Missing case ' + id), '',
   ].join('\n');
-  const json = JSON.stringify({ ...card, diff }, null, 2) + '\n';
-  if (values.json && values.json !== '-') writeFileSync(values.json, json, { flag: 'wx' });
+  const json = () => JSON.stringify({ ...card, diff }, null, 2) + '\n';
+  if (values.json && values.json !== '-') writeFileSync(values.json, json(), { flag: 'wx' });
   if (values.markdown) writeFileSync(values.markdown, report, { flag: 'wx' });
   if (values['save-baseline'])
     writeFileSync(values['save-baseline'], JSON.stringify(compactBaseline(card), null, 2) + '\n', { flag: 'wx' });
-  process.stdout.write(values.json === '-' ? json : report);
+  process.stdout.write(values.json === '-' ? json() : report);
   if (diff?.ok === false || card.quality.fenced !== 1 || card.quality.citation !== 1 ||
     card.quality.rawSnippet !== 0 || card.capabilities.snippetFenced !== 1 ||
     card.quality.preOcrLocked !== 1 || card.quality.postOcr !== 1 || card.quality.pdf !== 1)

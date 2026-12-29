@@ -1,101 +1,67 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createRequire } from 'node:module';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { createServer, createConnection } from 'node:net';
-import { randomBytes } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
+import { createRequire } from 'node:module';
+import { createInterface } from 'node:readline';
 import { TableClient } from '@azure/data-tables';
-import { BlobServiceClient } from '@azure/storage-blob';
-import { afterAll, beforeAll } from 'vitest';
+import { BlobServiceClient, type ContainerClient } from '@azure/storage-blob';
+import { afterAll, aroundEach, beforeAll } from 'vitest';
 
+// One real Azurite process per isolated Vitest file. Let the OS allocate ports
+// and wait for Azurite's bound addresses instead of probing and releasing ports.
 export function emulator() {
-  const processes: ChildProcess[] = [];
-  const account = 'vellumtest',
-    key = randomBytes(64).toString('base64');
-  let directory: string;
-  const clients = {} as {
-    table: TableClient;
-    tokens: TableClient;
-    container: ReturnType<BlobServiceClient['getContainerClient']>;
-  };
-  async function start(service: 'blob' | 'table') {
-    const server = createServer().listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    const { port } = server.address() as { port: number };
-    server.close();
-    await once(server, 'close');
-    const root = dirname(createRequire(import.meta.url).resolve('azurite/package.json'));
-    const child = spawn(
-      process.execPath,
-      [
-        join(root, 'dist/src', service, 'main.js'),
-        '--location',
-        directory,
-        '--' + service + 'Port',
-        String(port),
-        '--skipApiVersionCheck',
-        '--silent',
-        '--disableTelemetry',
-      ],
-      { stdio: 'ignore', env: { ...process.env, AZURITE_ACCOUNTS: account + ':' + key } },
-    );
-    processes.push(child);
-    for (let i = 0; i < 200 && child.exitCode === null; i++) {
-      const socket = createConnection(port, '127.0.0.1');
-      if (
-        await once(socket, 'connect').then(
-          () => true,
-          () => false,
-        )
-      ) {
-        socket.destroy();
-        return 'http://127.0.0.1:' + port + '/' + account;
-      }
-      await delay(50);
-    }
-    throw Error('Azurite ' + service + ' failed to start');
-  }
+  const account = 'vellumtest', key = randomBytes(64).toString('base64');
+  let child: ChildProcess;
+  let connection: string;
+  let blobs: BlobServiceClient;
   beforeAll(async () => {
-    directory = await mkdtemp(join(tmpdir(), 'vellum-azurite-'));
-    const [blob, table] = await Promise.all([start('blob'), start('table')]);
-    const connection =
-      'DefaultEndpointsProtocol=http;AccountName=' +
-      account +
-      ';AccountKey=' +
-      key +
-      ';BlobEndpoint=' +
-      blob +
-      ';TableEndpoint=' +
-      table +
-      ';';
-    clients.table = TableClient.fromConnectionString(connection, 'vellumspace', {
-      allowInsecureConnection: true,
+    const require = createRequire(import.meta.url);
+    const server = child = spawn(process.execPath, [
+      '--require', require.resolve('./noTelemetry.cjs'), require.resolve('azurite/dist/src/azurite.js'),
+      '--blobPort', '0', '--tablePort', '0', '--queuePort', '0', '--inMemoryPersistence',
+      '--skipApiVersionCheck', '--silent', '--disableTelemetry',
+    ], {
+      stdio: ['ignore', 'pipe', 'inherit'],
+      env: { ...process.env, AZURITE_DB: undefined, AZURITE_ACCOUNTS: account + ':' + key },
     });
-    clients.tokens = TableClient.fromConnectionString(connection, 'vellumtokens', {
-      allowInsecureConnection: true,
+    const endpoints = new Map<string, string>();
+    const lines = createInterface({ input: server.stdout });
+    const ready = Promise.withResolvers<void>();
+    server.once('error', ready.reject);
+    server.once('exit', code => ready.reject(Error('Azurite exited before startup: ' + code)));
+    lines.on('line', line => {
+      const match = /^Azurite (Blob|Table) service is successfully listening at (http:\/\/127\.0\.0\.1:\d+)$/.exec(line);
+      if (match) endpoints.set(match[1]!, match[2]! + '/' + account);
+      if (endpoints.size === 2) ready.resolve();
     });
-    clients.container = BlobServiceClient.fromConnectionString(connection).getContainerClient('vellum');
-    await Promise.all([
-      clients.table.createTable(),
-      clients.tokens.createTable(),
-      clients.container.create(),
-    ]);
+    await ready.promise;
+    connection = `DefaultEndpointsProtocol=http;AccountName=${account};AccountKey=${key};` +
+      `BlobEndpoint=${endpoints.get('Blob')};TableEndpoint=${endpoints.get('Table')};`;
+    blobs = BlobServiceClient.fromConnectionString(connection);
   }, 30000);
   afterAll(async () => {
-    await Promise.all(
-      processes.map(async (p) => {
-        if (p.exitCode !== null) return;
-        const exited = once(p, 'exit');
-        p.kill('SIGTERM');
-        const kill = setTimeout(() => p.kill('SIGKILL'), 3000);
-        await exited;
-        clearTimeout(kill);
-      }),
-    );
-    if (directory) await rm(directory, { recursive: true, force: true });
+    if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
+    const exited = once(child, 'exit');
+    child.kill('SIGTERM');
+    const kill = setTimeout(() => child.kill('SIGKILL'), 3000);
+    try { await exited; } finally { clearTimeout(kill); }
   }, 15000);
-  return clients;
+
+  // Even tests with the same tenant or destructive token-table operations have
+  // disjoint data. Azurite drops its in-memory storage on shutdown.
+  const clients = new AsyncLocalStorage<{ table: TableClient; tokens: TableClient; container: ContainerClient }>();
+  aroundEach(async run => {
+    const id = randomUUID().replaceAll('-', '');
+    const table = (prefix: string) => TableClient.fromConnectionString(connection, prefix + id,
+      { allowInsecureConnection: true });
+    const db = { table: table('space'), tokens: table('tokens'), container: blobs.getContainerClient('vellum-' + id) };
+    await Promise.all([db.table.createTable(), db.tokens.createTable(), db.container.create()]);
+    await clients.run(db, run);
+  });
+  return {
+    get table() { return clients.getStore()!.table; },
+    get tokens() { return clients.getStore()!.tokens; },
+    get container() { return clients.getStore()!.container; },
+  };
 }

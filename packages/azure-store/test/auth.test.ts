@@ -38,7 +38,6 @@ const identity = {
 const principalId = principalIdFor(identity);
 const allowed = allowlist(principalId);
 const client = { clientId: 'client', clientSecret: randomBytes(32).toString('hex') };
-const audit = { appendAudit: vi.fn() };
 function resolver(allowedPrincipals = principalId) {
   return createAzureAuthResolver({
     origin,
@@ -48,7 +47,7 @@ function resolver(allowedPrincipals = principalId) {
     tenantId: 'tenant',
     spaceId: 'space',
     allowedPrincipals,
-    audit,
+    audit: { appendAudit: vi.fn() },
   });
 }
 function req(headers: IncomingMessage['headers'], method = 'GET', url = '/api/spaces') {
@@ -273,7 +272,10 @@ test.each([
     expect(result.status).toBe(303);
     expect(result.headers.get('location')?.startsWith(redirect_uri + '?')).toBe(true);
   } finally {
+    const closed = once(server, 'close');
     server.close();
+    server.closeAllConnections();
+    await closed;
   }
 });
 test('optional identity links require an explicit enabled row scoped to the tenant', async () => {

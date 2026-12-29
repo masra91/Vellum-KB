@@ -3,7 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { VELLUM_MCP_TOOL_NAMES, type VellumMcpToolName } from '@vellum/mcp-server';
 import type {
-  AddDirectiveResult, AuditQueryResult, CitationCheckResult, ClaimRecord, ClaimWorkResult, CommitWorkResult,
+  AddDirectiveResult, AuditQueryResult, CitationCheckResult, ClaimWorkResult, CommitWorkResult,
   ChangesPage, EntityLookup, EntityRecord, EvidenceBundle, LinkRecord, ReviewRecord, SearchResponse, WorkItem,
 } from '@vellum/core';
 import { MAIN } from './types.js';
@@ -54,11 +54,14 @@ export interface Output {
   kb_resolve_review: { review: ReviewRecord };
 }
 
+export const stripHighlights = (text: string) => text.replaceAll('[', '').replaceAll(']', '');
+
 export function assertNoLeaks(serialized: string, forbidden: readonly string[]) {
   // FTS places highlight brackets within tokens. A highlighted leak still counts.
-  const normalized = serialized.replaceAll('[', '').replaceAll(']', '').toLowerCase();
+  const normalized = stripHighlights(serialized).toLowerCase();
   if (forbidden.some(canary => normalized.includes(canary.toLowerCase())))
     throw new Error('Partition violation: protected canary surfaced in MCP response');
+  return normalized;
 }
 
 export async function connectMcp(endpoint: Endpoint, forbidden: string[], tools: readonly string[] = EVAL_TOOLS,

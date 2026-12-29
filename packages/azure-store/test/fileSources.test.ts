@@ -10,6 +10,7 @@ import {
   validateFileUpload,
 } from '../src/fileExtraction.js';
 import { gcOrphanBlobs, rebuildSpaceIndex } from '../src/maintenance.js';
+import { privateSpace } from './space.js';
 import { emulator } from './emulator.js';
 
 const clients = emulator();
@@ -76,34 +77,11 @@ async function fixture() {
   let time = Date.now();
   const now = new Date(time).toISOString();
   const store = new AzureSpaceStore({ ...clients, now: () => time });
-  await store.upsertSpace({
-    spaceId,
-    tenantId,
-    name: 'Evidence',
-    ownerId: owner.principalId,
-    visibility: 'private',
-    defaultSensitivity: 'internal',
-    createdAt: now,
-    updatedAt: now,
-    indexSequence: 0,
-    headSequence: 0,
-    members: [
-      {
-        principalId: owner.principalId,
-        role: 'owner',
-        maxSensitivity: 'embargoed',
-        addedAt: now,
-        addedBy: owner.principalId,
-      },
-      {
-        principalId: worker.principalId,
-        role: 'worker',
-        maxSensitivity: 'internal',
-        addedAt: now,
-        addedBy: owner.principalId,
-      },
-    ],
+  const space = privateSpace(owner, spaceId, 'Evidence', now);
+  space.members.push({
+    principalId: worker.principalId, role: 'worker', maxSensitivity: 'internal', addedAt: now, addedBy: owner.principalId,
   });
+  await store.upsertSpace(space);
   const prefix = tenantId + '/' + spaceId + '/';
   async function blobs() {
     const names: string[] = [];
