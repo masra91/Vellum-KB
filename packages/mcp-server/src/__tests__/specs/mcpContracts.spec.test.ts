@@ -1,0 +1,253 @@
+import { randomBytes } from 'node:crypto';
+import { afterEach, expect, vi } from 'vitest';
+import { bindFeature } from '../../../../../specs/behavior/gherkin.js';
+import { createAzureAuthResolver, principalIdFor, providers } from '../../../../azure-store/src/index.js';
+import { issueSession, signer } from '../../../../azure-store/src/auth/federatedAuth.js';
+import { emulator } from '../../../../azure-store/test/emulator.js';
+import { startVellumServer, VELLUM_MCP_TOOL_NAMES, type StartedVellumServer } from '../../index.js';
+import { base, otherSpace, principals, seedSurvey, spaceId, startLab, why,
+  type Lab } from '../securityFixture.js';
+
+const clients = emulator();
+const labs: Lab[] = [];
+const servers: StartedVellumServer[] = [];
+const origin = 'https://vellum.example';
+const identity = { provider: 'microsoft', issuer: providers.microsoft.issuer, subject: 'contracts-owner' } as const;
+const png = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c4944415408d763f8ffff3f0005fe02fedccc59e70000000049454e44ae426082', 'hex');
+const text = Buffer.from('Original survey notes');
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await Promise.all(servers.splice(0).map(server => server.close()));
+  await Promise.all(labs.splice(0).map(lab => lab.close()));
+});
+
+function createWorld() {
+  let lab: Lab;
+  let federated: StartedVellumServer | undefined;
+  const signingKey = randomBytes(32).toString('base64url');
+  return {
+    signingKey,
+    get lab() { return lab; },
+    async start() { lab = await startLab(); labs.push(lab); },
+    async browserServer() {
+      if (federated) return federated;
+      const principalId = principalIdFor(identity);
+      const library = (await lab.store.getSpace(principals.alpha.tenantId, spaceId))!;
+      await lab.store.upsertSpace({
+        ...library, ownerId: principalId, members: [{ ...library.members[0]!, principalId }],
+      });
+      const auth = createAzureAuthResolver({
+        tenantId: library.tenantId, spaceId, origin, signingKey, tokens: clients.tokens, audit: lab.store,
+        allowedPrincipals: principalId,
+        providers: { microsoft: { clientId: 'local-client', clientSecret: 'local-placeholder' } },
+      });
+      federated = await startVellumServer({ store: lab.store, auth, expectedOrigin: origin });
+      servers.push(federated);
+      return federated;
+    },
+    response: undefined as Response | undefined,
+    responses: [] as Response[],
+    expectedErrorStatus: 0,
+    restrictedSource: '',
+    isolation: [] as Array<[Response, Response]>,
+    bytes: text,
+    grant: undefined as { downloadUrl: string; fileToken: string; expiresAt: string } | undefined,
+    cookie: '', csrf: '', cursor: '',
+  };
+}
+
+const searchPath = (params: Record<string, string>, space = spaceId) =>
+  '/api/spaces/' + space + '/search?' + new URLSearchParams(params);
+const sourceInput = { title: 'Survey', kind: 'note', content: 'Survey text', why };
+const errors = async (response: Response) => {
+  const body = await response.json();
+  if (response.status === 200) {
+    expect(body.result?.isError).toBe(true);
+    return body.result.content[0].text as string;
+  }
+  return body.error as string;
+};
+
+bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../../specs/behavior/08-mcp-and-http-contracts.feature', import.meta.url),
+  bind => {
+    bind('the service hosts a private library', async w => {
+      await w.start();
+      for (const id of [spaceId, otherSpace]) {
+        const library = (await w.lab.store.getSpace(principals.alpha.tenantId, id))!;
+        await w.lab.store.upsertSpace({ ...library, visibility: 'private' });
+      }
+    });
+    bind('the agent requests the MCP tool catalog', async w => {
+      w.response = await w.lab.request('alpha', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    });
+    bind('exactly the 22 advertised library capabilities are available', async w => {
+      expect(w.response!.status).toBe(200);
+      const { result } = await w.response!.json();
+      expect(result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual([...VELLUM_MCP_TOOL_NAMES].sort());
+      expect(result.tools).toHaveLength(22);
+      for (const tool of result.tools) expect(tool.inputSchema.additionalProperties, tool.name).toBe(false);
+    });
+    bind('the owner submits a search with {input} over {interface}', async (w, _, input, transport) => {
+      const query = input === 'a blank query' ? '   ' : input === 'an oversized query' ? 'x'.repeat(4097) : 'survey';
+      const limit = input === 'a zero page limit' ? 0 : input === 'an excessive limit' ? 201 : 1;
+      const extra = input === 'an unknown field' ? { unexpected: 'value' } : {};
+      w.expectedErrorStatus = transport === 'MCP' ? 200 : 400;
+      w.response = transport === 'MCP'
+        ? await w.lab.rpc('alpha', 'kb_search', { query, limit, ...extra })
+        : await w.lab.request('alpha', searchPath({ q: query, limit: String(limit), ...extra } as Record<string, string>));
+    });
+    bind('the client receives a validation error without search results', async w => {
+      expect(w.response!.status).toBe(w.expectedErrorStatus);
+      expect(await errors(w.response!)).toMatch(/validation|invalid|required/i);
+    });
+    bind('an anonymous caller requests library data over {interface}', async (w, _, transport) => {
+      w.response = transport === 'MCP'
+        ? await fetch(w.lab.url + '/mcp', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) })
+        : await fetch(w.lab.url + base + '/overview');
+    });
+    bind('the service requires authentication', async w => {
+      expect(w.response!.status).toBe(401);
+      expect(await errors(w.response!)).toMatch(/auth|credential|token/i);
+    });
+    bind('a read-only caller attempts to write, read original passages and inspect the audit log over {interface}',
+      async (w, _, transport) => {
+        const source = await seedSurvey(w.lab.store, principals.alpha, 'private-record');
+        w.responses = transport === 'MCP' ? [
+          await w.lab.rpc('reader', 'kb_add_source', sourceInput),
+          await w.lab.rpc('reader', 'kb_get_source_passage', { sourceId: source.sourceId, why }),
+          await w.lab.rpc('reader', 'audit_query'),
+        ] : [
+          await w.lab.request('reader', base + '/sources', sourceInput),
+          await w.lab.request('reader', base + '/sources/' + source.sourceId + '/passage?why=' + encodeURIComponent(why)),
+          await w.lab.request('reader', base + '/audit'),
+        ];
+        w.restrictedSource = source.sourceId;
+        const missing = 'missing-source';
+        const passage = (id: string) => transport === 'MCP'
+          ? w.lab.rpc('beta', 'kb_get_source_passage', { sourceId: id, why })
+          : w.lab.request('beta', base + '/sources/' + id + '/passage?why=' + encodeURIComponent(why));
+        w.isolation.push([await passage(source.sourceId), await passage(missing)]);
+      });
+    bind('all three operations are denied', async w => {
+      expect(w.responses).toHaveLength(3);
+      for (const response of w.responses) {
+        expect([200, 403]).toContain(response.status);
+        expect(await errors(response)).toMatch(/missing required scope/i);
+      }
+    });
+    bind('callers outside the tenant or the granted library request private data over {interface}', async (w, _, transport) => {
+      const request = (space: string) => transport === 'MCP'
+        ? w.lab.rpc('alpha', 'kb_search', { spaceId: space, query: 'survey' })
+        : w.lab.request('alpha', searchPath({ q: 'survey' }, space));
+      w.isolation.push([await request(otherSpace), await request('missing-library')]);
+    });
+    bind('their responses match requests for missing data', async w => {
+      for (const [existing, missing] of w.isolation) {
+        expect(existing.status).toBe(missing.status);
+        const normalize = (body: string) => body.replace(otherSpace, 'library').replace('missing-library', 'library')
+          .replace(w.restrictedSource, 'source').replace('missing-source', 'source');
+        expect(normalize(await existing.text())).toEqual(normalize(await missing.text()));
+      }
+    });
+    bind('the owner has requested a signed grant for {file}', async (w, _, file) => {
+      const image = file === 'image';
+      w.bytes = image ? png : text;
+      const upload = await w.lab.store.addFileSource(principals.alpha, {
+        spaceId, bytes: w.bytes, mimeType: image ? 'image/png' : 'text/plain',
+        filename: image ? 'survey.png' : 'survey.txt', why,
+      });
+      w.grant = await w.lab.invoke('alpha', 'kb_get_source_file_ref', { sourceId: upload.source.id, why });
+    });
+    bind('the recipient downloads the original with a single grant and {preference}', async (w, _, preference) => {
+      const url = new URL(w.grant!.downloadUrl);
+      if (preference === 'inline preference') url.searchParams.set('disposition', 'inline');
+      w.response = await fetch(url, { headers: { 'X-Vellum-File-Token': w.grant!.fileToken } });
+    });
+    bind('the exact original bytes are returned as {disposition}', async (w, _, disposition) => {
+      expect(w.response!.status).toBe(200);
+      expect(Buffer.from(await w.response!.arrayBuffer())).toEqual(w.bytes);
+      expect(w.response!.headers.get('content-disposition')).toMatch(new RegExp('^' + disposition + ';'));
+      expect(w.response!.headers.get('x-frame-options')).toBe(disposition === 'inline' ? 'SAMEORIGIN' : 'DENY');
+    });
+    bind('the response prevents caching and MIME sniffing', w => {
+      expect(w.response!.headers.get('cache-control')).toMatch(/no-store/);
+      expect(w.response!.headers.get('x-content-type-options')).toBe('nosniff');
+    });
+    bind('the recipient attempts a download with {problem}', async (w, _, problem) => {
+      const url = new URL(w.grant!.downloadUrl);
+      let token = w.grant!.fileToken;
+      if (problem === 'a tampered grant') token = token.slice(0, -1) + (token.endsWith('A') ? 'B' : 'A');
+      if (problem === 'an expired grant') vi.spyOn(Date, 'now').mockReturnValue(Date.parse(w.grant!.expiresAt));
+      if (problem === 'a different library') url.pathname = url.pathname.replace(base, '/api/spaces/' + otherSpace);
+      if (problem === 'a different file') url.pathname = url.pathname.replace(/\/sources\/[^/]+\//, '/sources/other-file/');
+      if (problem === 'two copies of the grant') url.searchParams.set('fileToken', token);
+      w.response = await fetch(url, { headers: { 'X-Vellum-File-Token': token } });
+    });
+    bind('an anonymous client probes the service and opens the OAuth discovery documents', async w => {
+      const server = await w.browserServer();
+      w.response = await fetch(server.url + '/health');
+      w.responses = await Promise.all(['oauth-protected-resource/mcp', 'oauth-authorization-server']
+        .map(path => fetch(server.url + '/.well-known/' + path)));
+    });
+    bind('the service reports that it is running', async w => {
+      expect(w.response!.status).toBe(200);
+      expect(await w.response!.json()).toMatchObject({ ok: true, service: 'vellum' });
+    });
+    bind('the documents identify the protected MCP resource and authorization endpoints', async w => {
+      const [resource, authorization] = w.responses;
+      expect(resource!.status).toBe(200);
+      expect(authorization!.status).toBe(200);
+      expect(await resource!.json()).toMatchObject({ resource: origin + '/mcp', authorization_servers: [origin] });
+      expect(await authorization!.json()).toMatchObject({ issuer: origin, authorization_endpoint: origin + '/oauth/authorize',
+        token_endpoint: origin + '/oauth/token' });
+    });
+    bind('the owner has an authenticated browser session', async w => {
+      await w.browserServer();
+      const { cookie, csrf } = await issueSession(signer(origin, w.signingKey), identity, 'Owner');
+      w.cookie = cookie.split(';')[0]!;
+      w.csrf = csrf;
+    });
+    bind('the browser submits a source without CSRF proof', async w => {
+      w.response = await browserWrite(w);
+    });
+    bind('the write is refused', w => expect(w.response!.status).toBe(403));
+    bind('the browser submits the source with same-origin CSRF proof', async w => {
+      w.response = await browserWrite(w, w.csrf);
+    });
+    bind('the source is accepted', async w => {
+      expect(w.response!.status).toBe(201);
+      expect(await w.response!.json()).toMatchObject({ source: { status: 'accepted' } });
+    });
+    bind('the owner has a continuation for a search with more results', async w => {
+      await seedSurvey(w.lab.store, principals.alpha, 'first');
+      const result = await w.lab.invoke<{ nextCursor: string }>('alpha', 'kb_search', { query: 'survey', limit: 1 });
+      expect(result.nextCursor).toBeTruthy();
+      w.cursor = result.nextCursor;
+    });
+    bind('the owner uses a malformed continuation or reuses it under a different grant over {interface}', async (w, _, transport) => {
+      w.expectedErrorStatus = transport === 'MCP' ? 200 : 400;
+      w.responses = await Promise.all((['alpha', 'reader'] as const).map((actor, i) => {
+        const cursor = i ? w.cursor : 'invalid!';
+        return transport === 'MCP' ? w.lab.rpc(actor, 'kb_search', { query: 'survey', limit: 1, cursor })
+          : w.lab.request(actor, searchPath({ q: 'survey', limit: '1', cursor }));
+      }));
+    });
+    bind('both continuation requests fail cleanly', async w => {
+      for (const response of w.responses) {
+        expect(response.status).toBe(w.expectedErrorStatus);
+        expect(await errors(response)).toMatch(/invalid .*cursor/i);
+      }
+    });
+    return createWorld;
+  });
+
+async function browserWrite(w: ReturnType<typeof createWorld>, csrf?: string) {
+  const server = await w.browserServer();
+  return fetch(server.url + base + '/sources', {
+    method: 'POST',
+    headers: { cookie: w.cookie, origin, 'content-type': 'application/json', ...(csrf ? { 'x-csrf-token': csrf } : {}) },
+    body: JSON.stringify(sourceInput),
+  });
+}

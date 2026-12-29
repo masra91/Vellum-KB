@@ -9,8 +9,8 @@
 | 05 | Citations, Evidence & Graph | `specs/behavior/05-citations-evidence-and-graph.feature` | core, azure-store, mcp-server | **Bound (PR #3)** |
 | 06 | Work Queue & OCR Lifecycle | `specs/behavior/06-work-queue-and-ocr-lifecycle.feature` | core, azure-store, mcp-server | Planned |
 | 07 | Directives, Reviews & Contradictions | `specs/behavior/07-directives-reviews-and-contradictions.feature` | core, azure-store, mcp-server | Planned |
-| 08 | MCP & HTTP API Contracts | `specs/behavior/08-mcp-and-http-contracts.feature` | mcp-server | Planned |
-| 09 | Audit Trail, Change Feeds & Maintenance | `specs/behavior/09-audit-changes-and-maintenance.feature` | core, azure-store, mcp-server | Planned |
+| 08 | MCP & HTTP API Contracts | `specs/behavior/08-mcp-and-http-contracts.feature` | mcp-server | **Bound (PR #5)** |
+| 09 | Audit Trail, Change Feeds & Maintenance | `specs/behavior/09-audit-changes-and-maintenance.feature` | core, azure-store, mcp-server | **Bound (PR #5)** |
 | 10 | Human Viewer UX & Recovery | `specs/behavior/10-viewer-ux-and-recovery.feature` | web | Planned |
 
 ## Authoring Rules

@@ -100,14 +100,24 @@ export function gcOrphanBlobs(
   });
 }
 
+function bearerExpiry(data?: string) {
+  try {
+    const expiresAt = JSON.parse(data ?? 'null')?.expiresAt;
+    return typeof expiresAt === 'string' ? Date.parse(expiresAt) : NaN;
+  } catch {
+    return NaN;
+  }
+}
+
 // Keep the existing maintenance entry point for expiring authentication records.
 export async function gcExpiredOAuthCodes(tokens: TableClient) {
   const now = Date.now();
-  for (const partitionKey of ['code', 'session-revoked']) {
-    for await (const row of tokens.listEntities<{ expires: number }>({
+  for (const partitionKey of ['code', 'session-revoked', 'pat']) {
+    for await (const row of tokens.listEntities<{ expires?: number; data?: string }>({
       queryOptions: { filter: "PartitionKey eq '" + partitionKey + "'" },
     })) {
-      if (!row.rowKey || !row.etag || !(row.expires <= now)) continue;
+      const expires = partitionKey === 'pat' ? bearerExpiry(row.data) : row.expires ?? NaN;
+      if (!row.rowKey || !row.etag || !(expires <= now)) continue;
       try {
         await tokens.deleteEntity(partitionKey, row.rowKey, { etag: row.etag });
       } catch (e) {
