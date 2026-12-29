@@ -1,6 +1,6 @@
 import {
   changesPage, cursorScope, entityCandidates, evidenceContext, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming,
-  citationResult, graphView, hasScope as can, uploadedSource,
+  citationResult, entityConnections, graphView, hasScope as can, proposedDirective, uploadedSource,
 } from '@vellum/core';
 import type {
   SpaceStore,
@@ -491,11 +491,7 @@ export class AzureSpaceStore implements SpaceStore {
   getConnections(p: Principal, s: string, i: string, reason = 'Read connections') {
     return this.run(p, s, 'kb.connections.read', reason, 'read', ['link'], async (t) => {
       t.subjects.entityId = i;
-      const links = t.all('link');
-      return {
-        incoming: links.filter((l) => l.toEntityId === i),
-        outgoing: links.filter((l) => l.fromEntityId === i),
-      };
+      return entityConnections(i, t.all('link'));
     });
   }
   getGraph(p: Principal, s: string) {
@@ -544,25 +540,12 @@ export class AzureSpaceStore implements SpaceStore {
     const reserve = this.budget(p);
     return this.run(p, x.spaceId, 'kb.directive.add', x.why, 'suggest', knowledge, async (t) =>
       t.replay('kb.directive.add', x.idempotencyKey, x, async () => {
-        const { spaceId, targetId, kind, summary, payload, idempotencyKey } = x;
+        const { targetId, summary } = x;
         t.require(
           t.row('entity', targetId) ? 'entity' : t.row('claim', targetId) ? 'claim' : 'source',
           targetId,
         );
-        const directive = {
-          tenantId: p.tenantId,
-          spaceId,
-          targetId,
-          kind,
-          summary,
-          payload,
-          idempotencyKey,
-          id: id(),
-          proposedBy: p.principalId,
-          connectionId: p.connectionId,
-          status: 'pending_review' as const,
-          createdAt: t.now,
-        };
+        const directive = proposedDirective(t.head, p, x, id(), t.now);
         await reserve();
         t.put('directive', directive.id, directive);
         const reviewId = review(t, {

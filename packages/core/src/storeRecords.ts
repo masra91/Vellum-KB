@@ -1,5 +1,6 @@
 import type {
-  CitationCheckResult, CitationRef, ClaimRecord, ConnectionScope, EnqueueWorkInput, EntityRecord, GraphResponse,
+  AddDirectiveInput, CitationCheckResult, CitationRef, ClaimRecord, ConnectionScope, DirectiveRecord,
+  EnqueueWorkInput, EntityRecord, GraphResponse,
   LinkRecord, PrincipalContext, QueueStats, SpaceRecord, WorkCommitClaimInput,
   WorkCommitEntityInput, WorkItem, WorkItemStatus,
 } from './contracts.js';
@@ -23,6 +24,27 @@ export function graphView(
   const edges = Array.from(links, ({ id, fromEntityId: from, toEntityId: to, relation, reason, confidence }) =>
     ({ id, from, to, relation, reason, confidence }));
   return { spaceId, nodes, edges, withheldCount };
+}
+
+export function entityConnections(entityId: string, visible: Iterable<LinkRecord>) {
+  const incoming: LinkRecord[] = [], outgoing: LinkRecord[] = [];
+  for (const link of visible) {
+    if (link.toEntityId === entityId) incoming.push(link);
+    if (link.fromEntityId === entityId) outgoing.push(link);
+  }
+  return { incoming, outgoing };
+}
+
+export function proposedDirective(
+  { tenantId, spaceId }: Pick<SpaceRecord, 'tenantId' | 'spaceId'>,
+  { principalId, connectionId }: PrincipalContext,
+  { targetId, kind, summary, payload, idempotencyKey }: AddDirectiveInput,
+  id: string, createdAt: string,
+): DirectiveRecord {
+  return {
+    tenantId, spaceId, id, targetId, kind, summary, payload, idempotencyKey,
+    proposedBy: principalId, connectionId, createdAt, status: 'pending_review',
+  };
 }
 
 export function citationResult(
