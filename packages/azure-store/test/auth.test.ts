@@ -171,6 +171,7 @@ test('Azurite stores only a PAT digest, enforces policy, daily quota and revocat
   expect(principal?.scopes).toEqual(['read']);
   const results = await Promise.allSettled([1, 2].map(() => reserveItems(clients.tokens, principal!, 1)));
   expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+  expect(results.find((r) => r.status === 'rejected')?.reason).toMatchObject({ statusCode: 429 });
   expect((await resolver().resolveRequest(req({ authorization: 'Bearer ' + token }))).ok).toBe(true);
   await revokeBearerToken(clients.tokens, record.tokenHash);
   expect(await verifyBearerToken(clients.tokens, token, allowed)).toBeNull();

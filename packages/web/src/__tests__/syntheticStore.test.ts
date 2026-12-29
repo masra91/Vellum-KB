@@ -158,6 +158,22 @@ describe('Synthetic Study Store & Mutations', () => {
     expect(charger(refreshed)?.reviewState).toBe('reviewed');
   });
 
+  it.each([false, true])('protects every cached node and its tags from mutation (compact=%s)', compact => {
+    const graph = createSyntheticStore().getGraph('personal-lab');
+    const layout = graphLayout(graph, compact);
+    const snapshot = structuredClone(layout);
+    expect(Reflect.set(layout, 'width', 0)).toBe(false);
+    expect(Reflect.set(layout.nodes, 'length', 0)).toBe(false);
+    for (const [i, node] of layout.nodes.entries()) {
+      expect(Reflect.set(node, 'x', 0)).toBe(false);
+      expect(Reflect.set(node.tags, 0, 'changed')).toBe(false);
+      graph.nodes[i].tags.push('caller-owned');
+    }
+    graph.edges.length = 0;
+    expect(graphLayout(graph, compact)).toBe(layout);
+    expect(layout).toEqual(snapshot);
+  });
+
   it('computes deterministic non-overlapping graph layout and valid fit viewport', () => {
     const store = createSyntheticStore();
     const graph = store.getGraph('personal-lab');

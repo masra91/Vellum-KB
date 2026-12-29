@@ -123,13 +123,16 @@ function boundFeatures(path: string, text: string) {
   const paths: string[] = [];
   function registrations(statements: ts.NodeArray<ts.Statement>) {
     for (const stmt of statements) {
+      if (ts.isReturnStatement(stmt) || ts.isThrowStatement(stmt)) break;
       if (!ts.isExpressionStatement(stmt) || !ts.isCallExpression(stmt.expression)) continue;
       const { expression: callee, arguments: [target, callback] } = stmt.expression;
       if (!target || !callback || !ts.isArrowFunction(callback)) continue;
       if (ts.isCallExpression(callee) && callee.expression.getText(source) === 'describe.each' && ts.isBlock(callback.body)) {
         const arg = callee.arguments[0];
         const cases = arg && ts.isAsExpression(arg) ? arg.expression : arg;
-        if (cases && ts.isArrayLiteralExpression(cases) && cases.elements.length) registrations(callback.body.statements);
+        if (cases && ts.isArrayLiteralExpression(cases) && cases.elements.length &&
+            cases.elements.every(c => !ts.isSpreadElement(c) && !ts.isOmittedExpression(c)))
+          registrations(callback.body.statements);
       }
       if (!ts.isIdentifier(callee) || callee.text !== 'bindFeature' || !ts.isNewExpression(target) ||
           target.expression.getText(source) !== 'URL') continue;
@@ -149,17 +152,29 @@ test('rejects planned and pathless domains even after a complete set of bindings
   expect(() => behaviorRows(withRow('| 11 | New | | core | **Bound (PR #7)** |'))).toThrow(/feature path/);
 });
 
+const path = join(behaviorDir, 'example.spec.test.ts');
+const header = "import { bindFeature } from './gherkin.js';\n";
+const call = "bindFeature<ReturnType<typeof world>>(new URL('./sample.feature', import.meta.url), bind => world);";
+
 test('only a binding call with the actual feature URL registers coverage', () => {
-  const path = join(behaviorDir, 'example.spec.test.ts');
-  const header = "import { bindFeature } from './gherkin.js';\n";
-  const call = "bindFeature<ReturnType<typeof world>>(new URL('./sample.feature', import.meta.url), bind => world);";
   expect(boundFeatures(path, header + call)).toEqual([join(behaviorDir, 'sample.feature')]);
   expect(boundFeatures(path, header + `// ${call}\n/* ${call} */\n"${call}"\nfunction dead() { ${call} }`)).toEqual([]);
   expect(boundFeatures(path, header + call.replace('bindFeature', 'other'))).toEqual([]);
   expect(boundFeatures(path, call)).toEqual([]);
-  expect(boundFeatures(path, header + `describe.each([])('empty', () => { ${call} })`)).toEqual([]);
   expect(boundFeatures(path, header + `describe.skip('ignored', () => { ${call} })`)).toEqual([]);
   expect(boundFeatures(path, header + call.replace('./sample', '../sample'))).not.toContain(join(behaviorDir, 'sample.feature'));
+});
+
+test.each(['[]', '[...[]]', '[,]', '[1, , 2] as const', '[1, ...cases]'])(
+  'does not count registrations in unproven describe.each(%s) cases', cases => {
+    expect(boundFeatures(path, header + `describe.each(${cases})('suite', () => { ${call} })`)).toEqual([]);
+  },
+);
+
+test.each(['return;', 'throw Error();'])('stops counting registrations after %s', stop => {
+  const suite = (body: string) => header + `describe.each([1] as const)('suite', () => { ${body} });`;
+  expect(boundFeatures(path, suite(stop + call))).toEqual([]);
+  expect(boundFeatures(path, suite(call + stop + call))).toEqual([join(behaviorDir, 'sample.feature')]);
 });
 
 test('specs/INDEX.md achieves 100% bound behavior coverage with clean observable Gherkin', () => {

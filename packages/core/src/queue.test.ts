@@ -90,6 +90,46 @@ function buildCommit(w: WorkItem): CommitWorkInput {
 }
 
 describe('lease transactions', () => {
+  it('rejects shared payload memory before publishing work or an idempotency receipt', async () => {
+    const buffer = new SharedArrayBuffer(8);
+    const idempotencyKey = 'binary';
+    await expect(enqueue({ idempotencyKey, payload: { nested: [new Uint8Array(buffer)] } }))
+      .rejects.toThrow(/SharedArrayBuffer/);
+    expect(await store.listWorkItems(p, spaceId)).toEqual([]);
+    const parent = await enqueue({ idempotencyKey, payload: { data: new ArrayBuffer(8) } });
+    // Both raw buffers hash as {}. Validate even when a receipt already exists.
+    await expect(enqueue({ idempotencyKey, payload: { data: buffer } })).rejects.toThrow(/SharedArrayBuffer/);
+    const commit = buildCommit(await lease());
+    commit.result.followUpWork![0]!.payload = { data: new Map([['view', new DataView(buffer)]]) };
+    await expect(store.commitWork(p, commit)).rejects.toThrow(/SharedArrayBuffer/);
+    expect((await store.listWorkItems(p, spaceId)).map(w => w.id)).toEqual([parent.id]);
+  });
+
+  it('isolates ordinary binary payloads on enqueue, list, claim and replay', async () => {
+    const input = () => {
+      const bytes = new Uint8Array([7, 8]);
+      return { idempotencyKey: 'bytes', payload: { bytes, buffer: bytes.buffer, nested: { n: 1 } } };
+    };
+    const original = input();
+    const first = await enqueue(original);
+    original.payload.bytes.fill(0);
+    original.payload.nested.n = 0;
+    const mutate = (work: WorkItem) => {
+      const payload = work.payload as typeof original.payload;
+      expect(payload).toEqual(input().payload);
+      expect(payload.bytes.buffer).toBe(payload.buffer);
+      payload.bytes.fill(0);
+      payload.nested.n = 0;
+    };
+    mutate(first);
+    mutate((await store.listWorkItems(p, spaceId))[0]!);
+    mutate(await lease());
+    const replay = await enqueue(input());
+    expect(replay.id).toBe(first.id);
+    mutate(replay);
+    expect((await store.listWorkItems(p, spaceId))[0]!.payload).toEqual(input().payload);
+  });
+
   it('awards a single lease across simultaneous requests and fences the source', async () => {
     const initial = await enqueue();
     const results = await Promise.all(Array.from({ length: 24 }, () => store.claimWork(p, { spaceId })));

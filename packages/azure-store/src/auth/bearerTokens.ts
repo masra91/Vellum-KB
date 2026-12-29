@@ -1,7 +1,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { TableClient } from '@azure/data-tables';
 import type { ConnectionTokenRecord, PrincipalContext } from '@vellum/core/contracts';
-import { check, digest, retry, segment, status, validLabel } from '../storage.js';
+import { check, digest, findRow, retry, segment, validLabel } from '../storage.js';
 import { allowlist } from './allowlist.js';
 
 type Grant = Omit<ConnectionTokenRecord, 'tokenHash' | 'createdAt' | 'lastUsedAt'>;
@@ -45,53 +45,39 @@ export async function verifyBearerToken(
 ) {
   if (!/^(?:vellum_)?[A-Za-z0-9_-]{43}$/.test(token)) return null;
   const hash = digest(token);
-  try {
-    const row = await table.getEntity<{ data: string }>(partitionKey, hash);
-    const g: ConnectionTokenRecord = JSON.parse(row.data);
-    if (
-      !equal(g.tokenHash, hash) ||
-      g.enabled !== true ||
-      typeof g.trustedDirectAdd !== 'boolean' ||
-      !Number.isSafeInteger(g.dailyItemQuota) ||
-      g.dailyItemQuota < 0 ||
-      !Array.isArray(g.scopes) ||
-      !Array.isArray(g.allowedSpaces) ||
-      !g.connectionId ||
-      !g.tenantId ||
-      !allowed(g.principalId) ||
-      (tenant && tenant !== g.tenantId) ||
-      !validLabel(g.maxSensitivity) ||
-      g.allowedSpaces.includes('*') ||
-      (g.expiresAt !== undefined && !(Date.parse(g.expiresAt) > Date.now()))
-    )
-      return null;
-    const {
-      tenantId,
-      principalId,
-      connectionId,
-      allowedSpaces,
-      scopes,
-      maxSensitivity,
-      trustedDirectAdd,
-      dailyItemQuota,
-    } = g;
-    const p: PrincipalContext & { dailyItemQuota: number } = {
-      tenantId,
-      principalId,
-      connectionId,
-      allowedSpaces,
-      scopes,
-      maxSensitivity,
-      trustedDirectAdd,
-      dailyItemQuota,
-      authMethod: 'api_token',
-      displayName: g.label,
-    };
-    return p;
-  } catch (e) {
-    if (status(e) === 404) return null;
-    throw e;
-  }
+  const row = await findRow<{ data: string }>(table, partitionKey, hash);
+  if (!row) return null;
+  const g: ConnectionTokenRecord = JSON.parse(row.data);
+  if (
+    !equal(g.tokenHash, hash) ||
+    g.enabled !== true ||
+    typeof g.trustedDirectAdd !== 'boolean' ||
+    !Number.isSafeInteger(g.dailyItemQuota) ||
+    g.dailyItemQuota < 0 ||
+    !Array.isArray(g.scopes) ||
+    !Array.isArray(g.allowedSpaces) ||
+    !g.connectionId ||
+    !g.tenantId ||
+    !allowed(g.principalId) ||
+    (tenant && tenant !== g.tenantId) ||
+    !validLabel(g.maxSensitivity) ||
+    g.allowedSpaces.includes('*') ||
+    (g.expiresAt !== undefined && !(Date.parse(g.expiresAt) > Date.now()))
+  )
+    return null;
+  const p: PrincipalContext & { dailyItemQuota: number } = {
+    tenantId: g.tenantId,
+    principalId: g.principalId,
+    connectionId: g.connectionId,
+    allowedSpaces: g.allowedSpaces,
+    scopes: g.scopes,
+    maxSensitivity: g.maxSensitivity,
+    trustedDirectAdd: g.trustedDirectAdd,
+    dailyItemQuota: g.dailyItemQuota,
+    authMethod: 'api_token',
+    displayName: g.label,
+  };
+  return p;
 }
 // Across spaces and replicas. Reserve before attempting the space EGT so a
 // failed write can consume quota, but simultaneous requests cannot exceed it.
@@ -101,9 +87,7 @@ export async function reserveItems(table: TableClient, p: PrincipalContext, item
   const rowKey = digest(JSON.stringify([p.tenantId, p.principalId, p.connectionId]));
   const day = new Date().toISOString().slice(0, 10);
   await retry(async () => {
-    const row = await table.getEntity<{ day: string; count: number }>('quota', rowKey).catch((e) => {
-      if (status(e) !== 404) throw e;
-    });
+    const row = await findRow<{ day: string; count: number }>(table, 'quota', rowKey);
     const count = (row?.day === day ? row.count : 0) + items;
     if (!Number.isSafeInteger(count) || count > quota) {
       throw Object.assign(new Error('Daily item quota exceeded'), { statusCode: 429 });
