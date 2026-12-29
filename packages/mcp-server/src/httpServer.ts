@@ -906,6 +906,7 @@ export function createVellumHttpHandler(
 
     try {
       // 1. Liveness health probe
+      // Intentionally pure HTTP liveness: must NOT query or couple to backing-store readiness.
       if (pathname === '/health') {
         requireMethod((req.method ?? 'GET').toUpperCase(), 'GET');
         sendJson(res, 200, {

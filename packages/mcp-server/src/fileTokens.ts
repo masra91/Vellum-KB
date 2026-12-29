@@ -11,6 +11,8 @@ import {
 import { z } from 'zod';
 import { SensitivitySchema } from './validation.js';
 
+// Signed grants are intentionally reusable (not single-use) until expiry; this short
+// 5-minute TTL is what bounds replay.
 const TTL_MS = 5 * 60 * 1000;
 const prefix = 'vellum_tok_file_';
 const claimsSchema = z
