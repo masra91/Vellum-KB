@@ -24,7 +24,7 @@ import type {
   SyntheticStore,
   TokenSummaryDTO,
 } from '../data/syntheticFallback';
-import { fileMime, type UploadFileInput } from '../lib/sourceFiles';
+import { fileMime, fileProblem, type UploadFileInput } from '../lib/sourceFiles';
 
 class StaticPreviewResponse extends Error {}
 
@@ -488,6 +488,10 @@ export class VellumApiClient {
         8000,
       );
     }
+    // An unreachable server is not permission to keep the owner's words only in this tab.
+    if (!this.standalonePreview) {
+      throw new Error('Cannot reach the server. Reconnect or explicitly open demo mode to try a local addition.');
+    }
     return this.synthetic.addSource(input);
   }
 
@@ -499,6 +503,8 @@ export class VellumApiClient {
       return this.synthetic.uploadFileSource(input);
     }
     const { spaceId, file, title, sensitivity, why, autoEnqueue = true } = input;
+    const problem = fileProblem(file);
+    if (problem) throw new Error(problem);
     const body = new FormData();
     const mime = fileMime(file);
     body.append('file', mime === file.type ? file : new File([file], file.name, { type: mime }));

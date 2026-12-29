@@ -79,6 +79,10 @@ function makeIso(hoursAgo: number): string {
   return new Date(base - hoursAgo * 3600_000).toISOString();
 }
 
+function utf8Length(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
+}
+
 function makeFutureIso(minutesAhead: number): string {
   return new Date(Date.now() + minutesAhead * 60_000).toISOString();
 }
@@ -205,7 +209,7 @@ function buildPersonalLabDataset(): SpaceDataset {
       addedBy: OWNER,
       connectionId: 'web-owner-session',
       contentHash: 'sha256:9f3b1e8c4d2a',
-      byteLength: rawContents['src-01'].length,
+      byteLength: utf8Length(rawContents['src-01']),
       blobRef: 'blobs/personal-lab/src-01.txt',
       preview:
         'MV Solstice will transition from twin diesel-electric generators to a 4.2 MWh LFP battery pack by Q3 2027 with 2.4 MW MCS shore charging.',
@@ -224,7 +228,7 @@ function buildPersonalLabDataset(): SpaceDataset {
       addedBy: OWNER,
       connectionId: 'web-owner-session',
       contentHash: 'sha256:4a7c8201e9fb',
-      byteLength: rawContents['src-02'].length,
+      byteLength: utf8Length(rawContents['src-02']),
       blobRef: 'blobs/personal-lab/src-02.txt',
       preview:
         'Cell-to-cell delta stayed under 2.8°C at 6.2°C sea temp; cabin heating drew 148 kW reducing SoC reserve margin to 17.4%.',
@@ -243,7 +247,7 @@ function buildPersonalLabDataset(): SpaceDataset {
       addedBy: OWNER,
       connectionId: 'claude-code-macbook',
       contentHash: 'sha256:1c9e55d0a312',
-      byteLength: rawContents['src-03'].length,
+      byteLength: utf8Length(rawContents['src-03']),
       blobRef: 'blobs/personal-lab/src-03.txt',
       preview:
         'Transformer T-19 delayed until Nov 2027; utility engineers cap Cascadia Shore Charger at 1.9 MW continuous until upgrade completes.',
@@ -262,7 +266,7 @@ function buildPersonalLabDataset(): SpaceDataset {
       addedBy: OWNER,
       connectionId: 'codex-cli-studio',
       contentHash: 'sha256:7d20b8f19c4e',
-      byteLength: rawContents['src-04'].length,
+      byteLength: utf8Length(rawContents['src-04']),
       blobRef: 'blobs/personal-lab/src-04.txt',
       preview:
         'Deterministic 20 Hz CBOR frame stream with Ed25519 signing, 72h NVMe buffering, and sub-400ms alert latency.',
@@ -281,7 +285,7 @@ function buildPersonalLabDataset(): SpaceDataset {
       addedBy: OWNER,
       connectionId: 'claude-research-worker',
       contentHash: 'sha256:5e04d7a8b119',
-      byteLength: rawContents['src-05'].length,
+      byteLength: utf8Length(rawContents['src-05']),
       blobRef: 'blobs/personal-lab/src-05.txt',
       preview:
         'Northstar LFP-314Ah passes DNV propagation tests with 4,800 cycles to 80% SoH; Borealis Sodium-Ion lacks Subchapter K approval.',
@@ -300,7 +304,7 @@ function buildPersonalLabDataset(): SpaceDataset {
       addedBy: OWNER,
       connectionId: 'web-owner-session',
       contentHash: 'sha256:812fa639ce10',
-      byteLength: rawContents['src-06'].length,
+      byteLength: utf8Length(rawContents['src-06']),
       blobRef: 'blobs/personal-lab/src-06.txt',
       preview:
         'Seismic collar reinforcement needed before automated vacuum mooring cuts berth alignment from 2m 40s to 38 seconds.',
@@ -319,7 +323,7 @@ function buildPersonalLabDataset(): SpaceDataset {
       addedBy: OWNER,
       connectionId: 'claude-code-macbook',
       contentHash: 'sha256:3b907f4c6e22',
-      byteLength: rawContents['src-07'].length,
+      byteLength: utf8Length(rawContents['src-07']),
       blobRef: 'blobs/personal-lab/src-07.txt',
       preview:
         'Raw vessel telemetry frames remain immutable in cold storage; agent corrections require human review with explicit rationale.',
@@ -338,7 +342,7 @@ function buildPersonalLabDataset(): SpaceDataset {
       addedBy: OWNER,
       connectionId: 'web-owner-session',
       contentHash: 'sha256:a91c4e72f051',
-      byteLength: rawContents['src-08'].length,
+      byteLength: utf8Length(rawContents['src-08']),
       blobRef: 'blobs/personal-lab/src-08.txt',
       preview:
         'Bulkhead B-2 requires A-60 mineral wool insulation, zoned water-mist drenching, and 1.5s exhaust response on HF detection.',
@@ -357,7 +361,7 @@ function buildPersonalLabDataset(): SpaceDataset {
       addedBy: OWNER,
       connectionId: 'claude-research-worker',
       contentHash: 'sha256:c04d819e22b7',
-      byteLength: rawContents['src-09'].length,
+      byteLength: utf8Length(rawContents['src-09']),
       blobRef: 'blobs/personal-lab/src-09.txt',
       preview:
         '4.6-knot ebb currents raise westbound drag 19%; Tide-Aware Dispatch trims peak draw 11% within 45s schedule tolerance.',
@@ -376,7 +380,7 @@ function buildPersonalLabDataset(): SpaceDataset {
       addedBy: OWNER,
       connectionId: 'web-owner-session',
       contentHash: 'sha256:e4410a9d883c',
-      byteLength: rawContents['src-10'].length,
+      byteLength: utf8Length(rawContents['src-10']),
       blobRef: 'blobs/personal-lab/src-10.txt',
       preview:
         'Liquid-cooled MCS umbilical quoted at $312,000 per berth (14% under budget); heated reel sleeves required for freezing spray.',
@@ -395,7 +399,7 @@ function buildPersonalLabDataset(): SpaceDataset {
       addedBy: OWNER,
       connectionId: 'web-owner-session',
       contentHash: 'sha256:6b80e3f21a09',
-      byteLength: rawContents['src-11'].length,
+      byteLength: utf8Length(rawContents['src-11']),
       blobRef: 'blobs/personal-lab/src-11.txt',
       preview:
         '99.4% schedule reliability using automated pantographs + dockside buffer batteries; show headroom in crossing minutes.',
@@ -414,7 +418,7 @@ function buildPersonalLabDataset(): SpaceDataset {
       addedBy: OWNER,
       connectionId: 'codex-cli-studio',
       contentHash: 'sha256:d772c5e0914a',
-      byteLength: rawContents['src-12'].length,
+      byteLength: utf8Length(rawContents['src-12']),
       blobRef: 'blobs/personal-lab/src-12.txt',
       preview:
         '900 kW rooftop solar canopy + tidal micro-turbine trial could offset 24% of Cedar Point auxiliary load; awaiting owner approval.',
@@ -2240,7 +2244,7 @@ function buildPersonalLabDataset(): SpaceDataset {
       serverSeen: {
         sourceId: 'src-10',
         sensitivity: 'confidential',
-        byteLength: rawContents['src-10'].length,
+        byteLength: utf8Length(rawContents['src-10']),
       },
     },
     {
@@ -2599,7 +2603,7 @@ function buildHarborResearchDataset(): SpaceDataset {
       addedBy: OWNER,
       connectionId: 'web-owner-session',
       contentHash: 'sha256:aa10b4c9',
-      byteLength: rawContents['hsrc-01'].length,
+      byteLength: utf8Length(rawContents['hsrc-01']),
       blobRef: 'blobs/harbor-research/hsrc-01.txt',
       preview: 'Off-peak maritime rapid charging qualifies for 38% demand-charge rebate with automated load shedding.',
       createdAt: makeIso(90),
@@ -2617,7 +2621,7 @@ function buildHarborResearchDataset(): SpaceDataset {
       addedBy: OWNER,
       connectionId: 'claude-code-macbook',
       contentHash: 'sha256:bb21d8f3',
-      byteLength: rawContents['hsrc-02'].length,
+      byteLength: utf8Length(rawContents['hsrc-02']),
       blobRef: 'blobs/harbor-research/hsrc-02.txt',
       preview: 'Standardized MCS couplers cut crew training overhead; Port Authority favors OCPP 2.1 bridges.',
       createdAt: makeIso(64),
@@ -2635,7 +2639,7 @@ function buildHarborResearchDataset(): SpaceDataset {
       addedBy: OWNER,
       connectionId: 'claude-research-worker',
       contentHash: 'sha256:cc32e7a1',
-      byteLength: rawContents['hsrc-03'].length,
+      byteLength: utf8Length(rawContents['hsrc-03']),
       blobRef: 'blobs/harbor-research/hsrc-03.txt',
       preview: 'Second-life LFP marine modules retain 78% capacity and serve as dockside peak-shaving banks.',
       createdAt: makeIso(32),
@@ -2653,7 +2657,7 @@ function buildHarborResearchDataset(): SpaceDataset {
       addedBy: OWNER,
       connectionId: 'web-owner-session',
       contentHash: 'sha256:dd43f0b2',
-      byteLength: rawContents['hsrc-04'].length,
+      byteLength: utf8Length(rawContents['hsrc-04']),
       blobRef: 'blobs/harbor-research/hsrc-04.txt',
       preview: 'Active front-end inverters keep THD under 3.2% on 13.8 kV coastal feeders.',
       createdAt: makeIso(12),
@@ -3459,7 +3463,7 @@ export function createSyntheticStore() {
         addedBy: OWNER,
         connectionId: 'web-owner-session',
         contentHash: `sha256:${idCounter.toString(16)}a94e`,
-        byteLength: new TextEncoder().encode(input.content).byteLength,
+        byteLength: utf8Length(input.content),
         blobRef: `blobs/${ds.space.spaceId}/${sourceId}.txt`,
         preview: input.content.trim().slice(0, 180),
         createdAt: now,
@@ -3531,6 +3535,9 @@ export function createSyntheticStore() {
       const ds = getDataset(spaceId);
       const target = ds.reviews.find((r) => r.id === reviewId);
       if (!target) throw new Error(`Review not found: ${reviewId}`);
+      // Match the server: a decision is final and must be one that was offered.
+      if (target.status !== 'open') throw new Error('Review unavailable or already resolved');
+      if (!target.options.some((o) => o.id === payload.optionId)) throw new Error('Unknown review option');
       const now = new Date().toISOString();
       target.status = 'resolved';
       target.resolution = {
