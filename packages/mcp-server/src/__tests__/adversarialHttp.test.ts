@@ -18,8 +18,7 @@ it.each(['start', 'handleRequest'] as const)(
   async (phase) => {
     const lab = await startLab();
     const controller = new AbortController();
-    let resume!: () => void;
-    const pending = new Promise<void>((resolve) => { resume = resolve; });
+    const { promise: pending, resolve: resume } = Promise.withResolvers<void>();
     const transport = StreamableHTTPServerTransport.prototype;
     const delayed = vi.spyOn(transport, phase).mockReturnValueOnce(pending);
     const close = vi.spyOn(transport, 'close').mockRejectedValue(new Error('close failed'));
@@ -29,10 +28,10 @@ it.each(['start', 'handleRequest'] as const)(
       const response = fetch(lab.url + '/mcp', {
         method: 'POST', headers: lab.headers('alpha'), body: JSON.stringify(rpc), signal: controller.signal,
       });
-      await vi.waitFor(() => expect(delayed).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(delayed).toHaveBeenCalledOnce(), { interval: 5 });
       controller.abort();
       await expect(response).rejects.toMatchObject({ name: 'AbortError' });
-      await vi.waitFor(() => expect(close).toHaveBeenCalled());
+      await vi.waitFor(() => expect(close).toHaveBeenCalled(), { interval: 5 });
       // Give Node a turn to report an unhandled rejection before finally can await cleanup.
       await setImmediate();
       resume();
