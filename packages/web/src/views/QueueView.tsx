@@ -112,7 +112,7 @@ export const QueueView = React.memo(function QueueView({
       </section>
 
       {/* Work Items List */}
-      <div className="queue-list">
+      <div className="queue-list stack">
         {!filtered.length && (
           <EmptyState title="No work items in this queue" role="status" />
         )}
@@ -121,9 +121,9 @@ export const QueueView = React.memo(function QueueView({
           const isRequeuing = requeueTarget === item.id;
 
           return (
-            <article key={item.id} className="vellum-card queue-row">
-              <div className="queue-row__top">
-                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 7 }}>
+            <article key={item.id} className="vellum-card queue-row stack">
+              <div className="queue-row__top split-row wrap">
+                <div className="chip-group" style={{ gap: 7 }}>
                   <QueueStatusPill status={item.status} />
                   <span className="pill pill--mono pill--deep">{item.type}</span>
                   <span className="font-mono" style={{ fontWeight: 600, fontSize: '0.84rem' }}>
@@ -191,8 +191,8 @@ export const QueueView = React.memo(function QueueView({
 
               {isRequeuing && (
                 <div
-                  className="vellum-card vellum-card--recessed"
-                  style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 10 }}
+                  className="vellum-card vellum-card--recessed stack"
+                  style={{ padding: '12px 14px' }}
                 >
                   <div className="field">
                     <label htmlFor={`rq-${item.id}`} className="field__label">
@@ -231,7 +231,7 @@ export const QueueView = React.memo(function QueueView({
               )}
 
               {showErr && item.errors.length > 0 && (
-                <div className="error-history">
+                <div className="error-history stack">
                   <div style={{ fontSize: '0.73rem', fontWeight: 650, color: 'var(--oxide-ink)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
                     Failure History ({item.errors.length} attempts)
                   </div>
@@ -245,7 +245,7 @@ export const QueueView = React.memo(function QueueView({
                           <span className={`pill pill--mono ${err.retryable ? 'pill--gold' : 'pill--oxide'}`}>
                             {err.retryable ? 'retryable' : 'non-retryable'}
                           </span>
-                          <span className="font-mono" style={{ fontSize: '0.72rem', color: 'var(--stone)' }}>
+                          <span className="font-mono mono-caption">
                             {formatRelativeTime(err.at)}
                           </span>
                         </span>

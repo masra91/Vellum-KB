@@ -27,18 +27,10 @@
 
 .kpi-card {
   padding: 15px 14px;
-  display: flex;
-  flex-direction: column;
   gap: 5px;
   background: var(--linen);
 }
 
-.kpi-card__top, .section-head, .hop-btn, .palette-item__top, .palette-footer,
-.audit-verify-box__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
 .kpi-card__top { gap: 6px; }
 .kpi-card__top .pill { padding-inline: 6px; white-space: nowrap; }
 
@@ -105,14 +97,6 @@
   box-shadow: var(--shadow-card);
 }
 
-/* Lists of records */
-.spotlight-list, .queue-list, .audit-list, .token-list, .audit-preview-list, .hop-list,
-.claims-list, .review-list {
-  display: flex;
-  flex-direction: column;
-}
-.spotlight-list, .queue-list, .audit-list, .token-list { gap: 10px; }
-
 .spotlight-item, .audit-preview-row {
   border-radius: 10px;
   background: var(--vellum);
@@ -120,8 +104,6 @@
 }
 
 .spotlight-item {
-  display: flex;
-  flex-direction: column;
   gap: 6px;
   padding: 12px 14px;
   transition: border-color var(--dur-quick) var(--e-out), transform var(--dur-quick) var(--e-out);
@@ -182,14 +164,6 @@
   container-type: inline-size;
   background: var(--graph-bg);
 }
-
-.graph-toolbar, .palette-filters, .queue-row__top, .audit-row__header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-}
-.graph-toolbar, .palette-filters, .audit-row__header { gap: 8px; }
 
 .graph-toolbar {
   margin: 12px 12px 0;
@@ -352,6 +326,14 @@
   color: var(--stone);
   margin: 0 0 8px;
 }
+
+.inspector-claim {
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: var(--vellum);
+  border: 1px solid var(--hair);
+  gap: 7px;
+}
 .hop-list { gap: 6px; }
 
 .hop-btn, .review-option {
@@ -359,7 +341,6 @@
 }
 
 .hop-btn {
-  gap: 8px;
   width: 100%;
   padding: 8px 10px;
   border-radius: 9px;
@@ -412,11 +393,7 @@
   border-bottom: 1px solid var(--hair);
 }
 
-.palette-results, .palette-item {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
+.palette-results, .palette-item { gap: 4px; }
 
 .palette-results {
   max-height: 410px;
@@ -436,7 +413,6 @@
   background: var(--tint-slate);
   border-color: rgba(58, 110, 136, 0.28);
 }
-.palette-item__top { gap: 8px; }
 
 .palette-item__pills {
   display: inline-flex;
@@ -476,14 +452,7 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-/* Record cards and detail panels */
-.source-card, .claim-card, .entity-card, .contradiction-pair, .contradiction-side,
-.review-card, .queue-row, .audit-row, .error-history, .auth-card, .token-item {
-  display: flex;
-  flex-direction: column;
-}
 .source-card, .claim-card, .entity-card { padding: 16px 18px; }
-.source-card, .claim-card, .contradiction-side, .queue-row, .audit-row { gap: 10px; }
 .source-card__title { font-size: 1.08rem; color: var(--ink); }
 
 .source-card__preview {
@@ -502,6 +471,12 @@
 .entities-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .entity-card { gap: 9px; }
 .entity-card__name { font-size: 1.12rem; }
+
+.entity-card__footer {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--hair);
+}
 .claims-list { gap: 12px; }
 
 .claim-card__statement, .audit-row__why {
@@ -608,7 +583,6 @@
 .audit-verify-box { overflow: hidden; }
 
 .audit-verify-box__head {
-  gap: 8px;
   padding: 8px 12px;
   border-bottom: 1px solid var(--hair);
   font-size: 0.75rem;

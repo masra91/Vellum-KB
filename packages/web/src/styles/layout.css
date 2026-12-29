@@ -393,7 +393,7 @@
     transition-delay: 0s;
     box-shadow: var(--shadow-win);
   }
-.icon-btn.sidebar__close-mobile, .mobile-menu-btn { display: inline-flex; }
+  .icon-btn.sidebar__close-mobile, .mobile-menu-btn { display: inline-flex; }
 
   .mobile-drawer-backdrop {
     display: block;
@@ -403,7 +403,7 @@
     z-index: 55;
   }
   .topbar { padding: 0 12px; gap: 8px; }
-.topbar__space-chip, .kbd-hint, .topbar__add-label { display: none; }
+  .topbar__space-chip, .kbd-hint, .topbar__add-label { display: none; }
   .search-trigger { min-width: 0; padding: 0 10px; }
   .topbar__right .btn { min-height: 40px; min-width: 40px; }
   .main-content { padding: 16px 14px 36px; }

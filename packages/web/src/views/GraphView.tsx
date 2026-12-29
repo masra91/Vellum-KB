@@ -580,7 +580,7 @@ export const GraphView = React.memo(function GraphView({
       >
         <div className="graph-inspector__header">
           <div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+            <div className="tag-list">
               <EntityPills entity={entity} />
             </div>
             <h2 className="graph-inspector__title">{entity.name}</h2>
@@ -605,7 +605,7 @@ export const GraphView = React.memo(function GraphView({
             <p style={{ margin: '0 0 10px', fontSize: '0.86rem', color: 'var(--ink-2)', lineHeight: 1.55 }}>
               {entity.summary}
             </p>
-            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+            <div className="chip-group" style={{ gap: 8 }}>
               <ConfidenceMeter value={entity.confidence} />
               <EntityTags entity={entity} />
             </div>
@@ -621,21 +621,10 @@ export const GraphView = React.memo(function GraphView({
                 No claims recorded directly on this entity yet.
               </p>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div className="stack">
                 {claims.map((claim) => (
-                  <div
-                    key={claim.id}
-                    style={{
-                      padding: '11px 12px',
-                      borderRadius: 10,
-                      background: 'var(--vellum)',
-                      border: '1px solid var(--hair)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 7,
-                    }}
-                  >
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
+                  <div key={claim.id} className="stack inspector-claim">
+                    <div className="chip-group" style={{ gap: 5 }}>
                       <ClaimPills claim={claim} />
                       <ConfidenceMeter value={claim.confidence} />
                     </div>
@@ -656,14 +645,14 @@ export const GraphView = React.memo(function GraphView({
             <h3 className="inspector-section__title">
               Connections ({incomingLinks.length + outgoingLinks.length})
             </h3>
-            <div className="hop-list">
+            <div className="hop-list stack">
               {[outgoingLinks, incomingLinks].map((links, direction) => links.map((link) => {
                 const incoming = direction === 1;
                 const id = incoming ? link.fromEntityId : link.toEntityId;
                 const name = <strong>{nodeMap.get(id)?.name ?? id}</strong>;
                 const relation = <span className="hop-btn__rel">→ {link.relation}</span>;
                 return (
-                  <button key={link.id} type="button" className="hop-btn" onClick={() => hopToEntity(id)}>
+                  <button key={link.id} type="button" className="hop-btn split-row" onClick={() => hopToEntity(id)}>
                     <span>{incoming ? name : relation}{' '}{incoming ? relation : name}</span>
                     <span style={{ color: 'var(--slate-ink)', fontSize: '0.75rem' }}>Hop →</span>
                   </button>
@@ -690,7 +679,7 @@ export const GraphView = React.memo(function GraphView({
     <div className={`graph-workspace view-enter ${inspectorData && selectedEntityId ? 'has-inspector' : ''}`}>
       <div className="graph-canvas-card">
         {/* Floating Toolbar */}
-        <div className="graph-toolbar">
+        <div className="graph-toolbar split-row wrap">
           <div className="graph-toolbar__group">
             <input
               type="search"

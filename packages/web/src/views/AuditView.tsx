@@ -218,7 +218,7 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
           </FilterSelect>
         </div>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
+        <div className="chip-group" style={{ gap: 10 }}>
           {(['since', 'until'] as const).map((key) => (
             <label key={key} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.78rem', color: 'var(--stone)' }}>
               <span>{key === 'since' ? 'Since' : 'Until'}</span>
@@ -246,7 +246,7 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
           Try clearing a filter or widening the time range to inspect the append-only ledger.
         </EmptyState>
       ) : (
-        <div className="audit-list">{rows}</div>
+        <div className="audit-list stack">{rows}</div>
       )}
 
       {nextCursor && (
@@ -274,9 +274,9 @@ const AuditRow = React.memo(function AuditRow({ entry, expanded, onToggle }: {
 }) {
   const subjects = Object.entries(entry.subjectIds).filter(([, v]) => Boolean(v));
   return (
-    <article className="vellum-card audit-row">
-      <div className="audit-row__header">
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+    <article className="vellum-card audit-row stack">
+      <div className="audit-row__header split-row wrap">
+        <div className="chip-group">
           <span className="pill pill--mono pill--deep">#{entry.sequence}</span>
           <span className="pill pill--mono pill--slate">{entry.action}</span>
           <AuditOutcomePill outcome={entry.outcome} />
@@ -310,7 +310,7 @@ const AuditRow = React.memo(function AuditRow({ entry, expanded, onToggle }: {
       </p>
 
       {subjects.length > 0 && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+        <div className="tag-list" style={{ gap: 6 }}>
           {subjects.map(([k, v]) => (
             <span key={`${k}-${v}`} className="pill pill--mono pill--stone">
               {k}: {v}
@@ -337,7 +337,7 @@ function Verification({ side, title, note, data }: {
 }) {
   return (
     <div className="audit-verify-box">
-      <div className={`audit-verify-box__head audit-verify-box__head--${side}`}>
+      <div className={`audit-verify-box__head split-row audit-verify-box__head--${side}`}>
         <span>{title}</span>
         <span className="font-mono" style={{ fontSize: '0.67rem' }}>{note}</span>
       </div>

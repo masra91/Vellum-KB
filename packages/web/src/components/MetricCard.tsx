@@ -17,13 +17,13 @@ export function MetricCard({ label, value, detail, children, tone, ariaLabel, pr
   return (
     <button
       type="button"
-      className={`vellum-card vellum-card--lift kpi-card${tone === 'ember' ? ' vellum-card--ember' : ''}`}
+      className={`vellum-card vellum-card--lift kpi-card stack${tone === 'ember' ? ' vellum-card--ember' : ''}`}
       style={pressed ? { borderColor: 'var(--slate)', background: 'var(--tint-slate)' } : undefined}
       aria-pressed={pressed}
       aria-label={ariaLabel}
       onClick={onClick}
     >
-      {children ? <div className="kpi-card__top">{heading}{children}</div> : heading}
+      {children ? <div className="kpi-card__top split-row">{heading}{children}</div> : heading}
       <OdometerNumber value={value} className={`kpi-card__value${tone ? ` kpi-card__value--${tone}` : ''}`} />
       <span className="kpi-card__sub">{detail}</span>
     </button>

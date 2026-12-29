@@ -81,7 +81,7 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
 
       <div className="signin-grid">
         {/* Left: Calm Warm-Vellum Sign-In Card */}
-        <section className="vellum-card auth-card" aria-labelledby="auth-card-heading">
+        <section className="vellum-card auth-card stack" aria-labelledby="auth-card-heading">
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <div
               style={{
@@ -124,7 +124,7 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
             </div>
           )}
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div className="stack">
             {ALL_FEDERATED_PROVIDERS.map(({ provider, label, primary }) => {
               const Icon = providerIcons[provider];
               const configured = session.providers.find((p) => p.provider === provider)?.configured;
@@ -149,8 +149,8 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
           )}
 
           {principal && (
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-              <span className="font-mono" style={{ fontSize: '0.72rem', color: 'var(--stone)' }}>
+            <div className="split-row">
+              <span className="font-mono mono-caption">
                 CSRF header: X-CSRF-Token · Login: /auth/login/:provider
               </span>
               <button
@@ -166,10 +166,10 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
 
           {principal && (
             <div
-              className="vellum-card vellum-card--recessed"
-              style={{ padding: '13px 15px', display: 'flex', flexDirection: 'column', gap: 8 }}
+              className="vellum-card vellum-card--recessed stack"
+              style={{ padding: '13px 15px', gap: 8 }}
             >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <div className="split-row">
                 <span style={{ fontSize: '0.78rem', fontWeight: 600 }}>Active Principal Context</span>
                 <SensitivityPill value={principal.maxSensitivity} />
               </div>
@@ -200,7 +200,7 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
         </section>
 
         {/* Right: Scoped MCP Connection Tokens Summary (ZERO real secrets) */}
-        <section className="vellum-card auth-card" aria-labelledby="tokens-heading">
+        <section className="vellum-card auth-card stack" aria-labelledby="tokens-heading">
           <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
             <div>
               <h2 id="tokens-heading" className="font-voice" style={{ margin: 0, fontSize: '1.22rem' }}>
@@ -218,7 +218,7 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
           </div>
 
           {live && session.tokens.length === 0 ? (
-            <div className="vellum-card vellum-card--recessed" style={{ padding: '18px 18px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div className="vellum-card vellum-card--recessed stack" style={{ padding: '18px 18px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: '0.88rem' }}>
                 <IconShield size={16} />
                 <span>Server-side hashed token registry</span>
@@ -231,13 +231,13 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
               </p>
             </div>
           ) : (
-            <div className="token-list">
+            <div className="token-list stack">
               {session.tokens.map((tok) => (
-                <article key={tok.connectionId} className="token-item">
-                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <article key={tok.connectionId} className="token-item stack">
+                  <div className="split-row wrap">
                     <div>
                       <div style={{ fontWeight: 600, fontSize: '0.88rem' }}>{tok.label}</div>
-                      <div className="font-mono" style={{ fontSize: '0.72rem', color: 'var(--stone)' }}>
+                      <div className="font-mono mono-caption">
                         {tok.connectionId} · {tok.hashPrefix}
                       </div>
                     </div>
@@ -249,7 +249,7 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
                     </div>
                   </div>
 
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                  <div className="tag-list">
                     {tok.scopes.map((sc) => (
                       <span key={sc} className="pill pill--mono pill--slate">
                         {sc}

@@ -127,7 +127,7 @@ export const OverviewView = React.memo(function OverviewView({
       {/* Bento: Mini Interactive Graph Preview + Needs-Your-Decision Spotlight */}
       <div className="overview-bento">
         <section className="vellum-card vellum-card--pad" aria-labelledby="mini-graph-heading">
-          <div className="section-head">
+          <div className="section-head split-row">
             <div>
               <h2 id="mini-graph-heading" className="section-head__title">
                 Knowledge Graph Preview
@@ -230,7 +230,7 @@ export const OverviewView = React.memo(function OverviewView({
 
         {/* Needs-Your-Decision Spotlight */}
         <section className="vellum-card vellum-card--pad" aria-labelledby="spotlight-heading">
-          <div className="section-head">
+          <div className="section-head split-row">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <h2 id="spotlight-heading" className="section-head__title">
                 Needs Your Decision
@@ -249,12 +249,12 @@ export const OverviewView = React.memo(function OverviewView({
               No open contradictions, merges, or pending agent drafts require your sign-off.
             </EmptyState>
           ) : (
-            <div className="spotlight-list">
+            <div className="spotlight-list stack">
               {openReviews.slice(0, 3).map((rev) => (
                 <button
                   key={rev.id}
                   type="button"
-                  className="spotlight-item"
+                  className="spotlight-item stack"
                   onClick={() => onNavigate('reviews')}
                 >
                   <div className="spotlight-item__meta">
@@ -272,7 +272,7 @@ export const OverviewView = React.memo(function OverviewView({
 
       {/* Recent Audit Trail Preview */}
       <section className="vellum-card vellum-card--pad" aria-labelledby="recent-audit-heading">
-        <div className="section-head">
+        <div className="section-head split-row">
           <div>
             <h2 id="recent-audit-heading" className="section-head__title">
               Recent Audit Trail
@@ -286,7 +286,7 @@ export const OverviewView = React.memo(function OverviewView({
           </button>
         </div>
 
-        <div className="audit-preview-list">
+        <div className="audit-preview-list stack">
           {overview.recentAudit.map((entry) => (
             <div key={entry.id} className="audit-preview-row">
               <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>

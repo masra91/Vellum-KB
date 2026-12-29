@@ -97,14 +97,14 @@ export const SourcesView = React.memo(function SourcesView({
             <button
               key={src.id}
               type="button"
-              className="vellum-card vellum-card--lift source-card"
+              className="vellum-card vellum-card--lift source-card stack"
               onClick={() => onOpenSource(src.id)}
             >
-              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              <div className="split-row wrap" style={{ gap: 6 }}>
+                <div className="tag-list" style={{ gap: 6 }}>
                   <SourcePills source={src} showFileType />
                 </div>
-                <span className="font-mono" style={{ fontSize: '0.72rem', color: 'var(--stone)' }}>
+                <span className="font-mono mono-caption">
                   {src.id}
                 </span>
               </div>

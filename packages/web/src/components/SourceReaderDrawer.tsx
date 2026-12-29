@@ -49,7 +49,7 @@ function SourceContent({ source, rawContent, ocrWork }: {
   const state = source.extractionStatus;
   const extracted = (
     <div className="untrusted-frame">
-      <div className="untrusted-frame__banner">
+      <div className="untrusted-frame__banner split-row wrap">
         <span className="untrusted-frame__banner-title">
           <IconShield size={14} />
           Untrusted Source Data — {isFileSource(source) ? 'Extracted Text' : 'Immutable Verbatim Payload'}
@@ -167,7 +167,7 @@ export const SourceReaderDrawer = React.memo(function SourceReaderDrawer({
           <div>
             {data ? (
               <>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
+                <div className="tag-list" style={{ gap: 6, marginBottom: 6 }}>
                   <SourcePills source={data.source} />
                 </div>
                 <h2 id="source-drawer-title" className="modal-panel__title">

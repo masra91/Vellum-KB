@@ -89,17 +89,17 @@ export const ReviewsView = React.memo(function ReviewsView({
             : 'Resolved decisions appear here with your recorded rationale and timestamp.'}
         </EmptyState>
       ) : (
-        <div className="review-list">
+        <div className="review-list stack">
           {shown.map((rev) => {
             const draft = drafts[rev.id];
             const chosenOption = draft?.optionId ?? rev.options[0]?.id ?? '';
             return (
               <article
                 key={rev.id}
-                className={`vellum-card review-card ${rev.status === 'open' ? 'vellum-card--ember' : ''}`}
+                className={`vellum-card review-card stack ${rev.status === 'open' ? 'vellum-card--ember' : ''}`}
               >
-                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 7 }}>
+                <div className="split-row wrap">
+                  <div className="chip-group" style={{ gap: 7 }}>
                     {rev.status === 'open' ? (
                       <span className="pill pill--ember decision-pulse">Needs your decision</span>
                     ) : (
@@ -181,8 +181,8 @@ export const ReviewsView = React.memo(function ReviewsView({
                 ) : (
                   rev.resolution && (
                     <div
-                      className="vellum-card vellum-card--recessed"
-                      style={{ padding: '13px 15px', display: 'flex', flexDirection: 'column', gap: 6 }}
+                      className="vellum-card vellum-card--recessed stack"
+                      style={{ padding: '13px 15px', gap: 6 }}
                     >
                       <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8 }}>
                         <span className="pill pill--viridian">

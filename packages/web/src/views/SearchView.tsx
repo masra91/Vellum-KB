@@ -85,20 +85,20 @@ export const SearchView = React.memo(function SearchView({ spaceId, initialQuery
           Try clearing a filter or searching for a person, system, or measurement like &ldquo;Substation 4&rdquo; or &ldquo;glycol&rdquo;.
         </EmptyState>
       ) : (
-        <div className="claims-list">
+        <div className="claims-list stack">
           {filteredHits.map((hit) => (
             <button
               key={`${hit.kind}-${hit.id}`}
               type="button"
-              className="vellum-card vellum-card--lift claim-card"
+              className="vellum-card vellum-card--lift claim-card stack"
               style={{ textAlign: 'left', cursor: 'pointer', width: '100%' }}
               onClick={() => onSelectHit(hit)}
             >
-              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+              <div className="split-row wrap">
+                <div className="chip-group">
                   <HitPills hit={hit} showSuperseded />
                 </div>
-                <span className="font-mono" style={{ fontSize: '0.72rem', color: 'var(--stone)' }}>
+                <span className="font-mono mono-caption">
                   {hit.id}
                 </span>
               </div>

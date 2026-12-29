@@ -140,8 +140,8 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
       {tab === 'entities' && (
         <div className="entities-grid">
           {filteredEntities.map((ent) => (
-            <article key={ent.id} className="vellum-card vellum-card--lift entity-card">
-              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+            <article key={ent.id} className="vellum-card vellum-card--lift entity-card stack">
+              <div className="chip-group">
                 <EntityPills entity={ent} />
               </div>
 
@@ -150,22 +150,11 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
                 {ent.summary}
               </p>
 
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+              <div className="tag-list">
                 <EntityTags entity={ent} />
               </div>
 
-              <div
-                style={{
-                  marginTop: 'auto',
-                  paddingTop: 10,
-                  flexWrap: 'wrap',
-                  borderTop: '1px solid var(--hair)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 8,
-                }}
-              >
+              <div className="split-row wrap entity-card__footer">
                 <span className="font-mono" style={{ fontSize: '0.73rem', color: 'var(--stone)' }}>
                   {claimCountByEntity.get(ent.id) ?? 0} {claimCountByEntity.get(ent.id) === 1 ? 'claim' : 'claims'}
                   {' · '}{ent.derivedFrom.length} {ent.derivedFrom.length === 1 ? 'source' : 'sources'}
@@ -185,13 +174,13 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
 
       {/* TAB 2: Claims */}
       {tab === 'claims' && (
-        <div className="claims-list">
+        <div className="claims-list stack">
           {filteredClaims.map((claim) => {
             const subject = entityById.get(claim.subjectEntityId);
             return (
-              <article key={claim.id} className="vellum-card claim-card">
-                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+              <article key={claim.id} className="vellum-card claim-card stack">
+                <div className="split-row wrap">
+                  <div className="chip-group">
                     <ClaimPills claim={claim} />
                     <SensitivityPill value={claim.sensitivity} />
                     <ConfidenceMeter value={claim.confidence} />
@@ -220,7 +209,7 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
 
       {/* TAB 3: Disputed / Contradictions Side-by-Side */}
       {tab === 'contradictions' && (
-        <div className="claims-list">
+        <div className="claims-list stack">
           {contradictionPairs.length === 0 ? (
             <EmptyState title="No active contradictions">
               All conflicting claims in this space have been reconciled.
@@ -230,9 +219,9 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
               const leftEntity = entityById.get(left.subjectEntityId);
               const rightEntity = entityById.get(right.subjectEntityId);
               return (
-                <section key={`${left.id}-${right.id}`} className="vellum-card contradiction-pair">
-                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                <section key={`${left.id}-${right.id}`} className="vellum-card contradiction-pair stack">
+                  <div className="split-row wrap" style={{ gap: 10 }}>
+                    <div className="chip-group" style={{ gap: 8 }}>
                       <span className="pill pill--oxide">Contradiction #{pairIdx + 1}</span>
                       <span className="font-voice" style={{ fontSize: '1.08rem', fontWeight: 500 }}>
                         {leftEntity?.name ?? left.subjectEntityId}
@@ -246,9 +235,9 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
 
                   <div className="contradiction-grid">
                     {[left, right].map((side, sideIdx) => (
-                      <div key={side.id} className="contradiction-side">
-                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                      <div key={side.id} className="contradiction-side stack">
+                        <div className="split-row wrap" style={{ gap: 6 }}>
+                          <div className="tag-list">
                             <span className="pill pill--mono pill--stone">
                               Position {sideIdx === 0 ? 'A' : 'B'}
                             </span>
