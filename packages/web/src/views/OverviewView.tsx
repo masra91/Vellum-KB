@@ -42,21 +42,16 @@ export const OverviewView = React.memo(function OverviewView({
     }));
     const placed: Array<{ x: number; y: number }> = [];
     const labeledIds = new Set<string>();
-    const ranked = [...miniNodes].sort(
-      (a, b) =>
-        (b.reviewState === 'disputed' ? 10 : 0) +
-        b.claimCount -
-        ((a.reviewState === 'disputed' ? 10 : 0) + a.claimCount),
-    );
-    for (const n of ranked) {
+    const priority = (node: typeof miniNodes[number]) =>
+      node.claimCount + (node.reviewState === 'disputed' ? 10 : 0);
+    for (const n of [...miniNodes].sort((a, b) => priority(b) - priority(a))) {
       if (labeledIds.size >= 7) break;
-      const collides = placed.some((p) => Math.abs(p.x - n.x) < 130 && Math.abs(p.y - n.y) < 28);
-      const nearNode = miniNodes.some((p) =>
-        p.id !== n.id && Math.abs(p.x - n.x) < 72 && Math.abs(p.y - n.y - 18) < 18);
-      if (!collides && !nearNode && n.x > 64 && n.x < 616 && n.y < 292) {
-        labeledIds.add(n.id);
-        placed.push(n);
-      }
+      if (n.x <= 64 || n.x >= 616 || n.y >= 292) continue;
+      if (placed.some((p) => Math.abs(p.x - n.x) < 130 && Math.abs(p.y - n.y) < 28)) continue;
+      if (miniNodes.some((p) =>
+        p.id !== n.id && Math.abs(p.x - n.x) < 72 && Math.abs(p.y - n.y - 18) < 18)) continue;
+      labeledIds.add(n.id);
+      placed.push(n);
     }
     return { miniNodes, nodeById: indexById(miniNodes), labeledIds };
   }, [graph]);

@@ -45,9 +45,12 @@ interface RectBox {
   y2: number;
 }
 
-function boxesOverlap(a: RectBox, b: RectBox): boolean {
-  return !(a.x2 < b.x1 || a.x1 > b.x2 || a.y2 < b.y1 || a.y1 > b.y2);
-}
+// Try either side of the edge normal, interleaved with vertical offsets.
+const labelOffsets = [
+  { normal: 13, vertical: 0 }, { normal: -13, vertical: 0 }, { normal: 0, vertical: -14 },
+  { normal: 24, vertical: 0 }, { normal: -24, vertical: 0 }, { normal: 0, vertical: -26 },
+  { normal: 0, vertical: 26 },
+];
 
 function placeEdgeLabel(
   a: PositionedNode,
@@ -63,32 +66,61 @@ function placeEdgeLabel(
   const nx = -dy / len;
   const ny = dx / len;
   const halfW = relation.length * 3.1 + 7;
-  const halfH = 8.5;
 
-  const candidates: Array<{ x: number; y: number }> = [
-    { x: midX + nx * 13, y: midY + ny * 13 },
-    { x: midX - nx * 13, y: midY - ny * 13 },
-    { x: midX, y: midY - 14 },
-    { x: midX + nx * 24, y: midY + ny * 24 },
-    { x: midX - nx * 24, y: midY - ny * 24 },
-    { x: midX, y: midY - 26 },
-    { x: midX, y: midY + 26 },
-  ];
-
-  for (const pt of candidates) {
-    const pillBox: RectBox = {
-      x1: pt.x - halfW,
-      y1: pt.y - halfH,
-      x2: pt.x + halfW,
-      y2: pt.y + halfH,
-    };
-    if (!nodeAvoidBoxes.some((box) => boxesOverlap(pillBox, box))) {
-      return pt;
+  // Stop at the first clear position and allocate only the chosen point.
+  candidate: for (const { normal, vertical } of labelOffsets) {
+    const x = midX + nx * normal, y = midY + ny * normal + vertical;
+    const left = x - halfW, right = x + halfW;
+    const top = y - 8.5, bottom = y + 8.5;
+    for (let i = 0; i < nodeAvoidBoxes.length; i++) {
+      const box = nodeAvoidBoxes[i];
+      if (right >= box.x1 && left <= box.x2 && bottom >= box.y1 && top <= box.y2) continue candidate;
     }
+    return { x, y };
   }
-
-  return candidates[0]!;
+  return { x: midX + nx * 13, y: midY + ny * 13 };
 }
+
+// An unlabeled edge only needs to follow its own endpoints during a drag.
+const GraphEdge = React.memo(function GraphEdge({
+  a, b, relation, theme, isConnected, isDimmed, obstacles,
+}: {
+  a: PositionedNode;
+  b: PositionedNode;
+  relation: string;
+  theme: GraphViewProps['theme'];
+  isConnected: boolean;
+  isDimmed: boolean;
+  obstacles: readonly RectBox[] | null;
+}) {
+  const label = useMemo(() => obstacles && placeEdgeLabel(a, b, relation, obstacles),
+    [a, b, relation, obstacles]);
+  const halfWidth = relation.length * 3.1 + 6;
+  const dark = theme === 'dark';
+  return (
+    <g className="graph-edge" style={{ opacity: isDimmed ? 0.16 : 1 }}>
+      <line
+        x1={a.x} y1={a.y} x2={b.x} y2={b.y}
+        stroke={isConnected ? 'var(--gold)' : dark ? 'rgba(147,163,158,0.34)' : 'rgba(58,110,136,0.28)'}
+        strokeWidth={isConnected ? 2.4 : 1.3}
+      />
+      {label && (
+        <g transform={`translate(${label.x}, ${label.y})`}>
+          <rect
+            x={-halfWidth} y={-8} width={halfWidth * 2} height={15} rx={7}
+            fill={dark ? 'rgba(21,36,46,0.92)' : 'rgba(251,247,236,0.94)'}
+            stroke={isConnected ? 'var(--gold)' : 'var(--hair)'}
+            strokeWidth={0.8}
+          />
+          <text textAnchor="middle" y={2.8} fontSize="8.8" fontFamily="var(--mono)"
+            fill={isConnected ? 'var(--ink)' : 'var(--stone)'}>
+            {relation}
+          </text>
+        </g>
+      )}
+    </g>
+  );
+});
 
 const GraphNode = React.memo(function GraphNode({
   node, theme, compact, isSelected, isMatch, isDimmed, setHoveredNodeId, onSelectEntity,
@@ -300,23 +332,13 @@ export const GraphView = React.memo(function GraphView({
   const nodeAvoidBoxes = useMemo<RectBox[]>(() => {
     const boxes: RectBox[] = [];
     if (!needsLabels) return boxes;
-    for (const n of positioned) {
-      // Node circle box
-      boxes.push({
-        x1: n.x - n.radius - 4,
-        y1: n.y - n.radius - 4,
-        x2: n.x + n.radius + 4,
-        y2: n.y + n.radius + 4,
-      });
-      // Label text box below node
-      const halfLabelW = Math.max(28, n.name.length * 3.4);
-      const labelY = n.y + n.radius + 14;
-      boxes.push({
-        x1: n.x - halfLabelW,
-        y1: labelY - 10,
-        x2: n.x + halfLabelW,
-        y2: labelY + 6,
-      });
+    for (const { x, y, radius, name } of positioned) {
+      const halfWidth = Math.max(28, name.length * 3.4);
+      const labelY = y + radius + 14;
+      boxes.push(
+        { x1: x - radius - 4, y1: y - radius - 4, x2: x + radius + 4, y2: y + radius + 4 },
+        { x1: x - halfWidth, y1: labelY - 10, x2: x + halfWidth, y2: labelY + 6 },
+      );
     }
     return boxes;
   }, [needsLabels, positioned]);
@@ -475,69 +497,18 @@ export const GraphView = React.memo(function GraphView({
     if (e.type === 'pointerup' && g.node && !g.moved) onSelectEntity(g.node.id);
   }
 
-  // With labels enabled, hover changes paint only. Otherwise place just the focused labels.
-  const labelPositions = useMemo(() => {
-    if (!showEdgeLabels) return null;
-    return visibleEdges.map((edge) => {
-      const a = nodeMap.get(edge.from);
-      const b = nodeMap.get(edge.to);
-      return a && b && placeEdgeLabel(a, b, edge.relation, nodeAvoidBoxes);
-    });
-  }, [showEdgeLabels, visibleEdges, nodeMap, nodeAvoidBoxes]);
-
   // Panning changes only the parent transform. Keep the scene intact.
-  const edgeElements = useMemo(() => visibleEdges.map((edge, i) => {
-    const a = nodeMap.get(edge.from);
-    const b = nodeMap.get(edge.to);
+  const edgeElements = useMemo(() => visibleEdges.map(({ id, from, to, relation }) => {
+    const a = nodeMap.get(from);
+    const b = nodeMap.get(to);
     if (!a || !b) return null;
-    const isConnected =
-      focusNodeId !== null && (edge.from === focusNodeId || edge.to === focusNodeId);
-    const isDimmed = focusNodeId !== null && !isConnected;
-    const pillPos = labelPositions ? labelPositions[i] :
-      isConnected && placeEdgeLabel(a, b, edge.relation, nodeAvoidBoxes);
-
+    const connected = focusNodeId === from || focusNodeId === to;
     return (
-      <g key={edge.id} className="graph-edge" style={{ opacity: isDimmed ? 0.16 : 1 }}>
-        <line
-          x1={a.x}
-          y1={a.y}
-          x2={b.x}
-          y2={b.y}
-          stroke={
-            isConnected
-              ? 'var(--gold)'
-              : theme === 'dark'
-                ? 'rgba(147,163,158,0.34)'
-                : 'rgba(58,110,136,0.28)'
-          }
-          strokeWidth={isConnected ? 2.4 : 1.3}
-        />
-        {pillPos && (
-          <g transform={`translate(${pillPos.x}, ${pillPos.y})`}>
-            <rect
-              x={-(edge.relation.length * 3.1 + 6)}
-              y={-8}
-              width={edge.relation.length * 6.2 + 12}
-              height={15}
-              rx={7}
-              fill={theme === 'dark' ? 'rgba(21,36,46,0.92)' : 'rgba(251,247,236,0.94)'}
-              stroke={isConnected ? 'var(--gold)' : 'var(--hair)'}
-              strokeWidth={0.8}
-            />
-            <text
-              textAnchor="middle"
-              y={2.8}
-              fontSize="8.8"
-              fontFamily="var(--mono)"
-              fill={isConnected ? 'var(--ink)' : 'var(--stone)'}
-            >
-              {edge.relation}
-            </text>
-          </g>
-        )}
-      </g>
+      <GraphEdge key={id} a={a} b={b} relation={relation} theme={theme}
+        isConnected={connected} isDimmed={focusNodeId !== null && !connected}
+        obstacles={showEdgeLabels || connected ? nodeAvoidBoxes : null} />
     );
-  }), [visibleEdges, nodeMap, focusNodeId, labelPositions, nodeAvoidBoxes, theme]);
+  }), [visibleEdges, nodeMap, focusNodeId, showEdgeLabels, nodeAvoidBoxes, theme]);
 
   const nodeElements = useMemo(() => positioned.map((node) => {
     const isSelected = selectedEntityId === node.id;
