@@ -4,10 +4,7 @@ import { base, principals, seedSurvey, since, spaceId, startLab, why, type Lab }
 
 let lab: Lab;
 beforeEach(async () => { lab = await startLab(); });
-afterEach(async () => {
-  vi.restoreAllMocks();
-  await lab.close();
-});
+afterEach(() => { vi.restoreAllMocks(); });
 
 async function get<T>(path: string): Promise<T> {
   const response = await lab.request('alpha', base + path);

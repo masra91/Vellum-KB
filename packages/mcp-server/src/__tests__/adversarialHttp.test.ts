@@ -3,13 +3,51 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it, onTestFinished, vi } from 'vitest';
+import { setImmediate } from 'node:timers/promises';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { expect, it, vi } from 'vitest';
 import { createLocalDevAuthResolver, createStaticBearerAuthResolver } from '../index.js';
 import { base, otherSpace, principals, proof, seedSurvey, spaceId, startLab, why } from './securityFixture.js';
 
 const add = { title: 'Field notes', content: 'Survey notes', why, autoEnqueueExtract: false };
 const resolve = { optionId: 'accept', why };
 const rpc = { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} };
+
+it.each(['start', 'handleRequest'] as const)(
+  'handles a rejecting MCP transport close once when the client aborts during %s',
+  async (phase) => {
+    const lab = await startLab();
+    const controller = new AbortController();
+    let resume!: () => void;
+    const pending = new Promise<void>((resolve) => { resume = resolve; });
+    const transport = StreamableHTTPServerTransport.prototype;
+    const delayed = vi.spyOn(transport, phase).mockReturnValueOnce(pending);
+    const close = vi.spyOn(transport, 'close').mockRejectedValue(new Error('close failed'));
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const response = fetch(lab.url + '/mcp', {
+        method: 'POST', headers: lab.headers('alpha'), body: JSON.stringify(rpc), signal: controller.signal,
+      });
+      await vi.waitFor(() => expect(delayed).toHaveBeenCalledOnce());
+      controller.abort();
+      await expect(response).rejects.toMatchObject({ name: 'AbortError' });
+      await vi.waitFor(() => expect(close).toHaveBeenCalled());
+      // Give Node a turn to report an unhandled rejection before finally can await cleanup.
+      await setImmediate();
+      resume();
+      await setImmediate();
+      expect.soft(close).toHaveBeenCalledTimes(1);
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      resume();
+      controller.abort();
+      process.off('unhandledRejection', unhandled);
+      close.mockRestore();
+      delayed.mockRestore();
+    }
+  },
+);
 
 it('snapshots grants at resolver creation and returns independent principals on each request', async () => {
   const principal = structuredClone(principals.reader);
@@ -32,7 +70,6 @@ it('snapshots grants at resolver creation and returns independent principals on 
 
 it('audits unauthenticated REST and MCP requests once without recording credentials or query values', async () => {
   const lab = await startLab();
-  onTestFinished(lab.close);
   const append = vi.spyOn(lab.store, 'appendAudit');
   const unknown = randomUUID();
   for (const path of ['/api/auth/session', '/mcp']) {
@@ -56,7 +93,6 @@ it('audits unauthenticated REST and MCP requests once without recording credenti
 
 it('isolates every Viewer route across equal tenant-local space ids, grants and membership', async () => {
   const lab = await startLab();
-  onTestFinished(lab.close);
   const { store, request } = lab;
   const own = await seedSurvey(store, principals.alpha, 'Maple');
   const foreign = await seedSurvey(store, principals.beta, 'Orchid');
@@ -70,6 +106,12 @@ it('isolates every Viewer route across equal tenant-local space ids, grants and 
     const list = await request(actor, '/api/spaces');
     expect(await list.json()).toMatchObject({ spaces: [{ tenantId, spaceId }] });
   }
+  // Simultaneous calls share the tool definitions, but never the principal or response.
+  const [alpha, beta] = await Promise.all((['alpha', 'beta'] as const).map(actor =>
+    lab.invoke(actor, 'kb_search', { query: 'Survey', kinds: ['source'] })));
+  expect(alpha).toMatchObject({ hits: [{ id: own.sourceId }] });
+  expect(beta).toMatchObject({ hits: [{ id: foreign.sourceId }] });
+
   const reads = [
     '/overview', '/search?q=Survey', '/graph', '/sources', '/sources/' + own.sourceId,
     '/entities', '/entities/' + own.entityId, '/claims', '/reviews', '/queue', '/audit',
@@ -122,7 +164,6 @@ it('isolates every Viewer route across equal tenant-local space ids, grants and 
 it('enforces the configured full Origin and JSON media type on all four POST handlers', async () => {
   const expectedOrigin = 'https://lab.example';
   const lab = await startLab({ expectedOrigin });
-  onTestFinished(lab.close);
   for (const [path, body] of [
     [base + '/sources', add], [base + '/reviews/review/resolve', resolve],
     [base + '/queue/work/requeue', { why }], ['/mcp', rpc],
@@ -147,7 +188,6 @@ it('enforces the configured full Origin and JSON media type on all four POST han
 
 it('compares scheme to listener even when Host matches and authorization would succeed', async () => {
   const lab = await startLab({ mode: 'live' }); // Local in-memory store, exercising the non-dev handler.
-  onTestFinished(lab.close);
   for (const [path, body] of [[base + '/sources', add], ['/mcp', rpc]] as const) {
     const bad = await lab.request('alpha', path, body, { Origin: lab.url.replace('http:', 'https:') });
     expect(bad.status).toBe(403);
@@ -162,7 +202,6 @@ it('counts UTF-8 bytes inclusively and caps chunked bodies without Content-Lengt
   const body = { ...add, content: '🧭'.repeat(40) };
   const text = JSON.stringify(body);
   const lab = await startLab({ maxBodyBytes: Buffer.byteLength(text) });
-  onTestFinished(lab.close);
   const path = base + '/sources';
   expect((await lab.request('alpha', path, body)).status).toBe(201);
   expect((await lab.request('alpha', path, { ...body, content: body.content + '!' })).status).toBe(413);
@@ -181,7 +220,6 @@ it('counts UTF-8 bytes inclusively and caps chunked bodies without Content-Lengt
 
 it('rejects reserved keys on all Viewer writes and impossible dates on both audit bounds', async () => {
   const lab = await startLab();
-  onTestFinished(lab.close);
   for (const [path, body] of [
     ['/sources', add], ['/reviews/review/resolve', resolve], ['/queue/work/requeue', { why }],
   ] as const) {
@@ -206,13 +244,9 @@ it('rejects real paths in a sibling whose name starts with the static root', asy
     await writeFile(join(sibling, 'note.txt'), 'outside');
     await symlink(sibling, join(root, 'alias'), 'dir');
     const lab = await startLab({ staticDir: root });
-    try {
-      const response = await fetch(lab.url + '/alias/note.txt');
-      expect(response.status).toBe(403);
-      expect(await response.text()).not.toContain('outside');
-    } finally {
-      await lab.close();
-    }
+    const response = await fetch(lab.url + '/alias/note.txt');
+    expect(response.status).toBe(403);
+    expect(await response.text()).not.toContain('outside');
   } finally {
     await rm(parent, { recursive: true, force: true });
   }
@@ -220,7 +254,6 @@ it('rejects real paths in a sibling whose name starts with the static root', asy
 
 it('publishes no audit mutation route and records only the successful reads', async () => {
   const lab = await startLab();
-  onTestFinished(lab.close);
   await lab.request('alpha', base + '/sources', add);
   const url = lab.url + base + '/audit';
   for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
@@ -241,7 +274,6 @@ it('publishes no audit mutation route and records only the successful reads', as
 
 it.each(['shareable', 'internal'] as const)('filters Viewer records and counts before pagination for %s', async (actor) => {
   const lab = await startLab();
-  onTestFinished(lab.close);
   await seedSurvey(lab.store, principals.alpha, 'Maple');
   await seedSurvey(lab.store, principals.alpha, 'Willow', 'internal');
   const hidden = await seedSurvey(lab.store, principals.alpha, 'Orchid', 'confidential');

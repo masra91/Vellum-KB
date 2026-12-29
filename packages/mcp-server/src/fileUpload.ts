@@ -1,21 +1,21 @@
 import type { IncomingMessage } from 'node:http';
 import {
-  SENSITIVITY_LABELS,
   validateFileUpload,
   type AddFileSourceInput,
   type PrincipalContext,
   type SpaceStore,
 } from '@vellum/core';
 import { z } from 'zod';
+import { NonBlankStringSchema, SensitivitySchema, SourceTitleSchema } from './validation.js';
 
 const MAX_FORM_OVERHEAD = 64 * 1024;
 const MAX_PART_HEADERS = 8192;
 const metadata = z
   .object({
-    title: z.string().trim().min(1).max(500).optional(),
-    sensitivity: z.enum(SENSITIVITY_LABELS).optional(),
-    why: z.string().trim().min(1),
-    idempotencyKey: z.string().trim().min(1).optional(),
+    title: SourceTitleSchema.optional(),
+    sensitivity: SensitivitySchema.optional(),
+    why: NonBlankStringSchema,
+    idempotencyKey: NonBlankStringSchema.optional(),
     autoEnqueue: z
       .enum(['true', 'false'])
       .transform((value) => value === 'true')
@@ -35,7 +35,7 @@ function decode(bytes: Buffer) {
   }
 }
 
-const mediaType = (value: string) => value.split(';', 1)[0]!.trim().toLowerCase();
+export const mediaType = (value: string) => value.split(';', 1)[0]!.trim().toLowerCase();
 
 function partHeaders(data: Buffer) {
   const headers = new Map<string, string>();
@@ -175,13 +175,21 @@ export async function rejectedUpload(
   });
 }
 
+// Apply the same filename, MIME, signature and byte checks after either wire decoder.
+export function validatedUpload(input: AddFileSourceInput, maxBytes: number): AddFileSourceInput {
+  const { filename, mimeType, bytes } = input;
+  validateFileUpload({ filename, mimeType, bytes, maxBytes });
+  return input;
+}
+
 export async function readFileUpload(
   req: IncomingMessage,
   spaceId: string,
   maxBytes: number,
 ): Promise<AddFileSourceInput> {
   const type = req.headers['content-type'] ?? '';
-  const isForm = mediaType(type) === 'multipart/form-data';
+  const media = mediaType(type);
+  const isForm = media === 'multipart/form-data';
   const maxRequest = maxBytes + (isForm ? MAX_FORM_OVERHEAD : 0);
   // Bound the number of retained allocations independently of chunking or
   // boundary-like byte sequences in the submitted file.
@@ -227,8 +235,7 @@ export async function readFileUpload(
   if (!parsed.success) throw new Error('Invalid file metadata. A non-empty why is required.');
   const filename = form ? form.filename : req.headers['x-vellum-filename'];
   if (typeof filename !== 'string') throw new Error('Invalid or missing filename');
-  const mimeType = form ? (form.mimeType ?? '') : mediaType(type);
+  const mimeType = form ? (form.mimeType ?? '') : media;
   const bytes = Buffer.concat(blocks, size);
-  validateFileUpload({ filename, mimeType, bytes, maxBytes });
-  return { spaceId, filename, mimeType, bytes, ...parsed.data };
+  return validatedUpload({ spaceId, filename, mimeType, bytes, ...parsed.data }, maxBytes);
 }

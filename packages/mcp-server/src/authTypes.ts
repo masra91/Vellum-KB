@@ -8,7 +8,7 @@ import type {
   SpaceStore,
 } from '@vellum/core';
 
-export type FederatedAuthProvider = Exclude<AuthProvider, 'api_token'>;
+type FederatedAuthProvider = Exclude<AuthProvider, 'api_token'>;
 
 export const ALL_CONNECTION_SCOPES: readonly ConnectionScope[] = [
   'read',
@@ -23,13 +23,13 @@ export const ALL_CONNECTION_SCOPES: readonly ConnectionScope[] = [
   'admin',
 ] as const;
 
-export interface AuthAuditInfo {
+interface AuthAuditInfo {
   principalId?: string;
   connectionId?: string;
   reason: string;
 }
 
-export type AuthResolution =
+type AuthResolution =
   | {
       ok: true;
       principal: PrincipalContext;
@@ -56,7 +56,7 @@ export interface AuthResolver {
   handleAuthRoute?(req: IncomingMessage, res: ServerResponse): Promise<boolean>;
 }
 
-export const DEFAULT_LOCAL_DEV_PRINCIPAL: PrincipalContext = {
+const DEFAULT_LOCAL_DEV_PRINCIPAL: PrincipalContext = {
   tenantId: 'tenant_local',
   principalId: 'principal_local_owner',
   displayName: 'Local Dev Owner',
@@ -68,6 +68,11 @@ export const DEFAULT_LOCAL_DEV_PRINCIPAL: PrincipalContext = {
   trustedDirectAdd: true,
 };
 
+function providerSnapshot(enabled: FederatedAuthProvider[]) {
+  const providers = [...enabled];
+  return () => [...providers];
+}
+
 /**
  * Local synthetic-vault development resolver (intended ONLY for `VELLUM_LOCAL_DEV=1`).
  */
@@ -76,15 +81,12 @@ export function createLocalDevAuthResolver(
   enabledProviders: Array<FederatedAuthProvider> = [],
 ): AuthResolver {
   const effectivePrincipal = structuredClone(principal ?? DEFAULT_LOCAL_DEV_PRINCIPAL);
-  const providers = [...enabledProviders];
 
   return {
     async resolveRequest(): Promise<AuthResolution> {
       return { ok: true, principal: structuredClone(effectivePrincipal) };
     },
-    getEnabledProviders(): Array<FederatedAuthProvider> {
-      return [...providers];
-    },
+    getEnabledProviders: providerSnapshot(enabledProviders),
   };
 }
 
@@ -94,15 +96,15 @@ function sha256Buffer(value: string): Buffer {
 
 function extractBearerToken(req: IncomingMessage): { ok: true; token: string } | { ok: false; reason: string; error: string } {
   const rawHeader = req.headers.authorization;
-  const header = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
-  if (!header || !header.trim()) {
+  const header = (Array.isArray(rawHeader) ? rawHeader[0] : rawHeader)?.trim();
+  if (!header) {
     return {
       ok: false,
       reason: 'missing_authorization_header',
       error: 'Authentication required',
     };
   }
-  const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
+  const match = /^Bearer\s+(\S+)$/i.exec(header);
   if (!match || !match[1]) {
     return {
       ok: false,
@@ -132,8 +134,6 @@ export function createStaticBearerAuthResolver(
       principal: structuredClone(principal),
     });
   }
-
-  const providers = [...enabledProviders];
 
   return {
     async resolveRequest(req: IncomingMessage): Promise<AuthResolution> {
@@ -166,18 +166,8 @@ export function createStaticBearerAuthResolver(
 
       return { ok: true, principal: structuredClone(matched) };
     },
-    getEnabledProviders(): Array<FederatedAuthProvider> {
-      return [...providers];
-    },
+    getEnabledProviders: providerSnapshot(enabledProviders),
   };
-}
-
-/** Returns true if `principal.scopes` contains at least one of `requiredScopes`. */
-export function hasAnyScope(
-  principal: PrincipalContext,
-  requiredScopes: readonly ConnectionScope[],
-): boolean {
-  return requiredScopes.some((scope) => principal.scopes.includes(scope));
 }
 
 /** Returns true if `principal.allowedSpaces` contains `'*'` or the exact `spaceId`. */
@@ -185,15 +175,16 @@ export function isSpaceAllowed(principal: PrincipalContext, spaceId: string): bo
   return principal.allowedSpaces.includes('*') || principal.allowedSpaces.includes(spaceId);
 }
 
-export interface AccessCheckOptions {
+interface AccessCheckOptions {
   spaceId?: string;
   requiredScopes: readonly ConnectionScope[];
   actionLabel: string;
   subjectIds?: AuditEntry['subjectIds'];
 }
 
-export type AccessCheckResult =
-  | { ok: true }
+const ALLOWED = Object.freeze({ ok: true } as const);
+type AccessCheckResult =
+  | typeof ALLOWED
   | { ok: false; status: 403; error: string; reason: 'missing_scope' | 'space_not_allowed' };
 
 async function recordDeniedAudit(
@@ -222,55 +213,30 @@ export async function enforceAccess(
   principal: PrincipalContext,
   opts: AccessCheckOptions,
 ): Promise<AccessCheckResult> {
-  if (!hasAnyScope(principal, opts.requiredScopes)) {
-    const scopeText = opts.requiredScopes.join(' or ');
-    await recordDeniedAudit(store, {
-      tenantId: principal.tenantId,
-      spaceId: opts.spaceId ?? '_global',
-      action: 'auth.denied',
-      principalId: principal.principalId,
-      connectionId: principal.connectionId,
-      why: `Denied ${opts.actionLabel}: missing required scope (${scopeText})`,
-      subjectIds: opts.subjectIds ?? {},
-      outcome: 'rejected',
-      serverSeen: {
-        reason: 'missing_scope',
-        action: opts.actionLabel,
-        requiredScopes: [...opts.requiredScopes],
-        grantedScopes: [...principal.scopes],
-      },
-    });
-    return {
-      ok: false,
-      status: 403,
-      reason: 'missing_scope',
-      error: `Forbidden: missing required scope (${scopeText})`,
-    };
-  }
+  const { requiredScopes, actionLabel, spaceId } = opts;
+  const hasScope = requiredScopes.some(scope => principal.scopes.includes(scope));
+  if (hasScope && (spaceId === undefined || isSpaceAllowed(principal, spaceId))) return ALLOWED;
 
-  if (opts.spaceId !== undefined && !isSpaceAllowed(principal, opts.spaceId)) {
-    await recordDeniedAudit(store, {
-      tenantId: principal.tenantId,
-      spaceId: opts.spaceId,
-      action: 'auth.denied',
-      principalId: principal.principalId,
-      connectionId: principal.connectionId,
-      why: `Denied ${opts.actionLabel}: principal is not permitted to access space ${opts.spaceId}`,
-      subjectIds: opts.subjectIds ?? {},
-      outcome: 'rejected',
-      serverSeen: {
-        reason: 'space_not_allowed',
-        action: opts.actionLabel,
-        spaceId: opts.spaceId,
-      },
-    });
-    return {
-      ok: false,
-      status: 403,
-      reason: 'space_not_allowed',
-      error: `Forbidden: access to space '${opts.spaceId}' is not permitted`,
-    };
-  }
-
-  return { ok: true };
+  // Scope denials take precedence and must not reveal whether the space exists.
+  const reason = hasScope ? 'space_not_allowed' : 'missing_scope';
+  const missing = hasScope ? '' : `missing required scope (${requiredScopes.join(' or ')})`;
+  await recordDeniedAudit(store, {
+    tenantId: principal.tenantId,
+    spaceId: spaceId ?? '_global',
+    action: 'auth.denied',
+    principalId: principal.principalId,
+    connectionId: principal.connectionId,
+    why: `Denied ${actionLabel}: ${hasScope ? 'principal is not permitted to access space ' + spaceId : missing}`,
+    subjectIds: opts.subjectIds ?? {},
+    outcome: 'rejected',
+    serverSeen: hasScope
+      ? { reason, action: actionLabel, spaceId }
+      : { reason, action: actionLabel, requiredScopes: [...requiredScopes], grantedScopes: [...principal.scopes] },
+  });
+  return {
+    ok: false,
+    status: 403,
+    reason,
+    error: hasScope ? `Forbidden: access to space '${spaceId}' is not permitted` : 'Forbidden: ' + missing,
+  };
 }

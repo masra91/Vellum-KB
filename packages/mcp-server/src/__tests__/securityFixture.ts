@@ -6,7 +6,7 @@ import {
   type SensitivityLabel,
   type WorkItem,
 } from '@vellum/core';
-import { expect } from 'vitest';
+import { expect, onTestFinished } from 'vitest';
 import {
   createStaticBearerAuthResolver,
   startVellumServer,
@@ -39,11 +39,11 @@ export const principals = {
   shareable: { ...alpha, maxSensitivity: 'shareable' },
   outsider: { ...alpha, principalId: 'not-a-member' },
 } satisfies Record<string, PrincipalContext>;
-export type Actor = keyof typeof principals;
+type Actor = keyof typeof principals;
 
 export const proof = (item: WorkItem) => ({ workItemId: item.id, leaseToken: item.leaseToken! });
 
-export async function startLab(options: Omit<VellumServerOptions, 'store' | 'auth'> = {}) {
+export async function createLabStore() {
   const store = new InMemorySpaceStore();
   for (const p of [alpha, principals.beta, principals.annex]) {
     await store.upsertSpace({
@@ -62,9 +62,22 @@ export async function startLab(options: Omit<VellumServerOptions, 'store' | 'aut
       updatedAt: since,
     });
   }
+  return store;
+}
+
+/** Each test owns its credentials, listener and SQLite partitions. */
+export async function startLab(options: Omit<VellumServerOptions, 'store' | 'auth'> = {}) {
+  const store = await createLabStore();
   const keys = new Map(Object.keys(principals).map((actor) => [actor as Actor, randomUUID()] as const));
   const auth = createStaticBearerAuthResolver(new Map([...keys].map(([actor, key]) => [key, principals[actor]])));
   const server = await startVellumServer({ mode: 'synthetic', ...options, store, auth });
+  onTestFinished(async () => {
+    try {
+      await server.close();
+    } finally {
+      store.close();
+    }
+  });
   const headers = (actor: Actor) => ({
     Authorization: 'Bearer ' + keys.get(actor),
     'Content-Type': 'application/json',
@@ -74,7 +87,7 @@ export async function startLab(options: Omit<VellumServerOptions, 'store' | 'aut
   function request(actor: Actor, path: string, body?: unknown, extraHeaders?: Record<string, string>) {
     return fetch(server.url + path, {
       method: body === undefined ? 'GET' : 'POST',
-      headers: { ...headers(actor), ...extraHeaders },
+      headers: extraHeaders ? { ...headers(actor), ...extraHeaders } : headers(actor),
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   }
@@ -100,13 +113,7 @@ export async function startLab(options: Omit<VellumServerOptions, 'store' | 'aut
     return JSON.parse(text) as T;
   }
 
-  return {
-    store, url: server.url, headers, request, rpc, invoke,
-    async close() {
-      await server.close();
-      store.close();
-    },
-  };
+  return { store, url: server.url, headers, request, rpc, invoke };
 }
 
 export type Lab = Awaited<ReturnType<typeof startLab>>;

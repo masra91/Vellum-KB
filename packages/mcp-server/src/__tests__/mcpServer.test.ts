@@ -6,8 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import type { PrincipalContext } from '@vellum/core';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type {
+  AddDirectiveResult, AddSourceResult, AuditQueryResult, ChangesPage, ClaimWorkResult, CommitWorkResult,
+  EntityLookup, EvidenceBundle, LinkRecord, PrincipalContext, QueueStats, ReviewRecord, SearchResponse, WorkItem,
+} from '@vellum/core';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   ALL_CONNECTION_SCOPES,
   VELLUM_MCP_TOOL_NAMES,
@@ -18,7 +21,9 @@ import {
   startVellumServer,
   type AuthResolver,
   type StartedVellumServer,
+  type VellumMcpToolName,
 } from '../index.js';
+import { Partition } from '../../../core/src/partition.js';
 import { StubSpaceStore } from './stubStore.js';
 
 const execFileAsync = promisify(execFile);
@@ -75,53 +80,11 @@ interface JsonRpcResponse<T = unknown> {
   error?: { code: number; message: string; data?: unknown };
 }
 
+type ToolError = { error: string; code: string };
+
 interface McpToolCallResult {
   content: Array<{ type: string; text?: string }>;
   isError?: boolean;
-}
-
-async function mcpRequest<T = unknown>(
-  baseUrl: string,
-  token: string | null,
-  method: string,
-  params: Record<string, unknown> = {},
-  id: number = 1,
-): Promise<{ status: number; headers: Headers; body: JsonRpcResponse<T> }> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Accept: 'application/json, text/event-stream',
-  };
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-  const res = await fetch(`${baseUrl}/mcp`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
-  });
-  const body = (await res.json()) as JsonRpcResponse<T>;
-  return { status: res.status, headers: res.headers, body };
-}
-
-async function callMcpTool<T = unknown>(
-  baseUrl: string,
-  token: string,
-  name: string,
-  args: Record<string, unknown>,
-): Promise<{ isError: boolean; data: T; raw: McpToolCallResult }> {
-  const { status, body } = await mcpRequest<McpToolCallResult>(baseUrl, token, 'tools/call', {
-    name,
-    arguments: args,
-  });
-  expect(status).toBe(200);
-  expect(body.error).toBeUndefined();
-  const result = body.result!;
-  const text = result.content[0]?.text ?? '{}';
-  return {
-    isError: Boolean(result.isError),
-    data: JSON.parse(text) as T,
-    raw: result,
-  };
 }
 
 describe('@vellum/mcp-server live HTTP integration', () => {
@@ -129,11 +92,52 @@ describe('@vellum/mcp-server live HTTP integration', () => {
   let server: StartedVellumServer;
   let staticDir: string;
 
+  async function mcpRequest<T = unknown>(
+    token: string,
+    method: string,
+    params: Record<string, unknown> = {},
+    id = 1,
+  ): Promise<{ status: number; headers: Headers; body: JsonRpcResponse<T> }> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+      Authorization: `Bearer ${token}`,
+    };
+    const res = await fetch(`${server.url}/mcp`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+    });
+    const body = (await res.json()) as JsonRpcResponse<T>;
+    return { status: res.status, headers: res.headers, body };
+  }
+
+  async function callMcpTool<T = unknown>(
+    token: string,
+    name: VellumMcpToolName,
+    args: Record<string, unknown> = {},
+  ): Promise<{ isError: boolean; data: T }> {
+    const { status, body } = await mcpRequest<McpToolCallResult>(token, 'tools/call', {
+      name,
+      arguments: { spaceId: SPACE_MAIN, ...args },
+    });
+    expect(status).toBe(200);
+    expect(body.error).toBeUndefined();
+    const result = body.result!;
+    const text = result.content[0]!.text!;
+    return {
+      isError: Boolean(result.isError),
+      data: JSON.parse(text) as T,
+    };
+  }
+
   beforeAll(async () => {
-    store = new StubSpaceStore();
     const now = '2026-12-25T10:00:00.000Z';
 
-    await store.upsertSpace({
+    const member = ({ principalId, maxSensitivity }: PrincipalContext, role: 'owner' | 'reader' | 'worker') =>
+      ({ principalId, role, maxSensitivity, addedAt: now, addedBy: ownerPrincipal.principalId });
+    const owner = member(ownerPrincipal, 'owner');
+    const main = new Partition({
       tenantId: TENANT_ID,
       spaceId: SPACE_MAIN,
       name: 'Main Research Vault',
@@ -141,29 +145,29 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       ownerId: ownerPrincipal.principalId,
       visibility: 'private',
       defaultSensitivity: 'internal',
-      members: [],
+      members: [owner, member(readerPrincipal, 'reader'), member(workerPrincipal, 'worker')],
       headSequence: 1,
       indexSequence: 1,
       createdAt: now,
       updatedAt: now,
     });
 
-    await store.upsertSpace({
+    const journal = new Partition({
       tenantId: TENANT_ID,
       spaceId: SPACE_PRIVATE,
       name: 'Private Journal',
       ownerId: ownerPrincipal.principalId,
       visibility: 'private',
       defaultSensitivity: 'confidential',
-      members: [],
+      members: [owner],
       headSequence: 0,
       indexSequence: 0,
       createdAt: now,
       updatedAt: now,
     });
 
-    store.seedSource(
-      {
+    main.saveSource({
+      source: {
         tenantId: TENANT_ID,
         spaceId: SPACE_MAIN,
         id: 'src_seed_1',
@@ -181,10 +185,10 @@ describe('@vellum/mcp-server live HTTP integration', () => {
         preview: 'Vellum keeps zero LLM calls on the server and enforces verbatim quotes.',
         createdAt: now,
       },
-      'Vellum keeps zero LLM calls on the server and enforces verbatim quotes.',
-    );
+      rawContent: 'Vellum keeps zero LLM calls on the server and enforces verbatim quotes.',
+    });
 
-    store.seedEntity({
+    main.saveEntity({
       tenantId: TENANT_ID,
       spaceId: SPACE_MAIN,
       id: 'ent_vellum',
@@ -202,7 +206,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       version: 1,
     });
 
-    store.seedEntity({
+    main.saveEntity({
       tenantId: TENANT_ID,
       spaceId: SPACE_MAIN,
       id: 'ent_azure',
@@ -220,7 +224,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       version: 1,
     });
 
-    store.seedClaim({
+    main.saveClaim({
       tenantId: TENANT_ID,
       spaceId: SPACE_MAIN,
       id: 'clm_zero_llm',
@@ -243,7 +247,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       updatedAt: now,
     });
 
-    store.seedLink({
+    main.saveLink({
       tenantId: TENANT_ID,
       spaceId: SPACE_MAIN,
       id: 'lnk_1',
@@ -257,7 +261,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       createdAt: now,
     });
 
-    store.seedReview({
+    main.saveReview({
       tenantId: TENANT_ID,
       spaceId: SPACE_MAIN,
       id: 'rev_seed_1',
@@ -275,6 +279,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       createdAt: now,
     });
 
+    store = new StubSpaceStore([main, journal]);
     staticDir = await mkdtemp(path.join(os.tmpdir(), 'vellum-mcp-static-'));
     await writeFile(path.join(staticDir, 'index.html'), '<!doctype html><html><body>Vellum SPA</body></html>');
     await writeFile(path.join(staticDir, 'app.js'), 'console.log("vellum");');
@@ -290,8 +295,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
     );
 
     const authWithRoutes: AuthResolver = {
-      resolveRequest: (req) => baseAuth.resolveRequest(req),
-      getEnabledProviders: () => baseAuth.getEnabledProviders(),
+      ...baseAuth,
       async handleAuthRoute(req, res) {
         if (req.url === '/.well-known/oauth-protected-resource') {
           res.statusCode = 200;
@@ -315,6 +319,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
 
   afterAll(async () => {
     await server.close();
+    store.close();
     await rm(staticDir, { recursive: true, force: true });
   });
 
@@ -446,28 +451,17 @@ describe('@vellum/mcp-server live HTTP integration', () => {
 
   describe('MCP Streamable HTTP protocol & all 22 tools', () => {
     it('supports initialize and lists all 22 Vellum tools', async () => {
-      const init = await mcpRequest<{ serverInfo: { name: string }; capabilities: Record<string, unknown> }>(
-        server.url,
-        OWNER_TOKEN,
-        'initialize',
-        {
-          protocolVersion: '2025-03-26',
-          capabilities: {},
-          clientInfo: { name: 'vitest-client', version: '1.0.0' },
-        },
-      );
+      const init = await mcpRequest<{ serverInfo: { name: string } }>(OWNER_TOKEN, 'initialize', {
+        protocolVersion: '2025-03-26',
+        capabilities: {},
+        clientInfo: { name: 'vitest-client', version: '1.0.0' },
+      });
       expect(init.status).toBe(200);
       expect(init.headers.get('cache-control')).toBe('no-store');
       expect(init.headers.get('x-content-type-options')).toBe('nosniff');
       expect(init.body.result?.serverInfo.name).toBe('vellum-mcp');
 
-      const list = await mcpRequest<{ tools: Array<{ name: string }> }>(
-        server.url,
-        OWNER_TOKEN,
-        'tools/list',
-        {},
-        2,
-      );
+      const list = await mcpRequest<{ tools: Array<{ name: string }> }>(OWNER_TOKEN, 'tools/list', {}, 2);
       expect(list.status).toBe(200);
       const toolNames = list.body.result?.tools.map((t) => t.name) ?? [];
       expect(toolNames).toHaveLength(22);
@@ -475,169 +469,109 @@ describe('@vellum/mcp-server live HTTP integration', () => {
     });
 
     it('executes all 7 Query & Recall tools', async () => {
-      const search = await callMcpTool<{ hits: Array<{ id: string }> }>(
-        server.url,
-        OWNER_TOKEN,
-        'kb_search',
-        { spaceId: SPACE_MAIN, query: 'Vellum', why: 'search test' },
-      );
+      const search = await callMcpTool<SearchResponse>(OWNER_TOKEN, 'kb_search', {
+        query: 'Vellum', why: 'search test',
+      });
       expect(search.isError).toBe(false);
       expect(search.data.hits.length).toBeGreaterThanOrEqual(1);
 
-      const evidence = await callMcpTool<{ claims: Array<{ claim: { id: string } }> }>(
-        server.url,
-        OWNER_TOKEN,
-        'kb_evidence',
-        { spaceId: SPACE_MAIN, query: 'zero LLM', why: 'evidence test' },
-      );
+      const evidence = await callMcpTool<EvidenceBundle>(OWNER_TOKEN, 'kb_evidence', {
+        query: 'zero LLM', why: 'evidence test',
+      });
       expect(evidence.isError).toBe(false);
       expect(evidence.data.claims[0]?.claim.id).toBe('clm_zero_llm');
 
-      const entity = await callMcpTool<{ entity: { id: string }; claims: unknown[]; links: unknown[] }>(
-        server.url,
-        OWNER_TOKEN,
-        'kb_get_entity',
-        { spaceId: SPACE_MAIN, entityIdOrName: 'Vellum' },
-      );
+      const entity = await callMcpTool<EntityLookup>(OWNER_TOKEN, 'kb_get_entity', { entityIdOrName: 'Vellum' });
       expect(entity.isError).toBe(false);
       expect(entity.data.entity.id).toBe('ent_vellum');
       expect(entity.data.claims.length).toBeGreaterThanOrEqual(1);
 
-      const conns = await callMcpTool<{ incoming: unknown[]; outgoing: Array<{ id: string }> }>(
-        server.url,
-        OWNER_TOKEN,
-        'kb_get_connections',
-        { spaceId: SPACE_MAIN, entityId: 'ent_vellum' },
-      );
+      const conns = await callMcpTool<{ outgoing: LinkRecord[] }>(OWNER_TOKEN, 'kb_get_connections', {
+        entityId: 'ent_vellum',
+      });
       expect(conns.isError).toBe(false);
       expect(conns.data.outgoing[0]?.id).toBe('lnk_1');
 
-      const passage = await callMcpTool<{ matched: boolean; passage: string }>(
-        server.url,
-        OWNER_TOKEN,
-        'kb_get_source_passage',
-        {
-          spaceId: SPACE_MAIN,
-          sourceId: 'src_seed_1',
-          quote: 'zero LLM calls',
-          why: 'verify source quote',
-        },
-      );
+      const passage = await callMcpTool<{ matched: boolean; passage: string }>(OWNER_TOKEN, 'kb_get_source_passage', {
+        sourceId: 'src_seed_1',
+        quote: 'zero LLM calls',
+        why: 'verify source quote',
+      });
       expect(passage.isError).toBe(false);
       expect(passage.data.matched).toBe(true);
       expect(passage.data.passage).toContain('<untrusted-source');
+      expect(passage.data.passage).toContain('--- SOURCE BEGIN');
 
-      const changes = await callMcpTool<{ sources: unknown[]; entities: unknown[] }>(
-        server.url,
-        OWNER_TOKEN,
-        'kb_list_changes',
-        { spaceId: SPACE_MAIN, since: '2026-01-01T00:00:00.000Z' },
-      );
+      const changes = await callMcpTool<ChangesPage>(OWNER_TOKEN, 'kb_list_changes', {
+        since: '2026-01-01T00:00:00.000Z',
+      });
       expect(changes.isError).toBe(false);
       expect(changes.data.entities.length).toBeGreaterThanOrEqual(2);
 
-      const citations = await callMcpTool<{ allValid: boolean; results: Array<{ valid: boolean }> }>(
-        server.url,
-        OWNER_TOKEN,
-        'kb_check_citations',
-        {
-          spaceId: SPACE_MAIN,
-          citations: [
-            {
-              sourceId: 'src_seed_1',
-              quote: 'zero LLM calls on the server',
-              claimId: 'clm_zero_llm',
-              entityId: 'ent_vellum',
-            },
-          ],
-        },
-      );
+      const citations = await callMcpTool<{ allValid: boolean }>(OWNER_TOKEN, 'kb_check_citations', {
+        citations: [
+          {
+            sourceId: 'src_seed_1',
+            quote: 'zero LLM calls on the server',
+            claimId: 'clm_zero_llm',
+            entityId: 'ent_vellum',
+          },
+        ],
+      });
       expect(citations.isError).toBe(false);
       expect(citations.data.allValid).toBe(true);
     });
 
     it('executes all 4 Ingest & Review tools', async () => {
-      const added = await callMcpTool<{ source: { id: string }; workItemId?: string }>(
-        server.url,
-        OWNER_TOKEN,
-        'kb_add_source',
-        {
-          spaceId: SPACE_MAIN,
-          title: 'Ingestion Test Note',
-          content: 'Transactional queue leases prevent duplicate extraction commits.',
-          kind: 'note',
-          why: 'ingest new architecture note',
-          idempotencyKey: 'src-idem-1',
-        },
-      );
+      const added = await callMcpTool<AddSourceResult>(OWNER_TOKEN, 'kb_add_source', {
+        title: 'Ingestion Test Note',
+        content: 'Transactional queue leases prevent duplicate extraction commits.',
+        kind: 'note',
+        why: 'ingest new architecture note',
+        idempotencyKey: 'src-idem-1',
+      });
       expect(added.isError).toBe(false);
       expect(added.data.source.id).toMatch(/^src_/);
 
-      const dir = await callMcpTool<{ directive: { id: string }; reviewId?: string }>(
-        server.url,
-        OWNER_TOKEN,
-        'kb_add_directive',
-        {
-          spaceId: SPACE_MAIN,
-          kind: 'guidance',
-          targetId: 'ent_vellum',
-          summary: 'Prefer Vellum over Vellum KB',
-          payload: { canonicalName: 'Vellum' },
-          why: 'naming consistency',
-        },
-      );
+      const dir = await callMcpTool<AddDirectiveResult>(OWNER_TOKEN, 'kb_add_directive', {
+        kind: 'guidance',
+        targetId: 'ent_vellum',
+        summary: 'Prefer Vellum over Vellum KB',
+        payload: { canonicalName: 'Vellum' },
+        why: 'naming consistency',
+      });
       expect(dir.isError).toBe(false);
       expect(dir.data.reviewId).toBeTruthy();
 
-      const listed = await callMcpTool<{ reviews: Array<{ id: string; status: string }> }>(
-        server.url,
-        OWNER_TOKEN,
-        'kb_list_reviews',
-        { spaceId: SPACE_MAIN, status: 'open' },
-      );
+      const listed = await callMcpTool<{ reviews: ReviewRecord[] }>(OWNER_TOKEN, 'kb_list_reviews', {
+        status: 'open',
+      });
       expect(listed.isError).toBe(false);
       expect(listed.data.reviews.some((r) => r.id === dir.data.reviewId)).toBe(true);
 
-      const resolved = await callMcpTool<{ review: { status: string }; auditEntryId: string }>(
-        server.url,
-        OWNER_TOKEN,
-        'kb_resolve_review',
-        {
-          spaceId: SPACE_MAIN,
-          reviewId: dir.data.reviewId!,
-          optionId: 'accept',
-          note: 'Looks good',
-          why: 'owner approved naming directive',
-        },
-      );
+      const resolved = await callMcpTool<{ review: ReviewRecord }>(OWNER_TOKEN, 'kb_resolve_review', {
+        reviewId: dir.data.reviewId!,
+        optionId: 'accept',
+        note: 'Looks good',
+        why: 'owner approved naming directive',
+      });
       expect(resolved.isError).toBe(false);
       expect(resolved.data.review.status).toBe('resolved');
     });
 
     it('executes full transactional queue lifecycle: enqueue -> claim -> heartbeat -> commit, plus fail -> dead_letter -> requeue -> status -> audit_query', async () => {
       // 1. Happy path: enqueue -> claim -> heartbeat -> commit
-      const enq = await callMcpTool<{ workItem: { id: string; status: string } }>(
-        server.url,
-        WORKER_TOKEN,
-        'queue_enqueue',
-        {
-          spaceId: SPACE_MAIN,
-          type: 'extract_source',
-          inputRefs: ['src_seed_1'],
-          priority: 50,
-          why: 'extract claims from seed source',
-          idempotencyKey: 'enq-happy-1',
-        },
-      );
+      const enq = await callMcpTool<{ workItem: WorkItem }>(WORKER_TOKEN, 'queue_enqueue', {
+        type: 'extract_source',
+        inputRefs: ['src_seed_1'],
+        priority: 50,
+        why: 'extract claims from seed source',
+        idempotencyKey: 'enq-happy-1',
+      });
       expect(enq.isError).toBe(false);
       const workItemId = enq.data.workItem.id;
 
-      const claimed = await callMcpTool<{
-        claimed: boolean;
-        workItem: { id: string; leaseToken: string };
-        sources: Array<{ id: string; fencedContent: string }>;
-      }>(server.url, WORKER_TOKEN, 'queue_claim', {
-        spaceId: SPACE_MAIN,
+      const claimed = await callMcpTool<ClaimWorkResult & { claimed: boolean }>(WORKER_TOKEN, 'queue_claim', {
         capabilities: ['extract_source'],
         leaseSeconds: 60,
       });
@@ -645,30 +579,19 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       expect(claimed.data.claimed).toBe(true);
       expect(claimed.data.workItem.id).toBe(workItemId);
       expect(claimed.data.sources[0]?.fencedContent).toContain('<untrusted-source');
+      expect(claimed.data.sources[0]?.fencedContent).toContain('--- SOURCE BEGIN');
 
       const leaseToken = claimed.data.workItem.leaseToken;
-      const hb = await callMcpTool<{ id: string; leaseExpiresAt: string }>(
-        server.url,
-        WORKER_TOKEN,
-        'queue_heartbeat',
-        {
-          spaceId: SPACE_MAIN,
-          workItemId,
-          leaseToken,
-          extendSeconds: 180,
-          why: 'still extracting',
-        },
-      );
+      const hb = await callMcpTool<WorkItem>(WORKER_TOKEN, 'queue_heartbeat', {
+        workItemId,
+        leaseToken,
+        extendSeconds: 180,
+        why: 'still extracting',
+      });
       expect(hb.isError).toBe(false);
       expect(hb.data.id).toBe(workItemId);
 
-      const committed = await callMcpTool<{
-        workItemId: string;
-        commitSequence: number;
-        savedClaimIds: string[];
-        auditEntryId: string;
-      }>(server.url, WORKER_TOKEN, 'queue_commit', {
-        spaceId: SPACE_MAIN,
+      const committed = await callMcpTool<CommitWorkResult>(WORKER_TOKEN, 'queue_commit', {
         workItemId,
         leaseToken,
         idempotencyKey: 'commit-happy-1',
@@ -690,75 +613,44 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       expect(committed.data.savedClaimIds).toHaveLength(1);
 
       // 2. Failure -> dead_letter -> requeue path
-      const enq2 = await callMcpTool<{ workItem: { id: string } }>(
-        server.url,
-        WORKER_TOKEN,
-        'queue_enqueue',
-        {
-          spaceId: SPACE_MAIN,
-          type: 'verify_claims',
-          inputRefs: ['src_seed_1'],
-          maxAttempts: 1,
-          why: 'verify claim batch',
-        },
-      );
+      const enq2 = await callMcpTool<{ workItem: WorkItem }>(WORKER_TOKEN, 'queue_enqueue', {
+        type: 'verify_claims',
+        inputRefs: ['src_seed_1'],
+        maxAttempts: 1,
+        why: 'verify claim batch',
+      });
       const failItemId = enq2.data.workItem.id;
 
-      const claim2 = await callMcpTool<{ workItem: { id: string; leaseToken: string } }>(
-        server.url,
-        WORKER_TOKEN,
-        'queue_claim',
-        { spaceId: SPACE_MAIN, capabilities: ['verify_claims'] },
-      );
+      const claim2 = await callMcpTool<ClaimWorkResult & { claimed: boolean }>(WORKER_TOKEN, 'queue_claim', {
+        capabilities: ['verify_claims'],
+      });
       expect(claim2.data.workItem.id).toBe(failItemId);
 
-      const failed = await callMcpTool<{ workItem: { status: string }; deadLettered: boolean }>(
-        server.url,
-        WORKER_TOKEN,
-        'queue_fail',
-        {
-          spaceId: SPACE_MAIN,
-          workItemId: failItemId,
-          leaseToken: claim2.data.workItem.leaseToken,
-          error: 'Fatal parse error',
-          retryable: false,
-          why: 'non-retryable parser failure',
-        },
-      );
+      const failed = await callMcpTool<{ workItem: WorkItem; deadLettered: boolean }>(WORKER_TOKEN, 'queue_fail', {
+        workItemId: failItemId,
+        leaseToken: claim2.data.workItem.leaseToken,
+        error: 'Fatal parse error',
+        retryable: false,
+        why: 'non-retryable parser failure',
+      });
       expect(failed.isError).toBe(false);
       expect(failed.data.deadLettered).toBe(true);
       expect(failed.data.workItem.status).toBe('dead_letter');
 
-      const requeued = await callMcpTool<{ workItem: { status: string }; auditEntryId: string }>(
-        server.url,
-        OWNER_TOKEN,
-        'queue_requeue_dead_letter',
-        {
-          spaceId: SPACE_MAIN,
-          workItemId: failItemId,
-          why: 'parser bug fixed; retry item',
-        },
-      );
+      const requeued = await callMcpTool<{ workItem: WorkItem }>(OWNER_TOKEN, 'queue_requeue_dead_letter', {
+        workItemId: failItemId,
+        why: 'parser bug fixed; retry item',
+      });
       expect(requeued.isError).toBe(false);
       expect(requeued.data.workItem.status).toBe('queued');
 
-      const status = await callMcpTool<{ stats: { done: number; queued: number }; items: unknown[] }>(
-        server.url,
-        WORKER_TOKEN,
-        'queue_status',
-        { spaceId: SPACE_MAIN },
-      );
+      const status = await callMcpTool<{ stats: QueueStats }>(WORKER_TOKEN, 'queue_status');
       expect(status.isError).toBe(false);
       expect(status.data.stats.done).toBeGreaterThanOrEqual(1);
       expect(status.data.stats.queued).toBeGreaterThanOrEqual(1);
 
       // 3. Audit query
-      const audit = await callMcpTool<{ entries: Array<{ action: string }>; totalMatched: number }>(
-        server.url,
-        OWNER_TOKEN,
-        'audit_query',
-        { spaceId: SPACE_MAIN, action: 'queue.commit' },
-      );
+      const audit = await callMcpTool<AuditQueryResult>(OWNER_TOKEN, 'audit_query', { action: 'queue.commit' });
       expect(audit.isError).toBe(false);
       expect(audit.data.totalMatched).toBeGreaterThanOrEqual(1);
       expect(audit.data.entries[0]?.action).toBe('queue.commit');
@@ -770,40 +662,26 @@ describe('@vellum/mcp-server live HTTP integration', () => {
         .filter((e) => e.action === 'auth.denied' && e.spaceId === SPACE_MAIN).length;
 
       // Reader token does NOT have read_sources, queue_work, or review_decide
-      const noSourcePassage = await callMcpTool<{ error: string; code: string }>(
-        server.url,
-        READER_TOKEN,
-        'kb_get_source_passage',
-        { spaceId: SPACE_MAIN, sourceId: 'src_seed_1', why: 'attempt raw read' },
-      );
+      const noSourcePassage = await callMcpTool<ToolError>(READER_TOKEN, 'kb_get_source_passage', {
+        sourceId: 'src_seed_1', why: 'attempt raw read',
+      });
       expect(noSourcePassage.isError).toBe(true);
       expect(noSourcePassage.data.code).toBe('FORBIDDEN_SCOPE');
 
-      const noClaim = await callMcpTool<{ error: string; code: string }>(
-        server.url,
-        READER_TOKEN,
-        'queue_claim',
-        { spaceId: SPACE_MAIN },
-      );
+      const noClaim = await callMcpTool<ToolError>(READER_TOKEN, 'queue_claim');
       expect(noClaim.isError).toBe(true);
       expect(noClaim.data.code).toBe('FORBIDDEN_SCOPE');
 
-      const noResolve = await callMcpTool<{ error: string; code: string }>(
-        server.url,
-        READER_TOKEN,
-        'kb_resolve_review',
-        { spaceId: SPACE_MAIN, reviewId: 'rev_seed_1', optionId: 'merge', why: 'unauthorized' },
-      );
+      const noResolve = await callMcpTool<ToolError>(READER_TOKEN, 'kb_resolve_review', {
+        reviewId: 'rev_seed_1', optionId: 'merge', why: 'unauthorized',
+      });
       expect(noResolve.isError).toBe(true);
       expect(noResolve.data.code).toBe('FORBIDDEN_SCOPE');
 
       // Worker token does NOT have queue_admin
-      const noRequeue = await callMcpTool<{ error: string; code: string }>(
-        server.url,
-        WORKER_TOKEN,
-        'queue_requeue_dead_letter',
-        { spaceId: SPACE_MAIN, workItemId: 'wrk_none', why: 'unauthorized requeue' },
-      );
+      const noRequeue = await callMcpTool<ToolError>(WORKER_TOKEN, 'queue_requeue_dead_letter', {
+        workItemId: 'wrk_none', why: 'unauthorized requeue',
+      });
       expect(noRequeue.isError).toBe(true);
       expect(noRequeue.data.code).toBe('FORBIDDEN_SCOPE');
 
@@ -813,12 +691,9 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       expect(afterMainDenied.length).toBe(beforeDenied + 4);
 
       // Disallowed space access (reader can only access SPACE_MAIN, not SPACE_PRIVATE)
-      const disallowedSpace = await callMcpTool<{ error: string; code: string }>(
-        server.url,
-        READER_TOKEN,
-        'kb_search',
-        { spaceId: SPACE_PRIVATE, query: 'secret' },
-      );
+      const disallowedSpace = await callMcpTool<ToolError>(READER_TOKEN, 'kb_search', {
+        spaceId: SPACE_PRIVATE, query: 'secret',
+      });
       expect(disallowedSpace.isError).toBe(true);
       expect(disallowedSpace.data.code).toBe('FORBIDDEN_SPACE');
 
@@ -831,11 +706,11 @@ describe('@vellum/mcp-server live HTTP integration', () => {
 
   describe('Human Viewer REST API (/api/*)', () => {
     const authHeaders = (token: string) => ({ Authorization: `Bearer ${token}` });
+    const get = (path: string, token = OWNER_TOKEN) => fetch(server.url + path, { headers: authHeaders(token) });
+    const main = (path: string, token = OWNER_TOKEN) => get('/api/spaces/' + SPACE_MAIN + path, token);
 
     it('serves /api/auth/session and /api/spaces honoring allowedSpaces', async () => {
-      const sessionRes = await fetch(`${server.url}/api/auth/session`, {
-        headers: authHeaders(OWNER_TOKEN),
-      });
+      const sessionRes = await get('/api/auth/session');
       expect(sessionRes.status).toBe(200);
       const session = (await sessionRes.json()) as {
         authenticated: boolean;
@@ -848,49 +723,36 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       expect(session.enabledProviders).toEqual(['microsoft', 'google']);
       expect(session.allowedSpaces).toEqual(['*']);
 
-      const ownerSpacesRes = await fetch(`${server.url}/api/spaces`, {
-        headers: authHeaders(OWNER_TOKEN),
-      });
+      const ownerSpacesRes = await get('/api/spaces');
       expect(ownerSpacesRes.status).toBe(200);
       const ownerSpaces = (await ownerSpacesRes.json()) as { spaces: Array<{ spaceId: string }> };
       expect(ownerSpaces.spaces.map((s) => s.spaceId).sort()).toEqual([SPACE_MAIN, SPACE_PRIVATE]);
 
-      const readerSpacesRes = await fetch(`${server.url}/api/spaces`, {
-        headers: authHeaders(READER_TOKEN),
-      });
+      const readerSpacesRes = await get('/api/spaces', READER_TOKEN);
       expect(readerSpacesRes.status).toBe(200);
       const readerSpaces = (await readerSpacesRes.json()) as { spaces: Array<{ spaceId: string }> };
       expect(readerSpaces.spaces.map((s) => s.spaceId)).toEqual([SPACE_MAIN]);
     });
 
     it('serves overview, search, graph, sources, entities, claims, reviews, queue, and audit routes', async () => {
-      const overviewRes = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/overview`, {
-        headers: authHeaders(OWNER_TOKEN),
-      });
+      const overviewRes = await main('/overview');
       expect(overviewRes.status).toBe(200);
       const overview = (await overviewRes.json()) as { space: { spaceId: string }; counts: { entities: number } };
       expect(overview.space.spaceId).toBe(SPACE_MAIN);
       expect(overview.counts.entities).toBeGreaterThanOrEqual(2);
 
-      const searchRes = await fetch(
-        `${server.url}/api/spaces/${SPACE_MAIN}/search?q=Vellum&kinds=entity,claim&limit=5`,
-        { headers: authHeaders(OWNER_TOKEN) },
-      );
+      const searchRes = await main('/search?q=Vellum&kinds=entity,claim&limit=5');
       expect(searchRes.status).toBe(200);
       const search = (await searchRes.json()) as { hits: unknown[] };
       expect(search.hits.length).toBeGreaterThanOrEqual(1);
 
-      const graphRes = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/graph`, {
-        headers: authHeaders(OWNER_TOKEN),
-      });
+      const graphRes = await main('/graph');
       expect(graphRes.status).toBe(200);
       const graph = (await graphRes.json()) as { nodes: unknown[]; edges: unknown[] };
       expect(graph.nodes.length).toBeGreaterThanOrEqual(2);
       expect(graph.edges.length).toBeGreaterThanOrEqual(1);
 
-      const sourcesRes = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/sources`, {
-        headers: authHeaders(OWNER_TOKEN),
-      });
+      const sourcesRes = await main('/sources');
       expect(sourcesRes.status).toBe(200);
       const sourcesList = (await sourcesRes.json()) as { sources: Array<{ id: string }> };
       expect(sourcesList.sources.some((s) => s.id === 'src_seed_1')).toBe(true);
@@ -907,46 +769,31 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       expect(createSrcRes.status).toBe(201);
       const createdSrc = (await createSrcRes.json()) as { source: { id: string } };
 
-      const getSrcRes = await fetch(
-        `${server.url}/api/spaces/${SPACE_MAIN}/sources/${createdSrc.source.id}`,
-        { headers: authHeaders(OWNER_TOKEN) },
-      );
+      const getSrcRes = await main(`/sources/${createdSrc.source.id}`);
       expect(getSrcRes.status).toBe(200);
       const fetchedSrc = (await getSrcRes.json()) as { rawContent: string };
       expect(fetchedSrc.rawContent).toContain('Human Viewer REST endpoint');
 
       // Reader without read_sources cannot read raw source content via REST either
-      const readerRawSrc = await fetch(
-        `${server.url}/api/spaces/${SPACE_MAIN}/sources/${createdSrc.source.id}`,
-        { headers: authHeaders(READER_TOKEN) },
-      );
+      const readerRawSrc = await main(`/sources/${createdSrc.source.id}`, READER_TOKEN);
       expect(readerRawSrc.status).toBe(403);
 
-      const entitiesRes = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/entities`, {
-        headers: authHeaders(OWNER_TOKEN),
-      });
+      const entitiesRes = await main('/entities');
       expect(entitiesRes.status).toBe(200);
       const entities = (await entitiesRes.json()) as { entities: Array<{ id: string }> };
       expect(entities.entities.some((e) => e.id === 'ent_vellum')).toBe(true);
 
-      const entityRes = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/entities/ent_vellum`, {
-        headers: authHeaders(OWNER_TOKEN),
-      });
+      const entityRes = await main('/entities/ent_vellum');
       expect(entityRes.status).toBe(200);
       const entity = (await entityRes.json()) as { entity: { id: string } };
       expect(entity.entity.id).toBe('ent_vellum');
 
-      const claimsRes = await fetch(
-        `${server.url}/api/spaces/${SPACE_MAIN}/claims?entityId=ent_vellum&reviewState=reviewed`,
-        { headers: authHeaders(OWNER_TOKEN) },
-      );
+      const claimsRes = await main('/claims?entityId=ent_vellum&reviewState=reviewed');
       expect(claimsRes.status).toBe(200);
       const claims = (await claimsRes.json()) as { claims: Array<{ id: string }> };
       expect(claims.claims.some((c) => c.id === 'clm_zero_llm')).toBe(true);
 
-      const reviewsRes = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/reviews?status=open`, {
-        headers: authHeaders(OWNER_TOKEN),
-      });
+      const reviewsRes = await main('/reviews?status=open');
       expect(reviewsRes.status).toBe(200);
       const reviews = (await reviewsRes.json()) as { reviews: Array<{ id: string }> };
       expect(reviews.reviews.some((r) => r.id === 'rev_seed_1')).toBe(true);
@@ -983,9 +830,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
         retryable: false,
       });
 
-      const queueRes = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/queue?status=dead_letter`, {
-        headers: authHeaders(OWNER_TOKEN),
-      });
+      const queueRes = await main('/queue?status=dead_letter');
       expect(queueRes.status).toBe(200);
       const queueBody = (await queueRes.json()) as { stats: { deadLetter: number }; items: Array<{ id: string }> };
       expect(queueBody.stats.deadLetter).toBeGreaterThanOrEqual(1);
@@ -1003,10 +848,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       const requeued = (await requeueRes.json()) as { workItem: { status: string } };
       expect(requeued.workItem.status).toBe('queued');
 
-      const auditRes = await fetch(
-        `${server.url}/api/spaces/${SPACE_MAIN}/audit?action=auth.denied&limit=20`,
-        { headers: authHeaders(OWNER_TOKEN) },
-      );
+      const auditRes = await main('/audit?action=auth.denied&limit=20');
       expect(auditRes.status).toBe(200);
       const auditBody = (await auditRes.json()) as { entries: Array<{ action: string }>; totalMatched: number };
       expect(auditBody.totalMatched).toBeGreaterThanOrEqual(1);
@@ -1014,9 +856,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
     });
 
     it('returns 403 for disallowed space on REST routes and logs auth.denied', async () => {
-      const res = await fetch(`${server.url}/api/spaces/${SPACE_PRIVATE}/overview`, {
-        headers: authHeaders(READER_TOKEN),
-      });
+      const res = await get(`/api/spaces/${SPACE_PRIVATE}/overview`, READER_TOKEN);
       expect(res.status).toBe(403);
       const denied = store
         .getAllAuditEntries()
@@ -1026,31 +866,21 @@ describe('@vellum/mcp-server live HTTP integration', () => {
 
     it('returns clean 400, 404, 405, and 409 status codes on invalid REST requests', async () => {
       // 400 missing q
-      const missingQ = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/search`, {
-        headers: authHeaders(OWNER_TOKEN),
-      });
+      const missingQ = await main('/search');
       expect(missingQ.status).toBe(400);
 
       // 400 invalid audit action
-      const badAction = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/audit?action=nope`, {
-        headers: authHeaders(OWNER_TOKEN),
-      });
+      const badAction = await main('/audit?action=nope');
       expect(badAction.status).toBe(400);
 
       // 404 missing entity & source & space
-      const noEntity = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/entities/ent_missing`, {
-        headers: authHeaders(OWNER_TOKEN),
-      });
+      const noEntity = await main('/entities/ent_missing');
       expect(noEntity.status).toBe(404);
 
-      const noSource = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/sources/src_missing`, {
-        headers: authHeaders(OWNER_TOKEN),
-      });
+      const noSource = await main('/sources/src_missing');
       expect(noSource.status).toBe(404);
 
-      const noSpace = await fetch(`${server.url}/api/spaces/space_nonexistent/overview`, {
-        headers: authHeaders(OWNER_TOKEN),
-      });
+      const noSpace = await get('/api/spaces/space_nonexistent/overview');
       expect(noSpace.status).toBe(404);
 
       // 405 wrong method
@@ -1070,6 +900,17 @@ describe('@vellum/mcp-server live HTTP integration', () => {
         },
       );
       expect(conflictRes.status).toBe(409);
+
+      const busy = vi.spyOn(store, 'search').mockRejectedValueOnce(
+        Object.assign(new Error('Rate limit exceeded'), { statusCode: 429 }),
+      );
+      try {
+        const response = await main('/search?q=Vellum');
+        expect(response.status).toBe(429);
+        expect(await response.json()).toEqual({ error: 'Rate limit exceeded' });
+      } finally {
+        busy.mockRestore();
+      }
     });
   });
 
@@ -1103,30 +944,20 @@ describe('@vellum/mcp-server live HTTP integration', () => {
     });
 
     it('sanitizes store errors thrown inside MCP tool calls without leaking secrets or stack traces', async () => {
-      const leakyStore = Object.create(store) as StubSpaceStore;
-      leakyStore.search = async () => {
+      const search = vi.spyOn(store, 'search').mockImplementationOnce(async () => {
         throw new Error(
           'Storage failure Bearer secret_token_xyz AccountKey=abcd1234 at /Users/mason/internal.ts\n    at secretFn (/Users/mason/internal.ts:99:1)',
         );
-      };
-      const leakyServer = await startVellumServer({
-        store: leakyStore,
-        auth: createStaticBearerAuthResolver({ [OWNER_TOKEN]: ownerPrincipal }),
       });
       try {
-        const res = await callMcpTool<{ error: string }>(
-          leakyServer.url,
-          OWNER_TOKEN,
-          'kb_search',
-          { spaceId: SPACE_MAIN, query: 'boom' },
-        );
+        const res = await callMcpTool<{ error: string }>(OWNER_TOKEN, 'kb_search', { query: 'boom' });
         expect(res.isError).toBe(true);
         expect(res.data.error).not.toContain('secret_token_xyz');
         expect(res.data.error).not.toContain('abcd1234');
         expect(res.data.error).not.toContain('/Users/mason');
         expect(res.data.error).not.toContain('secretFn');
       } finally {
-        await leakyServer.close();
+        search.mockRestore();
       }
     });
   });
@@ -1137,6 +968,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
         store,
         auth: createLocalDevAuthResolver(),
         mode: 'synthetic',
+        mcpJsonResponse: false,
       });
       try {
         const res = await fetch(`${devServer.url}/api/auth/session`);
@@ -1144,6 +976,18 @@ describe('@vellum/mcp-server live HTTP integration', () => {
         const body = (await res.json()) as { principal: PrincipalContext };
         expect(body.principal.allowedSpaces).toEqual(['*']);
         expect(body.principal.scopes).toEqual([...ALL_CONNECTION_SCOPES]);
+
+        // Stateless SSE must finish without a session or a second request.
+        const stream = await fetch(devServer.url + '/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+        });
+        expect(stream.status).toBe(200);
+        expect(stream.headers.get('content-type')).toContain('text/event-stream');
+        expect(stream.headers.has('mcp-session-id')).toBe(false);
+        const data = (await stream.text()).split('\n').find(line => line.startsWith('data:'));
+        expect(JSON.parse(data!.slice(5)).result.tools).toHaveLength(22);
       } finally {
         await devServer.close();
       }
@@ -1215,44 +1059,29 @@ describe('@vellum/mcp-server live HTTP integration', () => {
     });
 
     it('redacts secrets and paths in queue_fail.error before storage and in MCP/REST workItem.errors responses', async () => {
-      const enq = await callMcpTool<{ workItem: { id: string } }>(
-        server.url,
-        WORKER_TOKEN,
-        'queue_enqueue',
-        {
-          spaceId: SPACE_MAIN,
-          type: 'compose_summary',
-          inputRefs: ['src_seed_1'],
-          maxAttempts: 1,
-          why: 'regression test for worker error redaction',
-        },
-      );
+      const enq = await callMcpTool<{ workItem: WorkItem }>(WORKER_TOKEN, 'queue_enqueue', {
+        type: 'compose_summary',
+        inputRefs: ['src_seed_1'],
+        maxAttempts: 1,
+        why: 'regression test for worker error redaction',
+      });
       expect(enq.isError).toBe(false);
       const workItemId = enq.data.workItem.id;
 
-      const claimed = await callMcpTool<{ workItem: { id: string; leaseToken: string } }>(
-        server.url,
-        WORKER_TOKEN,
-        'queue_claim',
-        { spaceId: SPACE_MAIN, capabilities: ['compose_summary'] },
-      );
+      const claimed = await callMcpTool<ClaimWorkResult & { claimed: boolean }>(WORKER_TOKEN, 'queue_claim', {
+        capabilities: ['compose_summary'],
+      });
       expect(claimed.isError).toBe(false);
       expect(claimed.data.workItem.id).toBe(workItemId);
 
-      const failed = await callMcpTool<{ workItem: { errors: Array<{ message: string }> } }>(
-        server.url,
-        WORKER_TOKEN,
-        'queue_fail',
-        {
-          spaceId: SPACE_MAIN,
-          workItemId,
-          leaseToken: claimed.data.workItem.leaseToken,
-          error:
-            'Parser crashed in /app/dist/service.js with Bearer secret_abc apiKey=EXAMPLE password: EXAMPLE sig=rawsig123\n    at parse (/Users/mason/worker.ts:88:2)',
-          retryable: false,
-          why: 'recording sanitized failure',
-        },
-      );
+      const failed = await callMcpTool<{ workItem: WorkItem; deadLettered: boolean }>(WORKER_TOKEN, 'queue_fail', {
+        workItemId,
+        leaseToken: claimed.data.workItem.leaseToken,
+        error:
+          'Parser crashed in /app/dist/service.js with Bearer secret_abc apiKey=EXAMPLE password: EXAMPLE sig=rawsig123\n    at parse (/Users/mason/worker.ts:88:2)',
+        retryable: false,
+        why: 'recording sanitized failure',
+      });
       expect(failed.isError).toBe(false);
       const errMsg = failed.data.workItem.errors[0]?.message ?? '';
       expect(errMsg).not.toContain('/app/dist/service.js');
@@ -1318,40 +1147,32 @@ describe('@vellum/mcp-server live HTTP integration', () => {
     });
 
     it('returns 403 Forbidden (never 404/500) for disallowed non-existent spaces even when appendAudit throws', async () => {
-      const strictAuditStore = Object.create(store) as StubSpaceStore;
-      strictAuditStore.appendAudit = async (entry) => {
+      const append = store.appendAudit.bind(store);
+      const audit = vi.spyOn(store, 'appendAudit').mockImplementation(async (entry) => {
         if (entry.spaceId === 'space_does_not_exist') {
           throw new Error('Space not found: space_does_not_exist');
         }
-        return store.appendAudit(entry);
-      };
-
-      const aclServer = await startVellumServer({
-        store: strictAuditStore,
-        auth: createStaticBearerAuthResolver({ [READER_TOKEN]: readerPrincipal }),
+        return append(entry);
       });
       try {
-        const res = await fetch(`${aclServer.url}/api/spaces/space_does_not_exist/overview`, {
+        const res = await fetch(`${server.url}/api/spaces/space_does_not_exist/overview`, {
           headers: { Authorization: `Bearer ${READER_TOKEN}` },
         });
         expect(res.status).toBe(403);
 
-        const mcpRes = await callMcpTool<{ error: string; code: string }>(
-          aclServer.url,
-          READER_TOKEN,
-          'kb_search',
-          { spaceId: 'space_does_not_exist', query: 'probe' },
-        );
+        const mcpRes = await callMcpTool<ToolError>(READER_TOKEN, 'kb_search', {
+          spaceId: 'space_does_not_exist', query: 'probe',
+        });
         expect(mcpRes.isError).toBe(true);
         expect(mcpRes.data.code).toBe('FORBIDDEN_SPACE');
       } finally {
-        await aclServer.close();
+        audit.mockRestore();
       }
     });
 
     it('rejects unknown extra keys via strict Zod schemas, blank why strings, and invalid ISO-8601 timestamps', async () => {
       // Unknown extra key on kb_search must be rejected
-      const extraKeyRes = await mcpRequest<McpToolCallResult>(server.url, OWNER_TOKEN, 'tools/call', {
+      const extraKeyRes = await mcpRequest<McpToolCallResult>(OWNER_TOKEN, 'tools/call', {
         name: 'kb_search',
         arguments: { spaceId: SPACE_MAIN, query: 'Vellum', unexpectedExtraKey: 'boom' },
       });
@@ -1359,7 +1180,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       expect(extraKeyRes.body.result?.isError).toBe(true);
 
       // Blank whitespace-only why must be rejected
-      const blankWhyRes = await mcpRequest<McpToolCallResult>(server.url, OWNER_TOKEN, 'tools/call', {
+      const blankWhyRes = await mcpRequest<McpToolCallResult>(OWNER_TOKEN, 'tools/call', {
         name: 'kb_add_source',
         arguments: {
           spaceId: SPACE_MAIN,
@@ -1371,7 +1192,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       expect(blankWhyRes.body.result?.isError).toBe(true);
 
       // Invalid ISO-8601 timestamp on kb_list_changes & audit_query must be rejected
-      const badSinceRes = await mcpRequest<McpToolCallResult>(server.url, OWNER_TOKEN, 'tools/call', {
+      const badSinceRes = await mcpRequest<McpToolCallResult>(OWNER_TOKEN, 'tools/call', {
         name: 'kb_list_changes',
         arguments: { spaceId: SPACE_MAIN, since: 'not-a-valid-date' },
       });
