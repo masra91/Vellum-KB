@@ -607,7 +607,9 @@ export const App: React.FC = () => {
                 ? isAuthenticated
                   ? 'Live MCP Server'
                   : 'Live Server · Signed Out'
-                : 'Synthetic Study Mode'}
+                : session?.mode === 'synthetic'
+                  ? 'Synthetic Study Mode'
+                  : loadError ? 'Not connected' : 'Connecting…'}
             </span>
           </div>
 
