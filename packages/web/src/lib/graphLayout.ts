@@ -1,7 +1,9 @@
 import { indexById } from './records';
 import type { GraphEdgeDTO, GraphNodeDTO, GraphResponse } from '@vellum/core';
 
-export type PositionedNode = Readonly<GraphNodeDTO & { x: number; y: number; radius: number }>;
+export type PositionedNode = Readonly<Omit<GraphNodeDTO, 'tags'> & {
+  tags: readonly string[]; x: number; y: number; radius: number;
+}>;
 
 type GraphLayout = Readonly<{ nodes: readonly PositionedNode[]; width: number; height: number }>;
 
@@ -36,7 +38,7 @@ export function graphLayout(graph: GraphResponse, compact = false): GraphLayout 
   const width = compact ? 560 : 1040;
   const height = compact ? 780 : 660;
   const nodes = computeGraphLayout(graph.nodes, graph.edges, width, height);
-  const layout = { nodes, width, height };
+  const layout = Object.freeze({ nodes: Object.freeze(nodes), width, height });
   cache.set(graph, layout);
   return layout;
 }
@@ -154,8 +156,9 @@ export function computeGraphLayout(
     }
   }
 
-  return pts.map(({ x, y, radius }, i) => ({
+  return pts.map(({ x, y, radius }, i) => Object.freeze({
     ...nodes[i],
+    tags: Object.freeze([...nodes[i].tags]),
     x: Math.round(x * 10) / 10,
     y: Math.round(y * 10) / 10,
     radius,

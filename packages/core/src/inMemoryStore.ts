@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { Serializer } from 'node:v8';
 import type {
   AddDirectiveInput,
   AddDirectiveResult,
@@ -60,6 +61,13 @@ const scopes: Partial<Record<AuditAction, ConnectionScope>> = {
   'queue.requeue': 'queue_admin',
   'audit.query': 'audit_read',
 };
+
+// structuredClone preserves shared backing stores. V8's base serializer rejects
+// SharedArrayBuffer even through views, Map keys or cycles. Check the snapshot
+// before hashing or storing it, without evaluating caller getters a second time.
+function assertPrivatePayload({ payload }: Pick<EnqueueWorkInput, 'payload'>) {
+  if (payload) new Serializer().writeValue(payload);
+}
 
 function scheduleSource(op: Operation, source: SourceRecord, autoEnqueue = true) {
   const { id } = source;
@@ -682,13 +690,15 @@ export class InMemorySpaceStore implements SpaceStore {
       i.spaceId,
       'queue.enqueue',
       i.why,
-      (op) =>
-        op.once('queue.enqueue', i.idempotencyKey, i, () => {
+      (op) => {
+        assertPrivatePayload(i);
+        return op.once('queue.enqueue', i.idempotencyKey, i, () => {
           const workItem = queue.enqueue(op, i);
           op.subjects = { workItemId: workItem.id };
           op.seen = { type: workItem.type, depth: workItem.depth };
           return { workItem, idempotentReplay: false, auditEntryId: op.auditId };
-        }),
+        });
+      },
       { write: true, scope },
     );
   }
@@ -710,6 +720,7 @@ export class InMemorySpaceStore implements SpaceStore {
     const i = structuredClone(input);
     return this.run(p, i.spaceId, 'queue.commit', i.why, op => {
       assertText(i.idempotencyKey, 'Idempotency key');
+      for (const work of i.result.followUpWork ?? []) assertPrivatePayload(work);
       return op.once('queue.commit', i.idempotencyKey, i, () => queue.commit(op, i));
     }, { write: true, subjects: { workItemId: i.workItemId }, agent: i.agentMeta });
   }

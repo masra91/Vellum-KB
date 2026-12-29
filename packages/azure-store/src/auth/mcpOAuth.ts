@@ -17,10 +17,10 @@ export function callback(uri: string) {
   const local = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\]):(\d{1,5})(\/(?:oauth\/)?callback)$/.exec(uri);
   if (local && Number(local[2]) > 0 && Number(local[2]) <= 65535) return 'http://' + local[1] + local[3];
 }
-export function oauthMetadata(origin: string) {
+function oauthMetadata(origin: string, audience: string) {
   return {
     resource: {
-      resource: origin + '/mcp',
+      resource: audience,
       authorization_servers: [origin],
       scopes_supported: ['vellum'],
       bearer_methods_supported: ['header'],
@@ -47,7 +47,6 @@ export function createMcpOAuth(
   allowed: Allowed,
 ) {
   const audience = origin + '/mcp';
-  const metadata = oauthMetadata(origin);
   function clientId(normalized: string, nonce: string) {
     return (
       nonce +
@@ -71,7 +70,7 @@ export function createMcpOAuth(
     return { clientId: client, redirect };
   }
   return {
-    metadata,
+    metadata: oauthMetadata(origin, audience),
     // Stateless signed registration bounds public DCR storage to zero rows.
     register(input: {
       redirect_uris?: string[];

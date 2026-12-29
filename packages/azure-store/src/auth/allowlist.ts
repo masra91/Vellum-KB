@@ -1,5 +1,5 @@
 import type { PrincipalContext } from '@vellum/core/contracts';
-import { hashInput } from '../storage.js';
+import { findRow, hashInput } from '../storage.js';
 export type Identity = NonNullable<PrincipalContext['federated']>;
 export type Provider = Identity['provider'];
 export function principalIdFor(identity: Identity) {
@@ -20,12 +20,8 @@ export async function linkedPrincipal(
 ) {
   const key = principalIdFor(identity);
   if (!links) return key;
-  try {
-    const row = await links.getEntity<{ principalId: string; enabled: boolean }>(tenant, key);
-    if (row.enabled !== true || !row.principalId) throw Error('Access denied');
-    return row.principalId;
-  } catch (e) {
-    if ((e as { statusCode?: number }).statusCode === 404) return key;
-    throw e;
-  }
+  const row = await findRow<{ principalId: string; enabled: boolean }>(links, tenant, key);
+  if (row === undefined) return key;
+  if (row.enabled !== true || !row.principalId) throw Error('Access denied');
+  return row.principalId;
 }

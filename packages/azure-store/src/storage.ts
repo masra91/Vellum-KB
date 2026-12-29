@@ -130,9 +130,10 @@ export function decode<K extends Kind>(row: Stored): Records[K] {
   return value;
 }
 const key = (k: Kind, i: string) => k + '!' + i;
-export async function findRow(table: TableClient, pk: string, rk: string) {
+// Any 404 counts as absent here. Session revocation requires ResourceNotFound specifically.
+export async function findRow<T extends object = Stored>(table: TableClient, pk: string, rk: string) {
   try {
-    return await table.getEntity<Stored>(pk, rk);
+    return await table.getEntity<T>(pk, rk);
   } catch (e) {
     if (status(e) !== 404) throw e;
   }

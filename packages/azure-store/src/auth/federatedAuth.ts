@@ -67,7 +67,6 @@ export const cookie = (name: string, value = '', age = 0, crossSite = false) =>
   age +
   '; SameSite=' +
   (crossSite ? 'None' : 'Lax');
-export const recoveryCsp = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 export function signInRecovery(principalId?: string) {
   const bootstrap =
     principalId && /^(microsoft|google|apple)-[0-9a-f]{64}$/.test(principalId)
@@ -75,7 +74,7 @@ export function signInRecovery(principalId?: string) {
       : '';
   return {
     headers: {
-      'Content-Security-Policy': recoveryCsp,
+      'Content-Security-Policy': "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'no-store',
       'Referrer-Policy': 'no-referrer',

@@ -12,6 +12,7 @@ import type { InMemorySpaceStore } from './inMemoryStore.js';
 import { berthSpec, wiringScan } from './syntheticFiles.js';
 import { prepareFileUpload } from './fileSources.js';
 import { extractionWork } from './queue.js';
+import { queuedWork } from './storeRecords.js';
 import { Partition } from './partition.js';
 import { verifyQuoteInSource } from './validators.js';
 
@@ -572,28 +573,7 @@ function addFiles(d: Partition, ts: string) {
     const work = extractionWork(source);
     if (work.type !== 'extract_text') continue;
     const id = 'work-file-png';
-    d.saveWork({
-      ...d.key,
-      id,
-      type: work.type,
-      inputRefs: work.inputRefs,
-      payload: work.payload,
-      idempotencyKey: work.idempotencyKey,
-      status: 'queued',
-      priority: 0,
-      depth: 0,
-      instructionVersion: 'v1',
-      dependsOn: [],
-      baseSequence: d.space.headSequence,
-      attempt: 0,
-      maxAttempts: 3,
-      availableAt: ts,
-      etag: 'seed-' + id,
-      errors: [],
-      createdBy: principalId,
-      createdAt: ts,
-      updatedAt: ts,
-    });
+    d.saveWork({ ...queuedWork(work, d.space, principalId, 0, 3, ts, () => id), etag: 'seed-' + id });
     d.append({
       ...facts,
       action: 'queue.enqueue',
