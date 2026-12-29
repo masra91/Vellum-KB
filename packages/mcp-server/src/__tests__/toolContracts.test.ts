@@ -1,14 +1,12 @@
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 import type { AddDirectiveResult, AuditQueryResult, ClaimWorkResult, WorkItem } from '@vellum/core';
 import { createLocalDevAuthResolver, createStaticBearerAuthResolver } from '../authTypes.js';
 import { hasReservedKey } from '../validation.js';
-import { principals, proof, seedSurvey, startLab, why, type Lab } from './securityFixture.js';
+import { principals, proof, seedSurvey, startLab, why } from './securityFixture.js';
 
-let lab: Lab;
-beforeEach(async () => { lab = await startLab(); });
-afterEach(async () => lab.close());
 
 it('keeps a mixed citation verdict false and records the reason for traversing a link', async () => {
+  const lab = await startLab();
   const { entityId, sourceId, quote } = await seedSurvey(lab.store, principals.alpha, 'Hill');
   const citations = [{ sourceId, quote }, { sourceId, quote: 'Valley' }];
   expect(await lab.invoke('alpha', 'kb_check_citations', { citations })).toMatchObject({
@@ -23,6 +21,7 @@ it('keeps a mixed citation verdict false and records the reason for traversing a
 });
 
 it('preserves directive details and the decision note when filtering resolved reviews', async () => {
+  const lab = await startLab();
   const { sourceId } = await seedSurvey(lab.store, principals.alpha, 'Lakeside');
   const payload = { labels: ['shore', 'north'], details: { verified: true } };
   const { directive, reviewId } = await lab.invoke<AddDirectiveResult>('alpha', 'kb_add_directive', {
@@ -38,6 +37,7 @@ it('preserves directive details and the decision note when filtering resolved re
 
 const task = { type: 'custom', inputRefs: [], why };
 it('leases only matching work, renews its deadline, and reports retryable failures as queued', async () => {
+  const lab = await startLab();
   const { workItem } = await lab.invoke<{ workItem: WorkItem }>('alpha', 'queue_enqueue', { ...task, priority: 42 });
   expect(workItem.priority).toBe(42);
   expect(await lab.invoke('alpha', 'queue_claim', { capabilities: ['extract_text'] }))
@@ -58,6 +58,7 @@ it('leases only matching work, renews its deadline, and reports retryable failur
 });
 
 it('pages one work item’s audit history through requeue and commit without unrelated actions', async () => {
+  const lab = await startLab();
   await lab.invoke('alpha', 'queue_enqueue', task);
   const { workItem } = await lab.invoke<ClaimWorkResult>('alpha', 'queue_claim');
   await lab.invoke('alpha', 'queue_fail', { ...proof(workItem), error: 'Parser offline', retryable: false });

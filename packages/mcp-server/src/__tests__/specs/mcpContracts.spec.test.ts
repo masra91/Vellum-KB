@@ -1,26 +1,22 @@
+import type { CallToolResult, ListToolsResult } from '@modelcontextprotocol/sdk/types.js';
 import { randomBytes } from 'node:crypto';
-import { afterEach, expect, vi } from 'vitest';
+import { afterEach, expect, onTestFinished, vi } from 'vitest';
 import { bindFeature } from '../../../../../specs/behavior/gherkin.js';
-import { createAzureAuthResolver, principalIdFor, providers } from '../../../../azure-store/src/index.js';
-import { issueSession, signer } from '../../../../azure-store/src/auth/federatedAuth.js';
+import { createAzureAuthResolver } from '../../../../azure-store/src/auth/authResolver.js';
+import { principalIdFor } from '../../../../azure-store/src/auth/allowlist.js';
+import { issueSession, providers, signer } from '../../../../azure-store/src/auth/federatedAuth.js';
 import { emulator } from '../../../../azure-store/test/emulator.js';
 import { startVellumServer, VELLUM_MCP_TOOL_NAMES, type StartedVellumServer } from '../../index.js';
 import { base, otherSpace, principals, seedSurvey, spaceId, startLab, why,
   type Lab } from '../securityFixture.js';
 
 const clients = emulator();
-const labs: Lab[] = [];
-const servers: StartedVellumServer[] = [];
 const origin = 'https://vellum.example';
 const identity = { provider: 'microsoft', issuer: providers.microsoft.issuer, subject: 'contracts-owner' } as const;
 const png = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c4944415408d763f8ffff3f0005fe02fedccc59e70000000049454e44ae426082', 'hex');
 const text = Buffer.from('Original survey notes');
 
-afterEach(async () => {
-  vi.restoreAllMocks();
-  await Promise.all(servers.splice(0).map(server => server.close()));
-  await Promise.all(labs.splice(0).map(lab => lab.close()));
-});
+afterEach(() => { vi.restoreAllMocks(); });
 
 function createWorld() {
   let lab: Lab;
@@ -29,7 +25,7 @@ function createWorld() {
   return {
     signingKey,
     get lab() { return lab; },
-    async start() { lab = await startLab(); labs.push(lab); },
+    async start() { lab = await startLab(); },
     async browserServer() {
       if (federated) return federated;
       const principalId = principalIdFor(identity);
@@ -43,7 +39,7 @@ function createWorld() {
         providers: { microsoft: { clientId: 'local-client', clientSecret: 'local-placeholder' } },
       });
       federated = await startVellumServer({ store: lab.store, auth, expectedOrigin: origin });
-      servers.push(federated);
+      onTestFinished(federated.close);
       return federated;
     },
     response: undefined as Response | undefined,
@@ -61,12 +57,14 @@ const searchPath = (params: Record<string, string>, space = spaceId) =>
   '/api/spaces/' + space + '/search?' + new URLSearchParams(params);
 const sourceInput = { title: 'Survey', kind: 'note', content: 'Survey text', why };
 const errors = async (response: Response) => {
-  const body = await response.json();
+  const body = await response.json() as { result: CallToolResult; error: string };
   if (response.status === 200) {
     expect(body.result?.isError).toBe(true);
-    return body.result.content[0].text as string;
+    const [message] = body.result.content;
+    if (message?.type !== 'text') throw new Error('Missing MCP error text');
+    return message.text;
   }
-  return body.error as string;
+  return body.error;
 };
 
 bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../../specs/behavior/08-mcp-and-http-contracts.feature', import.meta.url),
@@ -83,7 +81,7 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../../specs/behavi
     });
     bind('exactly the 22 advertised library capabilities are available', async w => {
       expect(w.response!.status).toBe(200);
-      const { result } = await w.response!.json();
+      const { result } = await w.response!.json() as { result: ListToolsResult };
       expect(result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual([...VELLUM_MCP_TOOL_NAMES].sort());
       expect(result.tools).toHaveLength(22);
       for (const tool of result.tools) expect(tool.inputSchema.additionalProperties, tool.name).toBe(false);

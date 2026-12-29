@@ -1,6 +1,6 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   AddDirectiveResult,
   AddSourceResult,
@@ -11,7 +11,7 @@ import type {
   WorkItem,
 } from '@vellum/core';
 import { createVellumMcpServer, VELLUM_MCP_TOOL_NAMES, type VellumMcpToolName } from '../index.js';
-import { base, principals, proof, seedSurvey, since, spaceId, startLab, why, type Lab } from './securityFixture.js';
+import { base, createLabStore, principals, proof, seedSurvey, since, spaceId, startLab, why } from './securityFixture.js';
 
 const read = ['read'];
 const lease = { workItemId: 'work', leaseToken: 'unused' };
@@ -44,19 +44,13 @@ const calls = {
   audit_query: [['audit_read'], {}],
 } satisfies Record<VellumMcpToolName, [string[], object]>;
 
-let lab: Lab;
-beforeEach(async () => {
-  lab = await startLab();
-});
-afterEach(async () => {
-  vi.restoreAllMocks();
-  await lab.close();
-});
+afterEach(() => { vi.restoreAllMocks(); });
 
 describe.each(VELLUM_MCP_TOOL_NAMES)('%s', (name) => {
   const [scopes, args] = calls[name];
 
   it('enforces each scope and exact space before dispatch, with one denial per refusal', async () => {
+    const lab = await startLab();
     const expected: Record<string, unknown>[] = [];
     for (const actor of ['writer', 'reader'] as const) {
       const granted = principals[actor].scopes;
@@ -78,6 +72,7 @@ describe.each(VELLUM_MCP_TOOL_NAMES)('%s', (name) => {
   });
 
   it('rejects extra, reserved, forged and blank keys before any store call', async () => {
+    const lab = await startLab();
     for (const extra of [{ unexpected: 1 }, { why: ' \t\u00a0' }, { tenantId: 't_beta' }, { serverSeen: {} }]) {
       await lab.invoke('alpha', name, { ...args, ...extra }, 'invalid');
     }
@@ -91,6 +86,7 @@ describe.each(VELLUM_MCP_TOOL_NAMES)('%s', (name) => {
 });
 
 it('rejects nested reserved payloads, forged agent facts and impossible ISO calendar or clock values', async () => {
+  const lab = await startLab();
   for (const key of ['__proto__', 'constructor', 'prototype']) {
     const payload = { rows: [{ [key]: { marker: true } }] };
     for (const [name, args] of [
@@ -115,8 +111,9 @@ it('rejects nested reserved payloads, forged agent facts and impossible ISO cale
 });
 
 it('validates nested records on a direct SDK transport without the HTTP parser', async () => {
+  const store = await createLabStore();
   const client = new Client({ name: 'fixture', version: '1' });
-  const server = createVellumMcpServer(lab.store, principals.alpha);
+  const server = createVellumMcpServer(store, principals.alpha);
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   try {
     await server.connect(serverTransport);
@@ -128,14 +125,16 @@ it('validates nested records on a direct SDK transport without the HTTP parser',
       expect((await enqueue({ nested: [{ [key]: true }] })).isError).toBe(true);
     }
     expect((await enqueue({ nested: [{ note: 'constructor' }] })).isError).toBeFalsy();
-    expect((await lab.store.getQueueStats(principals.alpha, spaceId)).queued).toBe(1);
+    expect((await store.getQueueStats(principals.alpha, spaceId)).queued).toBe(1);
   } finally {
     await client.close();
     await server.close();
+    store.close();
   }
 });
 
 it('records every tool in order, with server-owned facts, immutable history and no live lease in the audit', async () => {
+  const lab = await startLab();
   const call = lab.invoke;
   const added = await call<AddSourceResult>('writer', 'kb_add_source', { ...source, autoEnqueueExtract: false });
   const sourceId = added.source.id;
@@ -196,6 +195,7 @@ it('records every tool in order, with server-owned facts, immutable history and 
 });
 
 it('redacts before failWork and on MCP and REST reads of legacy work and audit responses', async () => {
+  const lab = await startLab();
   const nested = JSON.stringify({ detail: JSON.stringify({ access_token: 'first"hiddenSuffix', password: 'hidden' }) });
   const failure = 'Timeout ' + nested + ' open:/private/worker.ts leaseToken=hidden at run (/private/worker.ts';
   const unsafe = /hidden|private|worker\.ts|at run/;
@@ -222,7 +222,10 @@ it('redacts before failWork and on MCP and REST reads of legacy work and audit r
   vi.spyOn(lab.store, 'queryAudit').mockResolvedValue(log);
   const overview = await lab.store.getOverview(principals.alpha, spaceId);
   vi.spyOn(lab.store, 'getOverview').mockResolvedValue({ ...overview, recentAudit: [legacy] });
-  vi.spyOn(lab.store, 'listChanges').mockResolvedValue({ sources: [], entities: [], claims: [], auditEntries: [legacy] });
+  vi.spyOn(lab.store, 'listChanges').mockResolvedValue({
+    sources: [], entities: [], claims: [], auditEntries: [legacy], hasMore: false,
+    totalCounts: { sources: 0, entities: 0, claims: 0, auditEntries: 1 },
+  });
   for (const data of [
     await lab.invoke('alpha', 'queue_status'),
     await lab.invoke('alpha', 'audit_query'),
@@ -239,6 +242,7 @@ it('redacts before failWork and on MCP and REST reads of legacy work and audit r
 });
 
 it.each(['beta', 'annex'] as const)('keeps all 22 tools isolated from real %s records and leases', async (actor) => {
+  const lab = await startLab();
   const { store, invoke } = lab;
   const foreign = principals[actor];
   const target = foreign.allowedSpaces[0]!;
@@ -296,6 +300,7 @@ it.each(['beta', 'annex'] as const)('keeps all 22 tools isolated from real %s re
 });
 
 it.each(['shareable', 'internal'] as const)('filters all recall and fenced work for %s clearance', async (actor) => {
+  const lab = await startLab();
   const records = [];
   const labels = ['shareable', 'internal', 'confidential', 'private-opinion', 'embargoed', 'future-label'];
   const allowed = actor === 'shareable' ? 1 : 2;

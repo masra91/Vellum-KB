@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { Readable } from 'node:stream';
 import { readFileUpload } from '../fileUpload.js';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it as test, vi } from 'vitest';
 import {
   ALLOWED_FILE_MIMES,
   DEFAULT_DEV_PRINCIPAL,
@@ -23,6 +23,9 @@ const upload = base + '/files';
 const path = (id: string) => base + '/sources/' + id + '/file';
 const headers = { 'Content-Type': 'text/plain; charset=UTF-8', 'X-Vellum-Filename': 'log.txt', 'X-Vellum-Why': why };
 const secret = randomBytes(32);
+const it = test.extend<{ lab: Lab }>({
+  lab: async ({}, use) => { await use(await startLab({ fileTokenSecret: secret })); },
+});
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const file = {
   filename: 'log.txt',
@@ -32,28 +35,21 @@ const file = {
 };
 type UploadRef = { uploadUrl: string; uploadToken: string; expiresAt: string };
 type DownloadRef = { downloadUrl: string; fileToken: string; expiresAt: string };
-let lab: Lab;
-beforeEach(async () => {
-  lab = await startLab({ fileTokenSecret: secret });
-});
-afterEach(async () => {
-  vi.restoreAllMocks();
-  await lab.close();
-});
+afterEach(() => { vi.restoreAllMocks(); });
 
-async function seeded(sourceId: 'src-file-png' | 'src-file-pdf') {
+async function seeded(lab: Lab, sourceId: 'src-file-png' | 'src-file-pdf') {
   await seedSyntheticVault(lab.store);
   return (await lab.store.getSourceFile(DEFAULT_DEV_PRINCIPAL, 'personal-lab', sourceId, why))!;
 }
 
 describe('transfer and agent OCR through real HTTP, MCP, FTS and store', () => {
-  it.each(['image/png', 'application/pdf'])(
+  it.for(['image/png', 'application/pdf'])(
     'processes %s from upload to original download, anchored OCR and evidence',
-    async (mimeType) => {
+    async (mimeType, { lab }) => {
       const filename = mimeType === 'image/png' ? 'scan.png' : 'scan.pdf';
       const bytes =
         mimeType === 'image/png'
-          ? Buffer.from((await seeded('src-file-png')).bytes)
+          ? Buffer.from((await seeded(lab, 'src-file-png')).bytes)
           : Buffer.from(
               '%PDF-1.4\n1 0 obj << /Type /Page /Contents 2 0 R >> endobj\n2 0 obj << >>\nstream\nq /Image1 Do Q\nendstream\nendobj\n%%EOF',
             );
@@ -231,8 +227,8 @@ describe('transfer and agent OCR through real HTTP, MCP, FTS and store', () => {
     },
   );
 
-  it('streams a real PDF as multipart with metadata after the file, then previews it same-origin', async () => {
-    const { bytes, filename, mimeType } = await seeded('src-file-pdf');
+  it('streams a real PDF as multipart with metadata after the file, then previews it same-origin', async ({ lab }) => {
+    const { bytes, filename, mimeType } = await seeded(lab, 'src-file-pdf');
     const body = new FormData();
     body.append('file', new Blob([Uint8Array.from(bytes)], { type: mimeType }), filename);
     body.append('title', 'Berth specification');
@@ -264,7 +260,7 @@ describe('transfer and agent OCR through real HTTP, MCP, FTS and store', () => {
     expect((await lab.request('alpha', base + '/sources')).headers.get('x-frame-options')).toBe('DENY');
   });
 
-  it('keeps active HTML an attachment and indexes only derived text', async () => {
+  it('keeps active HTML an attachment and indexes only derived text', async ({ lab }) => {
     const html = '<p>Signal &amp; tower</p><script>restricted()</script>';
     const added = await lab.invoke<AddFileSourceResult>('writer', 'kb_add_file_source', {
       ...file,
@@ -282,7 +278,7 @@ describe('transfer and agent OCR through real HTTP, MCP, FTS and store', () => {
 });
 
 describe('file transport boundaries', () => {
-  it('lists the 22 additive tools and limits inline base64 on decoded bytes, including padding', async () => {
+  it('lists the 22 additive tools and limits inline base64 on decoded bytes, including padding', async ({ lab }) => {
     expect(new Set(VELLUM_MCP_TOOL_NAMES).size).toBe(22);
     const encoded = (size: number) => Buffer.alloc(size, 65).toString('base64');
     const atCap = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', {
@@ -310,7 +306,7 @@ describe('file transport boundaries', () => {
       });
   });
 
-  it('returns 413 on oversized declared and chunked bodies even without a Content-Length', async () => {
+  it('returns 413 on oversized declared and chunked bodies even without a Content-Length', async ({ lab }) => {
     const send = (body: Buffer | AsyncIterable<Buffer>) =>
       fetch(lab.url + upload, {
         method: 'POST',
@@ -331,7 +327,7 @@ describe('file transport boundaries', () => {
     expect((await lab.store.listSources(principals.alpha, spaceId)).sources).toHaveLength(0);
   });
 
-  it('accepts exactly 10 MiB over the file route and streams the full original back', async () => {
+  it('accepts exactly 10 MiB over the file route and streams the full original back', async ({ lab }) => {
     const bytes = Buffer.alloc(MAX_FILE_UPLOAD_BYTES, 7);
     bytes.write('GIF89a');
     const response = await fetch(lab.url + upload, {
@@ -350,7 +346,7 @@ describe('file transport boundaries', () => {
     expect(hash(new Uint8Array(await downloaded.arrayBuffer()))).toBe(hash(bytes));
   });
 
-  it('enforces a lower server cap on raw, multipart and MCP requests, excluding multipart overhead', async () => {
+  it('enforces a lower server cap on raw, multipart and MCP requests, excluding multipart overhead', async ({ lab }) => {
     const server = await startVellumServer({
       store: lab.store,
       auth: createLocalDevAuthResolver(principals.alpha),
@@ -382,7 +378,7 @@ describe('file transport boundaries', () => {
     }
   });
 
-  it('rejects invalid metadata, spoofed payloads, traversal and unsupported MIME types', async () => {
+  it('rejects invalid metadata, spoofed payloads, traversal and unsupported MIME types', async ({ lab }) => {
     const invalid: Record<string, string>[] = [
       { 'X-Vellum-Filename': '../in.txt' },
       { 'X-Vellum-Filename': 'a\\b.txt' },
@@ -425,7 +421,7 @@ describe('file transport boundaries', () => {
     expect(parsed).toMatchObject({ why, filename: 'demo.gif', mimeType: 'image/gif' });
   });
 
-  it('preserves boundary-like file data and rejects malformed, duplicate, or path-bearing multipart fields', async () => {
+  it('preserves boundary-like file data and rejects malformed, duplicate, or path-bearing multipart fields', async ({ lab }) => {
     const send = (body: string) =>
       fetch(lab.url + upload, {
         method: 'POST',
@@ -455,7 +451,7 @@ describe('file transport boundaries', () => {
 });
 
 describe('scoped capabilities and live authorization', () => {
-  it('fails closed on unauthenticated, missing scope, membership, space, sensitivity or tenant access', async () => {
+  it('fails closed on unauthenticated, missing scope, membership, space, sensitivity or tenant access', async ({ lab }) => {
     const added = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', {
       ...file,
       sensitivity: 'confidential',
@@ -503,7 +499,7 @@ describe('scoped capabilities and live authorization', () => {
     ).toBeGreaterThan(0);
   });
 
-  it('binds signed grants to kind, source, space, identity and expiry with no credential fallback', async () => {
+  it('binds signed grants to kind, source, space, identity and expiry with no credential fallback', async ({ lab }) => {
     const ref = await lab.invoke<UploadRef>('alpha', 'kb_request_upload', { why });
     const send = (token: string, override = ref.uploadUrl) =>
       fetch(override + '?uploadToken=' + token, { method: 'POST', headers, body: 'log' });
@@ -553,7 +549,7 @@ describe('scoped capabilities and live authorization', () => {
     expect(new FileTokens().verify(download.fileToken, target)).toBeNull();
   });
 
-  it('shares an ephemeral key across stateless requests only within its server', async () => {
+  it('shares an ephemeral key across stateless requests only within its server', async ({ lab }) => {
     const auth = createLocalDevAuthResolver(principals.alpha);
     const server = await startVellumServer({ store: lab.store, auth });
     try {
@@ -581,7 +577,7 @@ describe('scoped capabilities and live authorization', () => {
     }
   });
 
-  it('attenuates grants at mint and checks live membership again when redeemed', async () => {
+  it('attenuates grants at mint and checks live membership again when redeemed', async ({ lab }) => {
     const sourceId = (
       await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', { ...file, sensitivity: 'internal' })
     ).source.id;
@@ -613,7 +609,7 @@ describe('scoped capabilities and live authorization', () => {
     expect((await get()).status).toBe(403);
   });
 
-  it('requires session CSRF proof and matching Origin, and never promotes untrusted callers', async () => {
+  it('requires session CSRF proof and matching Origin, and never promotes untrusted callers', async ({ lab }) => {
     const auth = createLocalDevAuthResolver({ ...principals.alpha, trustedDirectAdd: false, authMethod: 'microsoft' });
     const server = await startVellumServer({ store: lab.store, auth, expectedOrigin: 'https://viewer.example' });
     try {
@@ -652,7 +648,7 @@ describe('scoped capabilities and live authorization', () => {
 });
 
 describe('file transport contracts', () => {
-  it.each(['blocked', 'deleted'] as const)('withholds %s originals even if a store returns their bytes', async (status) => {
+  it.for(['blocked', 'deleted'] as const)('withholds %s originals even if a store returns their bytes', async (status, { lab }) => {
     const { source } = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', file);
     const original = await lab.store.getSourceFile(principals.alpha, spaceId, source.id, why);
     const record = await lab.store.getSource(principals.alpha, spaceId, source.id);
@@ -670,7 +666,7 @@ describe('file transport contracts', () => {
     expect(await response.json()).toEqual({ error: 'Source file not found' });
   });
 
-  it('honors form metadata over raw-upload defaults and distinguishes duplicate parts', async () => {
+  it('honors form metadata over raw-upload defaults and distinguishes duplicate parts', async ({ lab }) => {
     const boundary = 'b'.repeat(70);
     const part = (name: string, value: string) =>
       '--' + boundary + '\r\nContent-Disposition: form-data; name="' + name + '"\r\n\r\n' + value + '\r\n';
@@ -698,7 +694,7 @@ describe('file transport contracts', () => {
     }
   });
 
-  it('requires exactly one transfer credential and keeps attachments outside the inline policy', async () => {
+  it('requires exactly one transfer credential and keeps attachments outside the inline policy', async ({ lab }) => {
     const { source } = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', file);
     const { downloadUrl, fileToken } = await lab.invoke<DownloadRef>('alpha', 'kb_get_source_file_ref', {
       sourceId: source.id, why,

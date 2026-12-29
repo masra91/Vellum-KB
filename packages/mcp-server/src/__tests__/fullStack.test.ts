@@ -27,14 +27,13 @@ describe('Full-stack integration (@vellum/core + @vellum/mcp-server)', () => {
       auth,
       mode: 'local-synthetic',
       storageBackend: 'in-memory-fts5',
-      port: 0,
-      host: '127.0.0.1',
     });
     baseUrl = started.url;
   });
 
   afterAll(async () => {
     if (started) await started.close();
+    store.close();
   });
 
   it('serves seeded synthetic vault across all Human Viewer REST endpoints', async () => {
@@ -71,9 +70,8 @@ describe('Full-stack integration (@vellum/core + @vellum/mcp-server)', () => {
   it('executes end-to-end MCP ingest -> claim -> commit (quote checked) -> search -> audit_query via official SDK Client', async () => {
     const client = new Client({ name: 'vellum-fullstack-test', version: '0.1.0' });
     const transport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`));
-    await client.connect(transport);
-
     try {
+      await client.connect(transport);
       const tools = await client.listTools();
       expect(tools.tools.length).toBe(22);
 

@@ -2,11 +2,14 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   clearance,
   MAX_FILE_UPLOAD_BYTES,
-  SENSITIVITY_LABELS,
+  isSensitivityLabel,
+  canPrincipalReadSensitivity,
+  type SourceRecord,
   type PrincipalContext,
   type SpaceStore,
 } from '@vellum/core';
 import { z } from 'zod';
+import { SensitivitySchema } from './validation.js';
 
 const TTL_MS = 5 * 60 * 1000;
 const prefix = 'vellum_tok_file_';
@@ -18,7 +21,7 @@ const claimsSchema = z
     connectionId: z.string().min(1),
     spaceId: z.string().min(1),
     sourceId: z.string().min(1).optional(),
-    maxSensitivity: z.enum(SENSITIVITY_LABELS),
+    maxSensitivity: SensitivitySchema,
     trustedDirectAdd: z.boolean(),
     exp: z.number().int(),
   })
@@ -95,6 +98,21 @@ export class FileTokens {
       return null;
     }
   }
+}
+
+// Check binding and visibility at both grant issuance and download.
+export function canReadFile(
+  principal: PrincipalContext,
+  target: Extract<FileTarget, { kind: 'download' }>,
+  source: SourceRecord,
+): boolean {
+  return source.tenantId === principal.tenantId &&
+    source.spaceId === target.spaceId &&
+    source.id === target.sourceId &&
+    source.status !== 'blocked' &&
+    source.status !== 'deleted' &&
+    isSensitivityLabel(source.sensitivity) &&
+    canPrincipalReadSensitivity(principal, source.sensitivity);
 }
 
 /** Scope checks precede this check. Bound a transfer to the lower member and connection ceiling,

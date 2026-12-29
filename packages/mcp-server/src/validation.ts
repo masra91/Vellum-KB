@@ -1,4 +1,4 @@
-import { isoTime } from '@vellum/core';
+import { isoTime, SENSITIVITY_LABELS, type AuditAction } from '@vellum/core';
 import { z } from 'zod';
 
 export const passageQuerySchema = z.string().trim().min(1).max(4096).optional();
@@ -29,3 +29,74 @@ export function hasReservedKey(input: unknown): boolean {
   }
   return false;
 }
+
+export const SensitivitySchema = z.enum(SENSITIVITY_LABELS);
+export const SourceKindSchema = z.enum(['note', 'article', 'meeting', 'clip', 'document', 'agent-note']);
+export const ReviewStatusSchema = z.enum(['open', 'resolved', 'dismissed']);
+export const WorkItemStatusSchema = z.enum([
+  'queued',
+  'leased',
+  'done',
+  'needs_review',
+  'dead_letter',
+  'cancelled',
+]);
+const AuditActionValues = [
+  'kb.search',
+  'kb.evidence',
+  'kb.entity.read',
+  'kb.connections.read',
+  'kb.source.read_passage',
+  'kb.changes.read',
+  'kb.citations.check',
+  'kb.source.add',
+  'kb.source.upload_file',
+  'kb.source.download_file',
+  'kb.source.file_ref',
+  'kb.source.extract_text',
+  'kb.directive.add',
+  'review.resolve',
+  'queue.enqueue',
+  'queue.claim',
+  'queue.heartbeat',
+  'queue.commit',
+  'queue.fail',
+  'queue.dead_letter',
+  'queue.requeue',
+  'audit.query',
+  'index.rebuild',
+  'auth.denied',
+] as const satisfies readonly AuditAction[];
+export const AuditActionSchema = z.enum(AuditActionValues);
+
+export const NonBlankStringSchema = z.string().trim().min(1);
+export const NonBlankWhySchema = z.string().trim().min(1, 'why must be a non-empty string');
+export const IsoTimestampSchema = z
+  .string()
+  .trim()
+  .refine(isIsoTimestamp, {
+    message: 'Expected a valid ISO-8601 timestamp',
+  });
+
+export const SearchKindSchema = z.enum(['entity', 'claim', 'source']);
+export const ChangeKindSchema = z.enum(['source', 'entity', 'claim', 'audit']);
+export const SourceTitleSchema = NonBlankStringSchema.max(500);
+export const sourceFields = {
+  title: SourceTitleSchema,
+  content: z.string().min(1),
+  origin: z.string().optional(),
+  kind: SourceKindSchema.optional(),
+  sensitivity: SensitivitySchema.optional(),
+  authoredByAgent: z.boolean().optional(),
+  idempotencyKey: NonBlankStringSchema.optional(),
+  why: NonBlankWhySchema,
+  effectiveAt: IsoTimestampSchema.optional(),
+  supersedesSourceId: NonBlankStringSchema.optional(),
+  supersededBySourceId: NonBlankStringSchema.optional(),
+  autoEnqueueExtract: z.boolean().optional(),
+};
+export const reviewFields = {
+  optionId: NonBlankStringSchema,
+  note: z.string().optional(),
+  why: NonBlankWhySchema,
+};

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
 import type {
   AddSourceResult, ChangesPage, ClaimWorkResult, EntityLookup, SearchResponse,
 } from '@vellum/core';
@@ -6,7 +6,6 @@ import { base, proof, since, startLab, why, type Lab } from './securityFixture.j
 
 let lab: Lab;
 beforeEach(async () => { lab = await startLab(); });
-afterEach(async () => lab.close());
 
 async function add(title: string, content: string, options: object = {}) {
   return (await lab.invoke<AddSourceResult>('alpha', 'kb_add_source', {
