@@ -48,8 +48,10 @@ function createWorld() {
     restrictedSource: '',
     isolation: [] as Array<[Response, Response]>,
     bytes: text,
+    grantRequested: { from: 0, to: 0 },
     grant: undefined as { downloadUrl: string; fileToken: string; expiresAt: string } | undefined,
     cookie: '', csrf: '', cursor: '',
+    storeCalls: [] as Array<{ mockClear(): unknown }>,
   };
 }
 
@@ -156,7 +158,9 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../../specs/behavi
         spaceId, bytes: w.bytes, mimeType: image ? 'image/png' : 'text/plain',
         filename: image ? 'survey.png' : 'survey.txt', why,
       });
+      const from = Date.now();
       w.grant = await w.lab.invoke('alpha', 'kb_get_source_file_ref', { sourceId: upload.source.id, why });
+      w.grantRequested = { from, to: Date.now() };
     });
     bind('the recipient downloads the original with a single grant and {preference}', async (w, _, preference) => {
       const url = new URL(w.grant!.downloadUrl);
@@ -172,6 +176,35 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../../specs/behavi
     bind('the response prevents caching and MIME sniffing', w => {
       expect(w.response!.headers.get('cache-control')).toMatch(/no-store/);
       expect(w.response!.headers.get('x-content-type-options')).toBe('nosniff');
+    });
+    bind('the grant lasts five minutes', w => {
+      const expiresAt = Date.parse(w.grant!.expiresAt);
+      expect(expiresAt).toBeGreaterThanOrEqual(w.grantRequested.from + 5 * 60_000);
+      expect(expiresAt).toBeLessThanOrEqual(w.grantRequested.to + 5 * 60_000);
+    });
+    bind('the recipient reuses the same grant just before it expires', async w => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.parse(w.grant!.expiresAt) - 1);
+      w.response = await fetch(w.grant!.downloadUrl, { headers: { 'X-Vellum-File-Token': w.grant!.fileToken } });
+    });
+    bind('the recipient reuses the same grant once its lifetime has ended', async w => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.parse(w.grant!.expiresAt));
+      w.response = await fetch(w.grant!.downloadUrl, { headers: { 'X-Vellum-File-Token': w.grant!.fileToken } });
+    });
+    bind('reads from the backing store are failing', async w => {
+      // Fail every store operation, so a probe coupled to any of them is caught.
+      const store = w.lab.store;
+      const methods = Object.getOwnPropertyNames(Object.getPrototypeOf(store))
+        .filter(name => name !== 'constructor' && name !== 'close') as Array<'search'>;
+      expect(methods).toEqual(expect.arrayContaining(['search', 'listSpaces', 'getSpace']));
+      for (const method of methods) {
+        w.storeCalls.push(vi.spyOn(store, method).mockRejectedValue(new Error('Backing store unavailable')));
+      }
+      expect((await w.lab.request('alpha', searchPath({ q: 'survey' }))).status).toBeGreaterThanOrEqual(400);
+      for (const call of w.storeCalls) call.mockClear();
+    });
+    bind('an anonymous client checks the service health', async w => {
+      w.response = await fetch(w.lab.url + '/health');
+      for (const call of w.storeCalls) expect(call).not.toHaveBeenCalled();
     });
     bind('the recipient attempts a download with {problem}', async (w, _, problem) => {
       const url = new URL(w.grant!.downloadUrl);
