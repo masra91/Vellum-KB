@@ -27,7 +27,20 @@ import type {
 } from '../data/syntheticFallback';
 import { fileMime, fileProblem, type UploadFileInput } from '../lib/sourceFiles';
 
-class StaticPreviewResponse extends Error {}
+class NonJsonResponse extends Error {}
+
+/** No Vellum service answered. The viewer must say so rather than show other data. */
+export class ServerUnreachableError extends Error {
+  constructor(cause?: unknown) {
+    super('Cannot reach the Vellum server. Check your connection, then try again.', { cause });
+    this.name = 'ServerUnreachableError';
+  }
+}
+
+// fetch rejects with a TypeError when the network fails; our own deadline is a TimeoutError.
+function isNoAnswer(err: unknown): boolean {
+  return err instanceof TypeError || (err instanceof Error && err.name === 'TimeoutError');
+}
 
 type ClientMode = 'live' | 'synthetic';
 
@@ -117,10 +130,10 @@ export class VellumApiClient {
   private sessionGeneration = 0;
   private csrfToken: string | null = null;
   private cookieSession = false;
-  private standalonePreview: boolean;
   private store?: SyntheticStore;
   private fetchImpl: typeof fetch;
   private forceDemo: boolean | undefined;
+  private injectedStore: boolean;
 
   constructor(syntheticStoreOrOpts?: SyntheticStore | VellumApiClientOptions) {
     const opts = syntheticStoreOrOpts && 'listSpaces' in syntheticStoreOrOpts
@@ -129,7 +142,7 @@ export class VellumApiClient {
     this.store = opts?.syntheticStore;
     this.fetchImpl = opts?.fetchImpl ?? ((...args) => fetch(...args));
     this.forceDemo = opts?.forceDemo;
-    this.standalonePreview = Boolean(this.store);
+    this.injectedStore = Boolean(this.store);
   }
 
   private get synthetic(): SyntheticStore {
@@ -220,10 +233,7 @@ export class VellumApiClient {
       }
 
       if (!contentType.includes('application/json')) {
-        if (url === '/health' && contentType.includes('text/html') && text.includes('<title>Vellum')) {
-          throw new StaticPreviewResponse('Standalone Vellum preview');
-        }
-        throw new Error('Unexpected response from the server.');
+        throw new NonJsonResponse('Unexpected response from the server.');
       }
       return (text ? JSON.parse(text) : {}) as T;
     } finally {
@@ -255,8 +265,8 @@ export class VellumApiClient {
     const generation = ++this.sessionGeneration;
     this.csrfToken = null;
     this.cookieSession = false;
-    if (this.forceDemo === true || (this.forceDemo === undefined && isExplicitDemoQuery())) {
-      this.standalonePreview = true;
+    // Sample data is opt-in only: ?demo=1, forceDemo, or a store handed in by a test.
+    if (this.forceDemo ?? (this.injectedStore || isExplicitDemoQuery())) {
       this.probed = true;
       this.mode = 'synthetic';
     }
@@ -268,17 +278,12 @@ export class VellumApiClient {
         if (health?.ok !== true) throw new Error('Unexpected health response from the server.');
         this.mode = 'live';
       } catch (err) {
-        // A cancelled React mount must not lock the next mount into demo mode.
+        // A cancelled React mount must not affect the next mount.
         this.checkSession(generation, signal);
-        if (err instanceof ApiHttpError) {
-          // An HTTP status establishes that the server is reachable.
-          this.mode = 'live';
-        } else if (err instanceof StaticPreviewResponse || err instanceof TypeError) {
-          this.standalonePreview ||= err instanceof StaticPreviewResponse;
-          this.mode = 'synthetic';
-        } else {
-          throw err;
-        }
+        // An HTTP status establishes that the server is reachable.
+        if (err instanceof ApiHttpError) this.mode = 'live';
+        else if (err instanceof NonJsonResponse || isNoAnswer(err)) throw new ServerUnreachableError(err);
+        else throw err;
       }
       this.probed = true;
     }
@@ -304,7 +309,10 @@ export class VellumApiClient {
       data = await this.fetchJson('/api/auth/session', signal, 3000);
     } catch (err) {
       // Only a session 401 represents sign-out. Never substitute demo data for a live error.
-      if (!(err instanceof ApiHttpError && err.status === 401)) throw err;
+      if (!(err instanceof ApiHttpError && err.status === 401)) {
+        this.checkSession(generation, signal);
+        throw isNoAnswer(err) ? new ServerUnreachableError(err) : err;
+      }
       data = { authenticated: false };
     }
 
@@ -338,22 +346,33 @@ export class VellumApiClient {
     if (this.mode === 'live') {
       try {
         await this.post('/auth/logout', {}, 3000);
-        this.sessionGeneration++;
-        this.csrfToken = null;
-        this.cookieSession = false;
-        return { ok: true, mode: 'live' };
       } catch (err) {
-        return {
-          ok: false,
-          mode: 'live',
-          error: errorMessage(err, 'Unable to sign out.'),
-        };
+        // 401 means the session already expired. A 403 is ambiguous: the hosted
+        // server answers it both for an expired session and for a rejected proof.
+        const status = err instanceof ApiHttpError ? err.status : undefined;
+        if (status !== 401 && !(status === 403 && await this.sessionHasEnded())) {
+          return { ok: false, mode: 'live', error: errorMessage(err, 'Unable to sign out.') };
+        }
       }
+      this.sessionGeneration++;
+      this.csrfToken = null;
+      this.cookieSession = false;
+      return { ok: true, mode: 'live' };
     }
     this.sessionGeneration++;
     this.store?.releaseOriginals();
     this.store = undefined;
     return { ok: true, mode: 'synthetic' };
+  }
+
+  /** True only when the server positively says there is no session. */
+  private async sessionHasEnded(): Promise<boolean> {
+    try {
+      const data = await this.fetchJson<{ authenticated?: boolean }>('/api/auth/session', undefined, 3000);
+      return data.authenticated === false;
+    } catch (err) {
+      return err instanceof ApiHttpError && err.status === 401;
+    }
   }
 
   async listSpaces(signal?: AbortSignal): Promise<SpaceRecord[]> {
@@ -410,18 +429,11 @@ export class VellumApiClient {
       const { spaceId, ...body } = input;
       return this.post(spaceUrl(spaceId, 'sources'), body);
     }
-    // An unreachable server is not permission to keep the owner's words only in this tab.
-    if (!this.standalonePreview) {
-      throw new Error('Cannot reach the server. Reconnect or explicitly open demo mode to try a local addition.');
-    }
     return this.synthetic.addSource(input);
   }
 
   async uploadFileSource(input: UploadFileInput): Promise<AddFileSourceResult> {
     if (this.mode === 'synthetic') {
-      if (!this.standalonePreview) {
-        throw new Error('Cannot reach the server. Reconnect or explicitly open demo mode to try a local upload.');
-      }
       return this.synthetic.uploadFileSource(input);
     }
     const { spaceId, file, title, sensitivity, why, autoEnqueue = true } = input;

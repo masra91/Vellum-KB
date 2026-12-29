@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import type { ReviewRecord, SearchHitItem, SpaceRecord } from '@vellum/core';
 import { errorMessage, isAbortError } from './lib/errors';
 import { useMobileViewport, useReducedMotion } from './lib/media';
-import { vellumClient } from './api/client';
+import { ServerUnreachableError, vellumClient } from './api/client';
 import type { SessionInfo } from './data/syntheticFallback';
 import { AddSourceModal } from './components/AddSourceModal';
 import { CommandPalette } from './components/CommandPalette';
@@ -25,6 +25,7 @@ import {
 import { LatticeMark } from './components/LatticeMark';
 import { SourceReaderDrawer } from './components/SourceReaderDrawer';
 import { ErrorBanner } from './components/Feedback';
+import { OfflineState } from './components/OfflineState';
 import { useEscape, useFocusTrap } from './lib/useFocusTrap';
 import { AuditView, AUDIT_PAGE_LIMIT } from './views/AuditView';
 import { EntitiesClaimsView, type EntitiesClaimsTab } from './views/EntitiesClaimsView';
@@ -102,6 +103,8 @@ export const App: React.FC = () => {
   const [spaceId, setSpaceId] = useState<string>('');
   const [loadedBundle, setBundle] = useState<Awaited<ReturnType<typeof readSpace>> | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [offlineError, setOfflineError] = useState<string | null>(null);
+  const [bootAttempt, setBootAttempt] = useState(0);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [addSourceOpen, setAddSourceOpen] = useState(false);
@@ -163,7 +166,7 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Bootstrap the session before loading the selected space.
+  // Bootstrap the session and spaces once per attempt, before loading the selected space.
   useEffect(() => {
     const controller = new AbortController();
     void (async () => {
@@ -192,11 +195,18 @@ export const App: React.FC = () => {
         setSession(sess);
       } catch (err) {
         if (controller.signal.aborted || isAbortError(err)) return;
-        setLoadError(errorMessage(err, 'Unable to initialize Vellum session.'));
+        if (err instanceof ServerUnreachableError) setOfflineError(err.message);
+        else setLoadError(errorMessage(err, 'Unable to initialize Vellum session.'));
       }
     })();
 
     return () => controller.abort();
+  }, [bootAttempt]);
+
+  const retryConnection = useCallback(() => {
+    setOfflineError(null);
+    setLoadError(null);
+    setBootAttempt((attempt) => attempt + 1);
   }, []);
 
   useEffect(() => {
@@ -484,7 +494,7 @@ export const App: React.FC = () => {
                   : 'Live Server · Signed Out'
                 : session?.mode === 'synthetic'
                   ? 'Synthetic Study Mode'
-                  : loadError ? 'Not connected' : 'Connecting…'}
+                  : loadError || offlineError ? 'Not connected' : 'Connecting…'}
             </span>
           </div>
 
@@ -588,7 +598,9 @@ export const App: React.FC = () => {
             </ErrorBanner>
           )}
 
-          {session && (!isAuthenticated || view === 'signin') ? (
+          {offlineError ? (
+            <OfflineState message={offlineError} onRetry={retryConnection} />
+          ) : session && (!isAuthenticated || view === 'signin') ? (
             <SignInView session={session} onNotify={notify} onSignOut={handleSignOut} />
           ) : !session || !bundle ? (
             <div className="empty-state" style={{ paddingTop: 96 }}>

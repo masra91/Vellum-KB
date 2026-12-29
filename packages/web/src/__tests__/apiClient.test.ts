@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { PrincipalContext } from '@vellum/core';
-import { ApiHttpError, VellumApiClient } from '../api/client';
+import { ApiHttpError, ServerUnreachableError, VellumApiClient } from '../api/client';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -22,25 +22,146 @@ const LIVE_PRINCIPAL: PrincipalContext = {
 };
 
 describe('VellumApiClient live-mode integrity, auth, and error propagation', () => {
-  it('enters synthetic mode ONLY when /health fails with a network error or forceDemo is true', async () => {
-    const unreachableFetch = vi.fn(async () => {
-      throw new TypeError('fetch failed');
+  it('reports an unreachable server as offline and never substitutes the sample study', async () => {
+    let online = false;
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      if (!online) throw new TypeError('fetch failed');
+      if (input === '/health') return jsonResponse({ ok: true });
+      return jsonResponse({ authenticated: false });
     });
-    const offlineClient = new VellumApiClient({ fetchImpl: unreachableFetch as unknown as typeof fetch });
-    const offlineSession = await offlineClient.initSession();
-    expect(offlineClient.getMode()).toBe('synthetic');
-    expect(offlineSession.mode).toBe('synthetic');
-    expect(offlineSession.authenticated).toBe(true);
+    const client = new VellumApiClient({ fetchImpl });
+    await expect(client.initSession()).rejects.toBeInstanceOf(ServerUnreachableError);
+    await expect(client.listSpaces()).rejects.toThrow();
+    // Retry probes again and reaches the recovered server.
+    online = true;
+    await expect(client.initSession()).resolves.toMatchObject({ mode: 'live' });
+  });
 
-    const demoFetch = vi.fn(async () => jsonResponse({ ok: true }));
-    const demoClient = new VellumApiClient({
-      fetchImpl: demoFetch as unknown as typeof fetch,
-      forceDemo: true,
+  it('reports a health probe that times out as offline', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new VellumApiClient({
+        fetchImpl: (_url, init) => new Promise((_, reject) => {
+          init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason), { once: true });
+        }),
+      });
+      const result = client.initSession().catch((err: unknown) => err);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(await result).toBeInstanceOf(ServerUnreachableError);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports a server lost between the health probe and the session as offline', async () => {
+    const client = new VellumApiClient({
+      fetchImpl: async url => {
+        if (url === '/health') return jsonResponse({ ok: true });
+        throw new TypeError('connection lost');
+      },
     });
-    const demoSession = await demoClient.initSession();
-    expect(demoClient.getMode()).toBe('synthetic');
-    expect(demoSession.mode).toBe('synthetic');
-    expect(demoFetch).not.toHaveBeenCalled();
+    await expect(client.initSession()).rejects.toBeInstanceOf(ServerUnreachableError);
+  });
+
+  it('opens the sample study only on request, without touching the network', async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({ ok: true }));
+    const client = new VellumApiClient({ fetchImpl, forceDemo: true });
+    await expect(client.initSession()).resolves.toMatchObject({ mode: 'synthetic', authenticated: true });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['HTTP 401', () => jsonResponse({ error: 'Authentication required' }, 401), true],
+    ['HTTP 403', () => jsonResponse({ error: 'Forbidden' }, 403), false],
+    ['HTTP 500', () => jsonResponse({ error: 'Broken' }, 500), false],
+    ['a network failure', (): Response => { throw new TypeError('offline'); }, false],
+  ])('on sign-out %s ends the session: %#', async (_label, logout, signedOut) => {
+    const client = new VellumApiClient({
+      fetchImpl: async url => {
+        if (url === '/health') return jsonResponse({ ok: true });
+        if (url === '/auth/providers') return jsonResponse({ enabledProviders: [] });
+        if (url === '/auth/csrf') return jsonResponse({ csrfToken: 'proof' });
+        if (url === '/auth/logout') return logout();
+        if (url === '/api/spaces') return jsonResponse([]);
+        return jsonResponse({ principal: { ...LIVE_PRINCIPAL, authMethod: 'microsoft' } });
+      },
+    });
+    await client.initSession();
+    await vi.waitFor(() => expect(client.getCsrfToken()).toBe('proof'));
+    const before = client.listSpaces().then(() => 'delivered', () => 'discarded');
+    await expect(client.logout()).resolves.toMatchObject({ ok: signedOut, mode: 'live' });
+    expect(client.getCsrfToken()).toBe(signedOut ? null : 'proof');
+    await before;
+  });
+
+  // The hosted auth resolver answers a rejected sign-out with an HTML recovery page.
+  const refused = () => new Response('<!doctype html><title>Sign in</title>', {
+    status: 403, headers: { 'Content-Type': 'text/html; charset=utf-8' },
+  });
+
+  it.each([
+    ['session 401', () => jsonResponse({ error: 'Authentication required' }, 401), true],
+    ['signed-out session', () => jsonResponse({ authenticated: false }), true],
+    ['active session', () => jsonResponse({ authenticated: true }), false],
+    ['session 403', () => jsonResponse({ error: 'Forbidden' }, 403), false],
+    ['session 500', () => jsonResponse({ error: 'Broken' }, 500), false],
+    ['session page', refused, false],
+    ['network failure', (): Response => { throw new TypeError('offline'); }, false],
+  ])('on a refused sign-out checks the session: %s', async (_label, probe, signedOut) => {
+    let loggingOut = false;
+    let release!: (res: Response) => void;
+    const held = new Promise<Response>((done) => { release = done; });
+    const client = new VellumApiClient({
+      fetchImpl: async url => {
+        if (url === '/health') return jsonResponse({ ok: true });
+        if (url === '/auth/providers') return jsonResponse({ enabledProviders: [] });
+        if (url === '/auth/csrf') return jsonResponse({ csrfToken: 'proof' });
+        if (url === '/auth/logout') { loggingOut = true; return refused(); }
+        if (url === '/api/spaces') return held;
+        if (loggingOut) return probe();
+        return jsonResponse({ authenticated: true, principal: { ...LIVE_PRINCIPAL, authMethod: 'microsoft' } });
+      },
+    });
+    await client.initSession();
+    await vi.waitFor(() => expect(client.getCsrfToken()).toBe('proof'));
+    const before = client.listSpaces().then(() => 'delivered', () => 'discarded');
+    await expect(client.logout()).resolves.toMatchObject(
+      signedOut ? { ok: true, mode: 'live' } : { ok: false, mode: 'live', error: 'HTTP 403' },
+    );
+    expect(client.getCsrfToken()).toBe(signedOut ? null : 'proof');
+    release(jsonResponse([]));
+    await expect(before).resolves.toBe(signedOut ? 'discarded' : 'delivered');
+  });
+
+  it('gives up on an unanswered session check after three seconds and stays signed in', async () => {
+    vi.useFakeTimers();
+    try {
+      let loggingOut = false;
+      const client = new VellumApiClient({
+        fetchImpl: async (url, init) => {
+          if (url === '/auth/logout') { loggingOut = true; return refused(); }
+          if (url === '/api/auth/session' && loggingOut) {
+            return new Promise<Response>((_, reject) => {
+              init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason), { once: true });
+            });
+          }
+          return jsonResponse({
+            ok: true, csrfToken: 'proof', principal: { ...LIVE_PRINCIPAL, authMethod: 'microsoft' },
+          });
+        },
+      });
+      await client.initSession();
+      await vi.advanceTimersByTimeAsync(0);
+      const settled = vi.fn();
+      void client.logout().then(settled);
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+      expect(client.getCsrfToken()).toBe('proof');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('reprobes after a cancelled mount without activating the synthetic store', async () => {
@@ -302,10 +423,11 @@ describe('File upload transport', () => {
     expect(client.getMode()).toBe('live');
   });
 
-  it('does not mistake a network failure for permission to upload locally', async () => {
+  it('does not mistake a network failure for permission to save locally', async () => {
     const client = new VellumApiClient({ fetchImpl: async () => { throw new TypeError('Offline'); } });
-    await client.initSession();
-    await expect(client.uploadFileSource({ ...input, spaceId: 'personal-lab' })).rejects.toThrow(/Reconnect/);
+    await expect(client.initSession()).rejects.toBeInstanceOf(ServerUnreachableError);
+    await expect(client.uploadFileSource({ ...input, spaceId: 'personal-lab' })).rejects.toThrow();
+    await expect(client.addSource({ spaceId: 'personal-lab', title: 'T', content: 'C', why: 'W' })).rejects.toThrow();
   });
 });
 
@@ -512,11 +634,13 @@ it('keeps an HTTP status even when the error response stream is interrupted', as
   await expect(client.listSpaces()).rejects.toMatchObject({ name: 'ApiHttpError', status: 500, message: 'HTTP 500' });
 });
 
-it('recognizes the standalone HTML preview when no JSON service is present', async () => {
-  const fetchImpl = vi.fn(async () => new Response('<title>Vellum — Study</title>', {
-    headers: { 'Content-Type': 'text/html; charset=utf-8' },
-  }));
-  const client = new VellumApiClient({ fetchImpl });
-  await expect(client.initSession()).resolves.toMatchObject({ mode: 'synthetic', authenticated: true });
-  expect(fetchImpl).toHaveBeenCalledTimes(1);
-});
+it.each(['<title>Vellum — Study</title>', '<title>Vellum — Down for maintenance</title>'])(
+  'treats the HTML page %s on /health as offline, not as a demo request', async page => {
+    const fetchImpl = vi.fn(async () => new Response(page, {
+      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    }));
+    const client = new VellumApiClient({ fetchImpl });
+    await expect(client.initSession()).rejects.toBeInstanceOf(ServerUnreachableError);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  },
+);

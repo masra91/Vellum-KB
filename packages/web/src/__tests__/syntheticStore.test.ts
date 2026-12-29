@@ -197,7 +197,7 @@ describe('Synthetic Study Store & Mutations', () => {
     expect(getAuthLoginUrl('google')).toBe('/auth/login/google');
     expect(getAuthLoginUrl('apple')).toBe('/auth/login/apple');
 
-    const client = new VellumApiClient();
+    const client = new VellumApiClient({ forceDemo: true });
     const session = await client.initSession();
     expect(session.providers.map((p) => p.provider)).toEqual(['microsoft', 'google', 'apple']);
     expect(session.tokens.length).toBeGreaterThanOrEqual(3);
