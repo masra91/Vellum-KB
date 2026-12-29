@@ -3,8 +3,8 @@
 | # | Domain | Feature File | Runtime Scope | Status |
 |---|---|---|---|---|
 | 01 | Auth, Identity & Privacy | `specs/behavior/01-auth-and-privacy.feature` | core, azure-store, mcp-server | **Bound (PR #1)** |
-| 02 | Source Ingest & Immutable Files | `specs/behavior/02-source-ingest-and-files.feature` | core, azure-store, mcp-server | Planned |
-| 03 | Indexing & Hybrid Extraction | `specs/behavior/03-indexing-and-hybrid-extraction.feature` | core, azure-store | Planned |
+| 02 | Source Ingest & Immutable Files | `specs/behavior/02-source-ingest-and-files.feature` | core, azure-store, mcp-server | **Bound (PR #2)** |
+| 03 | Indexing & Hybrid Extraction | `specs/behavior/03-indexing-and-hybrid-extraction.feature` | core, azure-store | **Bound (PR #2)** |
 | 04 | Search, Ranking & Aliases | `specs/behavior/04-search-ranking-and-aliases.feature` | core, azure-store, mcp-server | Planned |
 | 05 | Citations, Evidence & Graph | `specs/behavior/05-citations-evidence-and-graph.feature` | core, azure-store, mcp-server | Planned |
 | 06 | Work Queue & OCR Lifecycle | `specs/behavior/06-work-queue-and-ocr-lifecycle.feature` | core, azure-store, mcp-server | Planned |
