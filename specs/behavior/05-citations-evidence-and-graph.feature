@@ -31,6 +31,19 @@ Feature: Citations, evidence and graph
     Then the supporting claim includes its verbatim quote
     And the lead-in, quote and follow-up are together inside untrusted-data boundaries
 
+  Scenario: Evidence includes context around the cited occurrence of a repeated quote
+    Given a claim cites the second of two identical pump readings in the station log
+    When the reader with source access requests evidence for "pump reading"
+    Then the evidence shows the second reading with its own surrounding text inside untrusted-data boundaries
+    And the first reading's surrounding text is absent
+
+  Scenario: Evidence for a reader without source access contains only the cited quotation
+    Given a claim cites a pump reading between a lead-in and a follow-up observation
+    When a reader without source access requests evidence for "pump reading"
+    Then the supporting claim includes its verbatim quote
+    And only the verbatim quote appears inside untrusted-data boundaries
+    And the lead-in and follow-up are absent from the evidence response
+
   Scenario: Evidence distinguishes a disputed claim from an ordinary supporting claim
     Given two claims give conflicting pump readings
     When the reader requests evidence for "pump reading"

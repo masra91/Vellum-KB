@@ -1,5 +1,5 @@
 import {
-  changesPage, cursorScope, entityCandidates, evidenceContext, sanitizeWorkError, sourcePassage, sourceTiming,
+  changesPage, cursorScope, entityCandidates, evidenceContext, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming,
   verifyQuoteInSource,
 } from '@vellum/core';
 import type {
@@ -479,6 +479,7 @@ export class AzureSpaceStore implements SpaceStore {
   }
   evidence(p: Principal, s: string, q: string, o: { limit?: number; why?: string } = {}) {
     return this.run(p, s, 'kb.evidence', o.why ?? 'Retrieve evidence', 'read', knowledge, async (t) => {
+      const canReadSources = p.scopes.includes('admin') || p.scopes.includes('read_sources');
       const { hits, withheldCount, hasStrongEvidence, abstentionRecommended, abstentionReason } =
         await searchIndex(t, q, { limit: o.limit, kinds: ['claim'] });
       const claims: EvidenceBundle['claims'] = [];
@@ -490,10 +491,11 @@ export class AzureSpaceStore implements SpaceStore {
           const { sourceId, quote } = citation;
           t.require('source', sourceId);
           const source = t.get('source', sourceId)!;
-          if (!blobs.has(sourceId)) blobs.set(sourceId, await t.raw(source));
-          quotes.push({
-            ...citation, sourceTitle: source.title, fencedContext: evidenceContext(blobs.get(sourceId)!, sourceId, quote),
-          });
+          if (canReadSources && !blobs.has(sourceId)) blobs.set(sourceId, await t.raw(source));
+          const fencedContext = canReadSources
+            ? evidenceContext(blobs.get(sourceId)!, sourceId, quote, citation.startOffset, citation.endOffset)
+            : fenceUntrustedSource(quote, sourceId);
+          quotes.push({ ...citation, sourceTitle: source.title, fencedContext });
         }
         claims.push({
           claim,

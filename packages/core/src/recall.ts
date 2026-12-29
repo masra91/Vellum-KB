@@ -1,7 +1,7 @@
 import type { EntityLookup, EntityRecord, PassageOptions, SourceRecord, SourceTiming } from './contracts.js';
 import { isAtMostAsRestrictiveAs } from './sensitivity.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
-import { verifyQuoteInSource } from './validators.js';
+import { verifyQuoteInSource as matchQuoteInSource } from './validators.js';
 
 // Date.parse alone accepts non-ISO values and rolls impossible days
 // into the next month. Keep store calls as strict as the wire schemas.
@@ -105,21 +105,38 @@ function cluster(raw: string, query: string, length: number) {
 }
 
 export function sourcePassage(raw: string, sourceId: string, opts: PassageOptions) {
-  const length = Math.max(0, Math.min(opts.maxChars ?? 1200, 20_000));
-  const match = opts.quote === undefined ? undefined : verifyQuoteInSource(raw, opts.quote);
-  const centered = !match && opts.query ? cluster(raw, opts.query, length) : undefined;
-  let start = Math.max(0, centered ?? opts.startOffset ?? 0);
+  const requested = Math.max(0, Math.min(opts.maxChars ?? 1200, 20_000));
+  const match = opts.quote === undefined ? undefined : matchQuoteInSource(raw, opts.quote);
+  const centered = !match && opts.query ? cluster(raw, opts.query, requested) : undefined;
+  let start = Math.max(0, Math.min(raw.length, centered ?? opts.startOffset ?? 0));
   if (match?.matched) {
     const quoteLength = match.endOffset - match.startOffset;
-    const padding = Math.max(0, Math.floor((length - quoteLength) / 2));
-    start = Math.max(0, Math.min(raw.length - length, match.startOffset - padding));
+    const padding = Math.floor((requested - quoteLength) / 2);
+    start = quoteLength >= requested
+      ? match.startOffset
+      : Math.max(0, Math.min(Math.max(0, raw.length - requested), match.startOffset - padding));
   }
   const matched = match?.matched ?? (opts.query ? centered !== undefined : start < raw.length);
-  return { start, length, matched, passage: fenceUntrustedSource(raw.slice(start, start + length), sourceId) };
+  const end = Math.min(raw.length, start + requested);
+  const slice = raw.slice(start, end);
+  return { start, length: slice.length, matched, passage: fenceUntrustedSource(slice, sourceId) };
 }
 
-export function evidenceContext(raw: string, sourceId: string, quote: string) {
-  const match = verifyQuoteInSource(raw, quote);
-  const context = match.matched ? raw.slice(Math.max(0, match.startOffset - 160), match.endOffset + 160) : quote;
-  return fenceUntrustedSource(context, sourceId);
+function verifyQuoteInSource(raw: string, quote: string, startOffset?: number, endOffset?: number) {
+  if (startOffset !== undefined && endOffset !== undefined &&
+      Number.isInteger(startOffset) && Number.isInteger(endOffset) &&
+      startOffset >= 0 && endOffset <= raw.length && startOffset < endOffset) {
+    const range = matchQuoteInSource(raw.slice(startOffset, endOffset), quote);
+    if (range.matched && range.startOffset === 0 && range.endOffset === endOffset - startOffset)
+      return { matched: true, startOffset, endOffset };
+  }
+  return matchQuoteInSource(raw, quote);
+}
+
+export function evidenceContext(raw: string, sourceId: string, quote: string, startOffset?: number, endOffset?: number) {
+  const match = verifyQuoteInSource(raw, quote, startOffset, endOffset);
+  if (!match.matched) return fenceUntrustedSource(quote, sourceId);
+  const from = Math.max(0, match.startOffset - 160);
+  const to = Math.min(raw.length, match.endOffset + 160);
+  return fenceUntrustedSource(raw.slice(from, to), sourceId);
 }

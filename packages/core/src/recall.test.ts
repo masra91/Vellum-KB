@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import {
   DEFAULT_DEV_PRINCIPAL, InMemorySpaceStore, UNTRUSTED_SOURCE_DELIMITER_NOTE,
-  fenceUntrustedSource, type AddSourceInput, type EntityRecord,
+  evidenceContext, fenceUntrustedSource, sourcePassage, type AddSourceInput, type EntityRecord,
 } from './index.js';
 import { Partition } from './partition.js';
 
@@ -162,4 +162,42 @@ it('chooses a dense repeated-term window over an isolated early match', async ()
   const { id } = await add('Catalog', 'Opal ' + 'data '.repeat(1000) + 'Opal opal opal 91.');
   const result = await store.getSourcePassage(owner, spaceId, id, { query: 'opal', maxChars: 50 }, why);
   expect(result?.passage).toContain('Opal opal opal 91.');
+});
+
+it('reports the actual passage length after clamping to short source boundaries', () => {
+  const raw = 'start ending';
+  expect(sourcePassage(raw, 'log', { quote: 'ending' })).toEqual({
+    start: 0, length: raw.length, matched: true, passage: fenceUntrustedSource(raw, 'log'),
+  });
+  expect(sourcePassage(raw, 'log', { startOffset: 6, maxChars: 20 })).toEqual({
+    start: 6, length: 6, matched: true, passage: fenceUntrustedSource('ending', 'log'),
+  });
+  expect(sourcePassage(raw, 'log', { startOffset: 20 })).toEqual({
+    start: raw.length, length: 0, matched: false, passage: fenceUntrustedSource('', 'log'),
+  });
+});
+
+it('clamps centered passages at either end and starts at a quote that fills the passage', () => {
+  const raw = 'start ending';
+  expect(sourcePassage(raw, 'log', { quote: 'start', maxChars: 7 })).toMatchObject({
+    start: 0, length: 7, passage: fenceUntrustedSource('start e', 'log'),
+  });
+  expect(sourcePassage(raw, 'log', { quote: 'ending', maxChars: 7 })).toMatchObject({
+    start: 5, length: 7, passage: fenceUntrustedSource(' ending', 'log'),
+  });
+  expect(sourcePassage(raw, 'log', { quote: 'ending', maxChars: 3 })).toMatchObject({
+    start: 6, length: 3, passage: fenceUntrustedSource('end', 'log'),
+  });
+});
+
+it('uses a valid explicit citation range to select a later occurrence of the same quote', () => {
+  const quote = 'The pump delivered 24 liters.';
+  const raw = 'Morning shift. ' + quote + ' ' + '.'.repeat(320) + ' Evening shift. ' + quote + ' Log closed.';
+  const start = raw.lastIndexOf(quote);
+  const end = start + quote.length;
+  const firstEnd = raw.indexOf(quote) + quote.length;
+  expect(evidenceContext(raw, 'log', quote, start, end))
+    .toBe(fenceUntrustedSource(raw.slice(start - 160), 'log'));
+  expect(evidenceContext(raw, 'log', quote, start, end + 1))
+    .toBe(fenceUntrustedSource(raw.slice(0, firstEnd + 160), 'log'));
 });
