@@ -1,6 +1,6 @@
 import type { SearchHitItem } from '@vellum/core';
 
-export interface KindStyle {
+interface KindStyle {
   label: string;
   colorLight: string;
   colorDark: string;
@@ -17,9 +17,7 @@ export const ENTITY_KINDS = [
   'decision',
 ] as const;
 
-export type EntityKind = (typeof ENTITY_KINDS)[number];
-
-export const KIND_STYLES: Record<string, KindStyle> = {
+const KIND_STYLES: Record<string, KindStyle> = {
   person: {
     label: 'Person',
     colorLight: '#3a6e88',
@@ -76,15 +74,16 @@ export function getKindStyle(kind: string): KindStyle {
   );
 }
 
+const shortDate = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+});
+
 export function formatShortDate(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? iso : shortDate.format(date);
 }
 
 export function formatRelativeTime(iso: string, nowMs = Date.now()): string {
@@ -123,7 +122,7 @@ export function formatBytes(bytes: number): string {
   return `${(kb / 1024).toFixed(2)} MB`;
 }
 
-export interface HighlightSegment {
+interface HighlightSegment {
   text: string;
   match: boolean;
 }
@@ -179,13 +178,13 @@ export function splitHighlight(text: string, query: string, sourceId?: string | 
   if (tokens.length === 0) return [{ text, match: false }];
 
   const regex = new RegExp(`(${tokens.join('|')})`, 'gi');
-  const parts = text.split(regex);
-  return parts
-    .filter((p) => p.length > 0)
-    .map((part) => ({
-      text: part,
-      match: new RegExp(`^(${tokens.join('|')})$`, 'i').test(part),
-    }));
+  // The sole capture in split alternates plain text with literal matches,
+  // including adjacent hits separated by an empty string.
+  const segments: HighlightSegment[] = [];
+  text.split(regex).forEach((part, i) => {
+    if (part) segments.push({ text: part, match: i % 2 === 1 });
+  });
+  return segments;
 }
 
 export function splitSnippet(hit: Pick<SearchHitItem, 'kind' | 'id' | 'sourceIds' | 'snippet'>, query: string) {

@@ -1,10 +1,9 @@
-import type { GraphEdgeDTO, GraphNodeDTO } from '@vellum/core';
+import { indexById } from './records';
+import type { GraphEdgeDTO, GraphNodeDTO, GraphResponse } from '@vellum/core';
 
-export interface PositionedNode extends GraphNodeDTO {
-  x: number;
-  y: number;
-  radius: number;
-}
+export type PositionedNode = Readonly<GraphNodeDTO & { x: number; y: number; radius: number }>;
+
+type GraphLayout = Readonly<{ nodes: readonly PositionedNode[]; width: number; height: number }>;
 
 const KIND_ANCHOR_ANGLES: Record<string, number> = {
   project: -Math.PI / 2,
@@ -24,10 +23,24 @@ function hashSeed(input: string): number {
   return (h >>> 0) / 4294967295;
 }
 
-/**
- * Computes a deterministic, calm force-directed layout seeded around entity-kind clusters.
- * Runs synchronously in <4ms for graphs up to ~200 nodes so first render is already settled.
- */
+// A space refresh replaces its graph. Share the settled desktop layout with the
+// overview until then, without retaining old spaces. Drag updates are immutable.
+const desktopLayouts = new WeakMap<GraphResponse, GraphLayout>();
+const compactLayouts = new WeakMap<GraphResponse, GraphLayout>();
+
+export function graphLayout(graph: GraphResponse, compact = false): GraphLayout {
+  const cache = compact ? compactLayouts : desktopLayouts;
+  const cached = cache.get(graph);
+  if (cached) return cached;
+
+  const width = compact ? 560 : 1040;
+  const height = compact ? 780 : 660;
+  const nodes = computeGraphLayout(graph.nodes, graph.edges, width, height);
+  const layout = { nodes, width, height };
+  cache.set(graph, layout);
+  return layout;
+}
+
 export function computeGraphLayout(
   nodes: GraphNodeDTO[],
   edges: GraphEdgeDTO[],
@@ -47,22 +60,32 @@ export function computeGraphLayout(
   }
 
   const pts = nodes.map((node, idx) => {
-    const baseAngle = KIND_ANCHOR_ANGLES[node.kind] ?? (idx / nodes.length) * Math.PI * 2;
+    const anchor = KIND_ANCHOR_ANGLES[node.kind];
+    const baseAngle = anchor ?? (idx / nodes.length) * Math.PI * 2;
     const jitterAngle = (hashSeed(node.id + ':a') - 0.5) * 0.95;
     const jitterR = ringR * (0.55 + hashSeed(node.id + ':r') * 0.65);
     const deg = degree.get(node.id) ?? 0;
     const radius = Math.min(23, Math.max(12, 11 + Math.sqrt(node.claimCount + deg) * 2.2));
     return {
-      ...node,
+      id: node.id,
       x: cx + Math.cos(baseAngle + jitterAngle) * jitterR * 1.25,
       y: cy + Math.sin(baseAngle + jitterAngle) * jitterR * 0.88,
+      tx: anchor !== undefined ? cx + Math.cos(anchor) * ringR * 0.85 : cx,
+      ty: anchor !== undefined ? cy + Math.sin(anchor) * ringR * 0.68 : cy,
       vx: 0,
       vy: 0,
       radius,
     };
   });
 
-  const indexById = new Map(pts.map((p, i) => [p.id, i]));
+  // Resolve spring endpoints once instead of looking them up in every iteration.
+  const byId = indexById(pts);
+  const springs: [typeof pts[number], typeof pts[number]][] = [];
+  for (const edge of edges) {
+    const a = byId.get(edge.from);
+    const b = byId.get(edge.to);
+    if (a && b) springs.push([a, b]);
+  }
   const iterations = 160;
 
   for (let step = 0; step < iterations; step++) {
@@ -95,12 +118,7 @@ export function computeGraphLayout(
     }
 
     // 2. Spring attraction along edges
-    for (const edge of edges) {
-      const ia = indexById.get(edge.from);
-      const ib = indexById.get(edge.to);
-      if (ia === undefined || ib === undefined) continue;
-      const a = pts[ia];
-      const b = pts[ib];
+    for (const [a, b] of springs) {
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const dist = Math.max(1, Math.sqrt(dx * dx + dy * dy));
@@ -116,11 +134,8 @@ export function computeGraphLayout(
 
     // 3. Soft kind-cluster anchor + center gravity
     for (const p of pts) {
-      const anchorAngle = KIND_ANCHOR_ANGLES[p.kind];
-      const tx = anchorAngle !== undefined ? cx + Math.cos(anchorAngle) * ringR * 0.85 : cx;
-      const ty = anchorAngle !== undefined ? cy + Math.sin(anchorAngle) * ringR * 0.68 : cy;
-      p.vx += (tx - p.x) * 0.009 * cooling;
-      p.vy += (ty - p.y) * 0.009 * cooling;
+      p.vx += (p.tx - p.x) * 0.009 * cooling;
+      p.vy += (p.ty - p.y) * 0.009 * cooling;
       p.vx += (cx - p.x) * 0.006 * cooling;
       p.vy += (cy - p.y) * 0.006 * cooling;
 
@@ -139,15 +154,16 @@ export function computeGraphLayout(
     }
   }
 
-  return pts.map(({ vx: _vx, vy: _vy, ...rest }) => ({
-    ...rest,
-    x: Math.round(rest.x * 10) / 10,
-    y: Math.round(rest.y * 10) / 10,
+  return pts.map(({ x, y, radius }, i) => ({
+    ...nodes[i],
+    x: Math.round(x * 10) / 10,
+    y: Math.round(y * 10) / 10,
+    radius,
   }));
 }
 
 export function computeFitViewport(
-  nodes: Array<{ x: number; y: number; radius: number }>,
+  nodes: readonly { x: number; y: number; radius: number }[],
   viewWidth: number,
   viewHeight: number,
 ): { x: number; y: number; scale: number } {

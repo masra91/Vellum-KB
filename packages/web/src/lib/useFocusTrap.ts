@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from 'react';
+import { useEffect, type RefObject } from 'react';
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -28,12 +28,10 @@ export function useFocusTrap(
   containerRef: RefObject<HTMLElement | null>,
   initialFocusRef?: RefObject<HTMLElement | null>,
 ): void {
-  const previousFocusRef = useRef<HTMLElement | null>(null);
-
   useEffect(() => {
     if (!active) return;
 
-    previousFocusRef.current =
+    const previousFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
     const focusTimer = window.setTimeout(() => {
@@ -84,11 +82,7 @@ export function useFocusTrap(
     return () => {
       window.clearTimeout(focusTimer);
       document.removeEventListener('keydown', onKeyDown, true);
-      const prev = previousFocusRef.current;
-      previousFocusRef.current = null;
-      if (prev && prev.isConnected && typeof prev.focus === 'function') {
-        prev.focus();
-      }
+      if (previousFocus?.isConnected && typeof previousFocus.focus === 'function') previousFocus.focus();
     };
   }, [active, containerRef, initialFocusRef]);
 }

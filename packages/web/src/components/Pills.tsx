@@ -12,7 +12,22 @@ import type {
 import { getKindStyle } from '../lib/format';
 import { EXTRACTION_LABELS } from '../lib/sourceFiles';
 
-const extractionStyles: Record<ExtractionStatus, [string, string]> = {
+type PillStyle = [tone: string, glyph: string];
+
+function styleFor<K extends string>(styles: Record<K, PillStyle>, key: K, fallback: K) {
+  return styles[Object.hasOwn(styles, key) ? key : fallback];
+}
+
+function glyphPill(label: string, [tone, glyph]: PillStyle, mono = false, title?: string) {
+  return (
+    <span className={`pill ${mono ? 'pill--mono ' : ''}pill--${tone}`} title={title}>
+      <span aria-hidden="true">{glyph}</span>
+      {label}
+    </span>
+  );
+}
+
+const extractionStyles: Record<ExtractionStatus, PillStyle> = {
   ready: ['viridian', '✓'],
   needs_ocr: ['gold', '◷'],
   pending_extraction: ['slate', '○'],
@@ -29,64 +44,43 @@ export const ExtractionStatusPill: React.FC<{ status: ExtractionStatus }> = ({ s
   );
 };
 
-export const SensitivityPill: React.FC<{ value: SensitivityLabel }> = ({ value }) => {
-  const tone =
-    value === 'shareable'
-      ? 'pill--viridian'
-      : value === 'internal'
-        ? 'pill--slate'
-        : value === 'confidential'
-          ? 'pill--gold'
-          : 'pill--oxide';
-  const glyph =
-    value === 'shareable' ? '○' : value === 'internal' ? '◐' : value === 'confidential' ? '◆' : '■';
-  return (
-    <span className={`pill pill--mono ${tone}`} title={`Sensitivity: ${value}`}>
-      <span aria-hidden="true">{glyph}</span>
-      {value}
-    </span>
-  );
+const sensitivityStyles: Record<SensitivityLabel, PillStyle> = {
+  shareable: ['viridian', '○'],
+  internal: ['slate', '◐'],
+  confidential: ['gold', '◆'],
+  'private-opinion': ['oxide', '■'],
+  embargoed: ['oxide', '■'],
 };
 
-export const EntityKindPill: React.FC<{ kind: string }> = ({ kind }) => {
-  const style = getKindStyle(kind);
-  return (
-    <span className={`pill pill--${style.pillTone}`}>
-      <span aria-hidden="true">{style.glyph}</span>
-      {style.label}
-    </span>
-  );
+export function SensitivityPill({ value }: { value: SensitivityLabel }) {
+  return glyphPill(value, styleFor(sensitivityStyles, value, 'embargoed'), true, `Sensitivity: ${value}`);
+}
+
+export function EntityKindPill({ kind }: { kind: string }) {
+  const { label, pillTone, glyph } = getKindStyle(kind);
+  return glyphPill(label, [pillTone, glyph]);
+}
+
+const claimStyles: Record<ClaimStatus, PillStyle> = {
+  fact: ['viridian', '✓'],
+  interpretation: ['slate', '≈'],
+  hypothesis: ['gold', '?'],
 };
 
-export const EpistemicPill: React.FC<{ status: ClaimStatus }> = ({ status }) => {
-  const tone = status === 'fact' ? 'pill--viridian' : status === 'interpretation' ? 'pill--slate' : 'pill--gold';
-  const glyph = status === 'fact' ? '✓' : status === 'interpretation' ? '≈' : '?';
-  return (
-    <span className={`pill ${tone}`}>
-      <span aria-hidden="true">{glyph}</span>
-      {status}
-    </span>
-  );
+export function EpistemicPill({ status }: { status: ClaimStatus }) {
+  return glyphPill(status, styleFor(claimStyles, status, 'hypothesis'));
+}
+
+const reviewStyles: Record<ClaimRecord['reviewState'], PillStyle> = {
+  reviewed: ['sprout', '●'],
+  disputed: ['oxide', '!'],
+  superseded: ['stone', '×'],
+  unreviewed: ['slate', '○'],
 };
 
-export const ReviewStatePill: React.FC<{ state: ClaimRecord['reviewState'] }> = ({ state }) => {
-  const tone =
-    state === 'reviewed'
-      ? 'pill--sprout'
-      : state === 'disputed'
-        ? 'pill--oxide'
-        : state === 'superseded'
-          ? 'pill--stone'
-          : 'pill--slate';
-  const glyph =
-    state === 'reviewed' ? '●' : state === 'disputed' ? '!' : state === 'superseded' ? '×' : '○';
-  return (
-    <span className={`pill ${tone}`}>
-      <span aria-hidden="true">{glyph}</span>
-      {state}
-    </span>
-  );
-};
+export function ReviewStatePill({ state }: { state: ClaimRecord['reviewState'] }) {
+  return glyphPill(state, styleFor(reviewStyles, state, 'unreviewed'));
+}
 
 export const SourceStatusPill: React.FC<{ status: SourceStatus }> = ({ status }) => {
   const tone =
@@ -99,38 +93,18 @@ export const SourceStatusPill: React.FC<{ status: SourceStatus }> = ({ status })
   return <span className={`pill ${tone}`}>{label}</span>;
 };
 
-export const QueueStatusPill: React.FC<{ status: WorkItemStatus }> = ({ status }) => {
-  const tone =
-    status === 'leased'
-      ? 'pill--sprout'
-      : status === 'queued'
-        ? 'pill--slate'
-        : status === 'done'
-          ? 'pill--viridian'
-          : status === 'needs_review'
-            ? 'pill--ember'
-            : status === 'dead_letter'
-              ? 'pill--oxide'
-              : 'pill--stone';
-  const glyph =
-    status === 'leased'
-      ? '◉'
-      : status === 'queued'
-        ? '◷'
-        : status === 'done'
-          ? '✓'
-          : status === 'needs_review'
-            ? '▲'
-            : status === 'dead_letter'
-              ? '✕'
-              : '–';
-  return (
-    <span className={`pill pill--mono ${tone}`}>
-      <span aria-hidden="true">{glyph}</span>
-      {status}
-    </span>
-  );
+const queueStyles: Record<WorkItemStatus, PillStyle> = {
+  leased: ['sprout', '◉'],
+  queued: ['slate', '◷'],
+  done: ['viridian', '✓'],
+  needs_review: ['ember', '▲'],
+  dead_letter: ['oxide', '✕'],
+  cancelled: ['stone', '–'],
 };
+
+export function QueueStatusPill({ status }: { status: WorkItemStatus }) {
+  return glyphPill(status, styleFor(queueStyles, status, 'cancelled'), true);
+}
 
 export const ReviewKindPill: React.FC<{ kind: ReviewRecord['kind'] }> = ({ kind }) => {
   const label = kind.replace('_', ' ');

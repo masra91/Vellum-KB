@@ -1,92 +1,33 @@
-import React from 'react';
+import { memo } from 'react';
 
-const CENTER = 12;
-const OUTER_RADIUS = 10;
-const CORE_RADIUS = 1.9;
-
-function diamondPoints(radius: number): string {
-  return `${CENTER},${CENTER - radius} ${CENTER + radius},${CENTER} ${CENTER},${CENTER + radius} ${CENTER - radius},${CENTER}`;
-}
-
-export interface LatticeMarkProps {
-  size?: number;
-  depth?: 1 | 2 | 3;
+interface LatticeMarkProps {
+  size: number;
   stroke?: string;
-  strokeWidths?: number[];
-  working?: boolean;
   thinking?: boolean;
-  crosshair?: boolean;
-  core?: 'dot' | 'none';
-  className?: string;
+  watermark?: boolean;
 }
 
-/**
- * Vellum's self-similar fractal lattice mark (faithful to app/src/shell/latticeMotif.ts).
- * Supports MESH (.is-working) and RECURSE (.is-thinking) motion signatures.
- */
-export const LatticeMark: React.FC<LatticeMarkProps> = ({
-  size = 26,
-  depth = 2,
-  stroke = 'currentColor',
-  strokeWidths,
-  working = false,
-  thinking = false,
-  crosshair = false,
-  core = 'dot',
-  className = '',
-}) => {
-  const widths = strokeWidths ?? (depth === 3 ? [1.3, 1.0, 0.8] : depth === 2 ? [1.45, 1.1] : [1.4]);
-  const levelClasses = ['d-out', 'd-mid', 'd-in'];
-
-  const wrapperClass = [
-    'dmk',
-    working ? 'is-working' : '',
-    thinking ? 'is-thinking' : '',
-    className,
-  ]
-    .filter(Boolean)
-    .join(' ');
-
+/** The animated brand mark and its static, three-level sidebar watermark. */
+export const LatticeMark = memo(function LatticeMark({
+  size, stroke = 'currentColor', thinking, watermark,
+}: LatticeMarkProps) {
+  const classes = watermark ? 'dmk' : thinking ? 'dmk is-working is-thinking' : 'dmk is-working';
   return (
-    <span className={wrapperClass} aria-hidden="true">
+    <span className={classes} aria-hidden="true">
       <svg className="vmark" width={size} height={size} viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
         <g fill="none" stroke={stroke} strokeLinejoin="round">
-          {Array.from({ length: depth }, (_, i) => {
-            const radius = OUTER_RADIUS / 2 ** i;
-            return (
-              <polygon
-                key={i}
-                className={levelClasses[i]}
-                points={diamondPoints(radius)}
-                strokeWidth={widths[i] ?? 1}
-              />
-            );
-          })}
-          {crosshair && (
+          <polygon className="d-out" points="12,2 22,12 12,22 2,12" strokeWidth={watermark ? 0.6 : 1.45} />
+          <polygon className="d-mid" points="12,7 17,12 12,17 7,12" strokeWidth={watermark ? 0.55 : 1.1} />
+          {watermark && (
             <>
-              <line
-                x1={CENTER - OUTER_RADIUS}
-                y1={CENTER}
-                x2={CENTER + OUTER_RADIUS}
-                y2={CENTER}
-                strokeWidth={0.65}
-                opacity={0.7}
-              />
-              <line
-                x1={CENTER}
-                y1={CENTER - OUTER_RADIUS}
-                x2={CENTER}
-                y2={CENTER + OUTER_RADIUS}
-                strokeWidth={0.65}
-                opacity={0.7}
-              />
+              <polygon points="12,9.5 14.5,12 12,14.5 9.5,12" strokeWidth={0.5} />
+              <line x1={2} y1={12} x2={22} y2={12} strokeWidth={0.65} opacity={0.7} />
+              <line x1={12} y1={2} x2={12} y2={22} strokeWidth={0.65} opacity={0.7} />
             </>
           )}
         </g>
-        {core === 'dot' && (
-          <circle className="d-core" cx={CENTER} cy={CENTER} r={CORE_RADIUS} fill="var(--gold)" />
-        )}
+        {!watermark && <circle cx={12} cy={12} r={1.9} fill="var(--gold)" />}
       </svg>
     </span>
   );
-};
+});

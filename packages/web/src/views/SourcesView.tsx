@@ -1,8 +1,11 @@
 import React, { useMemo, useState } from 'react';
+import { PageHeader } from '../components/PageHeader';
+import { EmptyState } from '../components/Feedback';
+import { SearchField, SensitivityFilter } from '../components/Filters';
 import type { SensitivityLabel, SourceKind, SourceRecord, SourceStatus } from '@vellum/core';
 import { formatBytes, formatShortDate } from '../lib/format';
 import { EXTRACTION_LABELS, fileBadge, isFileSource } from '../lib/sourceFiles';
-import { IconPlus, IconSearch, IconShield } from '../components/Icons';
+import { IconPlus, IconShield } from '../components/Icons';
 import { ExtractionStatusPill, SensitivityPill, SourceStatusPill } from '../components/Pills';
 
 interface SourcesViewProps {
@@ -24,55 +27,36 @@ export const SourcesView = React.memo(function SourcesView({
   const [extraction, setExtraction] = useState<'all' | 'needs_ocr' | 'ready'>('all');
   const [statusFilter, setStatusFilter] = useState<SourceStatus | 'all'>('all');
 
+  const newestFirst = useMemo(() => [...sources].sort((a, b) => b.createdAt.localeCompare(a.createdAt)), [sources]);
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return sources.filter((s) => {
+    return newestFirst.filter((s) => {
       if (extraction !== 'all' && (!isFileSource(s) || s.extractionStatus !== extraction)) return false;
       if (kindFilter !== 'all' && s.kind !== kindFilter) return false;
       if (sensitivityFilter !== 'all' && s.sensitivity !== sensitivityFilter) return false;
       if (statusFilter !== 'all' && s.status !== statusFilter) return false;
-      if (
-        q &&
-        !`${s.title} ${s.preview} ${s.origin} ${s.originalFilename ?? ''} ${s.connectionId}`.toLowerCase().includes(q)
-      ) {
-        return false;
-      }
-      return true;
-    }).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  }, [sources, search, kindFilter, sensitivityFilter, statusFilter, extraction]);
+      return !q || `${s.title} ${s.preview} ${s.origin} ${s.originalFilename ?? ''} ${s.connectionId}`.toLowerCase().includes(q);
+    });
+  }, [newestFirst, search, kindFilter, sensitivityFilter, statusFilter, extraction]);
 
   return (
     <div className="view-enter">
-      <div className="page-header">
-        <div>
-          <p className="page-header__eyebrow">Immutable Raw Corpus</p>
-          <h1 className="page-header__title">Sources</h1>
-          <p className="page-header__subtitle">
-            Every source is stored read-only and fenced as untrusted data — never interpreted as agent instructions.
-          </p>
-        </div>
+      <PageHeader
+        eyebrow="Immutable Raw Corpus"
+        title="Sources"
+        subtitle="Every source is stored read-only and fenced as untrusted data — never interpreted as agent instructions."
+      >
         <div className="page-header__actions">
           <button type="button" className="btn btn--primary" onClick={onOpenAddSource}>
             <IconPlus size={14} />
             Add Source
           </button>
         </div>
-      </div>
+      </PageHeader>
 
       <div className="filter-bar">
-        <div className="filter-bar__search">
-          <span className="filter-bar__search-icon">
-            <IconSearch size={15} />
-          </span>
-          <input
-            className="input"
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter sources by title, origin, or text…"
-            aria-label="Filter sources"
-          />
-        </div>
+        <SearchField label="Filter sources" value={search} onChange={setSearch}
+          placeholder="Filter sources by title, origin, or text…" />
 
         <select
           className="select"
@@ -90,20 +74,7 @@ export const SourcesView = React.memo(function SourcesView({
           <option value="agent-note">Agent note</option>
         </select>
 
-        <select
-          className="select"
-          style={{ width: 'auto' }}
-          aria-label="Filter by sensitivity"
-          value={sensitivityFilter}
-          onChange={(e) => setSensitivityFilter(e.target.value as SensitivityLabel | 'all')}
-        >
-          <option value="all">All sensitivities</option>
-          <option value="shareable">shareable</option>
-          <option value="internal">internal</option>
-          <option value="confidential">confidential</option>
-          <option value="private-opinion">private-opinion</option>
-          <option value="embargoed">embargoed</option>
-        </select>
+        <SensitivityFilter value={sensitivityFilter} onChange={setSensitivityFilter} />
 
         <select
           className="select"
@@ -137,12 +108,9 @@ export const SourcesView = React.memo(function SourcesView({
       )}
 
       {filtered.length === 0 ? (
-        <div className="vellum-card empty-state">
-          <p className="empty-state__title">No sources match these filters</p>
-          <p className="empty-state__desc">
-            Clear your filters or add a new immutable source to this space.
-          </p>
-        </div>
+        <EmptyState title="No sources match these filters">
+          Clear your filters or add a new immutable source to this space.
+        </EmptyState>
       ) : (
         <div className="sources-grid">
           {filtered.map((src) => (

@@ -1,7 +1,10 @@
 import React, { useState } from 'react';
+import { PageHeader } from '../components/PageHeader';
+import { ErrorBanner } from '../components/Feedback';
 import type { AuthProvider } from '@vellum/core';
-import { getAuthLoginUrl } from '../api/client';
-import type { SessionInfo } from '../data/syntheticFallback';
+import { errorMessage } from '../lib/errors';
+import { ALL_FEDERATED_PROVIDERS, getAuthLoginUrl } from '../api/client';
+import type { FederatedProviderStatus, SessionInfo } from '../data/syntheticFallback';
 import { formatRelativeTime } from '../lib/format';
 import { IconApple, IconGoogle, IconMicrosoft, IconShield } from '../components/Icons';
 import { LatticeMark } from '../components/LatticeMark';
@@ -28,16 +31,14 @@ function formatAuthMethod(method: AuthProvider): string {
   }
 }
 
-export const SignInView: React.FC<SignInViewProps> = ({ session, onNotify, onSignOut }) => {
-  const [activeProvider, setActiveProvider] = useState<'microsoft' | 'google' | 'apple'>('microsoft');
+const providerIcons = { microsoft: IconMicrosoft, google: IconGoogle, apple: IconApple };
+
+export const SignInView = React.memo(function SignInView({ session, onNotify, onSignOut }: SignInViewProps) {
+  const [activeProvider, setActiveProvider] = useState<FederatedProviderStatus['provider']>('microsoft');
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
 
-  const msProvider = session.providers.find((p) => p.provider === 'microsoft');
-  const googleProvider = session.providers.find((p) => p.provider === 'google');
-  const appleProvider = session.providers.find((p) => p.provider === 'apple');
-
-  function handleProviderAction(provider: 'microsoft' | 'google' | 'apple') {
+  function handleProviderAction(provider: FederatedProviderStatus['provider']) {
     setActiveProvider(provider);
     if (session.mode === 'live') {
       window.location.assign(getAuthLoginUrl(provider));
@@ -57,7 +58,7 @@ export const SignInView: React.FC<SignInViewProps> = ({ session, onNotify, onSig
         setSignOutError(res.error ?? 'Sign-out failed on the server. Your session was not cleared.');
       }
     } catch (err) {
-      setSignOutError(err instanceof Error ? err.message : 'Sign-out failed on the server.');
+      setSignOutError(errorMessage(err, 'Sign-out failed on the server.'));
     } finally {
       setSigningOut(false);
     }
@@ -68,16 +69,11 @@ export const SignInView: React.FC<SignInViewProps> = ({ session, onNotify, onSig
 
   return (
     <div className="view-enter">
-      <div className="page-header">
-        <div>
-          <p className="page-header__eyebrow">Identity &amp; Scoped Access</p>
-          <h1 className="page-header__title">
-            {isSignedIn ? 'Account, Sign-In & MCP Tokens' : 'Sign in to Vellum'}
-          </h1>
-          <p className="page-header__subtitle">
-            Microsoft-first federated OIDC/PKCE authentication with Google and Apple ready to plug in, fail-closed to your single-user allowlist.
-          </p>
-        </div>
+      <PageHeader
+        eyebrow="Identity &amp; Scoped Access"
+        title={isSignedIn ? 'Account, Sign-In & MCP Tokens' : 'Sign in to Vellum'}
+        subtitle="Microsoft-first federated OIDC/PKCE authentication with Google and Apple ready to plug in, fail-closed to your single-user allowlist."
+      >
         <div className="page-header__actions">
           <span className="pill pill--viridian">
             <IconShield size={13} />
@@ -87,7 +83,7 @@ export const SignInView: React.FC<SignInViewProps> = ({ session, onNotify, onSig
             {session.mode === 'live' ? 'Live @vellum/mcp-server' : 'Standalone synthetic study'}
           </span>
         </div>
-      </div>
+      </PageHeader>
 
       <div className="signin-grid">
         {/* Left: Calm Warm-Vellum Sign-In Card */}
@@ -106,7 +102,7 @@ export const SignInView: React.FC<SignInViewProps> = ({ session, onNotify, onSig
                 color: 'var(--viridian-ink)',
               }}
             >
-              <LatticeMark size={26} depth={2} working />
+              <LatticeMark size={26} />
             </div>
             <div>
               <h2 id="auth-card-heading" className="font-voice" style={{ margin: 0, fontSize: '1.25rem' }}>
@@ -135,56 +131,27 @@ export const SignInView: React.FC<SignInViewProps> = ({ session, onNotify, onSig
           )}
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <button
-              type="button"
-              className="provider-btn provider-btn--primary"
-              aria-pressed={activeProvider === 'microsoft'}
-              onClick={() => handleProviderAction('microsoft')}
-            >
-              <span className="provider-btn__left">
-                <IconMicrosoft size={18} />
-                <span>Sign in with Microsoft</span>
-              </span>
-              <span className="pill pill--mono" style={{ background: 'rgba(255,255,255,0.16)', color: 'inherit' }}>
-                {msProvider?.configured ? 'Enabled' : session.mode === 'live' ? 'Not configured' : 'Primary'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              className="provider-btn"
-              aria-pressed={activeProvider === 'google'}
-              onClick={() => handleProviderAction('google')}
-            >
-              <span className="provider-btn__left">
-                <IconGoogle size={18} />
-                <span>Sign in with Google</span>
-              </span>
-              <span className="pill pill--stone">
-                {googleProvider?.configured ? 'Enabled' : 'Not configured'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              className="provider-btn"
-              aria-pressed={activeProvider === 'apple'}
-              onClick={() => handleProviderAction('apple')}
-            >
-              <span className="provider-btn__left">
-                <IconApple size={18} />
-                <span>Sign in with Apple</span>
-              </span>
-              <span className="pill pill--stone">
-                {appleProvider?.configured ? 'Enabled' : 'Not configured'}
-              </span>
-            </button>
+            {ALL_FEDERATED_PROVIDERS.map(({ provider, label, primary }) => {
+              const Icon = providerIcons[provider];
+              const configured = session.providers.find((p) => p.provider === provider)?.configured;
+              return (
+                <button key={provider} type="button" className={primary ? 'provider-btn provider-btn--primary' : 'provider-btn'}
+                  aria-pressed={activeProvider === provider} onClick={() => handleProviderAction(provider)}>
+                  <span className="provider-btn__left">
+                    <Icon size={18} />
+                    <span>{`Sign in with ${label}`}</span>
+                  </span>
+                  <span className={primary ? 'pill pill--mono' : 'pill pill--stone'}
+                    style={primary ? { background: 'rgba(255,255,255,0.16)', color: 'inherit' } : undefined}>
+                    {configured ? 'Enabled' : primary && session.mode !== 'live' ? 'Primary' : 'Not configured'}
+                  </span>
+                </button>
+              );
+            })}
           </div>
 
           {signOutError && (
-            <div className="notice-banner notice-banner--ember" role="alert">
-              {signOutError}
-            </div>
+            <ErrorBanner>{signOutError}</ErrorBanner>
           )}
 
           {isSignedIn && (
@@ -213,22 +180,17 @@ export const SignInView: React.FC<SignInViewProps> = ({ session, onNotify, onSig
                 <SensitivityPill value={principal.maxSensitivity} />
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px 12px', fontSize: '0.76rem' }}>
-                <div>
-                  <div style={{ color: 'var(--stone)', fontSize: '0.69rem' }}>Principal ID</div>
-                  <div className="font-mono">{principal.principalId}</div>
-                </div>
-                <div>
-                  <div style={{ color: 'var(--stone)', fontSize: '0.69rem' }}>Auth Method</div>
-                  <div className="font-mono">{principal.authMethod}</div>
-                </div>
-                <div>
-                  <div style={{ color: 'var(--stone)', fontSize: '0.69rem' }}>Tenant</div>
-                  <div className="font-mono">{principal.tenantId}</div>
-                </div>
-                <div>
-                  <div style={{ color: 'var(--stone)', fontSize: '0.69rem' }}>Connection</div>
-                  <div className="font-mono">{principal.connectionId}</div>
-                </div>
+                {[
+                  ['Principal ID', principal.principalId],
+                  ['Auth Method', principal.authMethod],
+                  ['Tenant', principal.tenantId],
+                  ['Connection', principal.connectionId],
+                ].map(([label, value]) => (
+                  <div key={label}>
+                    <div style={{ color: 'var(--stone)', fontSize: '0.69rem' }}>{label}</div>
+                    <div className="font-mono">{value}</div>
+                  </div>
+                ))}
                 <div style={{ gridColumn: '1 / -1' }}>
                   <div style={{ color: 'var(--stone)', fontSize: '0.69rem' }}>Allowed Spaces</div>
                   <div className="font-mono">{principal.allowedSpaces.join(', ')}</div>
@@ -321,4 +283,4 @@ export const SignInView: React.FC<SignInViewProps> = ({ session, onNotify, onSig
       </div>
     </div>
   );
-};
+});

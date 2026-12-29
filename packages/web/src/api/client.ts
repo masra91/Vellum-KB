@@ -18,6 +18,7 @@ import type {
   WorkItem,
   WorkItemStatus,
 } from '@vellum/core';
+import { errorMessage } from '../lib/errors';
 import type {
   FederatedProviderStatus,
   SessionInfo,
@@ -28,7 +29,7 @@ import { fileMime, fileProblem, type UploadFileInput } from '../lib/sourceFiles'
 
 class StaticPreviewResponse extends Error {}
 
-export type ClientMode = 'live' | 'synthetic';
+type ClientMode = 'live' | 'synthetic';
 
 export class ApiHttpError extends Error {
   readonly status: number;
@@ -40,15 +41,11 @@ export class ApiHttpError extends Error {
   }
 }
 
-export function getAuthLoginUrl(provider: 'microsoft' | 'google' | 'apple'): string {
+export function getAuthLoginUrl(provider: FederatedProviderStatus['provider']): string {
   return `/auth/login/${encodeURIComponent(provider)}`;
 }
 
-const ALL_FEDERATED_PROVIDERS: ReadonlyArray<{
-  provider: 'microsoft' | 'google' | 'apple';
-  label: string;
-  primary?: boolean;
-}> = [
+export const ALL_FEDERATED_PROVIDERS: ReadonlyArray<Pick<FederatedProviderStatus, 'provider' | 'label' | 'primary'>> = [
   { provider: 'microsoft', label: 'Microsoft', primary: true },
   { provider: 'google', label: 'Google' },
   { provider: 'apple', label: 'Apple' },
@@ -77,6 +74,14 @@ function isExplicitDemoQuery(): boolean {
   }
 }
 
+function spaceUrl(spaceId: string, resource: string, params?: URLSearchParams): string {
+  return `/api/spaces/${encodeURIComponent(spaceId)}/${resource}${params?.size ? `?${params}` : ''}`;
+}
+
+function sourceUrl(spaceId: string, sourceId: string): string {
+  return spaceUrl(spaceId, `sources/${encodeURIComponent(sourceId)}`);
+}
+
 function combineSignals(timeoutMs: number, externalSignal?: AbortSignal): {
   signal: AbortSignal;
   cleanup: () => void;
@@ -88,26 +93,19 @@ function combineSignals(timeoutMs: number, externalSignal?: AbortSignal): {
     controller.abort(externalSignal?.reason ?? new DOMException('Aborted', 'AbortError'));
   };
 
-  if (externalSignal) {
-    if (externalSignal.aborted) {
-      onExternalAbort();
-    } else {
-      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-    }
-  }
+  if (externalSignal?.aborted) onExternalAbort();
+  else externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
 
   return {
     signal: controller.signal,
     cleanup: () => {
       clearTimeout(timer);
-      if (externalSignal) {
-        externalSignal.removeEventListener('abort', onExternalAbort);
-      }
+      externalSignal?.removeEventListener('abort', onExternalAbort);
     },
   };
 }
 
-export interface VellumApiClientOptions {
+interface VellumApiClientOptions {
   syntheticStore?: SyntheticStore;
   fetchImpl?: typeof fetch;
   forceDemo?: boolean;
@@ -125,15 +123,12 @@ export class VellumApiClient {
   private forceDemo: boolean | undefined;
 
   constructor(syntheticStoreOrOpts?: SyntheticStore | VellumApiClientOptions) {
-    if (syntheticStoreOrOpts && 'listSpaces' in syntheticStoreOrOpts) {
-      this.store = syntheticStoreOrOpts;
-      this.fetchImpl = (...args) => fetch(...args);
-    } else {
-      const opts = syntheticStoreOrOpts ?? {};
-      this.store = opts.syntheticStore;
-      this.fetchImpl = opts.fetchImpl ?? ((...args) => fetch(...args));
-      this.forceDemo = opts.forceDemo;
-    }
+    const opts = syntheticStoreOrOpts && 'listSpaces' in syntheticStoreOrOpts
+      ? { syntheticStore: syntheticStoreOrOpts }
+      : syntheticStoreOrOpts;
+    this.store = opts?.syntheticStore;
+    this.fetchImpl = opts?.fetchImpl ?? ((...args) => fetch(...args));
+    this.forceDemo = opts?.forceDemo;
     this.standalonePreview = Boolean(this.store);
   }
 
@@ -162,7 +157,7 @@ export class VellumApiClient {
     if (this.csrfToken) return this.csrfToken;
     const generation = this.sessionGeneration;
     try {
-      const res = await this.fetchJson<{ csrfToken?: string }>('/auth/csrf', undefined, 1500, signal);
+      const res = await this.fetchJson<{ csrfToken?: string }>('/auth/csrf', signal, 1500);
       this.checkSession(generation, signal);
       if (res?.csrfToken) {
         this.csrfToken = res.csrfToken;
@@ -178,39 +173,29 @@ export class VellumApiClient {
 
   private async fetchJson<T>(
     url: string,
-    init?: RequestInit,
-    timeoutMs = 5000,
     externalSignal?: AbortSignal,
+    timeoutMs = 5000,
+    body?: object,
   ): Promise<T> {
     const generation = this.sessionGeneration;
-    const method = (init?.method ?? 'GET').toUpperCase();
-    const isMutation = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
-
-    const headers: Record<string, string> = {
-      ...((init?.headers as Record<string, string> | undefined) ?? {}),
-    };
-    // Let fetch generate multipart/form-data with its matching boundary.
-    const multipart = init?.body instanceof FormData;
-    if (!multipart && (isMutation || init?.body !== undefined)) {
-      headers['Content-Type'] = headers['Content-Type'] ?? 'application/json';
-    }
-
-    if (isMutation && this.mode === 'live') {
+    const init: RequestInit = { credentials: 'same-origin' };
+    // Every write is a POST. Let fetch supply the multipart boundary for files.
+    if (body !== undefined) {
+      init.method = 'POST';
+      const multipart = body instanceof FormData;
+      init.body = multipart ? body : JSON.stringify(body);
+      const headers: Record<string, string> = {};
+      if (!multipart) headers['Content-Type'] = 'application/json';
       const token = await this.ensureCsrfToken(externalSignal, multipart && this.cookieSession);
-      if (token) {
-        headers['X-CSRF-Token'] = token;
-      }
+      if (token) headers['X-CSRF-Token'] = token;
+      init.headers = headers;
     }
 
     const { signal, cleanup } = combineSignals(timeoutMs, externalSignal);
     try {
       this.checkSession(generation, signal);
-      const res = await this.fetchImpl(url, {
-        ...init,
-        credentials: 'same-origin',
-        headers,
-        signal,
-      });
+      init.signal = signal;
+      const res = await this.fetchImpl(url, init);
       const contentType = res.headers.get('content-type') ?? '';
       const text = await res.text().catch((cause: unknown) => {
         this.checkSession(generation, signal);
@@ -249,10 +234,7 @@ export class VellumApiClient {
   private async fetchEnabledProviders(signal?: AbortSignal): Promise<string[] | null> {
     try {
       const data = await this.fetchJson<{ enabledProviders?: string[]; providers?: Array<string | { provider: string; configured?: boolean }> }>(
-        '/auth/providers',
-        undefined,
-        2000,
-        signal,
+        '/auth/providers', signal, 2000,
       );
       if (Array.isArray(data?.enabledProviders)) {
         return data.enabledProviders;
@@ -281,7 +263,7 @@ export class VellumApiClient {
 
     if (!this.probed) {
       try {
-        const health = await this.fetchJson<{ ok?: boolean }>('/health', undefined, 1500, signal);
+        const health = await this.fetchJson<{ ok?: boolean }>('/health', signal, 1500);
         this.checkSession(generation, signal);
         if (health?.ok !== true) throw new Error('Unexpected health response from the server.');
         this.mode = 'live';
@@ -311,69 +293,51 @@ export class VellumApiClient {
     }
 
     const providersPromise = this.fetchEnabledProviders(signal);
-
+    let data: {
+      authenticated?: boolean;
+      principal?: PrincipalContext;
+      enabledProviders?: string[];
+      providers?: FederatedProviderStatus[];
+      tokens?: TokenSummaryDTO[];
+    };
     try {
-      const data = await this.fetchJson<{
-        authenticated?: boolean;
-        principal?: PrincipalContext;
-        enabledProviders?: string[];
-        providers?: FederatedProviderStatus[];
-        tokens?: TokenSummaryDTO[];
-      }>('/api/auth/session', undefined, 3000, signal);
-
-      const enabledFromEndpoint = await providersPromise;
-      this.checkSession(generation, signal);
-      const enabledList = enabledFromEndpoint ?? data.enabledProviders ?? [];
-      const providers =
-        enabledFromEndpoint !== null
-          ? buildProviderStatuses(enabledList)
-          : data.providers ?? buildProviderStatuses(enabledList);
-
-      if (data.authenticated === false || !data.principal) {
-        this.csrfToken = null;
-        return {
-          authenticated: false,
-          mode: 'live',
-          allowlistMode: 'single-user-fail-closed',
-          principal: null,
-          providers,
-          tokens: [],
-        };
-      }
-
-      this.cookieSession = data.principal.authMethod !== 'api_token';
-      void this.ensureCsrfToken(signal);
-      return {
-        authenticated: true,
-        mode: 'live',
-        allowlistMode: 'single-user-fail-closed',
-        principal: data.principal,
-        providers,
-        tokens: Array.isArray(data.tokens) ? data.tokens : [],
-      };
+      data = await this.fetchJson('/api/auth/session', signal, 3000);
     } catch (err) {
-      if (err instanceof ApiHttpError && err.status === 401) {
-        const enabledFromEndpoint = await providersPromise;
-        this.checkSession(generation, signal);
-        this.csrfToken = null;
-        return {
-          authenticated: false,
-          mode: 'live',
-          allowlistMode: 'single-user-fail-closed',
-          principal: null,
-          providers: buildProviderStatuses(enabledFromEndpoint ?? []),
-          tokens: [],
-        };
-      }
-      // Never silently switch a live client into synthetic mode on HTTP/server errors
-      throw err;
+      // Only a session 401 represents sign-out. Never substitute demo data for a live error.
+      if (!(err instanceof ApiHttpError && err.status === 401)) throw err;
+      data = { authenticated: false };
     }
+
+    const enabled = await providersPromise;
+    this.checkSession(generation, signal);
+    const providers = enabled !== null
+      ? buildProviderStatuses(enabled)
+      : data.providers ?? buildProviderStatuses(data.enabledProviders ?? []);
+    const principal = data.authenticated === false || !data.principal ? null : data.principal;
+    if (principal) {
+      this.cookieSession = principal.authMethod !== 'api_token';
+      void this.ensureCsrfToken(signal);
+    } else {
+      this.csrfToken = null;
+    }
+    return {
+      authenticated: Boolean(principal),
+      mode: 'live',
+      allowlistMode: 'single-user-fail-closed',
+      principal,
+      providers,
+      tokens: principal && Array.isArray(data.tokens) ? data.tokens : [],
+    };
+  }
+
+  private post<T>(url: string, body: object, timeoutMs = 8000): Promise<T> {
+    return this.fetchJson(url, undefined, timeoutMs, body);
   }
 
   async logout(): Promise<{ ok: boolean; mode: ClientMode; error?: string }> {
     if (this.mode === 'live') {
       try {
-        await this.fetchJson('/auth/logout', { method: 'POST', body: '{}' }, 3000);
+        await this.post('/auth/logout', {}, 3000);
         this.sessionGeneration++;
         this.csrfToken = null;
         this.cookieSession = false;
@@ -382,7 +346,7 @@ export class VellumApiClient {
         return {
           ok: false,
           mode: 'live',
-          error: err instanceof Error ? err.message : 'Unable to sign out.',
+          error: errorMessage(err, 'Unable to sign out.'),
         };
       }
     }
@@ -394,38 +358,19 @@ export class VellumApiClient {
 
   async listSpaces(signal?: AbortSignal): Promise<SpaceRecord[]> {
     if (this.mode === 'live') {
-      const res = await this.fetchJson<{ spaces?: SpaceRecord[] } | SpaceRecord[]>(
-        '/api/spaces',
-        undefined,
-        5000,
-        signal,
-      );
+      const res = await this.fetchJson<{ spaces?: SpaceRecord[] } | SpaceRecord[]>('/api/spaces', signal);
       return Array.isArray(res) ? res : (res.spaces ?? []);
     }
     return this.synthetic.listSpaces();
   }
 
   async getOverview(spaceId: string, signal?: AbortSignal): Promise<ViewerOverviewResponse> {
-    if (this.mode === 'live') {
-      return await this.fetchJson<ViewerOverviewResponse>(
-        `/api/spaces/${encodeURIComponent(spaceId)}/overview`,
-        undefined,
-        5000,
-        signal,
-      );
-    }
+    if (this.mode === 'live') return this.fetchJson(spaceUrl(spaceId, 'overview'), signal);
     return this.synthetic.getOverview(spaceId);
   }
 
   async getGraph(spaceId: string, signal?: AbortSignal): Promise<GraphResponse> {
-    if (this.mode === 'live') {
-      return await this.fetchJson<GraphResponse>(
-        `/api/spaces/${encodeURIComponent(spaceId)}/graph`,
-        undefined,
-        5000,
-        signal,
-      );
-    }
+    if (this.mode === 'live') return this.fetchJson(spaceUrl(spaceId, 'graph'), signal);
     return this.synthetic.getGraph(spaceId);
   }
 
@@ -438,12 +383,7 @@ export class VellumApiClient {
       const params = new URLSearchParams({ q: query });
       if (opts?.kinds?.length) params.set('kinds', opts.kinds.join(','));
       if (opts?.limit) params.set('limit', String(opts.limit));
-      return await this.fetchJson<SearchResponse>(
-        `/api/spaces/${encodeURIComponent(spaceId)}/search?${params.toString()}`,
-        undefined,
-        5000,
-        opts?.signal,
-      );
+      return this.fetchJson(spaceUrl(spaceId, 'search', params), opts?.signal);
     }
     return this.synthetic.search(spaceId, query, opts);
   }
@@ -452,14 +392,7 @@ export class VellumApiClient {
     spaceId: string,
     signal?: AbortSignal,
   ): Promise<{ sources: SourceRecord[]; withheldCount: number }> {
-    if (this.mode === 'live') {
-      return await this.fetchJson<{ sources: SourceRecord[]; withheldCount: number }>(
-        `/api/spaces/${encodeURIComponent(spaceId)}/sources`,
-        undefined,
-        5000,
-        signal,
-      );
-    }
+    if (this.mode === 'live') return this.fetchJson(spaceUrl(spaceId, 'sources'), signal);
     return this.synthetic.listSources(spaceId);
   }
 
@@ -468,25 +401,14 @@ export class VellumApiClient {
     sourceId: string,
     signal?: AbortSignal,
   ): Promise<{ source: SourceRecord; rawContent: string } | null> {
-    if (this.mode === 'live') {
-      return await this.fetchJson<{ source: SourceRecord; rawContent: string }>(
-        `/api/spaces/${encodeURIComponent(spaceId)}/sources/${encodeURIComponent(sourceId)}`,
-        undefined,
-        5000,
-        signal,
-      );
-    }
+    if (this.mode === 'live') return this.fetchJson(sourceUrl(spaceId, sourceId), signal);
     return this.synthetic.getSource(spaceId, sourceId);
   }
 
   async addSource(input: AddSourceInput): Promise<AddSourceResult> {
     if (this.mode === 'live') {
       const { spaceId, ...body } = input;
-      return await this.fetchJson<AddSourceResult>(
-        `/api/spaces/${encodeURIComponent(spaceId)}/sources`,
-        { method: 'POST', body: JSON.stringify(body) },
-        8000,
-      );
+      return this.post(spaceUrl(spaceId, 'sources'), body);
     }
     // An unreachable server is not permission to keep the owner's words only in this tab.
     if (!this.standalonePreview) {
@@ -512,30 +434,19 @@ export class VellumApiClient {
     body.append('sensitivity', sensitivity);
     body.append('why', why.trim());
     body.append('autoEnqueue', String(autoEnqueue));
-    return this.fetchJson<AddFileSourceResult>(
-      `/api/spaces/${encodeURIComponent(spaceId)}/files`,
-      { method: 'POST', body },
-      120_000,
-    );
+    return this.post(spaceUrl(spaceId, 'files'), body, 120_000);
   }
 
   getSourceFileUrl(spaceId: string, sourceId: string, inline = false): string {
     if (this.mode === 'synthetic') return this.synthetic.getSourceFileUrl(spaceId, sourceId, inline);
-    return `/api/spaces/${encodeURIComponent(spaceId)}/sources/${encodeURIComponent(sourceId)}/file${inline ? '?disposition=inline' : ''}`;
+    return `${sourceUrl(spaceId, sourceId)}/file${inline ? '?disposition=inline' : ''}`;
   }
 
   async listEntities(
     spaceId: string,
     signal?: AbortSignal,
   ): Promise<{ entities: EntityRecord[]; withheldCount: number }> {
-    if (this.mode === 'live') {
-      return await this.fetchJson<{ entities: EntityRecord[]; withheldCount: number }>(
-        `/api/spaces/${encodeURIComponent(spaceId)}/entities`,
-        undefined,
-        5000,
-        signal,
-      );
-    }
+    if (this.mode === 'live') return this.fetchJson(spaceUrl(spaceId, 'entities'), signal);
     return this.synthetic.listEntities(spaceId);
   }
 
@@ -544,14 +455,7 @@ export class VellumApiClient {
     entityId: string,
     signal?: AbortSignal,
   ): Promise<{ entity: EntityRecord; claims: ClaimRecord[]; links: LinkRecord[] } | null> {
-    if (this.mode === 'live') {
-      return await this.fetchJson<{ entity: EntityRecord; claims: ClaimRecord[]; links: LinkRecord[] }>(
-        `/api/spaces/${encodeURIComponent(spaceId)}/entities/${encodeURIComponent(entityId)}`,
-        undefined,
-        5000,
-        signal,
-      );
-    }
+    if (this.mode === 'live') return this.fetchJson(spaceUrl(spaceId, `entities/${encodeURIComponent(entityId)}`), signal);
     return this.synthetic.getEntity(spaceId, entityId);
   }
 
@@ -563,13 +467,7 @@ export class VellumApiClient {
       const params = new URLSearchParams();
       if (opts?.entityId) params.set('entityId', opts.entityId);
       if (opts?.reviewState) params.set('reviewState', opts.reviewState);
-      const qs = params.toString();
-      return await this.fetchJson<{ claims: ClaimRecord[]; withheldCount: number }>(
-        `/api/spaces/${encodeURIComponent(spaceId)}/claims${qs ? `?${qs}` : ''}`,
-        undefined,
-        5000,
-        opts?.signal,
-      );
+      return this.fetchJson(spaceUrl(spaceId, 'claims', params), opts?.signal);
     }
     return this.synthetic.listClaims(spaceId, opts);
   }
@@ -580,14 +478,8 @@ export class VellumApiClient {
     signal?: AbortSignal,
   ): Promise<ReviewRecord[]> {
     if (this.mode === 'live') {
-      const qs = status ? `?status=${encodeURIComponent(status)}` : '';
-      const res = await this.fetchJson<{ reviews: ReviewRecord[] }>(
-        `/api/spaces/${encodeURIComponent(spaceId)}/reviews${qs}`,
-        undefined,
-        5000,
-        signal,
-      );
-      return res.reviews;
+      const params = status ? new URLSearchParams({ status }) : undefined;
+      return (await this.fetchJson<{ reviews: ReviewRecord[] }>(spaceUrl(spaceId, 'reviews', params), signal)).reviews;
     }
     return this.synthetic.listReviews(spaceId, status);
   }
@@ -598,11 +490,7 @@ export class VellumApiClient {
     payload: { optionId: string; note?: string; why: string },
   ): Promise<{ review: ReviewRecord; auditEntryId: string }> {
     if (this.mode === 'live') {
-      return await this.fetchJson<{ review: ReviewRecord; auditEntryId: string }>(
-        `/api/spaces/${encodeURIComponent(spaceId)}/reviews/${encodeURIComponent(reviewId)}/resolve`,
-        { method: 'POST', body: JSON.stringify(payload) },
-        8000,
-      );
+      return this.post(spaceUrl(spaceId, `reviews/${encodeURIComponent(reviewId)}/resolve`), payload);
     }
     return this.synthetic.resolveReview(spaceId, reviewId, payload);
   }
@@ -613,13 +501,8 @@ export class VellumApiClient {
     signal?: AbortSignal,
   ): Promise<{ stats: QueueStats; items: WorkItem[] }> {
     if (this.mode === 'live') {
-      const qs = status ? `?status=${encodeURIComponent(status)}` : '';
-      return await this.fetchJson<{ stats: QueueStats; items: WorkItem[] }>(
-        `/api/spaces/${encodeURIComponent(spaceId)}/queue${qs}`,
-        undefined,
-        5000,
-        signal,
-      );
+      const params = status ? new URLSearchParams({ status }) : undefined;
+      return this.fetchJson(spaceUrl(spaceId, 'queue', params), signal);
     }
     return this.synthetic.getQueue(spaceId, status);
   }
@@ -630,11 +513,7 @@ export class VellumApiClient {
     why: string,
   ): Promise<{ workItem: WorkItem; auditEntryId: string }> {
     if (this.mode === 'live') {
-      return await this.fetchJson<{ workItem: WorkItem; auditEntryId: string }>(
-        `/api/spaces/${encodeURIComponent(spaceId)}/queue/${encodeURIComponent(workItemId)}/requeue`,
-        { method: 'POST', body: JSON.stringify({ why }) },
-        8000,
-      );
+      return this.post(spaceUrl(spaceId, `queue/${encodeURIComponent(workItemId)}/requeue`), { why });
     }
     return this.synthetic.requeueWorkItem(spaceId, workItemId, why);
   }
@@ -651,13 +530,7 @@ export class VellumApiClient {
       if (filter.until) params.set('until', filter.until);
       if (filter.limit) params.set('limit', String(filter.limit));
       if (filter.cursor) params.set('cursor', filter.cursor);
-      const qs = params.toString();
-      return await this.fetchJson<AuditQueryResult>(
-        `/api/spaces/${encodeURIComponent(filter.spaceId)}/audit${qs ? `?${qs}` : ''}`,
-        undefined,
-        5000,
-        signal,
-      );
+      return this.fetchJson(spaceUrl(filter.spaceId, 'audit', params), signal);
     }
     return this.synthetic.queryAudit(filter);
   }

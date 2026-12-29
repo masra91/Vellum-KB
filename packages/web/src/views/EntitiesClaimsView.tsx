@@ -1,8 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { PageHeader } from '../components/PageHeader';
+import { ClaimQuotes } from '../components/ClaimQuotes';
+import { claimCounts, indexById } from '../lib/records';
+import { EmptyState } from '../components/Feedback';
+import { SearchField } from '../components/Filters';
 import { TabList } from '../components/TabList';
 import type { ClaimRecord, ClaimStatus, EntityRecord, SourceRecord } from '@vellum/core';
 import { ENTITY_KINDS } from '../lib/format';
-import { IconArrowRight, IconSearch } from '../components/Icons';
+import { IconArrowRight } from '../components/Icons';
 import {
   ConfidenceMeter,
   EntityKindPill,
@@ -17,7 +22,7 @@ interface EntitiesClaimsViewProps {
   entities: EntityRecord[];
   claims: ClaimRecord[];
   sources: SourceRecord[];
-  initialTab?: EntitiesClaimsTab;
+  initialTab: EntitiesClaimsTab;
   onInspectInGraph: (entityId: string) => void;
   onOpenSource: (sourceId: string) => void;
   onJumpToReviews: () => void;
@@ -27,7 +32,7 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
   entities,
   claims,
   sources,
-  initialTab = 'claims',
+  initialTab,
   onInspectInGraph,
   onOpenSource,
   onJumpToReviews,
@@ -42,19 +47,13 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
     setTab(initialTab);
   }, [initialTab]);
 
-  const entityById = useMemo(() => new Map(entities.map((e) => [e.id, e])), [entities]);
-  const sourceById = useMemo(() => new Map(sources.map((s) => [s.id, s])), [sources]);
-  const claimById = useMemo(() => new Map(claims.map((c) => [c.id, c])), [claims]);
-
-  const claimCountByEntity = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const c of claims) {
-      map.set(c.subjectEntityId, (map.get(c.subjectEntityId) ?? 0) + 1);
-    }
-    return map;
-  }, [claims]);
+  const entityById = useMemo(() => indexById(entities), [entities]);
+  const sourceById = useMemo(() => indexById(sources), [sources]);
+  const claimCountByEntity = useMemo(() => claimCounts(claims), [claims]);
 
   const contradictionPairs = useMemo(() => {
+    if (tab !== 'contradictions') return [];
+    const claimById = indexById(claims);
     const seen = new Set<string>();
     const pairs: Array<[ClaimRecord, ClaimRecord]> = [];
     for (const c of claims) {
@@ -69,55 +68,49 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
       }
     }
     return pairs;
-  }, [claims, claimById]);
+  }, [claims, tab]);
 
   const disputedCount = useMemo(
-    () => claims.filter((c) => c.reviewState === 'disputed').length,
+    () => claims.reduce((count, c) => c.reviewState === 'disputed' ? count + 1 : count, 0),
     [claims],
   );
 
   const q = search.trim().toLowerCase();
+  // Build only the active tab's search strings, once per search rather than per keystroke.
+  const searching = Boolean(q);
+  const searchText = useMemo(() => {
+    if (!searching) return [];
+    if (tab === 'entities') {
+      return entities.map((e) => `${e.name} ${e.summary} ${e.aliases.join(' ')} ${e.tags.join(' ')}`.toLowerCase());
+    }
+    if (tab === 'claims') {
+      return claims.map((c) =>
+        `${c.statement} ${c.quotes.map((qt) => qt.quote).join(' ')} ${entityById.get(c.subjectEntityId)?.name ?? ''}`.toLowerCase());
+    }
+    return [];
+  }, [searching, tab, entities, claims, entityById]);
+
   const filteredEntities = useMemo(() => {
-    if (tab !== 'entities') return [];
-    if (!q && kindFilter === 'all') return entities;
-    return entities.filter((e) => {
-      if (kindFilter !== 'all' && e.kind !== kindFilter) return false;
-      if (q && !`${e.name} ${e.summary} ${e.aliases.join(' ')} ${e.tags.join(' ')}`.toLowerCase().includes(q)) {
-        return false;
-      }
-      return true;
-    });
-  }, [tab, entities, kindFilter, q]);
+    if (tab !== 'entities' || (!q && kindFilter === 'all')) return entities;
+    return entities.filter((e, i) =>
+      (kindFilter === 'all' || e.kind === kindFilter) && (!q || searchText[i].includes(q)));
+  }, [tab, entities, kindFilter, searchText, q]);
 
   const filteredClaims = useMemo(() => {
-    if (tab !== 'claims') return [];
-    if (!q && statusFilter === 'all' && reviewFilter === 'all') return claims;
-    return claims.filter((c) => {
-      if (statusFilter !== 'all' && c.status !== statusFilter) return false;
-      if (reviewFilter !== 'all' && c.reviewState !== reviewFilter) return false;
-      if (
-        q &&
-        !`${c.statement} ${c.quotes.map((qt) => qt.quote).join(' ')} ${entityById.get(c.subjectEntityId)?.name ?? ''}`
-          .toLowerCase()
-          .includes(q)
-      ) {
-        return false;
-      }
-      return true;
-    });
-  }, [tab, claims, statusFilter, reviewFilter, q, entityById]);
+    if (tab !== 'claims' || (!q && statusFilter === 'all' && reviewFilter === 'all')) return claims;
+    return claims.filter((c, i) =>
+      (statusFilter === 'all' || c.status === statusFilter) &&
+      (reviewFilter === 'all' || c.reviewState === reviewFilter) &&
+      (!q || searchText[i].includes(q)));
+  }, [tab, claims, statusFilter, reviewFilter, searchText, q]);
 
   return (
     <div className="view-enter">
-      <div className="page-header">
-        <div>
-          <p className="page-header__eyebrow">Grounded Knowledge Ledger</p>
-          <h1 className="page-header__title">Entities &amp; Claims</h1>
-          <p className="page-header__subtitle">
-            Every claim is tagged with epistemic status, confidence, review state, and exact verbatim quotes verified against immutable sources.
-          </p>
-        </div>
-
+      <PageHeader
+        eyebrow="Grounded Knowledge Ledger"
+        title="Entities &amp; Claims"
+        subtitle="Every claim is tagged with epistemic status, confidence, review state, and exact verbatim quotes verified against immutable sources."
+      >
         <TabList label="Entities and Claims views">
           <button
             type="button"
@@ -153,23 +146,12 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
             </span>
           </button>
         </TabList>
-      </div>
+      </PageHeader>
 
       {tab !== 'contradictions' && (
         <div className="filter-bar">
-          <div className="filter-bar__search">
-            <span className="filter-bar__search-icon">
-              <IconSearch size={15} />
-            </span>
-            <input
-              className="input"
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={tab === 'entities' ? 'Filter entities by name, alias, tag…' : 'Filter claims or verbatim quotes…'}
-              aria-label="Filter items"
-            />
-          </div>
+          <SearchField label="Filter items" value={search} onChange={setSearch}
+            placeholder={tab === 'entities' ? 'Filter entities by name, alias, tag…' : 'Filter claims or verbatim quotes…'} />
 
           {tab === 'entities' ? (
             <div className="chip-group" role="group" aria-label="Entity kind filter">
@@ -306,23 +288,9 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
 
                 <p className="claim-card__statement">{claim.statement}</p>
 
-                {claim.quotes.map((q, idx) => (
-                  <div key={idx} className="quote-card">
-                    <p className="quote-card__text">“{q.quote}”</p>
-                    <div className="quote-card__meta">
-                      <span className="font-mono">
-                        {claim.id} · via {claim.createdByConnection}
-                      </span>
-                      <button
-                        type="button"
-                        className="quote-card__source-btn"
-                        onClick={() => onOpenSource(q.sourceId)}
-                      >
-                        {sourceById.get(q.sourceId)?.title ?? q.sourceId} →
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                <ClaimQuotes claim={claim} sources={sourceById} onOpenSource={onOpenSource}>
+                  <span className="font-mono">{claim.id} · via {claim.createdByConnection}</span>
+                </ClaimQuotes>
               </article>
             );
           })}
@@ -333,12 +301,9 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
       {tab === 'contradictions' && (
         <div className="claims-list">
           {contradictionPairs.length === 0 ? (
-            <div className="vellum-card empty-state">
-              <p className="empty-state__title">No active contradictions</p>
-              <p className="empty-state__desc">
-                All conflicting claims in this space have been reconciled.
-              </p>
-            </div>
+            <EmptyState title="No active contradictions">
+              All conflicting claims in this space have been reconciled.
+            </EmptyState>
           ) : (
             contradictionPairs.map(([left, right], pairIdx) => {
               const leftEntity = entityById.get(left.subjectEntityId);
@@ -374,21 +339,9 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
 
                         <p className="claim-card__statement">{side.statement}</p>
 
-                        {side.quotes.map((q, qi) => (
-                          <div key={qi} className="quote-card">
-                            <p className="quote-card__text">“{q.quote}”</p>
-                            <div className="quote-card__meta">
-                              <span className="font-mono">{side.id}</span>
-                              <button
-                                type="button"
-                                className="quote-card__source-btn"
-                                onClick={() => onOpenSource(q.sourceId)}
-                              >
-                                {sourceById.get(q.sourceId)?.title ?? q.sourceId} →
-                              </button>
-                            </div>
-                          </div>
-                        ))}
+                        <ClaimQuotes claim={side} sources={sourceById} onOpenSource={onOpenSource}>
+                          <span className="font-mono">{side.id}</span>
+                        </ClaimQuotes>
                       </div>
                     ))}
                   </div>

@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { AddFileSourceResult, SensitivityLabel, SourceKind } from '@vellum/core';
+import { sensitivityOptions } from './Filters';
+import { errorMessage } from '../lib/errors';
 import { vellumClient } from '../api/client';
 import { formatBytes } from '../lib/format';
-import { FILE_ACCEPT, fileMime, fileProblem } from '../lib/sourceFiles';
+import { EXTRACTION_LABELS, isFileSource, FILE_ACCEPT, fileMime, fileProblem } from '../lib/sourceFiles';
 import { useFocusTrap } from '../lib/useFocusTrap';
 import { IconClose, IconSources, IconUpload } from './Icons';
 import { TabList } from './TabList';
@@ -11,25 +13,37 @@ interface AddSourceModalProps {
   open: boolean;
   spaceId: string;
   spaceName: string;
-  disabled?: boolean;
   onClose: () => void;
-  onCreated: (result: AddFileSourceResult) => void;
-  onError?: (message: string) => void;
+  onSuccess: (message: string) => void;
+  onError: (message: string) => void;
+}
+
+function savedMessage({ source, workItemId, workItemType }: AddFileSourceResult): string {
+  const { title, extractionStatus } = source;
+  if (isFileSource(source)) {
+    const state = source.status === 'pending_review' ? 'Pending review'
+      : extractionStatus ? EXTRACTION_LABELS[extractionStatus] : 'Original saved';
+    const queued = workItemType === 'extract_text' || extractionStatus === 'needs_ocr'
+      ? 'agent OCR' : 'entity and claim extraction';
+    return `Uploaded “${title}”. ${state}${workItemId ? ` · ${queued} queued (${workItemId})` : ''}.`;
+  }
+  return workItemId
+    ? `Saved immutable source “${title}” & queued extraction (${workItemId}).`
+    : `Saved immutable source “${title}”.`;
 }
 
 const emptyDraft = {
   title: '', sensitivity: 'internal' as SensitivityLabel, why: '', autoEnqueue: true,
 };
 
-export const AddSourceModal: React.FC<AddSourceModalProps> = ({
+export const AddSourceModal = React.memo(function AddSourceModal({
   open,
   spaceId,
   spaceName,
-  disabled = false,
   onClose,
-  onCreated,
+  onSuccess,
   onError,
-}) => {
+}: AddSourceModalProps) {
   const [upload, setUpload] = useState(false);
   const [noteDraft, setNoteDraft] = useState(emptyDraft);
   const [fileDraft, setFileDraft] = useState(emptyDraft);
@@ -87,7 +101,7 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (disabled || submitting || issue) return;
+    if (submitting || issue) return;
     if (!why.trim() || (upload ? !file : !title.trim() || !content.trim())) {
       setError(upload ? 'Select a file and enter an audit rationale.' : 'Enter a title, raw content and audit rationale.');
       return;
@@ -117,13 +131,13 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
         setOrigin('');
         setContent('');
       }
-      onCreated(result);
+      onSuccess(savedMessage(result));
       onClose();
     } catch (err) {
       if (!mountedRef.current) return;
-      const msg = err instanceof Error ? err.message : 'Unable to save source.';
+      const msg = errorMessage(err, 'Unable to save source.');
       setError(msg);
-      onError?.(`Failed to save source: ${msg}`);
+      onError(`Failed to save source: ${msg}`);
     } finally {
       if (mountedRef.current) setSubmitting(false);
     }
@@ -261,11 +275,7 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
                   <label htmlFor="src-sens" className="field__label">Sensitivity ceiling</label>
                   <select id="src-sens" className="select" value={sensitivity}
                     onChange={(e) => updateDraft({ sensitivity: e.target.value as SensitivityLabel })}>
-                    <option value="shareable">shareable</option>
-                    <option value="internal">internal</option>
-                    <option value="confidential">confidential</option>
-                    <option value="private-opinion">private-opinion</option>
-                    <option value="embargoed">embargoed</option>
+                    {sensitivityOptions}
                   </select>
                 </div>
               </div>
@@ -302,7 +312,7 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
         <div className="modal-panel__footer">
           {upload && submitting && <progress aria-label="Uploading file" />}
           <button type="button" className="btn" disabled={submitting} onClick={onClose}>Cancel</button>
-          <button type="submit" className="btn btn--primary" disabled={submitting || disabled || (upload && (!file || !!issue))}>
+          <button type="submit" className="btn btn--primary" disabled={submitting || (upload && (!file || !!issue))}>
             {upload && <IconUpload size={15} />}
             {upload ? submitting ? 'Uploading…' : 'Upload file' : submitting ? 'Saving…' : 'Save immutable source'}
           </button>
@@ -310,4 +320,4 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
       </form>
     </div>
   );
-};
+});

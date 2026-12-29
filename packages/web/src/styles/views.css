@@ -139,7 +139,10 @@
   box-shadow: var(--shadow-card);
 }
 
-.spotlight-list {
+.spotlight-list,
+.queue-list,
+.audit-list,
+.token-list {
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -483,11 +486,6 @@
   transition: border-color var(--dur-quick) var(--e-out), background var(--dur-quick) var(--e-out);
 }
 
-.hop-btn:hover {
-  border-color: var(--slate);
-  background: var(--tint-slate);
-}
-
 .hop-btn__rel {
   font-family: var(--mono);
   font-size: 0.69rem;
@@ -523,12 +521,8 @@
   border-radius: 6px;
 }
 
+.palette-panel :focus-visible,
 .palette-input:focus-visible {
-  outline: 2px solid var(--slate);
-  outline-offset: 2px;
-}
-
-.palette-panel :focus-visible {
   outline: 2px solid var(--slate);
   outline-offset: 2px;
 }
@@ -569,7 +563,7 @@
 
 .palette-item:hover,
 .palette-item.is-selected {
-  background: var(--nav-active-bg);
+  background: var(--tint-slate);
   border-color: rgba(58, 110, 136, 0.28);
 }
 
@@ -616,17 +610,22 @@
 }
 
 /* ---- Sources Grid & Cards ---- */
-.sources-grid {
+.sources-grid,
+.contradiction-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
 }
 
-.source-card {
+.source-card,
+.claim-card {
   padding: 16px 18px;
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.source-card {
   cursor: pointer;
   text-align: left;
   width: 100%;
@@ -688,13 +687,6 @@
   gap: 12px;
 }
 
-.claim-card {
-  padding: 16px 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
 .claim-card__statement {
   font-size: 0.95rem;
   font-weight: 500;
@@ -707,12 +699,6 @@
   padding: 18px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-}
-
-.contradiction-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
 }
 
@@ -778,6 +764,7 @@
   border-color: var(--slate);
 }
 
+.hop-btn:hover,
 .review-option[aria-pressed='true'] {
   background: var(--tint-slate);
   border-color: var(--slate);
@@ -820,13 +807,8 @@
   margin-bottom: 18px;
 }
 
-.queue-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.queue-row {
+.queue-row,
+.audit-row {
   padding: 15px 18px;
   display: flex;
   flex-direction: column;
@@ -869,19 +851,6 @@
 }
 
 /* ---- Audit Explorer ---- */
-.audit-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.audit-row {
-  padding: 15px 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
 .audit-row__header {
   display: flex;
   flex-wrap: wrap;
@@ -957,57 +926,6 @@
   gap: 16px;
 }
 
-.provider-btn {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  min-height: 46px;
-  padding: 10px 16px;
-  border-radius: 11px;
-  border: 1px solid var(--hair-strong);
-  background: var(--vellum);
-  color: var(--ink);
-  font-size: 0.88rem;
-  font-weight: 550;
-  cursor: pointer;
-  transition: border-color var(--dur-quick) var(--e-out), background var(--dur-quick) var(--e-out), transform var(--dur-quick) var(--e-out);
-}
-
-.provider-btn--primary {
-  background: var(--deep);
-  border-color: var(--deep);
-  color: #fbf7ec;
-}
-
-:root[data-theme='dark'] .provider-btn--primary {
-  background: var(--slate);
-  border-color: var(--slate);
-  color: #10202a;
-}
-
-.provider-btn--primary:hover {
-  background: var(--slate);
-  border-color: var(--slate);
-}
-
-.provider-btn:not(.provider-btn--primary):hover {
-  border-color: var(--slate);
-}
-
-.provider-btn__left {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.token-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
 .token-item {
   padding: 13px 15px;
   border-radius: 11px;
@@ -1036,9 +954,7 @@
   .signin-grid,
   .contradiction-grid,
   .audit-verify-grid,
-  .review-decision-box {
-    grid-template-columns: minmax(0, 1fr);
-  }
+  .review-decision-box,
   .sources-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1106,12 +1022,10 @@
   .queue-kpi-grid .kpi-card:last-child {
     grid-column: 1 / -1;
   }
-  .kpi-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
   .entities-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+  .kpi-grid,
   .queue-kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

@@ -1,9 +1,11 @@
 import React, { useMemo } from 'react';
+import { EmptyState } from '../components/Feedback';
 import type { GraphResponse, ReviewRecord, ViewerOverviewResponse } from '@vellum/core';
 import { formatRelativeTime, getKindStyle } from '../lib/format';
-import { computeGraphLayout } from '../lib/graphLayout';
+import { indexById } from '../lib/records';
+import { graphLayout } from '../lib/graphLayout';
 import { IconArrowRight, IconPlus } from '../components/Icons';
-import { OdometerNumber } from '../components/OdometerNumber';
+import { MetricCard } from '../components/MetricCard';
 import { AuditOutcomePill, ReviewKindPill } from '../components/Pills';
 
 export type AppViewId =
@@ -41,20 +43,39 @@ export const OverviewView = React.memo(function OverviewView({
   const firstName = displayName.split(' ')[0] || 'Mason';
   // Project the full graph layout into the preview. Running the full-size
   // repulsion model on a tiny canvas pushes most nodes onto its boundaries.
-  const miniNodes = useMemo(
-    () => computeGraphLayout(graph.nodes, graph.edges).map((node) => ({
+  const { miniNodes, nodeById, labeledIds } = useMemo(() => {
+    const { nodes, width, height } = graphLayout(graph);
+    const miniNodes = nodes.map((node) => ({
       ...node,
-      x: node.x * (680 / 1040),
-      y: node.y * (320 / 660),
-    })),
-    [graph],
-  );
-  const nodeById = useMemo(() => new Map(miniNodes.map((n) => [n.id, n])), [miniNodes]);
+      x: node.x * (680 / width),
+      y: node.y * (320 / height),
+    }));
+    const placed: Array<{ x: number; y: number }> = [];
+    const labeledIds = new Set<string>();
+    const ranked = [...miniNodes].sort(
+      (a, b) =>
+        (b.reviewState === 'disputed' ? 10 : 0) +
+        b.claimCount -
+        ((a.reviewState === 'disputed' ? 10 : 0) + a.claimCount),
+    );
+    for (const n of ranked) {
+      if (labeledIds.size >= 7) break;
+      const collides = placed.some((p) => Math.abs(p.x - n.x) < 130 && Math.abs(p.y - n.y) < 28);
+      const nearNode = miniNodes.some((p) =>
+        p.id !== n.id && Math.abs(p.x - n.x) < 72 && Math.abs(p.y - n.y - 18) < 18);
+      if (!collides && !nearNode && n.x > 64 && n.x < 616 && n.y < 292) {
+        labeledIds.add(n.id);
+        placed.push(n);
+      }
+    }
+    return { miniNodes, nodeById: indexById(miniNodes), labeledIds };
+  }, [graph]);
 
+  const { counts, queue } = overview;
   const queueHealthText =
-    overview.queue.deadLetter > 0
-      ? `${overview.queue.deadLetter} dead-letter · ${overview.queue.leased} active`
-      : `${overview.queue.leased} active · ${overview.queue.queued} queued`;
+    queue.deadLetter > 0
+      ? `${queue.deadLetter} dead-letter · ${queue.leased} active`
+      : `${queue.leased} active · ${queue.queued} queued`;
 
   return (
     <div className="view-enter">
@@ -84,96 +105,33 @@ export const OverviewView = React.memo(function OverviewView({
 
       {/* KPI Cards */}
       <section className="kpi-grid" aria-label="Study metrics">
-        <button
-          type="button"
-          className="vellum-card vellum-card--lift kpi-card"
-          onClick={() => onNavigate('sources')}
-        >
-          <div className="kpi-card__top">
-            <span className="kpi-card__label">Sources</span>
-            <span className="pill pill--stone">raw</span>
-          </div>
-          <OdometerNumber value={overview.counts.sources} className="kpi-card__value" />
-          <span className="kpi-card__sub">Immutable &amp; fenced</span>
-        </button>
-
-        <button
-          type="button"
-          className="vellum-card vellum-card--lift kpi-card"
-          onClick={() => onNavigate('graph')}
-        >
-          <div className="kpi-card__top">
-            <span className="kpi-card__label">Entities</span>
-            <span className="pill pill--viridian">{overview.counts.links} links</span>
-          </div>
-          <OdometerNumber value={overview.counts.entities} className="kpi-card__value" />
-          <span className="kpi-card__sub">Connected knowledge web</span>
-        </button>
-
-        <button
-          type="button"
-          className="vellum-card vellum-card--lift kpi-card"
-          onClick={() => onNavigate('claims')}
-        >
-          <div className="kpi-card__top">
-            <span className="kpi-card__label">Claims</span>
-            <span className="pill pill--slate">cited</span>
-          </div>
-          <OdometerNumber value={overview.counts.claims} className="kpi-card__value" />
-          <span className="kpi-card__sub">Verbatim quote checked</span>
-        </button>
-
-        <button
-          type="button"
-          className={`vellum-card vellum-card--lift kpi-card ${overview.counts.openReviews > 0 ? 'vellum-card--ember' : ''}`}
-          onClick={() => onNavigate('reviews')}
-          aria-label={`Open reviews: ${overview.counts.openReviews}`}
-        >
-          <div className="kpi-card__top">
-            <span className="kpi-card__label">Reviews</span>
-            {overview.counts.openReviews > 0 ? (
-              <span className="pill pill--ember decision-pulse">Needs you</span>
-            ) : (
-              <span className="pill pill--sprout">Clear</span>
-            )}
-          </div>
-          <OdometerNumber
-            value={overview.counts.openReviews}
-            className={`kpi-card__value ${overview.counts.openReviews > 0 ? 'kpi-card__value--ember' : ''}`}
-          />
-          <span className="kpi-card__sub">Merges &amp; contradictions</span>
-        </button>
-
-        <button
-          type="button"
-          className="vellum-card vellum-card--lift kpi-card"
-          onClick={() => onNavigate('queue')}
-        >
-          <div className="kpi-card__top">
-            <span className="kpi-card__label">Work Queue</span>
-            <span className={`pill ${overview.queue.deadLetter > 0 ? 'pill--oxide' : 'pill--sprout'}`}>
-              {overview.queue.deadLetter > 0 ? `${overview.queue.deadLetter} DLQ` : 'Healthy'}
-            </span>
-          </div>
-          <OdometerNumber
-            value={overview.queue.queued + overview.queue.leased}
-            className={`kpi-card__value ${overview.queue.deadLetter > 0 ? 'kpi-card__value--oxide' : 'kpi-card__value--viridian'}`}
-          />
-          <span className="kpi-card__sub">{queueHealthText}</span>
-        </button>
-
-        <button
-          type="button"
-          className="vellum-card vellum-card--lift kpi-card"
-          onClick={() => onNavigate('audit')}
-        >
-          <div className="kpi-card__top">
-            <span className="kpi-card__label">Audit Trail</span>
-            <span className="pill pill--mono pill--stone">#{overview.space.headSequence}</span>
-          </div>
-          <OdometerNumber value={overview.counts.auditEntries} className="kpi-card__value" />
-          <span className="kpi-card__sub">Append-only with “Why”</span>
-        </button>
+        <MetricCard label="Sources" value={counts.sources} detail="Immutable & fenced" onClick={() => onNavigate('sources')}>
+          <span className="pill pill--stone">raw</span>
+        </MetricCard>
+        <MetricCard label="Entities" value={counts.entities} detail="Connected knowledge web" onClick={() => onNavigate('graph')}>
+          <span className="pill pill--viridian">{counts.links} links</span>
+        </MetricCard>
+        <MetricCard label="Claims" value={counts.claims} detail="Verbatim quote checked" onClick={() => onNavigate('claims')}>
+          <span className="pill pill--slate">cited</span>
+        </MetricCard>
+        <MetricCard label="Reviews" value={counts.openReviews} detail="Merges & contradictions"
+          ariaLabel={`Open reviews: ${counts.openReviews}`} tone={counts.openReviews > 0 ? 'ember' : undefined}
+          onClick={() => onNavigate('reviews')}>
+          {counts.openReviews > 0 ? (
+            <span className="pill pill--ember decision-pulse">Needs you</span>
+          ) : (
+            <span className="pill pill--sprout">Clear</span>
+          )}
+        </MetricCard>
+        <MetricCard label="Work Queue" value={queue.queued + queue.leased} detail={queueHealthText}
+          tone={queue.deadLetter > 0 ? 'oxide' : 'viridian'} onClick={() => onNavigate('queue')}>
+          <span className={`pill ${queue.deadLetter > 0 ? 'pill--oxide' : 'pill--sprout'}`}>
+            {queue.deadLetter > 0 ? `${queue.deadLetter} DLQ` : 'Healthy'}
+          </span>
+        </MetricCard>
+        <MetricCard label="Audit Trail" value={counts.auditEntries} detail="Append-only with “Why”" onClick={() => onNavigate('audit')}>
+          <span className="pill pill--mono pill--stone">#{overview.space.headSequence}</span>
+        </MetricCard>
       </section>
 
       {/* Bento: Mini Interactive Graph Preview + Needs-Your-Decision Spotlight */}
@@ -222,77 +180,57 @@ export const OverviewView = React.memo(function OverviewView({
                   />
                 );
               })}
-              {(() => {
-                const placed: Array<{ x: number; y: number }> = [];
-                const labeledIds = new Set<string>();
-                const ranked = [...miniNodes].sort(
-                  (a, b) =>
-                    (b.reviewState === 'disputed' ? 10 : 0) +
-                    b.claimCount -
-                    ((a.reviewState === 'disputed' ? 10 : 0) + a.claimCount),
-                );
-                for (const n of ranked) {
-                  if (labeledIds.size >= 7) break;
-                  const collides = placed.some((p) => Math.abs(p.x - n.x) < 130 && Math.abs(p.y - n.y) < 28);
-                  const nearNode = miniNodes.some((p) =>
-                    p.id !== n.id && Math.abs(p.x - n.x) < 72 && Math.abs(p.y - n.y - 18) < 18);
-                  if (!collides && !nearNode && n.x > 64 && n.x < 616 && n.y < 292) {
-                    labeledIds.add(n.id);
-                    placed.push({ x: n.x, y: n.y });
-                  }
-                }
-                return miniNodes.map((node) => {
-                  const st = getKindStyle(node.kind);
-                  const fill = theme === 'dark' ? st.colorDark : st.colorLight;
-                  const r = Math.max(8, node.radius * 0.58);
-                  return (
-                    <g
-                      key={node.id}
-                      transform={`translate(${node.x}, ${node.y})`}
-                      style={{ cursor: 'pointer' }}
-                      tabIndex={0}
-                      role="button"
-                      aria-label={`Inspect ${node.name}`}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          onSelectEntityInGraph(node.id);
-                        }
-                      }}
-                      onClick={(e) => {
-                        e.stopPropagation();
+              {miniNodes.map((node) => {
+                const st = getKindStyle(node.kind);
+                const fill = theme === 'dark' ? st.colorDark : st.colorLight;
+                const r = Math.max(8, node.radius * 0.58);
+                return (
+                  <g
+                    key={node.id}
+                    transform={`translate(${node.x}, ${node.y})`}
+                    style={{ cursor: 'pointer' }}
+                    tabIndex={0}
+                    role="button"
+                    aria-label={`Inspect ${node.name}`}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
                         onSelectEntityInGraph(node.id);
-                      }}
-                    >
-                      <title>{node.name}</title>
-                      {node.reviewState === 'disputed' && (
-                        <circle r={r + 4} fill="none" stroke="var(--oxide)" strokeWidth={1.5} strokeDasharray="2 2" />
-                      )}
-                      <circle
-                        r={r}
-                        fill={fill}
-                        stroke={theme === 'dark' ? '#15242e' : '#fbf7ec'}
-                        strokeWidth={1.8}
-                      />
-                      {labeledIds.has(node.id) && (
-                        <text
-                          y={r + 12}
-                          textAnchor="middle"
-                          fontSize="11.5"
-                          fontWeight="550"
-                          fill="var(--ink)"
-                          stroke={theme === 'dark' ? 'rgba(21,36,46,0.88)' : 'rgba(251,247,236,0.94)'}
-                          strokeWidth={3}
-                          paintOrder="stroke"
-                          style={{ pointerEvents: 'none' }}
-                        >
-                          {node.name.length > 20 ? `${node.name.slice(0, 19)}…` : node.name}
-                        </text>
-                      )}
-                    </g>
-                  );
-                });
-              })()}
+                      }
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectEntityInGraph(node.id);
+                    }}
+                  >
+                    <title>{node.name}</title>
+                    {node.reviewState === 'disputed' && (
+                      <circle r={r + 4} fill="none" stroke="var(--oxide)" strokeWidth={1.5} strokeDasharray="2 2" />
+                    )}
+                    <circle
+                      r={r}
+                      fill={fill}
+                      stroke={theme === 'dark' ? '#15242e' : '#fbf7ec'}
+                      strokeWidth={1.8}
+                    />
+                    {labeledIds.has(node.id) && (
+                      <text
+                        y={r + 12}
+                        textAnchor="middle"
+                        fontSize="11.5"
+                        fontWeight="550"
+                        fill="var(--ink)"
+                        stroke={theme === 'dark' ? 'rgba(21,36,46,0.88)' : 'rgba(251,247,236,0.94)'}
+                        strokeWidth={3}
+                        paintOrder="stroke"
+                        style={{ pointerEvents: 'none' }}
+                      >
+                        {node.name.length > 20 ? `${node.name.slice(0, 19)}…` : node.name}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
             </svg>
             <span className="mini-graph-stage__cta">
               Open full graph <IconArrowRight size={13} />
@@ -317,12 +255,9 @@ export const OverviewView = React.memo(function OverviewView({
           </div>
 
           {openReviews.length === 0 ? (
-            <div className="empty-state" style={{ padding: '32px 12px' }}>
-              <p className="empty-state__title">All clear</p>
-              <p className="empty-state__desc">
-                No open contradictions, merges, or pending agent drafts require your sign-off.
-              </p>
-            </div>
+            <EmptyState title="All clear" card={false} style={{ padding: '32px 12px' }}>
+              No open contradictions, merges, or pending agent drafts require your sign-off.
+            </EmptyState>
           ) : (
             <div className="spotlight-list">
               {openReviews.slice(0, 3).map((rev) => (
