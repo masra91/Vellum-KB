@@ -36,7 +36,8 @@ export function useFocusTrap(
 
     const focusTimer = window.setTimeout(() => {
       const container = containerRef.current;
-      if (!container) return;
+      // A fast click or Tab may have already placed focus in another field.
+      if (!container || container.contains(document.activeElement)) return;
       const preferred = initialFocusRef?.current;
       if (preferred && !preferred.hasAttribute('disabled')) {
         preferred.focus();
