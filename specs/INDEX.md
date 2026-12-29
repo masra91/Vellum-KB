@@ -11,7 +11,7 @@
 | 07 | Directives, Reviews & Contradictions | `specs/behavior/07-directives-reviews-and-contradictions.feature` | core, azure-store, mcp-server | **Bound (PR #4)** |
 | 08 | MCP & HTTP API Contracts | `specs/behavior/08-mcp-and-http-contracts.feature` | mcp-server | **Bound (PR #5)** |
 | 09 | Audit Trail, Change Feeds & Maintenance | `specs/behavior/09-audit-changes-and-maintenance.feature` | core, azure-store, mcp-server | **Bound (PR #5)** |
-| 10 | Human Viewer UX & Recovery | `specs/behavior/10-viewer-ux-and-recovery.feature` | web | Planned |
+| 10 | Human Viewer UX & Recovery | `specs/behavior/10-viewer-ux-and-recovery.feature` | web | **Bound (PR #6)** |
 
 ## Authoring Rules
 

@@ -1,6 +1,6 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { expect, test } from 'vitest';
 import { bindFeature, parseFeature } from '../../../specs/behavior/gherkin.js';
 
@@ -81,5 +81,52 @@ test.each([
     })).toThrow(error);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('specs/INDEX.md achieves 100% bound behavior coverage with clean observable Gherkin', () => {
+  const repoRoot = resolve(import.meta.dirname, '../../..');
+  const indexText = readFileSync(join(repoRoot, 'specs/INDEX.md'), 'utf8');
+  const rows = [...indexText.matchAll(/^\|\s*(\d{2})\s*\|[^|]+\|\s*`([^`]+)`\s*\|[^|]+\|\s*([^|]+?)\s*\|$/gm)];
+  expect(rows.length).toBeGreaterThanOrEqual(10);
+
+  const indexedFeatures = new Set<string>();
+  for (const [, num, featureRel, status] of rows) {
+    expect(status, `Domain ${num} must be bound`).toMatch(/^\*\*Bound \(PR #\d+\)\*\*$/);
+    const fullPath = join(repoRoot, featureRel!);
+    expect(existsSync(fullPath), `Missing feature file ${featureRel}`).toBe(true);
+    const content = readFileSync(fullPath, 'utf8');
+    const parsed = parseFeature(content, featureRel!);
+    expect(parsed.scenarios.length, `${featureRel} must define at least one scenario`).toBeGreaterThan(0);
+    indexedFeatures.add(basename(featureRel!));
+  }
+
+  const behaviorDir = join(repoRoot, 'specs/behavior');
+  const diskFeatures = readdirSync(behaviorDir).filter(f => f.endsWith('.feature')).sort();
+  expect(new Set(diskFeatures)).toEqual(indexedFeatures);
+
+  const specTestDirs = [
+    join(repoRoot, 'packages/azure-store/test/specs'),
+    join(repoRoot, 'packages/mcp-server/src/__tests__/specs'),
+    join(repoRoot, 'packages/web/src/__tests__/specs'),
+  ];
+  const specSources = specTestDirs
+    .filter(dir => existsSync(dir))
+    .flatMap(dir => readdirSync(dir).filter(f => f.endsWith('.spec.test.ts')).map(f => readFileSync(join(dir, f), 'utf8')))
+    .join('\n');
+
+  const forbidden: Array<[RegExp, string]> = [
+    [/data-testid|\[role=|aria-/, 'UI selector'],
+    [/\/\^|\(\?:|\\d\+|\(\[\^"\]\+\)/, 'Cucumber regex'],
+    [/\b(AzureSpaceStore|InMemorySpaceStore|VellumApiClient|SyntheticFallbackStore|createVellumHttpHandler|bindFeature|border-left|border-inline-start)\b/, 'internal identifier'],
+    [/\.(tsx?|css)\b/, 'source file extension'],
+  ];
+
+  for (const file of diskFeatures) {
+    expect(specSources, `${file} must be bound in a *.spec.test.ts file`).toContain(file);
+    const content = readFileSync(join(behaviorDir, file), 'utf8');
+    for (const [pattern, label] of forbidden) {
+      expect(content, `${file} must not contain ${label}`).not.toMatch(pattern);
+    }
   }
 });
