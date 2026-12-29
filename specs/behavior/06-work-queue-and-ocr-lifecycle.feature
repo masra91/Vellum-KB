@@ -79,3 +79,9 @@ Feature: Work queue and OCR lifecycle
       | storage |
       | memory  |
       | Azure   |
+
+  Scenario: Broad sign-in permissions do not change what a role may do with the queue
+    Given a private library backed by Azure
+    And the owner queues a task
+    Then readers, editors and a work-only owner can inspect the queue
+    And readers and editors still cannot claim or add work

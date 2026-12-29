@@ -95,6 +95,16 @@ async function library(storage: string) {
   person('limited-worker', 'worker', ['queue_work']);
   person('collaborator', 'editor', ['read', 'suggest']);
   person('reader', 'reader', ['read', 'read_sources']);
+  // Browser sessions and OAuth grants carry queue scopes wider than these roles.
+  const session: PrincipalContext['scopes'] = [
+    'read', 'read_sources', 'suggest', 'add_source', 'queue_read', 'queue_work', 'queue_admin', 'admin',
+  ];
+  const oauth: PrincipalContext['scopes'] = ['read', 'queue_read', 'queue_work'];
+  person('session-reader', 'reader', session);
+  person('session-editor', 'editor', session);
+  person('oauth-reader', 'reader', oauth);
+  person('oauth-editor', 'editor', oauth);
+  person('queue-only-owner', 'owner', ['queue_work']);
   await store.upsertSpace({
     tenantId, spaceId, name: 'Survey library', ownerId: 'owner', visibility: 'private',
     defaultSensitivity: 'internal', createdAt: now, updatedAt: now, headSequence: 0, indexSequence: 0, members,
@@ -372,6 +382,23 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
   bind('a read-only collaborator cannot submit results for the lease', async w => {
     expect(await w.library.denied('reader', 'queue_commit', submission(w.current))).toMatch(/scope|denied|forbidden/i);
     expect(await w.library.queue()).toMatchObject({ items: [{ id: w.workId, status: 'leased' }] });
+  });
+
+  const viewers = ['session-reader', 'session-editor', 'oauth-reader', 'oauth-editor'];
+  bind('readers, editors and a work-only owner can inspect the queue', async w => {
+    const expected = { stats: { queued: 1 }, items: [{ id: w.workId, status: 'queued' }] };
+    for (const actor of [...viewers, 'queue-only-owner']) {
+      expect(await w.library.queue(actor), actor).toMatchObject(expected);
+      expect(await w.library.tool(actor, 'queue_status'), actor).toMatchObject(expected);
+    }
+  });
+  bind('readers and editors still cannot claim or add work', async w => {
+    for (const actor of viewers) {
+      expect(await w.library.denied(actor, 'queue_claim'), actor).toMatch(/denied/i);
+      expect(await w.library.denied(actor, 'queue_enqueue', { type: 'custom', inputRefs: [], why }), actor)
+        .toMatch(/denied/i);
+    }
+    expect(await w.library.queue()).toMatchObject({ stats: { queued: 1, leased: 0 }, items: [{ id: w.workId }] });
   });
   return () => ({} as QueueWorld);
 });

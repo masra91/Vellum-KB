@@ -855,8 +855,7 @@ export class AzureSpaceStore implements SpaceStore {
     });
   }
   listWorkItems(p: Principal, s: string, status?: WorkItemStatus) {
-    const scope = can(p, 'queue_work') ? 'queue_work' : 'queue_read';
-    return this.run(p, s, 'kb.changes.read', 'List work items', scope, ['work'], async (t) =>
+    return this.run(p, s, 'kb.changes.read', 'List work items', 'queue_read', ['work'], async (t) =>
       t
         .all('work')
         .filter((w) => !status || w.status === status)
@@ -864,8 +863,7 @@ export class AzureSpaceStore implements SpaceStore {
     );
   }
   getQueueStats(p: Principal, s: string) {
-    const scope = can(p, 'queue_work') ? 'queue_work' : 'queue_read';
-    return this.run(p, s, 'kb.changes.read', 'Read queue statistics', scope, ['work'], async (t) =>
+    return this.run(p, s, 'kb.changes.read', 'Read queue statistics', 'queue_read', ['work'], async (t) =>
       stats(t),
     );
   }
