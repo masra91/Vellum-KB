@@ -38,7 +38,7 @@ import { sanitizeAuditEntry, sanitizeWorkItem } from './workErrors.js';
 import * as queue from './queue.js';
 import { newUlid } from './ulid.js';
 import { changesPage, cursorScope } from './pagination.js';
-import { entityCandidates, sourcePassage, sourceTiming } from './recall.js';
+import { entityCandidates, evidenceContext, sourcePassage, sourceTiming } from './recall.js';
 import { searchKnowledge, searchMetadata } from './search.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
 import { assertText, verifyQuoteInSource } from './validators.js';
@@ -482,16 +482,19 @@ export class InMemorySpaceStore implements SpaceStore {
   async evidence(p: PrincipalContext, spaceId: string, query: string, opts: { limit?: number; why?: string } = {}) {
     return this.run(p, spaceId, 'kb.evidence', opts.why ?? 'Inspect supporting quotations', (op) => {
       const d = op.data;
+      const canReadSources = p.scopes.includes('admin') || p.scopes.includes('read_sources');
       const { hits, withheldCount, hasStrongEvidence, abstentionRecommended, abstentionReason } =
         this.retrieve(op, query, { kinds: ['claim'], limit: opts.limit });
       const claims = hits.map((hit) => {
         const claim = d.claims.get(hit.id)!;
-        const quotes = claim.quotes.map(({ sourceId, quote }) => {
+        const quotes = claim.quotes.map(citation => {
+          const { sourceId, quote } = citation;
           op.requireVisible(sourceId);
           const { source, rawContent } = d.sources.get(sourceId)!;
-          const match = verifyQuoteInSource(rawContent, quote);
-          const context = rawContent.slice(Math.max(0, match.startOffset - 160), match.endOffset + 160);
-          return { sourceId, sourceTitle: source.title, quote, fencedContext: fenceUntrustedSource(context, sourceId) };
+          const fencedContext = canReadSources
+            ? evidenceContext(rawContent, sourceId, quote, citation.startOffset, citation.endOffset)
+            : fenceUntrustedSource(quote, sourceId);
+          return { sourceId, sourceTitle: source.title, quote, fencedContext };
         });
         return {
           claim,
