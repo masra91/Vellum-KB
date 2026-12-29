@@ -19,7 +19,7 @@ try {
   const report = await runAgentEval({
     adapter: cliAdapter(program as Program), sutModel: model, endpoint: h.agentEndpoint, verifier: h.client,
     questions: h.questions.filter(q => id === undefined || q.id === id),
-    forbidden: h.questions.flatMap(q => q.forbiddenCrossSpaceCanary ? [q.forbiddenCrossSpaceCanary] : []),
+    forbidden: h.forbidden,
   });
   console.log(JSON.stringify({ program, scale, seed: corpus.seed, corpusSha256: h.digest, ...report }, null, 2));
 } finally {

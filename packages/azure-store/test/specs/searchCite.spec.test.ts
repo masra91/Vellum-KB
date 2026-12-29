@@ -1,24 +1,19 @@
 import { randomUUID } from 'node:crypto';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { afterEach, describe, expect } from 'vitest';
+import { describe, expect } from 'vitest';
 import {
-  InMemorySpaceStore, type AddSourceInput, type CitationCheckResult, type CommitWorkInput,
+  type AddSourceInput, type CitationCheckResult, type CommitWorkInput,
   type EntityLookup, type EvidenceBundle, type GraphResponse, type PrincipalContext,
-  type SearchOptions, type SearchResponse, type SpaceRecord, type SpaceStore,
+  type SearchOptions, type SearchResponse, type SpaceStore,
   type WorkCommitEntityInput, type WorkCommitLinkInput,
 } from '@vellum/core';
 import { bindFeature } from '../../../../specs/behavior/gherkin.js';
-import { createStaticBearerAuthResolver, startVellumServer } from '../../../mcp-server/src/index.js';
+import { createStaticBearerAuthResolver } from '../../../mcp-server/src/index.js';
 import { AzureSpaceStore } from '../../src/index.js';
+import { privateSpace } from '../space.js';
+import { connect, memoryStore, serve, sessions } from './harness.js';
 import { emulator } from '../emulator.js';
 
 const clients = emulator();
-const cleanup: Array<() => void | Promise<void>> = [];
-afterEach(async () => {
-  for (const close of cleanup.splice(0).reverse()) await close();
-});
-
 const why = 'Inspect the library record';
 const quote = 'The pump delivered 24 liters.';
 const leadIn = 'The observer checked the gauge.';
@@ -42,21 +37,14 @@ async function createWorld(storage: 'memory' | 'Azure') {
   const reader: PrincipalContext = {
     ...owner, connectionId: 'reading-room', scopes: ['read', 'read_sources'], maxSensitivity: 'internal',
   };
-  const store = storage === 'memory' ? new InMemorySpaceStore() : new AzureSpaceStore(clients);
-  if (store instanceof InMemorySpaceStore) cleanup.push(() => store.close());
-  const now = new Date().toISOString();
-  const library: SpaceRecord = {
-    spaceId, tenantId: owner.tenantId, name: 'Field library', visibility: 'private', ownerId: owner.principalId,
-    defaultSensitivity: 'internal', headSequence: 0, indexSequence: 0, createdAt: now, updatedAt: now,
-    members: [{ principalId: owner.principalId, role: 'owner', maxSensitivity: 'embargoed',
-      addedAt: now, addedBy: owner.principalId }],
-  };
+  const store = storage === 'memory' ? memoryStore() : new AzureSpaceStore(clients);
+  const library = privateSpace(owner, spaceId, 'Field library');
   const records = new Map<string, string>();
   const bearer = randomUUID();
   const otherBearer = randomUUID();
   const readOnlyBearer = randomUUID();
-  let server: Awaited<ReturnType<typeof startVellumServer>> | undefined;
-  const sessions = new Map<string, Client>();
+  let server: ReturnType<typeof serve> | undefined;
+  const session = sessions(async token => connect((await openServer()).url, 'Bearer ' + token));
 
   async function openServer() {
     if (!server) {
@@ -64,9 +52,7 @@ async function createWorld(storage: 'memory' | 'Azure') {
         [bearer]: reader, [otherBearer]: { ...reader, connectionId: 'second-reading-room' },
         [readOnlyBearer]: { ...reader, connectionId: 'quote-reading-room', scopes: ['read'] },
       });
-      const started = await startVellumServer({ store, auth });
-      cleanup.push(() => started.close());
-      server = started;
+      server = serve({ store, auth });
     }
     return server;
   }
@@ -75,17 +61,7 @@ async function createWorld(storage: 'memory' | 'Azure') {
     otherConnection?: boolean; readOnly?: boolean; error?: boolean;
   } = {}) {
     const token = options.readOnly ? readOnlyBearer : options.otherConnection ? otherBearer : bearer;
-    let client = sessions.get(token);
-    if (!client) {
-      const { url } = await openServer();
-      const session = new Client({ name: 'behavior-spec', version: '1.0.0' });
-      cleanup.push(() => session.close());
-      await session.connect(new StreamableHTTPClientTransport(new URL('/mcp', url), {
-        requestInit: { headers: { authorization: 'Bearer ' + token } },
-      }));
-      sessions.set(token, session);
-      client = session;
-    }
+    const client = await session(token);
     const result = await client.callTool({ name, arguments: { spaceId, why, ...args } });
     const [item] = result.content as Array<{ type: string; text: string }>;
     expect(item?.type).toBe('text');

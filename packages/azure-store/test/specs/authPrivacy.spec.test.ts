@@ -1,12 +1,14 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterEach, beforeAll, expect, vi } from 'vitest';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { InMemorySpaceStore, type ConnectionScope, type PrincipalContext, type SearchResponse,
+import { type ConnectionScope, type PrincipalContext, type SearchResponse,
   type SpaceRecord, type SpaceStore } from '@vellum/core';
 import { bindFeature } from '../../../../specs/behavior/gherkin.js';
-import { startVellumServer, type StartedVellumServer } from '../../../mcp-server/src/index.js';
+import type { StartedVellumServer } from '../../../mcp-server/src/index.js';
 import { AzureSpaceStore, createAzureAuthResolver, mintBearerToken, principalIdFor, providers,
   revokeBearerToken, sessionCookie } from '../../src/index.js';
+import { privateSpace } from '../space.js';
+import { memoryStore, serve } from './harness.js';
 import { emulator } from '../emulator.js';
 
 const clients = emulator();
@@ -29,13 +31,7 @@ const providerConfig = {
 const originalFetch = fetch;
 let keys: Awaited<ReturnType<typeof generateKeyPair>>;
 beforeAll(async () => { keys = await generateKeyPair('RS256'); });
-const servers: StartedVellumServer[] = [];
-const memories: InMemorySpaceStore[] = [];
-afterEach(async () => {
-  vi.unstubAllGlobals();
-  await Promise.all(servers.splice(0).map(server => server.close()));
-  for (const store of memories.splice(0)) store.close();
-});
+afterEach(() => { vi.unstubAllGlobals(); });
 
 const spacePath = (space: string) => '/api/spaces/' + space;
 const overview = (space: string) => spacePath(space) + '/overview';
@@ -51,14 +47,7 @@ function createWorld() {
     authMethod: 'microsoft', scopes: ['admin'], allowedSpaces: ['*'],
     maxSensitivity: 'embargoed', trustedDirectAdd: true,
   };
-  const now = new Date().toISOString();
-  const library: SpaceRecord = {
-    spaceId, tenantId, name: 'Private survey library', ownerId: owner.principalId,
-    visibility: 'private', defaultSensitivity: 'internal', headSequence: 0, indexSequence: 0,
-    createdAt: now, updatedAt: now,
-    members: [{ principalId: owner.principalId, role: 'owner', maxSensitivity: 'embargoed',
-      addedAt: now, addedBy: owner.principalId }],
-  };
+  const library = privateSpace(owner, spaceId, 'Private survey library');
   let store: SpaceStore = new AzureSpaceStore(clients);
   let server: StartedVellumServer | undefined;
   const signingKey = randomBytes(32).toString('base64url');
@@ -73,11 +62,8 @@ function createWorld() {
     secondSpace: randomUUID(),
     get store() { return store; },
     async selectStore(storage: string) {
-      if (storage === 'memory') {
-        const memory = new InMemorySpaceStore();
-        memories.push(memory);
-        store = memory;
-      } else expect(storage).toBe('Azure');
+      if (storage === 'memory') store = memoryStore();
+      else expect(storage).toBe('Azure');
       await store.upsertSpace(library);
     },
     async request(path: string, init: RequestInit = {}) {
@@ -86,8 +72,7 @@ function createWorld() {
           tenantId: world.sessionTenant, spaceId, origin, signingKey, providers: providerConfig,
           tokens: clients.tokens, allowedPrincipals: world.allowed.join(','), audit: store,
         });
-        server = await startVellumServer({ store, auth, expectedOrigin: origin });
-        servers.push(server);
+        server = await serve({ store, auth, expectedOrigin: origin });
       }
       return originalFetch(server.url + path, { redirect: 'manual', ...init });
     },

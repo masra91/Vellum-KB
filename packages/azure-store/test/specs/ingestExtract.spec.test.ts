@@ -1,36 +1,19 @@
-import { randomBytes, randomUUID } from 'node:crypto';
-import { once } from 'node:events';
-import { createServer, type Server } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
-import { afterEach, expect } from 'vitest';
-import {
-  InMemorySpaceStore,
-  type AddSourceResult,
-  type PrincipalContext,
-  type SpaceRecord,
-} from '@vellum/core';
+import { expect } from 'vitest';
+import type { AddSourceResult, PrincipalContext } from '@vellum/core';
 import { berthSpec, wiringScan } from '../../../core/src/syntheticFiles.js';
-import { createVellumHttpHandler } from '../../../mcp-server/src/index.js';
 import { bindFeature } from '../../../../specs/behavior/gherkin.js';
-import { AzureSpaceStore, createAzureAuthResolver, mintBearerToken } from '../../src/index.js';
+import { AzureSpaceStore } from '../../src/index.js';
 import { rebuildSpaceIndex } from '../../src/maintenance.js';
+import { privateSpace } from '../space.js';
+import { bearerApi, json, memoryStore, post } from './harness.js';
 import { emulator } from '../emulator.js';
 
 const clients = emulator();
 const why = 'Record the field evidence';
-const origin = 'https://vellum.example';
 const uploadLimit = 64 * 1024;
 const transcription = 'Vermilion circuit';
-const servers: Server[] = [];
-const memories: InMemorySpaceStore[] = [];
-
-afterEach(async () => {
-  for (const server of servers.splice(0)) {
-    await new Promise<void>((resolve, reject) =>
-      server.close(error => error ? reject(error) : resolve()));
-  }
-  for (const store of memories.splice(0)) store.close();
-});
 
 type File = { filename: string; mimeType: string; bytes: Buffer };
 const file = (filename: string, mimeType: string, bytes: string | Buffer): File =>
@@ -71,7 +54,7 @@ function ocrPdf(overBudget: boolean) {
 }
 
 async function library(storage: string) {
-  const tenantId = 'behavior', spaceId = randomUUID();
+  const tenantId = randomUUID(), spaceId = randomUUID();
   const owner: PrincipalContext = {
     tenantId, principalId: 'owner', connectionId: 'owner-connection', displayName: 'Owner',
     authMethod: 'api_token', scopes: ['admin', 'add_source', 'read_sources'], maxSensitivity: 'embargoed',
@@ -87,55 +70,16 @@ async function library(storage: string) {
     scopes: ['queue_work', 'read_sources'],
   };
   expect(['Azure', 'memory']).toContain(storage);
-  const store = storage === 'Azure' ? new AzureSpaceStore(clients) : new InMemorySpaceStore();
-  if (store instanceof InMemorySpaceStore) memories.push(store);
+  const store = storage === 'Azure' ? new AzureSpaceStore(clients) : memoryStore();
   const now = new Date().toISOString();
-  const space: SpaceRecord = {
-    tenantId, spaceId, name: 'Field library', ownerId: owner.principalId,
-    visibility: 'private', defaultSensitivity: 'internal', createdAt: now, updatedAt: now,
-    headSequence: 0, indexSequence: 0,
-    members: [
-      { principalId: owner.principalId, role: 'owner', maxSensitivity: 'embargoed',
-        addedAt: now, addedBy: owner.principalId },
-      { principalId: agent.principalId, role: 'editor', maxSensitivity: 'internal',
-        addedAt: now, addedBy: owner.principalId },
-      { principalId: worker.principalId, role: 'worker', maxSensitivity: 'internal',
-        addedAt: now, addedBy: owner.principalId },
-    ],
-  };
+  const space = privateSpace(owner, spaceId, 'Field library', now);
+  space.members.push(
+    { principalId: agent.principalId, role: 'editor', maxSensitivity: 'internal', addedAt: now, addedBy: owner.principalId },
+    { principalId: worker.principalId, role: 'worker', maxSensitivity: 'internal', addedAt: now, addedBy: owner.principalId },
+  );
   await store.upsertSpace(space);
-
-  let baseUrl: string | undefined;
-  const credentials = new Map<string, string>();
-  async function request(path: string, init: RequestInit = {}, principal = owner) {
-    if (!baseUrl) {
-      const auth = createAzureAuthResolver({
-        tenantId, spaceId, origin, signingKey: randomBytes(32).toString('base64url'),
-        allowedPrincipals: [owner.principalId, agent.principalId].join(','),
-        providers: {}, tokens: clients.tokens, audit: store,
-      });
-      const server = createServer(createVellumHttpHandler({ store, auth, maxFileUploadBytes: uploadLimit }));
-      servers.push(server);
-      server.listen(0, '127.0.0.1');
-      await once(server, 'listening');
-      const address = server.address();
-      if (!address || typeof address === 'string') throw Error('Missing test server address');
-      baseUrl = 'http://127.0.0.1:' + address.port + '/api/spaces/' + spaceId;
-    }
-    let token = credentials.get(principal.principalId);
-    if (!token) {
-      const grant = await mintBearerToken(clients.tokens, {
-        tenantId, connectionId: principal.connectionId, principalId: principal.principalId,
-        allowedSpaces: [spaceId], label: principal.displayName, scopes: principal.scopes,
-        dailyItemQuota: 20, maxSensitivity: principal.maxSensitivity, enabled: true,
-        trustedDirectAdd: principal.trustedDirectAdd === true,
-      });
-      credentials.set(principal.principalId, token = grant.token);
-    }
-    const headers = new Headers(init.headers);
-    headers.set('authorization', 'Bearer ' + token);
-    return fetch(baseUrl + path, { ...init, headers });
-  }
+  const api = bearerApi(store, clients.tokens, space, [owner.principalId, agent.principalId], 20, uploadLimit);
+  const request = (path: string, init: RequestInit = {}, principal = owner) => api.request(principal, path, init);
 
   async function upload(input: File, transport: string, principal = owner, key?: string) {
     if (transport === 'multipart') {
@@ -159,7 +103,7 @@ async function library(storage: string) {
       },
     });
     const init = {
-      method: 'POST', body, duplex: 'half',
+      method: 'POST', body, duplex: 'half' as const,
       headers: { 'content-type': input.mimeType, 'x-vellum-filename': input.filename, 'x-vellum-why': why,
         ...(key ? { 'x-vellum-idempotency-key': key } : {}) },
     };
@@ -169,10 +113,7 @@ async function library(storage: string) {
   return {
     tenantId, spaceId, owner, agent, worker, store, request, upload,
     addText(content: string, principal = owner, key?: string) {
-      return request('/sources', {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ title: 'Field notes', content, why, idempotencyKey: key }),
-      }, principal);
+      return request('/sources', post({ title: 'Field notes', content, why, idempotencyKey: key }), principal);
     },
     search(query: string) { return store.search(owner, spaceId, query, { kinds: ['source'] }); },
     citations(sourceId: string, quote: string) {
@@ -187,11 +128,7 @@ async function library(storage: string) {
   };
 }
 
-async function addition(response: Response, status = 201): Promise<AddSourceResult> {
-  const result = await response.json();
-  expect(response.status, JSON.stringify(result)).toBe(status);
-  return result;
-}
+const addition = (response: Response, status = 201) => json<AddSourceResult>(response, status);
 
 function invalidFile(problem: string): File {
   switch (problem) {

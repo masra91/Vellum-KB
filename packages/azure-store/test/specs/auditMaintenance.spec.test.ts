@@ -1,17 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { afterEach, expect } from 'vitest';
-import { DEFAULT_DEV_PRINCIPAL, InMemorySpaceStore, type AuditEntry, type ChangesPage,
+import { expect } from 'vitest';
+import { DEFAULT_DEV_PRINCIPAL, type AuditEntry, type ChangesPage,
   type ConnectionScope, type PrincipalContext, type SpaceStore } from '@vellum/core';
 import { bindFeature } from '../../../../specs/behavior/gherkin.js';
-import { createStaticBearerAuthResolver, startVellumServer, type StartedVellumServer,
+import { createStaticBearerAuthResolver, type StartedVellumServer,
   type VellumMcpToolName } from '../../../mcp-server/src/index.js';
 import { AzureSpaceStore, backupSpaceTablesToBlob, gcExpiredOAuthCodes, gcOrphanBlobs,
   mintBearerToken, rebuildSpaceIndex, verifyBearerToken } from '../../src/index.js';
+import { privateSpace } from '../space.js';
+import { memoryStore, serve } from './harness.js';
 import { emulator } from '../emulator.js';
 
 const clients = emulator();
-const servers: StartedVellumServer[] = [];
-const memories: InMemorySpaceStore[] = [];
 const since = '2000-01-01T00:00:00.000Z';
 const passage = 'The original observatory notebook contains unpublished measurements.';
 const restricted = 'Private telescope calibration details';
@@ -22,11 +22,6 @@ const groups = ['sources', 'entities', 'claims', 'auditEntries'] as const;
 
 type Actor = 'owner' | 'reader' | 'auditor';
 type Token = Awaited<ReturnType<typeof mintBearerToken>>;
-
-afterEach(async () => {
-  await Promise.all(servers.splice(0).map(server => server.close()));
-  for (const store of memories.splice(0)) store.close();
-});
 
 function createWorld() {
   const tenantId = randomUUID();
@@ -59,8 +54,8 @@ function createWorld() {
       jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { spaceId, ...args } },
     });
     expect(response.status).toBe(200);
-    const { result } = await response.json();
-    return result as { isError?: boolean; content: [{ text: string }] };
+    const { result } = await response.json() as { result: { isError?: boolean; content: [{ text: string }] } };
+    return result;
   }
   async function get<T>(actor: Actor, path: string): Promise<T> {
     const response = await request(actor, path);
@@ -73,24 +68,16 @@ function createWorld() {
     get store() { return store; },
     async start(storage: string) {
       if (storage === 'memory') {
-        const memory = new InMemorySpaceStore();
-        memories.push(memory);
-        store = memory;
+        store = memoryStore();
       } else {
         expect(storage).toBe('Azure');
         store = azure;
       }
-      await store.upsertSpace({
-        tenantId, spaceId, name: 'Observatory library', visibility: 'private', defaultSensitivity: 'internal',
-        ownerId: owner.principalId, members: [{ principalId: owner.principalId, role: 'owner',
-          maxSensitivity: 'embargoed', addedAt: since, addedBy: owner.principalId }],
-        headSequence: 0, indexSequence: 0, createdAt: since, updatedAt: since,
-      });
+      await store.upsertSpace(privateSpace(owner, spaceId, 'Observatory library', since));
       const auth = createStaticBearerAuthResolver(new Map([
         [keys.owner, owner], [keys.reader, reader], [keys.auditor, auditor],
       ]));
-      server = await startVellumServer({ store, auth });
-      servers.push(server);
+      server = await serve({ store, auth });
     },
     records: [] as Array<{ id: string; auditId: string }>,
     entityId: 'observatory', claimId: '',
@@ -113,7 +100,7 @@ function createWorld() {
       if (options.cursor !== undefined) params.set('cursor', options.cursor);
       if (options.kinds) params.set('kinds', options.kinds.join(','));
       const response = await request(actor, base + '/changes?' + params);
-      if (response.status === 400) return (await response.json()).error as string;
+      if (response.status === 400) return (await response.json() as { error: string }).error;
       expect(response.status).toBe(200);
       return await response.json() as ChangesPage;
     },

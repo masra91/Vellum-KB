@@ -47,20 +47,15 @@ export function memoryReport(points: MemoryCheckpoints, documents: number, snaps
 // to live partitions or read-back through a privileged principal. The fixture
 // commits only single-source jobs, all with the source's sensitivity.
 function partitionInputs(rows: Row[], jobs: SeedJob[]) {
-  const byId = new Map(rows.map(r => [r.source.id, r.source]));
-  const partitions = new Map<string, Row[]>();
-  for (const row of rows) {
-    const key = JSON.stringify([row.source.tenantId, row.source.spaceId]);
-    if (!partitions.has(key)) partitions.set(key, []);
-    partitions.get(key)!.push(row);
-  }
+  const partitions = Map.groupBy(rows, ({ source }) => JSON.stringify([source.tenantId, source.spaceId]));
   return [...partitions.values()].map(group => {
-    const ids = new Set(group.map(r => r.source.id));
+    const byId = new Map(group.map(({ source }) => [source.id, source]));
     const entities = new Map<string, EntityRecord>();
     const claims: ClaimRecord[] = [], links: LinkRecord[] = [];
     for (const { sourceId, result, committed } of jobs) {
-      if (!ids.has(sourceId)) continue;
-      const { tenantId, spaceId, createdAt, sensitivity, connectionId } = byId.get(sourceId)!;
+      const source = byId.get(sourceId);
+      if (!source) continue;
+      const { tenantId, spaceId, createdAt, sensitivity, connectionId } = source;
       // Use a same-width source timestamp as a proxy for the commit timestamp.
       const base = { tenantId, spaceId, createdAt, reviewState: 'unreviewed' as const };
       result.entities?.forEach((entity, i) => {
@@ -120,7 +115,8 @@ function snapshotProxy(group: PartitionInputs, path: string) {
   const db = new DatabaseSync(path);
   let sourceRoutes = 0;
   try {
-    db.exec('PRAGMA synchronous=OFF; PRAGMA journal_mode=MEMORY');
+    // This file is private until close. Hold the lock across all per-row commits.
+    db.exec('PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=OFF; PRAGMA journal_mode=MEMORY');
     db.exec("CREATE VIRTUAL TABLE docs USING fts5(kind UNINDEXED,id UNINDEXED,title,body,metadata UNINDEXED,tokenize='porter unicode61')");
     db.exec('CREATE TABLE routing(kind TEXT, id TEXT, data TEXT)');
     const route = db.prepare('INSERT INTO routing VALUES (?,?,?)');
@@ -154,8 +150,7 @@ function modelAzure(rows: Row[], groups: PartitionInputs[], jobs: SeedJob[], dir
   const snapshots = groups.map((g, i) => snapshotProxy(g, join(dir, 'proxy-' + i + '.sqlite')));
   const snapshotBytes = Math.max(...snapshots.map(s => s.bytes));
   const allSnapshotBytes = snapshots.reduce((sum, s) => sum + s.bytes, 0);
-  const scans = rows.filter(r => r.source.extractionStatus === 'needs_ocr').length;
-  const derived = rows.filter(r => r.source.mimeType && r.text).length;
+  const scans = n - groups.reduce((sum, group) => sum + group.ready.length, 0);
   const disputes = jobs.reduce((n,j) => n + j.committed.raisedReviewIds.length, 0);
   // storage.ts Tx.finish writes audit + head with each mutation. No bulk import
   // exists in addSource. Count one EGT per operation, never divide imports by 100.
@@ -167,7 +162,7 @@ function modelAzure(rows: Row[], groups: PartitionInputs[], jobs: SeedJob[], dir
   };
   const tableRows = Object.values(counts).reduce((a,b) => a + b, 0);
   // Azure uses UUIDs, a /sources/{id}/raw.txt suffix and 400-char inline previews.
-  let sourceBytes = 0, maxPropertyBytes = 0, indexInputBytes = 0;
+  let sourceBytes = 0, maxPropertyBytes = 0, indexInputBytes = 0, derived = 0;
   // Two copies per successful work result before staging GC (queue.ts publish).
   let blobBytes = jobs.reduce((n,j) => n + 2 * Buffer.byteLength(JSON.stringify(j.result)), 0);
   for (const { source, text } of rows) {
@@ -180,8 +175,10 @@ function modelAzure(rows: Row[], groups: PartitionInputs[], jobs: SeedJob[], dir
     const bytes = Buffer.byteLength(JSON.stringify(metadata), 'utf16le');
     maxPropertyBytes = Math.max(maxPropertyBytes, bytes);
     sourceBytes += bytes + 512;
-    blobBytes += source.byteLength + (source.mimeType ? Buffer.byteLength(text) : 0);
-    indexInputBytes += Buffer.byteLength(text);
+    const textBytes = Buffer.byteLength(text);
+    if (source.mimeType && text) derived++;
+    blobBytes += source.byteLength + (source.mimeType ? textBytes : 0);
+    indexInputBytes += textBytes;
   }
   // Explicit illustrative workload and unit budgets, not a region-specific price quote.
   const assumptions = {

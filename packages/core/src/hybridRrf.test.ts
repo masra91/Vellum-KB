@@ -1,17 +1,18 @@
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it } from 'vitest';
 import {
   DEFAULT_DEV_PRINCIPAL, InMemorySpaceStore, UNTRUSTED_SOURCE_DELIMITER_NOTE,
   hybridSearchRrf, reciprocalRankFuse, type EntityRecord, type PrincipalContext, type SearchOptions, type SourceRecord,
 } from './index.js';
 import { Partition } from './partition.js';
 
-const store = new InMemorySpaceStore();
+let store: InMemorySpaceStore;
 const spaceId = 'stations', now = '2025-02-01T00:00:00Z';
 const owner = { ...DEFAULT_DEV_PRINCIPAL, allowedSpaces: [spaceId] };
 const reader: PrincipalContext = { ...owner, scopes: ['read', 'read_sources'], maxSensitivity: 'internal' };
 const options: SearchOptions = { mode: 'hybrid_rrf', kinds: ['source'] };
 const search = (query: string, opts: SearchOptions = {}, p = reader) =>
   store.search(p, spaceId, query, { ...options, ...opts });
+beforeEach(() => { store = new InMemorySpaceStore(); });
 afterEach(() => store.close());
 
 function fixture(tenantId = owner.tenantId, space = spaceId) {

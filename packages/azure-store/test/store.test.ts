@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { PrincipalContext, CommitWorkInput } from '@vellum/core/contracts';
 import { AzureSpaceStore } from '../src/azureSpaceStore.js';
 import { backupSpaceTablesToBlob, gcOrphanBlobs, rebuildSpaceIndex } from '../src/maintenance.js';
+import { privateSpace } from './space.js';
 import { emulator } from './emulator.js';
 import { searchIndex, indexPath } from '../src/sqliteSnapshot.js';
 import { hashInput, rank, Tx } from '../src/storage.js';
@@ -26,27 +27,7 @@ async function fixture() {
   let time = Date.now();
   const now = new Date(time).toISOString();
   const store = new AzureSpaceStore({ ...clients, now: () => time });
-  await store.upsertSpace({
-    spaceId,
-    tenantId,
-    name: 'Test',
-    defaultSensitivity: 'internal',
-    visibility: 'private',
-    ownerId: p.principalId,
-    members: [
-      {
-        principalId: p.principalId,
-        role: 'owner',
-        addedAt: now,
-        addedBy: p.principalId,
-        maxSensitivity: 'embargoed',
-      },
-    ],
-    createdAt: now,
-    updatedAt: now,
-    indexSequence: 0,
-    headSequence: 0,
-  });
+  await store.upsertSpace(privateSpace(p, spaceId, 'Test', now));
   const input = { spaceId, title: 'Record', content: 'Apples are delicious.', why };
   const added = await store.addSource(p, input);
   const { source } = added;

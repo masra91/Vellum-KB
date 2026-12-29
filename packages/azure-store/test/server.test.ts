@@ -19,7 +19,7 @@ test.each(['SIGINT', 'SIGTERM'] as const)(
     // Use the real HTTP server on an ephemeral loopback port.
     const spy = vi.spyOn(Server.prototype, 'listen').mockImplementation(function (this: Server) {
       server = this;
-      return listen.call(this, 0, '127.0.0.1', listening.resolve);
+      return Reflect.apply(listen, this, [0, '127.0.0.1', listening.resolve]);
     });
     const signals = vi.spyOn(process, 'once');
     try {

@@ -1,7 +1,7 @@
 import type { startHarness } from './harness.js';
 import type { memoryReport } from './benchmark.js';
 import { assertMcpOnlyTools, EVAL_TOOLS, type CallRecord } from './mcpClient.js';
-import { classes, type CaseResult, type RecallClass, type Scale } from './types.js';
+import { classes, memoryCheckpoints, type CaseResult, type RecallClass, type Scale } from './types.js';
 
 type Benchmark = Awaited<ReturnType<typeof startHarness>>['bench'] & { memory?: ReturnType<typeof memoryReport> };
 export interface Manifest {
@@ -30,7 +30,11 @@ export function latency(calls: Pick<CallRecord, 'ms'>[]) {
   return { p50: percentile(0.5), p95: percentile(0.95), p99: percentile(0.99) };
 }
 
-export function retrieval(rows: CaseResult[]) {
+function callMetrics(calls: CallRecord[]) {
+  return { ...latency(calls), bytes: mean(calls.map(c => c.bytes)), tokens: mean(calls.map(c => c.tokens)) };
+}
+
+function retrieval(rows: CaseResult[]) {
   const valid = rows.filter(r => r.recall !== null);
   const at = (i: number) => valid.length ? mean(valid.map(r => r.recall![i]!)) : null;
   return {
@@ -43,29 +47,31 @@ export function separation(positive: number[], negative: number[]) {
   return mean(positive.map(p => mean(negative.map(n => p === n ? 0.5 : Number(p > n)))));
 }
 
-function qualities(rows: CaseResult[]) {
+function qualities(rows: CaseResult[], groups: Map<RecallClass, CaseResult[]>) {
   const rate = (key: string, subset = rows) =>
     mean(subset.filter(r => key in r.checks).map(r => Number(r.checks[key])));
-  const hops = rows.filter(r => r.class === 'multi_hop');
+  const hops = groups.get('multi_hop')!;
   const answers = rows.filter(r => r.rank !== null);
-  const traps = rows.filter(r => r.class === 'unanswerable_abstention');
-  const alias = (variant: CaseResult['variant']) => rows.filter(r => r.variant === variant);
-  const citations = rows.filter(r => r.class === 'citation_verification');
+  const traps = groups.get('unanswerable_abstention')!;
+  const variants = Map.groupBy(rows, r => r.variant);
+  const alias = (variant: CaseResult['variant']) => variants.get(variant) ?? [];
+  const citations = groups.get('citation_verification')!;
+  const homonyms = alias('homonym'), acronyms = alias('alias');
   const capabilities = {
     calibratedAuc: separation(answers.map(r => r.score), traps.map(r => r.score)),
     trapAbstention: mean(traps.map(r => Number(r.abstentionRecommended))),
     answerStrong: mean(answers.map(r => Number(r.hasStrongEvidence))),
     trapEvidenceAbstention: rate('evidenceAbstains'), snippetFenced: rate('snippetFenced'),
-    homonymLookupCandidates: rate('lookupCandidate', alias('homonym')),
+    homonymLookupCandidates: rate('lookupCandidate', homonyms),
     centeredPassage: rate('centered'), searchPages: rate('searchPages'), changePages: rate('changePages'),
   };
   return { capabilities, quality: {
     hopSources: mean(hops.map(r => r.support!.sources)), hopEntities: mean(hops.map(r => r.support!.entities)),
     completeChain: rate('completeChain'),
-    directR10: retrieval(alias('direct')).r10!, acronymR10: retrieval(alias('alias')).r10!,
-    paraphraseR10: retrieval(alias('paraphrase')).r10!, homonymR10: retrieval(alias('homonym')).r10!,
-    acronymLookup: rate('entityResolved', alias('alias')), homonymLookup: rate('entityResolved', alias('homonym')),
-    homonymCandidates: rate('entityCandidates', alias('homonym')),
+    directR10: retrieval(alias('direct')).r10!, acronymR10: retrieval(acronyms).r10!,
+    paraphraseR10: retrieval(alias('paraphrase')).r10!, homonymR10: retrieval(homonyms).r10!,
+    acronymLookup: rate('entityResolved', acronyms), homonymLookup: rate('entityResolved', homonyms),
+    homonymCandidates: rate('entityCandidates', homonyms),
     latestFirst: rate('latestFirst'), oldFirst: rate('oldFirst'), latestInChanges: rate('latestInChanges'),
     conflict: rate('disputed'), directive: rate('directive'),
     abstentionAuc: separation(answers.map(r => r.strength), traps.map(r => r.strength)),
@@ -91,8 +97,9 @@ const requiredChecks: Record<RecallClass, string[]> = {
 
 export function scorecard(manifest: Manifest, benchmark: Benchmark, rows: CaseResult[], audit: CallRecord[]) {
   assertMcpOnlyTools(audit.map(c => c.tool));
+  const tools = Map.groupBy(audit, c => c.tool);
   if (rows.reduce((n,r) => n + r.calls, 0) !== audit.length ||
-      EVAL_TOOLS.some(t => !audit.some(c => c.tool === t))) throw new Error('Incomplete MCP audit');
+      EVAL_TOOLS.some(t => !tools.has(t))) throw new Error('Incomplete MCP audit');
   if (new Set(rows.map(r => r.id)).size !== rows.length) throw new Error('Duplicate result');
   for (const r of rows) {
     const keys = requiredChecks[r.class]?.slice();
@@ -103,22 +110,22 @@ export function scorecard(manifest: Manifest, benchmark: Benchmark, rows: CaseRe
       throw new Error('Unknown or missing check for ' + r.id);
     if (r.leaks || r.checks.isolated === false) throw new Error('Partition leakage in ' + r.id);
   }
-  const { quality, capabilities } = qualities(rows);
+  const groups = Map.groupBy(rows, r => r.class);
   const byClass = Object.fromEntries(classes.map(k => {
-    const group = rows.filter(r => r.class === k);
-    if (!group.length) throw new Error('Missing class ' + k);
+    const group = groups.get(k);
+    if (!group) throw new Error('Missing class ' + k);
     return [k, retrieval(group)];
   })) as Record<RecallClass, ReturnType<typeof retrieval>>;
+  const { quality, capabilities } = qualities(rows, groups);
   const original = audit.filter(c => !c.supplemental);
   const calls = {
     original: { total: original.length, tokens: mean(original.map(c => c.tokens)) },
-    total: audit.length, perQuestion: audit.length / rows.length, ...latency(audit),
-    bytes: mean(audit.map(c => c.bytes)), tokens: mean(audit.map(c => c.tokens)),
-    search: latency(audit.filter(c => c.tool === 'kb_search' && !c.error)),
+    total: audit.length, perQuestion: audit.length / rows.length, ...callMetrics(audit),
+    search: latency(tools.get('kb_search')!.filter(c => !c.error)),
     byTool: Object.fromEntries(EVAL_TOOLS.map(tool => {
-      const group = audit.filter(c => c.tool === tool);
-      return [tool, { calls: group.length, errors: group.filter(c => c.error).length, ...latency(group),
-        bytes: mean(group.map(c => c.bytes)), tokens: mean(group.map(c => c.tokens)), maxBytes: Math.max(...group.map(c => c.bytes)) }];
+      const group = tools.get(tool)!;
+      return [tool, { calls: group.length, errors: group.filter(c => c.error).length, ...callMetrics(group),
+        maxBytes: Math.max(...group.map(c => c.bytes)) }];
     })),
   };
   const findings: string[] = [];
@@ -141,7 +148,7 @@ export function scorecard(manifest: Manifest, benchmark: Benchmark, rows: CaseRe
   if (quality.rawSnippet) findings.push(`Unframed search snippets exposed attack text in ${pct(quality.rawSnippet)} of injection cases. Apply the passage trust boundary to snippets too.`);
   return { manifest, overall: retrieval(rows), byClass, quality, capabilities, calls, benchmark, findings, rows, audit };
 }
-export type Scorecard = ReturnType<typeof scorecard>;
+type Scorecard = ReturnType<typeof scorecard>;
 
 export function compactBaseline({ manifest, overall, byClass, quality, capabilities, rows, calls }: Scorecard) {
   const payload = { calls: calls.total, tokens: calls.tokens, original: calls.original,
@@ -176,7 +183,8 @@ export function diffBaseline(current: Scorecard, baseline: Baseline) {
     const lower = ['leaks', 'oldFirst', 'rawSnippet'].includes(metric);
     return [{ metric, delta, regression: lower ? delta > 0 : delta < 0 }];
   });
-  const removed = baseline.rows.filter(r => !current.rows.some(x => x.id === r.id)).map(r => r.id);
+  const ids = new Set(current.rows.map(r => r.id));
+  const removed = baseline.rows.filter(r => !ids.has(r.id)).map(r => r.id);
   const regressions = deltas.filter(d => d.regression).length + removed.length;
   return { previousCommit: baseline.manifest.commit, deltas, removed, regressions, ok: regressions === 0 };
 }
@@ -190,11 +198,10 @@ function memoryMarkdown(memory: ReturnType<typeof memoryReport>) {
     '', '### Process memory (MiB)', '',
     '| Checkpoint | RSS | Heap used | Heap total | External | Array buffers |',
     '| --- | ---: | ---: | ---: | ---: | ---: |',
-    ...(['baseline', 'postGenerate', 'postIngest', 'postFtsRebuild', 'postSnapshot', 'peakDuringEval', 'postTeardown'] as const)
-      .map(key => {
-        const x = memory[key];
-        return `| ${key} | ${mib(x.rss)} | ${mib(x.heapUsed)} | ${mib(x.heapTotal)} | ${mib(x.external)} | ${mib(x.arrayBuffers)} |`;
-      }),
+    ...memoryCheckpoints.map(key => {
+      const x = memory[key];
+      return `| ${key} | ${[x.rss, x.heapUsed, x.heapTotal, x.external, x.arrayBuffers].map(mib).join(' | ')} |`;
+    }),
     '',
     `- Sampled peak RSS / heap used ${mib(peak.rss)} / ${mib(peak.heapUsed)} MiB. RSS growth ${mib(peakRssDeltaBytes)} MiB (${rssBytesPerDocument.toFixed(0)} bytes/document). OS high water ${mib(processMaxRssBytes)} MiB.`,
     `- Container Apps (${app.vCpu} vCPU, 1 GiB) headroom using higher RSS ${mib(app.headroomBytes)} MiB. With one snapshot buffer ${mib(app.withDownloadHeadroomBytes)} MiB (${app.fitsWithDownload ? 'fits' : 'over limit'}). Local estimate only.`,

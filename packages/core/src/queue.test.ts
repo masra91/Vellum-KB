@@ -6,7 +6,6 @@ import {
   UNTRUSTED_SOURCE_SKILL,
   type CommitWorkInput,
   type EnqueueWorkInput,
-  type SpaceRecord,
   type WorkItem,
 } from './index.js';
 
@@ -14,33 +13,17 @@ const spaceId = 'personal-lab';
 const why = 'Verify ferry survey';
 let store: InMemorySpaceStore;
 let sourceId: string;
-const iso = () => new Date().toISOString();
 
 beforeEach(async () => {
   vi.useFakeTimers();
   store = new InMemorySpaceStore();
-  const space: SpaceRecord = {
-    tenantId: p.tenantId,
-    spaceId,
-    name: 'test',
-    ownerId: p.principalId,
-    visibility: 'private',
-    defaultSensitivity: 'internal',
-    members: [
-      {
-        principalId: p.principalId,
-        role: 'owner',
-        maxSensitivity: 'embargoed',
-        addedAt: iso(),
-        addedBy: p.principalId,
-      },
-    ],
-    headSequence: 0,
-    indexSequence: 0,
-    createdAt: iso(),
-    updatedAt: iso(),
-  };
-  await store.upsertSpace(space);
+  const now = new Date().toISOString();
+  await store.upsertSpace({
+    tenantId: p.tenantId, spaceId, name: 'test', ownerId: p.principalId,
+    visibility: 'private', defaultSensitivity: 'internal',
+    members: [{ principalId: p.principalId, role: 'owner', maxSensitivity: 'embargoed', addedAt: now, addedBy: p.principalId }],
+    headSequence: 0, indexSequence: 0, createdAt: now, updatedAt: now,
+  });
   const added = await store.addSource(p, {
     spaceId,
     title: 'Log',
@@ -61,6 +44,10 @@ async function enqueue(opts: Partial<EnqueueWorkInput> = {}) {
 }
 async function lease() {
   return (await store.claimWork(p, { spaceId, leaseSeconds: 10 }))!.workItem;
+}
+async function enqueueAndLease() {
+  await enqueue();
+  return lease();
 }
 const proof = (w: WorkItem) => ({ spaceId, workItemId: w.id, leaseToken: w.leaseToken! });
 function buildCommit(w: WorkItem): CommitWorkInput {
@@ -126,8 +113,7 @@ describe('lease transactions', () => {
     expect((await lease()).id).toBe(low.id);
   });
   it('checks holder and expiry, rotates leases on reclaim, and rejects stale tokens', async () => {
-    await enqueue();
-    const w = await lease();
+    const w = await enqueueAndLease();
     const other = { ...p, connectionId: 'different' };
     expect((await store.listWorkItems(other, spaceId))[0]!.leaseToken).toBeUndefined();
     await expect(store.heartbeatWork(other, proof(w))).rejects.toThrow(/holder/i);
@@ -181,8 +167,7 @@ describe('lease transactions', () => {
     });
   });
   it('rolls back rows, index, follow-up audit and head when the last child is invalid', async () => {
-    await enqueue();
-    const w = await lease();
+    const w = await enqueueAndLease();
     const bad = buildCommit(w);
     bad.result.followUpWork!.push({ type: 'custom', inputRefs: ['missing'], why: 'Probe rollback' });
     await expect(store.commitWork(p, bad)).rejects.toThrow(/missing/i);
@@ -205,8 +190,7 @@ describe('lease transactions', () => {
     await expect(store.commitWork(p, { ...buildCommit(b), expectedBaseSequence: undefined })).rejects.toThrow(/stale/i);
   });
   it('holds review work for owner resolution and bounds recursion to two generations', async () => {
-    await enqueue();
-    const w = await lease(),
+    const w = await enqueueAndLease(),
       input = buildCommit(w);
     input.result.reviews = [
       {
@@ -279,8 +263,7 @@ it('rejects more than 20 attempts and accepts the boundary', async () => {
 });
 
 it('redacts worker errors before storage and on legacy reads', async () => {
-  await enqueue();
-  const w = await lease();
+  const w = await enqueueAndLease();
   const error = [
     'Timeout\tat privateWorker (/Users/dev/worker.ts:13:2)',
     'Timeout Bearer SECRET_TOKEN apiKey=SECRET password:\u00a0SECRET_NBSP secret=SECRET',

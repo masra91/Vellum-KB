@@ -1,6 +1,8 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import ts from 'typescript';
 import { expect, test } from 'vitest';
 import { bindFeature, parseFeature } from '../../../specs/behavior/gherkin.js';
 
@@ -84,25 +86,88 @@ test.each([
   }
 });
 
-test('specs/INDEX.md achieves 100% bound behavior coverage with clean observable Gherkin', () => {
-  const repoRoot = resolve(import.meta.dirname, '../../..');
-  const indexText = readFileSync(join(repoRoot, 'specs/INDEX.md'), 'utf8');
-  const rows = [...indexText.matchAll(/^\|\s*(\d{2})\s*\|[^|]+\|\s*`([^`]+)`\s*\|[^|]+\|\s*([^|]+?)\s*\|$/gm)];
-  expect(rows.length).toBeGreaterThanOrEqual(10);
+const repoRoot = resolve(import.meta.dirname, '../../..');
+const behaviorDir = join(repoRoot, 'specs/behavior');
 
-  const indexedFeatures = new Set<string>();
-  for (const [, num, featureRel, status] of rows) {
+function behaviorRows(index: string) {
+  const lines = index.split(/\r?\n/).map(line => line.trim());
+  const header = lines.findIndex(line => /^\|\s*#\s*\|\s*Domain\s*\|/.test(line));
+  const end = lines.indexOf('## Authoring Rules', header + 1);
+  if (header < 0 || end < 0 || !/^\|(?:\s*:?-+:?\s*\|){5}$/.test(lines[header + 1]!))
+    throw Error('Missing Behavior Specifications table or Authoring Rules');
+  // Validate every row, including planned domains that have no feature path yet.
+  return lines.slice(header + 2, end).filter(Boolean).map(line => {
+    const cells = line.split('|').map(cell => cell.trim());
+    const [, num, domain, path, scope, status] = cells;
+    if (cells.length !== 7 || cells[0] || cells[6] || !/^\d+$/.test(num!) || !domain || !scope)
+      throw Error('Malformed behavior row: ' + line);
     expect(status, `Domain ${num} must be bound`).toMatch(/^\*\*Bound \(PR #\d+\)\*\*$/);
-    const fullPath = join(repoRoot, featureRel!);
-    expect(existsSync(fullPath), `Missing feature file ${featureRel}`).toBe(true);
-    const content = readFileSync(fullPath, 'utf8');
-    const parsed = parseFeature(content, featureRel!);
-    expect(parsed.scenarios.length, `${featureRel} must define at least one scenario`).toBeGreaterThan(0);
-    indexedFeatures.add(basename(featureRel!));
-  }
+    const file = /^`specs\/behavior\/([^`/\\]+\.feature)`$/.exec(path!)?.[1];
+    if (!file) throw Error('Missing behavior feature path for domain ' + num);
+    return file;
+  });
+}
 
-  const behaviorDir = join(repoRoot, 'specs/behavior');
-  const diskFeatures = readdirSync(behaviorDir).filter(f => f.endsWith('.feature')).sort();
+// Recognize the repository's two registration forms: direct top-level calls
+// and calls inside describe.each. Ignore comments, strings and dormant helpers.
+function boundFeatures(path: string, text: string) {
+  const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest);
+  const importsBinder = source.statements.some(node => {
+    if (!ts.isImportDeclaration(node) || !ts.isStringLiteral(node.moduleSpecifier) || node.importClause?.isTypeOnly)
+      return false;
+    const bindings = node.importClause?.namedBindings;
+    return resolve(dirname(path), node.moduleSpecifier.text.replace(/\.js$/, '')) === join(behaviorDir, 'gherkin') &&
+      bindings && ts.isNamedImports(bindings) && bindings.elements.some(b =>
+        !b.isTypeOnly && !b.propertyName && b.name.text === 'bindFeature');
+  });
+  const paths: string[] = [];
+  function registrations(statements: ts.NodeArray<ts.Statement>) {
+    for (const stmt of statements) {
+      if (!ts.isExpressionStatement(stmt) || !ts.isCallExpression(stmt.expression)) continue;
+      const { expression: callee, arguments: [target, callback] } = stmt.expression;
+      if (!target || !callback || !ts.isArrowFunction(callback)) continue;
+      if (ts.isCallExpression(callee) && callee.expression.getText(source) === 'describe.each' && ts.isBlock(callback.body)) {
+        const arg = callee.arguments[0];
+        const cases = arg && ts.isAsExpression(arg) ? arg.expression : arg;
+        if (cases && ts.isArrayLiteralExpression(cases) && cases.elements.length) registrations(callback.body.statements);
+      }
+      if (!ts.isIdentifier(callee) || callee.text !== 'bindFeature' || !ts.isNewExpression(target) ||
+          target.expression.getText(source) !== 'URL') continue;
+      const [file, base] = target.arguments ?? [];
+      if (file && ts.isStringLiteral(file) && base?.getText(source) === 'import.meta.url')
+        paths.push(fileURLToPath(new URL(file.text, pathToFileURL(path))));
+    }
+  }
+  if (importsBinder) registrations(source.statements);
+  return paths;
+}
+
+test('rejects planned and pathless domains even after a complete set of bindings', () => {
+  const index = readFileSync(join(repoRoot, 'specs/INDEX.md'), 'utf8');
+  const withRow = (row: string) => index.replace('## Authoring Rules', row + '\n## Authoring Rules');
+  expect(() => behaviorRows(withRow('| 101 | Future | — | core | Planned |'))).toThrow(/101 must be bound/);
+  expect(() => behaviorRows(withRow('| 11 | New | | core | **Bound (PR #7)** |'))).toThrow(/feature path/);
+});
+
+test('only a binding call with the actual feature URL registers coverage', () => {
+  const path = join(behaviorDir, 'example.spec.test.ts');
+  const header = "import { bindFeature } from './gherkin.js';\n";
+  const call = "bindFeature<ReturnType<typeof world>>(new URL('./sample.feature', import.meta.url), bind => world);";
+  expect(boundFeatures(path, header + call)).toEqual([join(behaviorDir, 'sample.feature')]);
+  expect(boundFeatures(path, header + `// ${call}\n/* ${call} */\n"${call}"\nfunction dead() { ${call} }`)).toEqual([]);
+  expect(boundFeatures(path, header + call.replace('bindFeature', 'other'))).toEqual([]);
+  expect(boundFeatures(path, call)).toEqual([]);
+  expect(boundFeatures(path, header + `describe.each([])('empty', () => { ${call} })`)).toEqual([]);
+  expect(boundFeatures(path, header + `describe.skip('ignored', () => { ${call} })`)).toEqual([]);
+  expect(boundFeatures(path, header + call.replace('./sample', '../sample'))).not.toContain(join(behaviorDir, 'sample.feature'));
+});
+
+test('specs/INDEX.md achieves 100% bound behavior coverage with clean observable Gherkin', () => {
+  const rows = behaviorRows(readFileSync(join(repoRoot, 'specs/INDEX.md'), 'utf8'));
+  expect(rows.length).toBeGreaterThanOrEqual(10);
+  const indexedFeatures = new Set(rows);
+  expect(indexedFeatures.size).toBe(rows.length);
+  const diskFeatures = readdirSync(behaviorDir, { encoding: 'utf8', recursive: true }).filter(f => f.endsWith('.feature')).sort();
   expect(new Set(diskFeatures)).toEqual(indexedFeatures);
 
   const specTestDirs = [
@@ -110,10 +175,11 @@ test('specs/INDEX.md achieves 100% bound behavior coverage with clean observable
     join(repoRoot, 'packages/mcp-server/src/__tests__/specs'),
     join(repoRoot, 'packages/web/src/__tests__/specs'),
   ];
-  const specSources = specTestDirs
-    .filter(dir => existsSync(dir))
-    .flatMap(dir => readdirSync(dir).filter(f => f.endsWith('.spec.test.ts')).map(f => readFileSync(join(dir, f), 'utf8')))
-    .join('\n');
+  const bindings = new Set(specTestDirs.filter(dir => existsSync(dir)).flatMap(dir =>
+    readdirSync(dir).filter(f => f.endsWith('.spec.test.ts')).flatMap(f => {
+      const path = join(dir, f);
+      return boundFeatures(path, readFileSync(path, 'utf8'));
+    })));
 
   const forbidden: Array<[RegExp, string]> = [
     [/data-testid|\[role=|aria-/, 'UI selector'],
@@ -123,8 +189,11 @@ test('specs/INDEX.md achieves 100% bound behavior coverage with clean observable
   ];
 
   for (const file of diskFeatures) {
-    expect(specSources, `${file} must be bound in a *.spec.test.ts file`).toContain(file);
-    const content = readFileSync(join(behaviorDir, file), 'utf8');
+    const path = join(behaviorDir, file);
+    expect(existsSync(path), `Missing feature file ${file}`).toBe(true);
+    expect(bindings, `${file} must be bound in a *.spec.test.ts file`).toContain(path);
+    const content = readFileSync(path, 'utf8');
+    expect(parseFeature(content).scenarios.length, `${file} must define at least one scenario`).toBeGreaterThan(0);
     for (const [pattern, label] of forbidden) {
       expect(content, `${file} must not contain ${label}`).not.toMatch(pattern);
     }

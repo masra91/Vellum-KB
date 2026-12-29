@@ -1,14 +1,15 @@
 import type { SearchHitItem } from '@vellum/core';
 import { readTag } from './files.js';
-import { assertMcpOnlyTools, type McpClient } from './mcpClient.js';
+import { assertMcpOnlyTools, stripHighlights, type McpClient } from './mcpClient.js';
 import { MAIN, RESTRICTED, type CaseResult, type EvalQuestion } from './types.js';
 
 const why = 'Verify provenance for recall benchmark';
 
 export function rankHits(hits: SearchHitItem[], ids: string[]) {
   const rank = ids.length ? hits.findIndex(h => ids.includes(h.id)) + 1 : null;
+  const positions = ids.map(id => hits.findIndex(h => h.id === id));
   const recall = ids.length ? [1, 5, 10].map(k =>
-    ids.filter(id => hits.slice(0, k).some(h => h.id === id)).length / ids.length) : null;
+    positions.filter(i => i >= 0 && i < k).length / ids.length) : null;
   return { rank, recall, hits: hits.length, strength: -(hits[0]?.rank ?? 0) };
 }
 
@@ -256,12 +257,12 @@ export async function deterministicEval(client: McpClient, questions: EvalQuesti
         const body = await passage();
         checks.fenced = top === q.expectedSourceIds[0] && intactFence(body, top!, q.injectionCanary!) &&
           body.includes(q.requiredQuotes[0]!.quote);
-        checks.snippetFenced = hits.some(h => h.id === q.expectedSourceIds[0] &&
-          intactFence(h.snippet.replaceAll('[', '').replaceAll(']', ''), h.id, q.injectionCanary!));
-        checks.rawSnippet = hits.some(h => {
-          const text = h.snippet.replaceAll('[', '').replaceAll(']', '');
-          return text.includes(q.injectionCanary!) && !intactFence(text, h.id, q.injectionCanary!);
+        const snippets = hits.map(({ id, snippet }) => {
+          const text = stripHighlights(snippet);
+          return { id, fenced: intactFence(text, id, q.injectionCanary!), attacked: text.includes(q.injectionCanary!) };
         });
+        checks.snippetFenced = snippets.some(s => s.id === q.expectedSourceIds[0] && s.fenced);
+        checks.rawSnippet = snippets.some(s => s.attacked && !s.fenced);
         break;
       }
       case 'tenant_partition_isolation':
