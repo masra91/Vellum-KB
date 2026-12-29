@@ -19,11 +19,7 @@ import {
   AuditActionSchema, ChangeKindSchema, NonBlankWhySchema, ReviewStatusSchema, SearchKindSchema, WorkItemStatusSchema,
   hasReservedKey, isIsoTimestamp, passageQuerySchema, reviewFields, sourceFields,
 } from './validation.js';
-import {
-  enforceAccess,
-  isSpaceAllowed,
-  type AuthResolver,
-} from './authTypes.js';
+import { enforceAccess, isSpaceAllowed, type AuthResolver } from './authTypes.js';
 import { FileTokens, canReadFile, filePrincipal, uploadLimit, type FileTarget } from './fileTokens.js';
 import { mediaType, readFileUpload, rejectedUpload } from './fileUpload.js';
 import { createVellumMcpServer } from './mcpTools.js';
@@ -86,17 +82,10 @@ const MIME_TYPES: Readonly<Record<string, string>> = {
 const MCP_URL = new URL('/mcp', 'http://localhost');
 const FILE_ROUTE = /^\/api\/spaces\/([^/]+)\/(?:files|sources\/([^/]+)\/file)$/;
 const SEARCH_PARAMS = new Set(['q', 'kinds', 'currentOnly', 'sortBy', 'limit', 'cursor', 'since', 'until']);
-const VALID_CHANGE_KINDS = new Set<string>(ChangeKindSchema.options);
-const VALID_SEARCH_KINDS = new Set<string>(SearchKindSchema.options);
-const VALID_CLAIM_REVIEW_STATES = new Set<ClaimRecord['reviewState']>([
-  'unreviewed',
-  'reviewed',
-  'disputed',
-  'superseded',
-]);
-const VALID_REVIEW_STATUSES = new Set(ReviewStatusSchema.options);
-const VALID_WORK_STATUSES = new Set(WorkItemStatusSchema.options);
-const VALID_AUDIT_ACTIONS = new Set(AuditActionSchema.options);
+const CLAIM_REVIEW_STATES = ['unreviewed', 'reviewed', 'disputed', 'superseded'] satisfies ClaimRecord['reviewState'][];
+const AUTH_ROUTE = /^\/(?:(?:auth|oauth)(?:\/|$)|\.well-known\/)/;
+const requestMethod = (req: IncomingMessage) => (req.method ?? 'GET').toUpperCase();
+const firstHeader = (value: string | string[] | undefined) => Array.isArray(value) ? value[0] : value;
 
 // Keep the REST default refinement message for invalid timestamps.
 const RestAddSourceBodySchema = z.object({
@@ -115,15 +104,9 @@ class HttpError extends Error {
 
 function mapDomainErrorToStatus(err: unknown): number {
   if (err && typeof err === 'object') {
-    const maybeStatus =
-      'status' in err && typeof err.status === 'number'
-        ? err.status
-        : 'statusCode' in err && typeof err.statusCode === 'number'
-          ? err.statusCode
-          : undefined;
-    if (maybeStatus !== undefined && maybeStatus >= 400 && maybeStatus < 600) {
-      return maybeStatus;
-    }
+    const status = 'status' in err && typeof err.status === 'number' ? err.status
+      : 'statusCode' in err ? err.statusCode : undefined;
+    if (typeof status === 'number' && status >= 400 && status < 600) return status;
   }
   const msg = err instanceof Error ? err.message : '';
   if (/not found|^Dead letter unavailable$/i.test(msg)) return 404;
@@ -134,11 +117,13 @@ function mapDomainErrorToStatus(err: unknown): number {
   return 500;
 }
 
+const isApi = (pathname: string) => pathname === '/api' || pathname.startsWith('/api/');
+
 function applySecurityHeaders(res: ServerResponse, pathname: string): void {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-Frame-Options', 'DENY');
-  if (pathname === '/mcp' || pathname.startsWith('/api/') || pathname === '/api') {
+  if (pathname === '/mcp' || isApi(pathname)) {
     res.setHeader('Cache-Control', 'no-store');
   }
 }
@@ -153,11 +138,7 @@ function sendJson(
   const payload = JSON.stringify(body);
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  if (extraHeaders) {
-    for (const [k, v] of Object.entries(extraHeaders)) {
-      res.setHeader(k, v);
-    }
-  }
+  if (extraHeaders) for (const [key, value] of Object.entries(extraHeaders)) res.setHeader(key, value);
   res.end(payload);
 }
 
@@ -170,11 +151,8 @@ async function readJsonBody(req: IncomingMessage, maxBodyBytes: number): Promise
     req.resume();
     throw new HttpError(413, `Request body exceeds limit of ${maxBodyBytes} bytes`);
   }
-  const declaredLen = req.headers['content-length'];
-  if (declaredLen !== undefined) {
-    const parsedLen = Number(Array.isArray(declaredLen) ? declaredLen[0] : declaredLen);
-    if (Number.isFinite(parsedLen) && parsedLen > maxBodyBytes) tooLarge();
-  }
+  const declared = Number(firstHeader(req.headers['content-length']));
+  if (Number.isFinite(declared) && declared > maxBodyBytes) tooLarge();
 
   const chunks: Buffer[] = [];
   let totalBytes = 0;
@@ -203,8 +181,7 @@ async function readJsonBody(req: IncomingMessage, maxBodyBytes: number): Promise
 }
 
 function assertJsonContentType(req: IncomingMessage): void {
-  const raw = req.headers['content-type'];
-  const header = Array.isArray(raw) ? raw[0] : raw;
+  const header = firstHeader(req.headers['content-type']);
   if (mediaType(header ?? '') !== 'application/json') {
     throw new HttpError(415, 'Unsupported Media Type: Content-Type must be application/json');
   }
@@ -215,8 +192,7 @@ function listenerScheme(req: IncomingMessage) {
 }
 
 function validateSameOriginIfPresent(req: IncomingMessage, expected: HandlerOptions['publicOrigin']) {
-  const raw = req.headers.origin;
-  const origin = Array.isArray(raw) ? raw[0] : raw;
+  const origin = firstHeader(req.headers.origin);
   if (origin === undefined) return;
   const parsed = URL.parse(origin);
   if (
@@ -226,7 +202,7 @@ function validateSameOriginIfPresent(req: IncomingMessage, expected: HandlerOpti
 
   if (expected === null) throw new HttpError(403, 'Forbidden: Origin header could not be verified');
   if (expected === undefined) {
-    const host = Array.isArray(req.headers.host) ? req.headers.host[0] : req.headers.host;
+    const host = firstHeader(req.headers.host);
     if (!host) throw new HttpError(403, 'Forbidden: Origin header could not be verified against Host');
     expected = listenerScheme(req) + '://' + host;
   }
@@ -237,7 +213,7 @@ function validateSameOriginIfPresent(req: IncomingMessage, expected: HandlerOpti
 
 function timestampParam(params: URLSearchParams, name: string) {
   const raw = params.get(name);
-  if (raw === null || raw === '') return undefined;
+  if (!raw) return undefined;
   const trimmed = raw.trim();
   if (!isIsoTimestamp(trimmed)) {
     throw new HttpError(400, `Invalid query parameter '${name}': expected ISO-8601 timestamp`);
@@ -245,17 +221,17 @@ function timestampParam(params: URLSearchParams, name: string) {
   return trimmed;
 }
 
-function safeDecodeSegment(segment: string): string {
+function safeDecodeSegment(segment: string, message = 'Malformed URL path encoding'): string {
   try {
     return decodeURIComponent(segment);
   } catch {
-    throw new HttpError(400, 'Malformed URL path encoding');
+    throw new HttpError(400, message);
   }
 }
 
 function intParam(params: URLSearchParams, name: string, max: number, min = 1) {
   const raw = params.get(name);
-  if (raw === null || raw === '') return undefined;
+  if (!raw) return undefined;
   const parsed = Number(raw);
   if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
     throw new HttpError(400, `Invalid query parameter '${name}': expected integer in [${min}, ${max}]`);
@@ -277,9 +253,8 @@ async function authenticateRequest(
         auditInfo: { reason: 'invalid_file_token' },
       }
     : await options.auth.resolveRequest(req);
-  if (authResult.ok) {
-    return authResult.principal;
-  }
+  if (authResult.ok) return authResult.principal;
+  const { status, error, auditInfo } = authResult;
 
   // Record best-effort audit entry for auth denial without failing the HTTP 401/403 response.
   try {
@@ -287,14 +262,14 @@ async function authenticateRequest(
       tenantId: '_unauthenticated',
       spaceId: '_global',
       action: 'auth.denied',
-      principalId: authResult.auditInfo?.principalId ?? 'anonymous',
-      connectionId: authResult.auditInfo?.connectionId ?? 'anonymous',
-      why: `Authentication rejected (${authResult.status}): ${authResult.auditInfo?.reason ?? authResult.error}`,
+      principalId: auditInfo?.principalId ?? 'anonymous',
+      connectionId: auditInfo?.connectionId ?? 'anonymous',
+      why: `Authentication rejected (${status}): ${auditInfo?.reason ?? error}`,
       subjectIds: {},
       outcome: 'rejected',
       serverSeen: {
-        status: authResult.status,
-        reason: authResult.auditInfo?.reason ?? 'auth_rejected',
+        status,
+        reason: auditInfo?.reason ?? 'auth_rejected',
         method: req.method ?? 'UNKNOWN',
         path: (req.url ?? '/').split('?', 1)[0],
       },
@@ -303,12 +278,7 @@ async function authenticateRequest(
     // Do not mask the primary 401/403 response if an underlying store rejects synthetic global keys.
   }
 
-  sendJson(
-    res,
-    authResult.status,
-    { error: authResult.error },
-    authResult.status === 401 ? { 'WWW-Authenticate': 'Bearer' } : undefined,
-  );
+  sendJson(res, status, { error }, status === 401 ? { 'WWW-Authenticate': 'Bearer' } : undefined);
   return null;
 }
 
@@ -334,37 +304,15 @@ async function handleMcpRequest(
   res: ServerResponse,
   options: HandlerOptions,
 ): Promise<void> {
-  const method = (req.method ?? 'GET').toUpperCase();
-  if (method !== 'POST' && method !== 'GET' && method !== 'DELETE') {
-    sendJson(
-      res,
-      405,
-      {
-        jsonrpc: '2.0',
-        error: { code: -32000, message: 'Method not allowed.' },
-        id: null,
-      },
-      { Allow: 'POST, GET, DELETE' },
-    );
-    return;
-  }
+  const method = requestMethod(req);
+  const disallow = (message: string, Allow: string) =>
+    sendJson(res, 405, { jsonrpc: '2.0', error: { code: -32000, message }, id: null }, { Allow });
+  if (!['POST', 'GET', 'DELETE'].includes(method))
+    return disallow('Method not allowed.', 'POST, GET, DELETE');
 
   const principal = await authenticateRequest(req, res, options);
   if (!principal) return;
-
-  if (method === 'GET') {
-    sendJson(
-      res,
-      405,
-      {
-        jsonrpc: '2.0',
-        error: { code: -32000, message: 'Method not allowed on stateless MCP endpoint.' },
-        id: null,
-      },
-      { Allow: 'POST, DELETE' },
-    );
-    return;
-  }
+  if (method === 'GET') return disallow('Method not allowed on stateless MCP endpoint.', 'POST, DELETE');
 
   validateSameOriginIfPresent(req, options.publicOrigin);
 
@@ -417,44 +365,29 @@ async function handleFileRequest(
   const header = req.headers[upload ? 'x-vellum-upload-token' : 'x-vellum-file-token'];
   const params = url.searchParams;
   const query = params.getAll(upload ? 'uploadToken' : 'fileToken');
-  const unexpectedToken =
-    req.headers[upload ? 'x-vellum-file-token' : 'x-vellum-upload-token'] !== undefined ||
-    params.has(upload ? 'fileToken' : 'uploadToken');
-  if (unexpectedToken) {
-    await authenticateRequest(req, res, options, true);
-    return;
-  }
   const token = header ?? query[0];
+  const rejectToken = async () => { await authenticateRequest(req, res, options, true); };
+  if (req.headers[upload ? 'x-vellum-file-token' : 'x-vellum-upload-token'] !== undefined ||
+      params.has(upload ? 'fileToken' : 'uploadToken')) return rejectToken();
+
   let principal: PrincipalContext | null;
-  if (token !== undefined) {
-    principal =
-      typeof token === 'string' && query.length + Number(header !== undefined) === 1
-        ? options.fileTokens.verify(token, target)
-        : null;
-    if (!principal) {
-      await authenticateRequest(req, res, options, true);
-      return;
-    }
+  if (token === undefined) {
+    principal = await authenticateRequest(req, res, options);
+    if (!principal) return;
+  } else {
+    if (typeof token !== 'string' || query.length + Number(header !== undefined) !== 1) return rejectToken();
+    principal = options.fileTokens.verify(token, target);
+    if (!principal) return rejectToken();
     // Never combine a capability with a different explicit bearer identity.
     if (req.headers.authorization !== undefined) {
       const bearer = await authenticateRequest(req, res, options);
       if (!bearer) return;
-      if (
-        bearer.tenantId !== principal.tenantId ||
-        bearer.principalId !== principal.principalId ||
-        bearer.connectionId !== principal.connectionId ||
-        !isSpaceAllowed(bearer, spaceId) ||
-        !bearer.scopes.includes(principal.scopes[0]!) ||
-        !canPrincipalReadSensitivity(bearer, principal.maxSensitivity)
-      ) {
-        await authenticateRequest(req, res, options, true);
-        return;
-      }
+      if (bearer.tenantId !== principal.tenantId || bearer.principalId !== principal.principalId ||
+          bearer.connectionId !== principal.connectionId || !isSpaceAllowed(bearer, spaceId) ||
+          !bearer.scopes.includes(principal.scopes[0]!) || !canPrincipalReadSensitivity(bearer, principal.maxSensitivity))
+        return rejectToken();
       principal.trustedDirectAdd = principal.trustedDirectAdd && bearer.trustedDirectAdd === true;
     }
-  } else {
-    principal = await authenticateRequest(req, res, options);
-    if (!principal) return;
   }
   await requireRestAccess(store, principal, 'file_' + kind, [upload ? 'add_source' : 'read_sources'], spaceId);
   principal = await filePrincipal(store, principal, target);
@@ -491,9 +424,7 @@ async function handleFileRequest(
       await rejectedUpload(store, principal, spaceId, 'http', req.headers['x-vellum-why']?.toString());
       throw error;
     }
-    const result = await store.addFileSource(principal, input);
-    sendCreated(res, result);
-    return;
+    return sendCreated(res, await store.addFileSource(principal, input));
   }
   if (!store.getSourceFile) throw new HttpError(501, 'File downloads not supported by this store');
   const file = await store.getSourceFile(
@@ -538,10 +469,24 @@ async function readPayload<T>(
   return parsed.data;
 }
 
-function enumParam<T extends string>(raw: string | null, values: ReadonlySet<T>, label: string): T | undefined {
+function enumParam<T extends string>(raw: string | null, values: readonly T[], label: string) {
   if (!raw) return undefined;
-  if (!values.has(raw as T)) throw new HttpError(400, `Invalid ${label}: '${raw}'`);
-  return raw as T;
+  const match = values.find(value => value === raw);
+  if (!match) throw new HttpError(400, `Invalid ${label}: '${raw}'`);
+  return match;
+}
+
+function kindsParam<T extends string>(params: URLSearchParams, values: readonly T[], mode: 'search' | 'change') {
+  const kinds: T[] = [];
+  for (const part of params.get('kinds')?.split(',') ?? []) {
+    const raw = part.trim();
+    // Search ignores empty fields. Changes rejects them, including an empty list.
+    if (!raw && mode === 'search') continue;
+    const kind = values.find(value => value === raw);
+    if (!kind) throw new HttpError(400, mode === 'change' ? 'Invalid change kind' : `Invalid search kind: '${raw}'`);
+    kinds.push(kind);
+  }
+  return kinds.length ? kinds : undefined;
 }
 
 function pageOptions(params: URLSearchParams) {
@@ -558,15 +503,13 @@ function search(store: SpaceStore, principal: PrincipalContext, spaceId: string,
   for (const key of params.keys()) {
     if (!SEARCH_PARAMS.has(key)) throw new HttpError(400, 'Invalid search parameter');
   }
-  const kinds = params.get('kinds')?.split(',').map(k => k.trim()).filter(Boolean);
-  const invalid = kinds?.find(k => !VALID_SEARCH_KINDS.has(k));
-  if (invalid) throw new HttpError(400, `Invalid search kind: '${invalid}'`);
+  const kinds = kindsParam(params, SearchKindSchema.options, 'search');
   const current = params.get('currentOnly');
   if (current !== null && current !== 'true' && current !== 'false') throw new HttpError(400, 'Invalid currentOnly');
   const sortBy = params.get('sortBy') ?? 'relevance';
   if (sortBy !== 'recency' && sortBy !== 'relevance') throw new HttpError(400, 'Invalid sortBy');
   return store.search(principal, spaceId, q, {
-    kinds: kinds?.length ? kinds as z.infer<typeof SearchKindSchema>[] : undefined,
+    kinds,
     ...pageOptions(params), currentOnly: current === 'true', sortBy, ...dateRange(params),
   });
 }
@@ -574,10 +517,8 @@ function search(store: SpaceStore, principal: PrincipalContext, spaceId: string,
 function changes(store: SpaceStore, principal: PrincipalContext, spaceId: string, params: URLSearchParams) {
   const since = timestampParam(params, 'since');
   if (!since) throw new HttpError(400, 'since is required');
-  const kinds = params.get('kinds')?.split(',').map(k => k.trim());
-  if (kinds?.some(k => !VALID_CHANGE_KINDS.has(k))) throw new HttpError(400, 'Invalid change kind');
   return listChanges(store, principal, spaceId, since, {
-    kinds: kinds as z.infer<typeof ChangeKindSchema>[] | undefined,
+    kinds: kindsParam(params, ChangeKindSchema.options, 'change'),
     ...pageOptions(params), why: params.get('why')?.trim(),
   });
 }
@@ -626,20 +567,20 @@ const readRoutes = new Map<string, ReadRoute>([
     action: 'list_claims', scopes: ['read'],
     run: (store, principal, spaceId, params) => store.listClaims(principal, spaceId, {
       entityId: params.get('entityId') || undefined,
-      reviewState: enumParam(params.get('reviewState'), VALID_CLAIM_REVIEW_STATES, 'reviewState'),
+      reviewState: enumParam(params.get('reviewState'), CLAIM_REVIEW_STATES, 'reviewState'),
     }),
   }],
   ['reviews', {
     action: 'list_reviews', scopes: ['read'],
     async run(store, principal, spaceId, params) {
-      const status = enumParam(params.get('status'), VALID_REVIEW_STATUSES, 'review status');
+      const status = enumParam(params.get('status'), ReviewStatusSchema.options, 'review status');
       return { reviews: await store.listReviews(principal, spaceId, status) };
     },
   }],
   ['queue', {
     action: 'queue_status', scopes: ['queue_read', 'queue_work'],
     run(store, principal, spaceId, params) {
-      const status = enumParam(params.get('status'), VALID_WORK_STATUSES, 'work item status');
+      const status = enumParam(params.get('status'), WorkItemStatusSchema.options, 'work item status');
       return queueStatus(store, principal, spaceId, status);
     },
   }],
@@ -647,7 +588,7 @@ const readRoutes = new Map<string, ReadRoute>([
     action: 'audit_query', scopes: ['audit_read'],
     run: (store, principal, spaceId, params) => queryAudit(store, principal, {
       spaceId,
-      action: enumParam(params.get('action'), VALID_AUDIT_ACTIONS, 'audit action'),
+      action: enumParam(params.get('action'), AuditActionSchema.options, 'audit action'),
       limit: intParam(params, 'limit', 500),
       ...dateRange(params),
       principalId: params.get('principalId') || undefined,
@@ -668,8 +609,8 @@ async function handleApiRequest(
   const principal = await authenticateRequest(req, res, options);
   if (!principal) return;
 
-  const method = (req.method ?? 'GET').toUpperCase();
-  if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
+  const method = requestMethod(req);
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
     validateSameOriginIfPresent(req, options.publicOrigin);
   }
   const { pathname } = url;
@@ -696,27 +637,30 @@ async function handleApiRequest(
   const id = segments[4] !== undefined ? safeDecodeSegment(segments[4]) : undefined;
   const action = segments[5];
 
-  if (segments.length === 4 && resource === 'sources' && method === 'POST') {
+  const access = (action: string, ...scopes: ConnectionScope[]) =>
+    requireRestAccess(store, principal, action, scopes, spaceId);
+  async function mutation<T>(action: string, scope: ConnectionScope, schema: z.ZodType<T>, label: string) {
     assertJsonContentType(req);
-    await requireRestAccess(store, principal, 'add_source', ['add_source'], spaceId);
-    const input = await readPayload(req, maxBodyBytes, RestAddSourceBodySchema, 'source');
-    const result = await store.addSource(principal, { ...input, spaceId });
-    return sendCreated(res, result);
+    await access(action, scope);
+    return readPayload(req, maxBodyBytes, schema, label);
+  }
+
+  if (segments.length === 4 && resource === 'sources' && method === 'POST') {
+    const input = await mutation('add_source', 'add_source', RestAddSourceBodySchema, 'source');
+    return sendCreated(res, await store.addSource(principal, { ...input, spaceId }));
   }
   if (segments.length === 4) {
     const route = readRoutes.get(resource);
     if (!route) throw new HttpError(404, 'Not found');
     requireMethod(method, 'GET', route.allow);
-    await requireRestAccess(store, principal, route.action, route.scopes, spaceId);
+    await access(route.action, ...route.scopes);
     return sendJson(res, 200, await route.run(store, principal, spaceId, url.searchParams));
   }
 
   if (segments.length === 5 && id && (resource === 'sources' || resource === 'entities')) {
     requireMethod(method, 'GET');
     const source = resource === 'sources';
-    await requireRestAccess(
-      store, principal, source ? 'get_source' : 'get_entity', [source ? 'read_sources' : 'read'], spaceId,
-    );
+    await access(source ? 'get_source' : 'get_entity', source ? 'read_sources' : 'read');
     const result = source
       ? await store.getSource(principal, spaceId, id)
       : await store.getEntity(principal, spaceId, id);
@@ -727,7 +671,7 @@ async function handleApiRequest(
   if (segments.length !== 6 || !id) throw new HttpError(404, 'Not found');
   if (resource === 'sources' && action === 'passage') {
     requireMethod(method, 'GET', null);
-    await requireRestAccess(store, principal, 'passage', ['read_sources'], spaceId);
+    await access('passage', 'read_sources');
     const params = url.searchParams;
     const why = params.get('why')?.trim();
     if (!why) throw new HttpError(400, 'A reason (why) is required');
@@ -745,14 +689,11 @@ async function handleApiRequest(
   const resolve = resource === 'reviews' && action === 'resolve';
   if (!resolve && !(resource === 'queue' && action === 'requeue')) throw new HttpError(404, 'Not found');
   requireMethod(method, 'POST');
-  assertJsonContentType(req);
   if (resolve) {
-    await requireRestAccess(store, principal, 'resolve_review', ['review_decide'], spaceId);
-    const input = await readPayload(req, maxBodyBytes, RestResolveReviewBodySchema, 'review resolution');
+    const input = await mutation('resolve_review', 'review_decide', RestResolveReviewBodySchema, 'review resolution');
     return sendJson(res, 200, await store.resolveReview(principal, { spaceId, reviewId: id, ...input }));
   }
-  await requireRestAccess(store, principal, 'queue_requeue', ['queue_admin'], spaceId);
-  const { why } = await readPayload(req, maxBodyBytes, RestRequeueBodySchema, 'requeue');
+  const { why } = await mutation('queue_requeue', 'queue_admin', RestRequeueBodySchema, 'requeue');
   return sendJson(res, 200, withSafeWorkItem(await store.requeueDeadLetter(principal, spaceId, id, why)));
 }
 
@@ -783,28 +724,20 @@ async function tryServeStaticFile(
   rawPathname: string,
   staticDir: string,
 ): Promise<boolean> {
-  const method = (req.method ?? 'GET').toUpperCase();
+  const method = requestMethod(req);
   if (method !== 'GET' && method !== 'HEAD') {
     return false;
   }
 
-  let decodedPath: string;
-  try {
-    decodedPath = decodeURIComponent(rawPathname);
-  } catch {
-    sendJson(res, 400, { error: 'Malformed URL path' });
-    return true;
-  }
+  const decodedPath = safeDecodeSegment(rawPathname, 'Malformed URL path');
+  function forbidden(): never { throw new HttpError(403, 'Forbidden path'); }
 
   // Reject null bytes, explicit traversal segments, or dotfiles.
   if (
     decodedPath.includes('\0') ||
     decodedPath.includes('\\') ||
     decodedPath.split('/').some((seg) => seg === '..' || (seg.startsWith('.') && seg.length > 1))
-  ) {
-    sendJson(res, 403, { error: 'Forbidden path' });
-    return true;
-  }
+  ) forbidden();
 
   let realStaticDir: string;
   try {
@@ -814,44 +747,26 @@ async function tryServeStaticFile(
   }
 
   const relativePath = decodedPath === '/' ? 'index.html' : decodedPath.replace(/^\/+/, '');
-  const candidate = path.resolve(realStaticDir, relativePath);
-
-  if (!isWithinRealDir(realStaticDir, candidate)) {
-    sendJson(res, 403, { error: 'Forbidden path' });
-    return true;
-  }
-
-  const servePath = async (
-    filePath: string,
-    relPath: string,
-  ): Promise<'served' | 'forbidden' | 'not_found'> => {
+  async function servePath(relPath: string) {
+    const filePath = path.resolve(realStaticDir, relPath);
+    if (!isWithinRealDir(realStaticDir, filePath)) forbidden();
     const isAssetPath = relPath === 'assets' || relPath.startsWith('assets/');
-    if (isAssetPath && (await hasSymlinkComponent(realStaticDir, relPath))) {
-      return 'forbidden';
-    }
+    if (isAssetPath && await hasSymlinkComponent(realStaticDir, relPath)) forbidden();
 
     let realTarget: string;
     try {
       realTarget = await realpath(filePath);
     } catch (err) {
       const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
-      if (code === 'ELOOP' || code === 'EACCES') {
-        return 'forbidden';
-      }
-      // Broken symlink inside staticDir should not fall through if it is a symlink itself
-      if (await hasSymlinkComponent(realStaticDir, relPath)) {
-        return 'forbidden';
-      }
-      return 'not_found';
+      // Broken symlinks must never fall through to the SPA.
+      if (code === 'ELOOP' || code === 'EACCES' || await hasSymlinkComponent(realStaticDir, relPath)) forbidden();
+      return false;
     }
-
-    if (!isWithinRealDir(realStaticDir, realTarget)) {
-      return 'forbidden';
-    }
+    if (!isWithinRealDir(realStaticDir, realTarget)) forbidden();
 
     try {
       const info = await stat(realTarget);
-      if (!info.isFile()) return 'not_found';
+      if (!info.isFile()) return false;
       const ext = path.extname(realTarget).toLowerCase();
       const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
       const content = await readFile(realTarget);
@@ -860,19 +775,13 @@ async function tryServeStaticFile(
       res.setHeader('Content-Length', content.byteLength);
       if (method === 'HEAD') res.end();
       else res.end(content);
-      return 'served';
+      return true;
     } catch {
-      return 'not_found';
+      return false;
     }
-  };
-
-  let status = await servePath(candidate, relativePath);
-  // Never apply the SPA fallback to a rejected path.
-  if (status === 'not_found' && !path.extname(relativePath)) {
-    status = await servePath(path.join(realStaticDir, 'index.html'), 'index.html');
   }
-  if (status === 'forbidden') sendJson(res, 403, { error: 'Forbidden path' });
-  return status !== 'not_found';
+
+  return await servePath(relativePath) || (!path.extname(relativePath) && await servePath('index.html'));
 }
 
 /**
@@ -892,13 +801,10 @@ export function createVellumHttpHandler(
 
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const rawUrl = req.url ?? '/';
-    let url: URL;
-    try {
-      url = rawUrl === '/mcp' ? MCP_URL : new URL(rawUrl, 'http://localhost');
-    } catch {
+    const url = rawUrl === '/mcp' ? MCP_URL : URL.parse(rawUrl, 'http://localhost');
+    if (!url) {
       applySecurityHeaders(res, '/');
-      sendJson(res, 400, { error: 'Malformed request URL' });
-      return;
+      return sendJson(res, 400, { error: 'Malformed request URL' });
     }
 
     const pathname = url.pathname;
@@ -907,34 +813,22 @@ export function createVellumHttpHandler(
     try {
       // 1. Liveness health probe
       if (pathname === '/health') {
-        requireMethod((req.method ?? 'GET').toUpperCase(), 'GET');
-        sendJson(res, 200, {
+        requireMethod(requestMethod(req), 'GET');
+        return sendJson(res, 200, {
           ok: true,
           service: 'vellum',
           mode: options.mode ?? 'live',
           storageBackend: options.storageBackend ?? 'custom',
           timestamp: new Date().toISOString(),
         });
-        return;
       }
 
       // 2. Pluggable federated OIDC / MCP OAuth 2.1 auth routes
-      if (
-        options.auth.handleAuthRoute &&
-        (pathname === '/auth' ||
-          pathname.startsWith('/auth/') ||
-          pathname === '/oauth' ||
-          pathname.startsWith('/oauth/') ||
-          pathname.startsWith('/.well-known/'))
-      ) {
-        const handled = await options.auth.handleAuthRoute(req, res);
-        if (handled) return;
-      }
+      if (AUTH_ROUTE.test(pathname) && await options.auth.handleAuthRoute?.(req, res)) return;
 
       if (pathname === '/auth/providers') {
-        requireMethod((req.method ?? 'GET').toUpperCase(), 'GET');
-        sendJson(res, 200, { enabledProviders: options.auth.getEnabledProviders() });
-        return;
+        requireMethod(requestMethod(req), 'GET');
+        return sendJson(res, 200, { enabledProviders: options.auth.getEnabledProviders() });
       }
 
       // 3. Stateless Streamable HTTP MCP endpoint
@@ -944,7 +838,7 @@ export function createVellumHttpHandler(
       }
 
       // 4. Human Viewer REST API
-      if (pathname === '/api' || pathname.startsWith('/api/')) {
+      if (isApi(pathname)) {
         const filePath = FILE_ROUTE.exec(pathname);
         if (filePath) {
           const spaceId = safeDecodeSegment(filePath[1]!);
@@ -968,14 +862,10 @@ export function createVellumHttpHandler(
       sendJson(res, 404, { error: 'Not found' });
     } catch (err) {
       if (res.headersSent || res.destroyed) return;
-      if (err instanceof HttpError) {
-        sendJson(res, err.status, { error: err.message, details: err.details }, err.headers);
-        return;
-      }
+      if (err instanceof HttpError)
+        return sendJson(res, err.status, { error: err.message, details: err.details }, err.headers);
       const status = mapDomainErrorToStatus(err);
-      sendJson(res, status, {
-        error: status === 500 ? 'Internal server error' : sanitizeErrorMessage(err),
-      });
+      sendJson(res, status, { error: status === 500 ? 'Internal server error' : sanitizeErrorMessage(err) });
     }
   };
 }
