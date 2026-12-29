@@ -1,27 +1,30 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
+import { PageHeader } from '../components/PageHeader';
+import { EmptyState, ErrorBanner } from '../components/Feedback';
 import { TabList } from '../components/TabList';
 import type { ReviewRecord } from '@vellum/core';
+import { errorMessage } from '../lib/errors';
 import { vellumClient } from '../api/client';
 import { formatRelativeTime, formatShortDate } from '../lib/format';
 import { ReviewKindPill } from '../components/Pills';
 
 interface ReviewsViewProps {
   spaceId: string;
-  reviews: ReviewRecord[];
-  disabled?: boolean;
-  onResolved: (reviewId: string, auditEntryId: string) => void;
-  onError?: (message: string) => void;
+  openList: ReviewRecord[];
+  resolvedList: ReviewRecord[];
+  onSuccess: (message: string) => void;
+  onError: (message: string) => void;
   onOpenSource: (sourceId: string) => void;
 }
 
-export const ReviewsView: React.FC<ReviewsViewProps> = ({
+export const ReviewsView = React.memo(function ReviewsView({
   spaceId,
-  reviews,
-  disabled = false,
-  onResolved,
+  openList,
+  resolvedList,
+  onSuccess,
   onError,
   onOpenSource,
-}) => {
+}: ReviewsViewProps) {
   const [tab, setTab] = useState<'open' | 'resolved'>('open');
   const [selectedOptions, setSelectedOptions] = useState<Record<string, string>>({});
   const [whyByReview, setWhyByReview] = useState<Record<string, string>>({});
@@ -29,12 +32,9 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorByReview, setErrorByReview] = useState<Record<string, string>>({});
 
-  const openList = useMemo(() => reviews.filter((r) => r.status === 'open'), [reviews]);
-  const resolvedList = useMemo(() => reviews.filter((r) => r.status !== 'open'), [reviews]);
   const shown = tab === 'open' ? openList : resolvedList;
 
   async function handleResolve(rev: ReviewRecord) {
-    if (disabled) return;
     const optionId = selectedOptions[rev.id] ?? rev.options[0]?.id;
     const why = (whyByReview[rev.id] ?? '').trim();
     if (!optionId) return;
@@ -64,12 +64,12 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
         delete next[rev.id];
         return next;
       });
-      onResolved(rev.id, res.auditEntryId);
+      onSuccess(`Decision recorded & logged to Audit Explorer (${res.auditEntryId}).`);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to resolve review.';
+      const msg = errorMessage(err, 'Unable to resolve review.');
       // Preserve user draft rationale & note on error
       setErrorByReview((prev) => ({ ...prev, [rev.id]: msg }));
-      onError?.(`Unable to record review decision: ${msg}`);
+      onError(`Unable to record review decision: ${msg}`);
     } finally {
       setBusyId(null);
     }
@@ -77,15 +77,11 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
 
   return (
     <div className="view-enter">
-      <div className="page-header">
-        <div>
-          <p className="page-header__eyebrow">Human-in-the-Loop Governance</p>
-          <h1 className="page-header__title">Review Queue</h1>
-          <p className="page-header__subtitle">
-            Verified facts auto-commit unreviewed; entity merges, contradictions, directives, and untrusted agent drafts pause here for your explicit judgment.
-          </p>
-        </div>
-
+      <PageHeader
+        eyebrow="Human-in-the-Loop Governance"
+        title="Review Queue"
+        subtitle="Verified facts auto-commit unreviewed; entity merges, contradictions, directives, and untrusted agent drafts pause here for your explicit judgment."
+      >
         <TabList label="Review queue filter">
           <button
             type="button"
@@ -112,19 +108,14 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
             <span className="font-mono" style={{ fontSize: '0.73rem' }}>{resolvedList.length}</span>
           </button>
         </TabList>
-      </div>
+      </PageHeader>
 
       {shown.length === 0 ? (
-        <div className="vellum-card empty-state">
-          <p className="empty-state__title">
-            {tab === 'open' ? 'No open decisions waiting' : 'No resolved reviews yet'}
-          </p>
-          <p className="empty-state__desc">
-            {tab === 'open'
-              ? 'Your knowledge study is settled. Any future contradiction or entity merge proposed by an agent will appear here.'
-              : 'Resolved decisions appear here with your recorded rationale and timestamp.'}
-          </p>
-        </div>
+        <EmptyState title={tab === 'open' ? 'No open decisions waiting' : 'No resolved reviews yet'}>
+          {tab === 'open'
+            ? 'Your knowledge study is settled. Any future contradiction or entity merge proposed by an agent will appear here.'
+            : 'Resolved decisions appear here with your recorded rationale and timestamp.'}
+        </EmptyState>
       ) : (
         <div className="review-list">
           {shown.map((rev) => {
@@ -232,16 +223,14 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
                     </div>
 
                     {errorByReview[rev.id] && (
-                      <div className="notice-banner notice-banner--ember" role="alert">
-                        {errorByReview[rev.id]}
-                      </div>
+                      <ErrorBanner>{errorByReview[rev.id]}</ErrorBanner>
                     )}
 
                     <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
                       <button
                         type="button"
                         className="btn btn--ember"
-                        disabled={disabled || busyId === rev.id}
+                        disabled={busyId === rev.id}
                         onClick={() => void handleResolve(rev)}
                       >
                         {busyId === rev.id ? 'Recording decision…' : 'Record decision & log audit'}
@@ -282,4 +271,4 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
       )}
     </div>
   );
-};
+});

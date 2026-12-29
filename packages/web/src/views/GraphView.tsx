@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { ClaimQuotes } from '../components/ClaimQuotes';
+import { indexById } from '../lib/records';
 import type { ClaimRecord, EntityRecord, GraphResponse, LinkRecord, SourceRecord } from '@vellum/core';
 import { vellumClient } from '../api/client';
 import { ENTITY_KINDS, getKindStyle } from '../lib/format';
-import { computeFitViewport, computeGraphLayout, type PositionedNode } from '../lib/graphLayout';
+import { computeFitViewport, graphLayout, type PositionedNode } from '../lib/graphLayout';
 import { IconClose } from '../components/Icons';
 import {
   ConfidenceMeter,
@@ -212,8 +214,7 @@ export const GraphView = React.memo(function GraphView({
   onOpenSource,
 }: GraphViewProps) {
   const compact = useSyncExternalStore(subscribeToWidth, isCompact);
-  const width = compact ? 560 : 1040;
-  const height = compact ? 780 : 660;
+  const { nodes: baseLayout, width, height } = graphLayout(graph, compact);
   const availableKinds = useMemo(() => {
     const set = new Set<string>(ENTITY_KINDS);
     for (const node of graph.nodes) {
@@ -243,10 +244,6 @@ export const GraphView = React.memo(function GraphView({
     });
   }, [availableKinds]);
 
-  const baseLayout = useMemo(
-    () => computeGraphLayout(graph.nodes, graph.edges, width, height),
-    [graph, width, height],
-  );
   const [nodes, setNodes] = useState(baseLayout);
   const initialViewport = useMemo(() => computeFitViewport(baseLayout, width, height), [baseLayout, width, height]);
   const [viewport, setViewport] = useState(initialViewport);
@@ -284,41 +281,39 @@ export const GraphView = React.memo(function GraphView({
       return;
     }
     const controller = new AbortController();
-    let active = true;
     void vellumClient
       .getEntity(spaceId, selectedEntityId, controller.signal)
       .then((res) => {
-        if (active && !controller.signal.aborted) setInspectorData(res);
+        if (!controller.signal.aborted) setInspectorData(res);
       })
       .catch(() => {
-        if (active && !controller.signal.aborted) setInspectorData(null);
+        if (!controller.signal.aborted) setInspectorData(null);
       });
-    return () => {
-      active = false;
-      controller.abort();
-    };
+    return () => controller.abort();
   }, [spaceId, selectedEntityId]);
 
   // Filtering and search depend on entity metadata, not drag coordinates.
-  const visibleNodes = useMemo(
-    () =>
-      baseLayout.filter((n) => {
-        if (!activeKinds.has(n.kind)) return false;
-        if (reviewFilter !== 'all' && n.reviewState !== reviewFilter) return false;
-        return true;
-      }),
-    [baseLayout, activeKinds, reviewFilter],
-  );
+  const { visibleNodes, visibleEdges, neighbors } = useMemo(() => {
+    const visibleNodes = graph.nodes.filter((node) =>
+      activeKinds.has(node.kind) && (reviewFilter === 'all' || node.reviewState === reviewFilter));
+    // Include each node itself so hovering an isolated node still highlights it.
+    const neighbors = new Map<string, Set<string>>();
+    for (const { id } of visibleNodes) neighbors.set(id, new Set([id]));
+    const visibleEdges: GraphResponse['edges'] = [];
+    for (const edge of graph.edges) {
+      const a = neighbors.get(edge.from);
+      const b = neighbors.get(edge.to);
+      if (!a || !b) continue;
+      a.add(edge.to);
+      b.add(edge.from);
+      visibleEdges.push(edge);
+    }
+    return { visibleNodes, visibleEdges, neighbors };
+  }, [graph, activeKinds, reviewFilter]);
 
-  const visibleIdSet = useMemo(() => new Set(visibleNodes.map((n) => n.id)), [visibleNodes]);
-  const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
-  const positioned = useMemo(() => nodes.filter((n) => visibleIdSet.has(n.id)), [nodes, visibleIdSet]);
-  const sourceById = useMemo(() => new Map(sources.map((s) => [s.id, s])), [sources]);
-
-  const visibleEdges = useMemo(
-    () => graph.edges.filter((e) => visibleIdSet.has(e.from) && visibleIdSet.has(e.to)),
-    [graph.edges, visibleIdSet],
-  );
+  const nodeMap = useMemo(() => indexById(nodes), [nodes]);
+  const positioned = useMemo(() => nodes.filter((n) => neighbors.has(n.id)), [nodes, neighbors]);
+  const sourceById = useMemo(() => indexById(sources), [sources]);
 
   // Bounding boxes for visible nodes and their labels so edge relation pills avoid collisions
   const nodeAvoidBoxes = useMemo<RectBox[]>(() => {
@@ -360,15 +355,7 @@ export const GraphView = React.memo(function GraphView({
   }, [visibleNodes, searchLower]);
 
   const focusNodeId = hoveredNodeId ?? selectedEntityId;
-  const connectedIds = useMemo(() => {
-    if (!focusNodeId) return null;
-    const set = new Set<string>([focusNodeId]);
-    for (const e of visibleEdges) {
-      if (e.from === focusNodeId) set.add(e.to);
-      if (e.to === focusNodeId) set.add(e.from);
-    }
-    return set;
-  }, [focusNodeId, visibleEdges]);
+  const connectedIds = focusNodeId ? neighbors.get(focusNodeId) : undefined;
 
   function toggleKind(kind: string) {
     setActiveKinds((prev) => {
@@ -493,18 +480,26 @@ export const GraphView = React.memo(function GraphView({
     if (e.type === 'pointerup' && g.node && !g.moved) onSelectEntity(g.node.id);
   }
 
+  // With labels enabled, hover changes paint only. Otherwise place just the focused labels.
+  const labelPositions = useMemo(() => {
+    if (!showEdgeLabels) return null;
+    return visibleEdges.map((edge) => {
+      const a = nodeMap.get(edge.from);
+      const b = nodeMap.get(edge.to);
+      return a && b && placeEdgeLabel(a, b, edge.relation, nodeAvoidBoxes);
+    });
+  }, [showEdgeLabels, visibleEdges, nodeMap, nodeAvoidBoxes]);
+
   // Panning changes only the parent transform. Keep the scene intact.
-  const edgeElements = useMemo(() => visibleEdges.map((edge) => {
+  const edgeElements = useMemo(() => visibleEdges.map((edge, i) => {
     const a = nodeMap.get(edge.from);
     const b = nodeMap.get(edge.to);
     if (!a || !b) return null;
     const isConnected =
       focusNodeId !== null && (edge.from === focusNodeId || edge.to === focusNodeId);
     const isDimmed = focusNodeId !== null && !isConnected;
-    const showPill = showEdgeLabels || isConnected;
-    const pillPos = showPill
-      ? placeEdgeLabel(a, b, edge.relation, nodeAvoidBoxes)
-      : null;
+    const pillPos = labelPositions ? labelPositions[i] :
+      isConnected && placeEdgeLabel(a, b, edge.relation, nodeAvoidBoxes);
 
     return (
       <g key={edge.id} className="graph-edge" style={{ opacity: isDimmed ? 0.16 : 1 }}>
@@ -547,13 +542,13 @@ export const GraphView = React.memo(function GraphView({
         )}
       </g>
     );
-  }), [visibleEdges, nodeMap, focusNodeId, showEdgeLabels, nodeAvoidBoxes, theme]);
+  }), [visibleEdges, nodeMap, focusNodeId, labelPositions, nodeAvoidBoxes, theme]);
 
   const nodeElements = useMemo(() => positioned.map((node) => {
     const isSelected = selectedEntityId === node.id;
     const isMatch = searchMatches.has(node.id);
     const isDimmed =
-      (connectedIds !== null && !connectedIds.has(node.id)) ||
+      (Boolean(focusNodeId) && !connectedIds?.has(node.id)) ||
       (searchLower.length > 0 && !isMatch && !isSelected);
     return (
       <GraphNode
@@ -568,7 +563,7 @@ export const GraphView = React.memo(function GraphView({
         onSelectEntity={onSelectEntity}
       />
     );
-  }), [positioned, theme, compact, selectedEntityId, searchMatches, connectedIds, searchLower, onSelectEntity]);
+  }), [positioned, theme, compact, selectedEntityId, searchMatches, focusNodeId, connectedIds, searchLower, onSelectEntity]);
 
   // Keep the quote cards and connection list out of hover, zoom and pan renders.
   const inspector = useMemo(() => {
@@ -658,21 +653,9 @@ export const GraphView = React.memo(function GraphView({
                     <p style={{ margin: 0, fontSize: '0.84rem', fontWeight: 500, lineHeight: 1.45 }}>
                       {claim.statement}
                     </p>
-                    {claim.quotes.map((q, qi) => (
-                      <div key={qi} className="quote-card">
-                        <p className="quote-card__text">“{q.quote}”</p>
-                        <div className="quote-card__meta">
-                          <span>Verbatim quote</span>
-                          <button
-                            type="button"
-                            className="quote-card__source-btn"
-                            onClick={() => onOpenSource(q.sourceId)}
-                          >
-                            {sourceById.get(q.sourceId)?.title ?? q.sourceId} →
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                    <ClaimQuotes claim={claim} sources={sourceById} onOpenSource={onOpenSource}>
+                      <span>Verbatim quote</span>
+                    </ClaimQuotes>
                   </div>
                 ))}
               </div>
@@ -685,40 +668,18 @@ export const GraphView = React.memo(function GraphView({
               Connections ({incomingLinks.length + outgoingLinks.length})
             </h3>
             <div className="hop-list">
-              {outgoingLinks.map((lnk) => {
-                const target = nodeMap.get(lnk.toEntityId);
+              {[outgoingLinks, incomingLinks].map((links, direction) => links.map((link) => {
+                const incoming = direction === 1;
+                const id = incoming ? link.fromEntityId : link.toEntityId;
+                const name = <strong>{nodeMap.get(id)?.name ?? id}</strong>;
+                const relation = <span className="hop-btn__rel">→ {link.relation}</span>;
                 return (
-                  <button
-                    key={lnk.id}
-                    type="button"
-                    className="hop-btn"
-                    onClick={() => hopToEntity(lnk.toEntityId)}
-                  >
-                    <span>
-                      <span className="hop-btn__rel">→ {lnk.relation}</span>{' '}
-                      <strong>{target?.name ?? lnk.toEntityId}</strong>
-                    </span>
+                  <button key={link.id} type="button" className="hop-btn" onClick={() => hopToEntity(id)}>
+                    <span>{incoming ? name : relation}{' '}{incoming ? relation : name}</span>
                     <span style={{ color: 'var(--slate-ink)', fontSize: '0.75rem' }}>Hop →</span>
                   </button>
                 );
-              })}
-              {incomingLinks.map((lnk) => {
-                const source = nodeMap.get(lnk.fromEntityId);
-                return (
-                  <button
-                    key={lnk.id}
-                    type="button"
-                    className="hop-btn"
-                    onClick={() => hopToEntity(lnk.fromEntityId)}
-                  >
-                    <span>
-                      <strong>{source?.name ?? lnk.fromEntityId}</strong>{' '}
-                      <span className="hop-btn__rel">→ {lnk.relation}</span>
-                    </span>
-                    <span style={{ color: 'var(--slate-ink)', fontSize: '0.75rem' }}>Hop →</span>
-                  </button>
-                );
-              })}
+              }))}
             </div>
           </div>
 

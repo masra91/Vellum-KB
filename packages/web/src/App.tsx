@@ -12,6 +12,7 @@ import type {
   ViewerOverviewResponse,
   WorkItem,
 } from '@vellum/core';
+import { errorMessage, isAbortError } from './lib/errors';
 import { vellumClient } from './api/client';
 import type { SessionInfo } from './data/syntheticFallback';
 import { AddSourceModal } from './components/AddSourceModal';
@@ -34,7 +35,7 @@ import {
 } from './components/Icons';
 import { LatticeMark } from './components/LatticeMark';
 import { SourceReaderDrawer } from './components/SourceReaderDrawer';
-import { EXTRACTION_LABELS, isFileSource } from './lib/sourceFiles';
+import { ErrorBanner } from './components/Feedback';
 import { useFocusTrap } from './lib/useFocusTrap';
 import { AuditView } from './views/AuditView';
 import { EntitiesClaimsView, type EntitiesClaimsTab } from './views/EntitiesClaimsView';
@@ -54,30 +55,32 @@ interface SpaceBundle {
   sourcesWithheld: number;
   entities: EntityRecord[];
   claims: ClaimRecord[];
-  reviews: ReviewRecord[];
+  openReviews: ReviewRecord[];
+  resolvedReviews: ReviewRecord[];
   queueStats: QueueStats;
   queueItems: WorkItem[];
   auditResult: AuditQueryResult;
 }
 
-const VALID_VIEWS: AppViewId[] = [
-  'overview',
-  'graph',
-  'search',
-  'sources',
-  'claims',
-  'reviews',
-  'queue',
-  'audit',
-  'signin',
-];
+const NAV_ITEMS = [
+  { id: 'overview', label: 'Overview', icon: <IconHome /> },
+  { id: 'graph', label: 'Knowledge Graph', icon: <IconGraph /> },
+  { id: 'search', label: 'Search', icon: <IconSearch /> },
+  { id: 'sources', label: 'Sources', icon: <IconSources /> },
+  { id: 'claims', label: 'Entities & Claims', icon: <IconClaims /> },
+  { id: 'reviews', label: 'Review Queue', icon: <IconReview /> },
+  { id: 'queue', label: 'Work Queue', icon: <IconQueue /> },
+  { id: 'audit', label: 'Audit Explorer', icon: <IconAudit /> },
+] as const;
+
+const VALID_VIEWS = new Set<string>([...NAV_ITEMS.map(({ id }) => id), 'signin']);
 
 function readHashRoute(): { view: AppViewId; tab?: EntitiesClaimsTab; entity?: string } {
   if (typeof window === 'undefined') return { view: 'overview' };
   const raw = window.location.hash.replace(/^#\/?/, '');
   if (!raw) return { view: 'overview' };
   const [pathPart, queryPart] = raw.split('?');
-  const view = VALID_VIEWS.includes(pathPart as AppViewId) ? (pathPart as AppViewId) : 'overview';
+  const view = VALID_VIEWS.has(pathPart) ? (pathPart as AppViewId) : 'overview';
   const params = new URLSearchParams(queryPart ?? '');
   const tabParam = params.get('tab');
   const tab: EntitiesClaimsTab | undefined =
@@ -86,12 +89,6 @@ function readHashRoute(): { view: AppViewId; tab?: EntitiesClaimsTab; entity?: s
       : undefined;
   const entity = params.get('entity') ?? undefined;
   return { view, tab, entity };
-}
-
-function isAbortError(err: unknown): boolean {
-  return err instanceof DOMException
-    ? err.name === 'AbortError'
-    : err instanceof Error && err.name === 'AbortError';
 }
 
 export const App: React.FC = () => {
@@ -111,7 +108,7 @@ export const App: React.FC = () => {
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [spaces, setSpaces] = useState<SpaceRecord[]>([]);
   const [spaceId, setSpaceId] = useState<string>('');
-  const [bundle, setBundle] = useState<SpaceBundle | null>(null);
+  const [loadedBundle, setBundle] = useState<SpaceBundle | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -124,7 +121,7 @@ export const App: React.FC = () => {
       : false,
   );
   const [markThinking, setMarkThinking] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, notify] = useState<string | null>(null);
   const [sessionGen, setSessionGen] = useState(0);
 
   const loadGenRef = useRef(0);
@@ -134,25 +131,14 @@ export const App: React.FC = () => {
   const sidebarRef = useRef<HTMLElement | null>(null);
   const mobileMenuBtnRef = useRef<HTMLButtonElement | null>(null);
 
-  useEffect(() => {
-    activeSpaceRef.current = spaceId;
-  }, [spaceId]);
-
-  const isCurrentSessionAndSpace = useCallback((expectedSessionGen: number, expectedSpaceId: string) => {
-    return (
-      sessionGenRef.current === expectedSessionGen &&
-      activeSpaceRef.current === expectedSpaceId &&
-      Boolean(expectedSpaceId)
-    );
-  }, []);
-
-  const notify = useCallback((msg: string) => {
-    setToast(msg);
-  }, []);
+  const isAuthenticated = Boolean(session?.authenticated && session.principal);
+  const bundle = isAuthenticated && loadedBundle?.spaceId === spaceId ? loadedBundle : null;
+  const spaceReady = Boolean(bundle);
+  const activeSpace = bundle?.overview.space ?? spaces.find((space) => space.spaceId === spaceId);
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 4000);
+    const t = setTimeout(() => notify(null), 4000);
     return () => clearTimeout(t);
   }, [toast]);
 
@@ -171,19 +157,23 @@ export const App: React.FC = () => {
 
   useFocusTrap(mobileNavOpen, sidebarRef);
 
+  const closeMobileNav = useCallback(() => {
+    setMobileNavOpen(false);
+    mobileMenuBtnRef.current?.focus();
+  }, []);
+
   // Escape closes mobile drawer and restores focus to mobile menu trigger
   useEffect(() => {
     if (!mobileNavOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        setMobileNavOpen(false);
-        mobileMenuBtnRef.current?.focus();
+        closeMobileNav();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [mobileNavOpen]);
+  }, [mobileNavOpen, closeMobileNav]);
 
   const loadSpaceData = useCallback(async (targetSpaceId: string) => {
     if (!targetSpaceId) return;
@@ -212,6 +202,11 @@ export const App: React.FC = () => {
         return;
       }
 
+      const openReviews: ReviewRecord[] = [];
+      const resolvedReviews: ReviewRecord[] = [];
+      for (const review of reviews) {
+        (review.status === 'open' ? openReviews : resolvedReviews).push(review);
+      }
       setBundle({
         spaceId: targetSpaceId,
         overview,
@@ -220,7 +215,8 @@ export const App: React.FC = () => {
         sourcesWithheld: srcRes.withheldCount,
         entities: entRes.entities,
         claims: clmRes.claims,
-        reviews,
+        openReviews,
+        resolvedReviews,
         queueStats: queueRes.stats,
         queueItems: queueRes.items,
         auditResult,
@@ -229,18 +225,17 @@ export const App: React.FC = () => {
       if (gen !== loadGenRef.current || controller.signal.aborted || isAbortError(err)) {
         return;
       }
-      setLoadError(err instanceof Error ? err.message : 'Unable to load space data from server.');
+      setLoadError(errorMessage(err, 'Unable to load space data from server.'));
     }
   }, []);
 
   // Bootstrap session + spaces ONCE (space bundle is loaded by the single effect below)
   useEffect(() => {
     const controller = new AbortController();
-    let active = true;
     void (async () => {
       try {
         const sess = await vellumClient.initSession(controller.signal);
-        if (!active) return;
+        if (controller.signal.aborted) return;
 
         if (!sess.authenticated || !sess.principal) {
           setSession(sess);
@@ -252,24 +247,22 @@ export const App: React.FC = () => {
         }
 
         const spList = await vellumClient.listSpaces(controller.signal);
-        if (!active) return;
+        if (controller.signal.aborted) return;
 
         const firstId = spList.some((s) => s.spaceId === 'personal-lab')
           ? 'personal-lab'
           : (spList[0]?.spaceId ?? '');
         setSpaces(spList);
+        activeSpaceRef.current = firstId;
         setSpaceId(firstId);
         setSession(sess);
       } catch (err) {
-        if (!active || isAbortError(err)) return;
-        setLoadError(err instanceof Error ? err.message : 'Unable to initialize Vellum session.');
+        if (controller.signal.aborted || isAbortError(err)) return;
+        setLoadError(errorMessage(err, 'Unable to initialize Vellum session.'));
       }
     })();
 
-    return () => {
-      active = false;
-      controller.abort();
-    };
+    return () => controller.abort();
   }, []);
 
   // Single deduplicated space loader: triggers once on initial auth+spaceId and whenever spaceId switches
@@ -312,14 +305,14 @@ export const App: React.FC = () => {
   useLayoutEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        if (!session?.authenticated || bundle?.spaceId !== spaceId || addSourceOpen || readerSourceId || mobileNavOpen) return;
+        if (!spaceReady || addSourceOpen || readerSourceId || mobileNavOpen) return;
         e.preventDefault();
         setPaletteOpen((open) => !open);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [session?.authenticated, bundle, spaceId, addSourceOpen, readerSourceId, mobileNavOpen]);
+  }, [spaceReady, addSourceOpen, readerSourceId, mobileNavOpen]);
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -348,6 +341,22 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  // Invalidate old requests immediately, before the next space's effects run.
+  const resetSpace = useCallback((nextId: string) => {
+    loadAbortRef.current?.abort();
+    loadAbortRef.current = null;
+    loadGenRef.current += 1;
+    activeSpaceRef.current = nextId;
+    setSpaceId(nextId);
+    setBundle(null);
+    setLoadError(null);
+    setReaderSourceId(null);
+    setPaletteOpen(false);
+    setAddSourceOpen(false);
+    setSearchSeed('');
+    notify(null);
+  }, []);
+
   const handleSignOut = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
     const res = await vellumClient.logout();
     if (!res.ok) {
@@ -356,24 +365,10 @@ export const App: React.FC = () => {
       return { ok: false, error: errMsg };
     }
 
-    // Abort & invalidate any in-flight fetches and purge ALL cached private data
-    loadAbortRef.current?.abort();
-    loadAbortRef.current = null;
-    loadGenRef.current += 1;
     sessionGenRef.current += 1;
-    activeSpaceRef.current = '';
     setSessionGen(sessionGenRef.current);
-
     setSpaces([]);
-    setSpaceId('');
-    setBundle(null);
-    setLoadError(null);
-    setSelectedEntityId(null);
-    setReaderSourceId(null);
-    setPaletteOpen(false);
-    setAddSourceOpen(false);
-    setMobileNavOpen(false);
-    setSearchSeed('');
+    resetSpace('');
 
     setSession((prev) =>
       prev
@@ -392,7 +387,7 @@ export const App: React.FC = () => {
         : 'Signed out of standalone synthetic session.',
     );
     return { ok: true };
-  }, [navigate, notify]);
+  }, [navigate, resetSpace]);
 
   const handleSelectSearchHit = useCallback(
     (hit: SearchHitItem) => {
@@ -417,63 +412,58 @@ export const App: React.FC = () => {
   const openAddSource = useCallback(() => setAddSourceOpen(true), []);
   const jumpToReviews = useCallback(() => navigate('reviews'), [navigate]);
 
+  const closePalette = useCallback(() => setPaletteOpen(false), []);
+  const closeAddSource = useCallback(() => setAddSourceOpen(false), []);
+  const closeReader = useCallback(() => setReaderSourceId(null), []);
+  const openFullSearch = useCallback((query: string) => {
+    setSearchSeed(query);
+    navigate('search');
+  }, [navigate]);
+
+  // Each mutation retains the session and space in which it was started.
+  const isCurrent = useCallback(
+    () => Boolean(spaceId) && sessionGenRef.current === sessionGen && activeSpaceRef.current === spaceId,
+    [sessionGen, spaceId],
+  );
+  const onMutationError = useCallback((message: string) => {
+    if (isCurrent()) notify(message);
+  }, [isCurrent]);
+  const onMutationSuccess = useCallback((message: string) => {
+    if (!isCurrent()) return;
+    void loadSpaceData(spaceId);
+    notify(message);
+  }, [isCurrent, loadSpaceData, spaceId]);
+
   function changeSpace(nextId: string) {
-    activeSpaceRef.current = nextId;
-    setSpaceId(nextId);
-    setSelectedEntityId(null);
-    setReaderSourceId(null);
-    setPaletteOpen(false);
-    setAddSourceOpen(false);
-    setSearchSeed('');
-    setToast(null);
+    if (nextId === spaceId) return;
+    resetSpace(nextId);
     navigate(view);
   }
 
-  const isAuthenticated = Boolean(session?.authenticated && session.principal);
-  const spaceReady = Boolean(isAuthenticated && bundle && bundle.spaceId === spaceId);
-  const openReviews = useMemo(
-    () => spaceReady && bundle ? bundle.reviews.filter((r) => r.status === 'open') : [],
-    [spaceReady, bundle],
-  );
-  const activeSpace = spaceReady ? bundle?.overview.space : spaces.find((s) => s.spaceId === spaceId);
-  const deadLetterCount = spaceReady ? (bundle?.queueStats.deadLetter ?? 0) : 0;
-  const activeQueueCount = spaceReady
-    ? (bundle?.queueStats.queued ?? 0) + (bundle?.queueStats.leased ?? 0)
-    : 0;
+  const ocrWork = useMemo(() => readerSourceId ? bundle?.queueItems.find((item) =>
+    item.type === 'extract_text' && item.inputRefs.includes(readerSourceId) &&
+    (item.status === 'queued' || item.status === 'leased')) : undefined, [bundle, readerSourceId]);
 
-  const navItems: Array<{
-    id: AppViewId;
-    label: string;
-    icon: React.ReactNode;
-    badge?: { text: string; tone: 'ember' | 'oxide' | 'neutral' };
-  }> = [
-    { id: 'overview', label: 'Overview', icon: <IconHome /> },
-    { id: 'graph', label: 'Knowledge Graph', icon: <IconGraph /> },
-    { id: 'search', label: 'Search', icon: <IconSearch /> },
-    { id: 'sources', label: 'Sources', icon: <IconSources /> },
-    { id: 'claims', label: 'Entities & Claims', icon: <IconClaims /> },
-    {
-      id: 'reviews',
-      label: 'Review Queue',
-      icon: <IconReview />,
-      badge:
-        openReviews.length > 0
-          ? { text: String(openReviews.length), tone: 'ember' }
-          : undefined,
-    },
-    {
-      id: 'queue',
-      label: 'Work Queue',
-      icon: <IconQueue />,
-      badge:
-        deadLetterCount > 0
-          ? { text: `${deadLetterCount} DLQ`, tone: 'oxide' }
-          : activeQueueCount > 0
-            ? { text: String(activeQueueCount), tone: 'neutral' }
-            : undefined,
-    },
-    { id: 'audit', label: 'Audit Explorer', icon: <IconAudit /> },
-  ];
+  const reviewCount = bundle?.openReviews.length ?? 0;
+  const queue = bundle?.queueStats;
+  const activeCount = queue ? queue.queued + queue.leased : 0;
+  const navItems = useMemo(() => NAV_ITEMS.map((item) => {
+    let badge;
+    if (item.id === 'reviews' && reviewCount > 0) {
+      badge = <span className="nav-badge nav-badge--ember">{reviewCount}</span>;
+    } else if (item.id === 'queue' && queue) {
+      if (queue.deadLetter > 0) badge = <span className="nav-badge nav-badge--oxide">{`${queue.deadLetter} DLQ`}</span>;
+      else if (activeCount > 0) badge = <span className="nav-badge nav-badge--neutral">{activeCount}</span>;
+    }
+    return (
+      <button key={item.id} type="button" className="nav-item" disabled={!isAuthenticated}
+        aria-current={isAuthenticated && view === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}>
+        <span className="nav-item__icon">{item.icon}</span>
+        <span className="nav-item__label">{item.label}</span>
+        {badge}
+      </button>
+    );
+  }), [isAuthenticated, view, navigate, reviewCount, queue, activeCount]);
 
   const displayName = session?.principal?.displayName ?? 'Signed Out';
   const initials = isAuthenticated
@@ -490,10 +480,7 @@ export const App: React.FC = () => {
       {mobileNavOpen && (
         <div
           className="mobile-drawer-backdrop"
-          onClick={() => {
-            setMobileNavOpen(false);
-            mobileMenuBtnRef.current?.focus();
-          }}
+          onClick={closeMobileNav}
           aria-hidden="true"
         />
       )}
@@ -510,7 +497,7 @@ export const App: React.FC = () => {
         aria-hidden={isMobileViewport && !mobileNavOpen ? true : undefined}
       >
         <div className="sidebar__wmark" aria-hidden="true">
-          <LatticeMark size={136} depth={3} strokeWidths={[0.6, 0.55, 0.5]} crosshair core="none" />
+          <LatticeMark size={136} watermark />
         </div>
 
         <div className="sidebar__brand">
@@ -519,13 +506,7 @@ export const App: React.FC = () => {
             className="sidebar__brand-btn"
             onClick={() => navigate(isAuthenticated ? 'overview' : 'signin')}
           >
-            <LatticeMark
-              size={28}
-              depth={2}
-              stroke="var(--viridian)"
-              working
-              thinking={markThinking}
-            />
+            <LatticeMark size={28} stroke="var(--viridian)" thinking={markThinking} />
             <span>
               <span className="sidebar__wordmark">Vellum</span>
               <span className="sidebar__sub">Knowledge Study</span>
@@ -535,10 +516,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="icon-btn sidebar__close-mobile"
-            onClick={() => {
-              setMobileNavOpen(false);
-              mobileMenuBtnRef.current?.focus();
-            }}
+            onClick={closeMobileNav}
             aria-label="Close navigation menu"
           >
             <IconClose size={16} />
@@ -576,24 +554,7 @@ export const App: React.FC = () => {
 
         {/* Navigation Links (quiet full-row fill, stronger weight, aria-current="page") */}
         <nav className="sidebar__nav" aria-label="Views">
-          {navItems.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className="nav-item"
-              disabled={!isAuthenticated}
-              aria-current={isAuthenticated && view === item.id ? 'page' : undefined}
-              onClick={() => navigate(item.id)}
-            >
-              <span className="nav-item__icon">{item.icon}</span>
-              <span className="nav-item__label">{item.label}</span>
-              {item.badge && (
-                <span className={`nav-badge nav-badge--${item.badge.tone}`}>
-                  {item.badge.text}
-                </span>
-              )}
-            </button>
-          ))}
+          {navItems}
         </nav>
 
         {/* Footer: Mode Pill + Account/Sign-In + Theme Toggle */}
@@ -700,11 +661,7 @@ export const App: React.FC = () => {
 
         <main className={`main-content ${view === 'graph' && isAuthenticated ? 'main-content--wide' : ''}`}>
           {loadError && (
-            <div
-              className="notice-banner notice-banner--ember"
-              role="alert"
-              style={{ marginBottom: 16, justifyContent: 'space-between', alignItems: 'center' }}
-            >
+            <ErrorBanner style={{ marginBottom: 16, justifyContent: 'space-between', alignItems: 'center' }}>
               <span>{loadError}</span>
               {spaceId && isAuthenticated && (
                 <button
@@ -715,23 +672,16 @@ export const App: React.FC = () => {
                   Retry
                 </button>
               )}
-            </div>
+            </ErrorBanner>
           )}
 
-          {!session ? (
-            <div className="empty-state" style={{ paddingTop: 96 }}>
-              <LatticeMark size={40} depth={2} stroke="var(--viridian)" working />
-              <p className="empty-state__title">Opening your study…</p>
-            </div>
-          ) : !isAuthenticated ? (
+          {session && (!isAuthenticated || view === 'signin') ? (
             <SignInView session={session} onNotify={notify} onSignOut={handleSignOut} />
-          ) : view === 'signin' ? (
-            <SignInView session={session} onNotify={notify} onSignOut={handleSignOut} />
-          ) : !spaceReady || !bundle ? (
+          ) : !session || !bundle ? (
             <div className="empty-state" style={{ paddingTop: 96 }}>
-              <LatticeMark size={40} depth={2} stroke="var(--viridian)" working />
+              <LatticeMark size={40} stroke="var(--viridian)" />
               <p className="empty-state__title">
-                {spaceId ? `Loading ${activeSpace?.name ?? spaceId}…` : 'No accessible spaces found'}
+                {!session ? 'Opening your study…' : spaceId ? `Loading ${activeSpace?.name ?? spaceId}…` : 'No accessible spaces found'}
               </p>
             </div>
           ) : (
@@ -740,9 +690,9 @@ export const App: React.FC = () => {
                 <OverviewView
                   overview={bundle.overview}
                   graph={bundle.graph}
-                  openReviews={openReviews}
+                  openReviews={bundle.openReviews}
                   theme={theme}
-                  displayName={session.principal!.displayName}
+                  displayName={displayName}
                   onNavigate={navigate}
                   onSelectEntityInGraph={inspectEntity}
                   onOpenAddSource={openAddSource}
@@ -794,18 +744,11 @@ export const App: React.FC = () => {
                 <ReviewsView
                   key={`${sessionGen}:${spaceId}`}
                   spaceId={spaceId}
-                  reviews={bundle.reviews}
-                  disabled={!spaceReady}
+                  openList={bundle.openReviews}
+                  resolvedList={bundle.resolvedReviews}
                   onOpenSource={setReaderSourceId}
-                  onError={(msg) => {
-                    if (!isCurrentSessionAndSpace(sessionGen, spaceId)) return;
-                    notify(msg);
-                  }}
-                  onResolved={(_revId, auditId) => {
-                    if (!isCurrentSessionAndSpace(sessionGen, spaceId)) return;
-                    void loadSpaceData(spaceId);
-                    notify(`Decision recorded & logged to Audit Explorer (${auditId}).`);
-                  }}
+                  onError={onMutationError}
+                  onSuccess={onMutationSuccess}
                 />
               )}
 
@@ -815,16 +758,8 @@ export const App: React.FC = () => {
                   spaceId={spaceId}
                   stats={bundle.queueStats}
                   items={bundle.queueItems}
-                  disabled={!spaceReady}
-                  onError={(msg) => {
-                    if (!isCurrentSessionAndSpace(sessionGen, spaceId)) return;
-                    notify(msg);
-                  }}
-                  onRequeued={(wrkId, auditId) => {
-                    if (!isCurrentSessionAndSpace(sessionGen, spaceId)) return;
-                    void loadSpaceData(spaceId);
-                    notify(`Requeued ${wrkId} and logged audit entry ${auditId}.`);
-                  }}
+                  onError={onMutationError}
+                  onSuccess={onMutationSuccess}
                 />
               )}
 
@@ -846,12 +781,9 @@ export const App: React.FC = () => {
         open={paletteOpen && spaceReady}
         spaceId={spaceId}
         spaceName={activeSpace?.name ?? spaceId}
-        onClose={() => setPaletteOpen(false)}
+        onClose={closePalette}
         onSelectHit={handleSelectSearchHit}
-        onOpenFullSearch={(q) => {
-          setSearchSeed(q);
-          navigate('search');
-        }}
+        onOpenFullSearch={openFullSearch}
       />
 
       <AddSourceModal
@@ -859,41 +791,20 @@ export const App: React.FC = () => {
         open={addSourceOpen && spaceReady}
         spaceId={spaceId}
         spaceName={activeSpace?.name ?? spaceId}
-        disabled={!spaceReady}
-        onClose={() => setAddSourceOpen(false)}
-        onError={(msg) => {
-          if (!isCurrentSessionAndSpace(sessionGen, spaceId)) return;
-          notify(msg);
-        }}
-        onCreated={({ source, workItemId, workItemType }) => {
-          if (!isCurrentSessionAndSpace(sessionGen, spaceId)) return;
-          void loadSpaceData(spaceId);
-          const { title, extractionStatus } = source;
-          if (isFileSource(source)) {
-            const state = source.status === 'pending_review' ? 'Pending review'
-              : extractionStatus ? EXTRACTION_LABELS[extractionStatus] : 'Original saved';
-            const queued = workItemType === 'extract_text' || extractionStatus === 'needs_ocr'
-              ? 'agent OCR' : 'entity and claim extraction';
-            notify(`Uploaded “${title}”. ${state}${workItemId ? ` · ${queued} queued (${workItemId})` : ''}.`);
-            return;
-          }
-          notify(
-            workItemId
-              ? `Saved immutable source “${title}” & queued extraction (${workItemId}).`
-              : `Saved immutable source “${title}”.`,
-          );
-        }}
+        onClose={closeAddSource}
+        onError={onMutationError}
+        onSuccess={onMutationSuccess}
       />
 
-      <SourceReaderDrawer
-        key={`source-reader:${sessionGen}:${spaceId}`}
-        spaceId={spaceId}
-        sourceId={spaceReady ? readerSourceId : null}
-        ocrWork={readerSourceId && spaceReady ? bundle?.queueItems.find((item) =>
-          item.type === 'extract_text' && item.inputRefs.includes(readerSourceId) &&
-          (item.status === 'queued' || item.status === 'leased')) : undefined}
-        onClose={() => setReaderSourceId(null)}
-      />
+      {bundle && readerSourceId && (
+        <SourceReaderDrawer
+          key={`${sessionGen}:${spaceId}:${readerSourceId}`}
+          spaceId={spaceId}
+          sourceId={readerSourceId}
+          ocrWork={ocrWork}
+          onClose={closeReader}
+        />
+      )}
 
       {toast && (
         <div className="toast" role="status" aria-live="polite">
