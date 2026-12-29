@@ -1,0 +1,86 @@
+Feature: MCP and HTTP contracts
+  Connected agents and browser clients can discover the service and use only the capabilities they have been granted.
+
+  Background:
+    Given the service hosts a private library
+
+  Scenario: An authenticated agent discovers the complete capability catalog
+    When the agent requests the MCP tool catalog
+    Then exactly the 22 advertised library capabilities are available
+
+  Scenario Outline: Search refuses <input> over <interface>
+    When the owner submits a search with <input> over <interface>
+    Then the client receives a validation error without search results
+
+    Examples:
+      | input                  | interface |
+      | "an unknown field"     | MCP       |
+      | "an unknown field"     | REST      |
+      | "a blank query"        | MCP       |
+      | "a blank query"        | REST      |
+      | "an oversized query"   | MCP       |
+      | "an oversized query"   | REST      |
+      | "a zero page limit"    | MCP       |
+      | "a zero page limit"    | REST      |
+      | "an excessive limit"   | MCP       |
+      | "an excessive limit"   | REST      |
+
+  Scenario Outline: Private requests fail closed over <interface>
+    When an anonymous caller requests library data over <interface>
+    Then the service requires authentication
+    When a read-only caller attempts to write, read original passages and inspect the audit log over <interface>
+    Then all three operations are denied
+    When callers outside the tenant or the granted library request private data over <interface>
+    Then their responses match requests for missing data
+
+    Examples:
+      | interface |
+      | MCP       |
+      | REST      |
+
+  Scenario Outline: A single signed grant downloads <file> as <disposition>
+    Given the owner has requested a signed grant for <file>
+    When the recipient downloads the original with a single grant and <preference>
+    Then the exact original bytes are returned as <disposition>
+    And the response prevents caching and MIME sniffing
+
+    Examples:
+      | file    | preference          | disposition |
+      | image   | "no preference"     | attachment  |
+      | image   | "inline preference" | inline      |
+      | text    | "inline preference" | attachment  |
+
+  Scenario Outline: A signed download fails with <problem>
+    Given the owner has requested a signed grant for text
+    When the recipient attempts a download with <problem>
+    Then the service requires authentication
+
+    Examples:
+      | problem                 |
+      | "a tampered grant"      |
+      | "an expired grant"      |
+      | "a different library"   |
+      | "a different file"      |
+      | "two copies of the grant" |
+
+  Scenario: Clients can discover the running service and its OAuth endpoints
+    When an anonymous client probes the service and opens the OAuth discovery documents
+    Then the service reports that it is running
+    And the documents identify the protected MCP resource and authorization endpoints
+
+  Scenario: Browser writes require CSRF proof
+    Given the owner has an authenticated browser session
+    When the browser submits a source without CSRF proof
+    Then the write is refused
+    When the browser submits the source with same-origin CSRF proof
+    Then the source is accepted
+
+  Scenario Outline: Search refuses an unusable continuation over <interface>
+    Given the owner has a continuation for a search with more results
+    When the owner uses a malformed continuation or reuses it under a different grant over <interface>
+    Then both continuation requests fail cleanly
+
+    Examples:
+      | interface |
+      | MCP       |
+      | REST      |

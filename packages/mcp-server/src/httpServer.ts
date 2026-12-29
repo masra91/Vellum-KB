@@ -698,6 +698,8 @@ async function handleApiRequest(
       return;
     }
     const params = url.searchParams;
+    const allowed = ['q', 'kinds', 'currentOnly', 'sortBy', 'limit', 'cursor', 'since', 'until'];
+    if ([...params.keys()].some(key => !allowed.includes(key))) throw new HttpError(400, 'Invalid search parameter');
     const kinds = params.get('kinds')?.split(',').map(k => k.trim()).filter(Boolean);
     const invalid = kinds?.find(k => !VALID_SEARCH_KINDS.has(k));
     if (invalid) throw new HttpError(400, `Invalid search kind: '${invalid}'`);
