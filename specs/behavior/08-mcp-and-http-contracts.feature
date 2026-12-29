@@ -50,6 +50,18 @@ Feature: MCP and HTTP contracts
       | image   | "inline preference" | inline      |
       | text    | "inline preference" | attachment  |
 
+  Scenario: A signed download grant is reusable until its five-minute lifetime ends
+    Given the owner has requested a signed grant for text
+    Then the grant lasts five minutes
+    When the recipient downloads the original with a single grant and "no preference"
+    Then the exact original bytes are returned as attachment
+    And the response prevents caching and MIME sniffing
+    When the recipient reuses the same grant just before it expires
+    Then the exact original bytes are returned as attachment
+    And the response prevents caching and MIME sniffing
+    When the recipient reuses the same grant once its lifetime has ended
+    Then the service requires authentication
+
   Scenario Outline: A signed download fails with <problem>
     Given the owner has requested a signed grant for text
     When the recipient attempts a download with <problem>
@@ -67,6 +79,11 @@ Feature: MCP and HTTP contracts
     When an anonymous client probes the service and opens the OAuth discovery documents
     Then the service reports that it is running
     And the documents identify the protected MCP resource and authorization endpoints
+
+  Scenario: The health check reports liveness while backing-store reads fail
+    Given reads from the backing store are failing
+    When an anonymous client checks the service health
+    Then the service reports that it is running
 
   Scenario: Browser writes require CSRF proof
     Given the owner has an authenticated browser session
