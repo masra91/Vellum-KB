@@ -50,27 +50,13 @@ const ownerPrincipal: PrincipalContext = {
 };
 
 const readerPrincipal: PrincipalContext = {
-  tenantId: TENANT_ID,
-  principalId: 'principal_reader',
-  displayName: 'Read-Only Agent',
-  authMethod: 'api_token',
-  connectionId: 'conn_reader',
-  allowedSpaces: [SPACE_MAIN],
-  scopes: ['read'],
-  maxSensitivity: 'internal',
-  trustedDirectAdd: false,
+  tenantId: TENANT_ID, principalId: 'principal_reader', displayName: 'Read-Only Agent', authMethod: 'api_token',
+  connectionId: 'conn_reader', allowedSpaces: [SPACE_MAIN], scopes: ['read'],
+  maxSensitivity: 'internal', trustedDirectAdd: false,
 };
-
 const workerPrincipal: PrincipalContext = {
-  tenantId: TENANT_ID,
-  principalId: 'principal_worker',
-  displayName: 'Queue Worker Agent',
-  authMethod: 'api_token',
-  connectionId: 'conn_worker',
-  allowedSpaces: [SPACE_MAIN],
-  scopes: ['read', 'read_sources', 'queue_work'],
-  maxSensitivity: 'internal',
-  trustedDirectAdd: false,
+  ...readerPrincipal, principalId: 'principal_worker', displayName: 'Queue Worker Agent',
+  connectionId: 'conn_worker', scopes: ['read', 'read_sources', 'queue_work'],
 };
 
 interface JsonRpcResponse<T = unknown> {
@@ -92,24 +78,38 @@ describe('@vellum/mcp-server live HTTP integration', () => {
   let server: StartedVellumServer;
   let staticDir: string;
 
+  const spacePath = '/api/spaces/' + SPACE_MAIN;
+  const sources = spacePath + '/sources';
+  const authHeaders = (token: string) => ({ Authorization: `Bearer ${token}` });
+  const get = (path: string, token = OWNER_TOKEN) => fetch(server.url + path, { headers: authHeaders(token) });
+  const main = (path: string, token = OWNER_TOKEN) => get(spacePath + path, token);
+  function post(path: string, body: object | string, extra: Record<string, string> = {}, token: string | null = OWNER_TOKEN) {
+    return fetch(server.url + path, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(path === '/mcp' && { Accept: 'application/json, text/event-stream' }),
+        ...(token !== null && authHeaders(token)),
+        ...extra,
+      },
+      body: typeof body === 'string' ? body : JSON.stringify(body),
+    });
+  }
+  const listTools = { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} };
+
   async function mcpRequest<T = unknown>(
     token: string,
     method: string,
     params: Record<string, unknown> = {},
     id = 1,
   ): Promise<{ status: number; headers: Headers; body: JsonRpcResponse<T> }> {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Accept: 'application/json, text/event-stream',
-      Authorization: `Bearer ${token}`,
-    };
-    const res = await fetch(`${server.url}/mcp`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
-    });
+    const res = await post('/mcp', { jsonrpc: '2.0', id, method, params }, {}, token);
     const body = (await res.json()) as JsonRpcResponse<T>;
     return { status: res.status, headers: res.headers, body };
+  }
+
+  function toolRequest(token: string, name: VellumMcpToolName, args: Record<string, unknown>) {
+    return mcpRequest<McpToolCallResult>(token, 'tools/call', { name, arguments: { spaceId: SPACE_MAIN, ...args } });
   }
 
   async function callMcpTool<T = unknown>(
@@ -117,10 +117,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
     name: VellumMcpToolName,
     args: Record<string, unknown> = {},
   ): Promise<{ isError: boolean; data: T }> {
-    const { status, body } = await mcpRequest<McpToolCallResult>(token, 'tools/call', {
-      name,
-      arguments: { spaceId: SPACE_MAIN, ...args },
-    });
+    const { status, body } = await toolRequest(token, name, args);
     expect(status).toBe(200);
     expect(body.error).toBeUndefined();
     const result = body.result!;
@@ -137,146 +134,61 @@ describe('@vellum/mcp-server live HTTP integration', () => {
     const member = ({ principalId, maxSensitivity }: PrincipalContext, role: 'owner' | 'reader' | 'worker') =>
       ({ principalId, role, maxSensitivity, addedAt: now, addedBy: ownerPrincipal.principalId });
     const owner = member(ownerPrincipal, 'owner');
+    const space = {
+      tenantId: TENANT_ID, ownerId: ownerPrincipal.principalId, visibility: 'private' as const,
+      createdAt: now, updatedAt: now,
+    };
     const main = new Partition({
-      tenantId: TENANT_ID,
-      spaceId: SPACE_MAIN,
-      name: 'Main Research Vault',
-      description: 'Primary test space',
-      ownerId: ownerPrincipal.principalId,
-      visibility: 'private',
-      defaultSensitivity: 'internal',
-      members: [owner, member(readerPrincipal, 'reader'), member(workerPrincipal, 'worker')],
-      headSequence: 1,
-      indexSequence: 1,
-      createdAt: now,
-      updatedAt: now,
+      ...space, spaceId: SPACE_MAIN, name: 'Main Research Vault', description: 'Primary test space',
+      defaultSensitivity: 'internal', members: [owner, member(readerPrincipal, 'reader'), member(workerPrincipal, 'worker')],
+      headSequence: 1, indexSequence: 1,
     });
-
     const journal = new Partition({
-      tenantId: TENANT_ID,
-      spaceId: SPACE_PRIVATE,
-      name: 'Private Journal',
-      ownerId: ownerPrincipal.principalId,
-      visibility: 'private',
-      defaultSensitivity: 'confidential',
-      members: [owner],
-      headSequence: 0,
-      indexSequence: 0,
-      createdAt: now,
-      updatedAt: now,
+      ...space, spaceId: SPACE_PRIVATE, name: 'Private Journal', defaultSensitivity: 'confidential',
+      members: [owner], headSequence: 0, indexSequence: 0,
     });
 
+    const seed = { ...main.key, createdAt: now };
+    const rawContent = 'Vellum keeps zero LLM calls on the server and enforces verbatim quotes.';
     main.saveSource({
       source: {
-        tenantId: TENANT_ID,
-        spaceId: SPACE_MAIN,
-        id: 'src_seed_1',
-        title: 'Architecture Note',
-        kind: 'note',
-        origin: 'seed',
-        sensitivity: 'internal',
-        status: 'accepted',
-        authoredByAgent: false,
-        addedBy: ownerPrincipal.principalId,
-        connectionId: ownerPrincipal.connectionId,
-        contentHash: 'abc123',
-        byteLength: 74,
-        blobRef: 'blobs/src_seed_1.txt',
-        preview: 'Vellum keeps zero LLM calls on the server and enforces verbatim quotes.',
-        createdAt: now,
+        ...seed, id: 'src_seed_1', title: 'Architecture Note', kind: 'note', origin: 'seed',
+        sensitivity: 'internal', status: 'accepted', authoredByAgent: false,
+        addedBy: ownerPrincipal.principalId, connectionId: ownerPrincipal.connectionId,
+        contentHash: 'abc123', byteLength: 74, blobRef: 'blobs/src_seed_1.txt', preview: rawContent,
       },
-      rawContent: 'Vellum keeps zero LLM calls on the server and enforces verbatim quotes.',
+      rawContent,
     });
 
-    main.saveEntity({
-      tenantId: TENANT_ID,
-      spaceId: SPACE_MAIN,
-      id: 'ent_vellum',
-      kind: 'system',
-      name: 'Vellum',
-      aliases: ['Vellum KB'],
-      summary: 'MCP-only knowledge base with mandatory audit trail.',
-      tags: ['architecture'],
-      sensitivity: 'internal',
-      confidence: 0.99,
-      reviewState: 'reviewed',
+    const reviewed = {
+      ...seed, updatedAt: now, sensitivity: 'internal' as const, reviewState: 'reviewed' as const,
       derivedFrom: ['src_seed_1'],
-      createdAt: now,
-      updatedAt: now,
-      version: 1,
-    });
-
+    };
     main.saveEntity({
-      tenantId: TENANT_ID,
-      spaceId: SPACE_MAIN,
-      id: 'ent_azure',
-      kind: 'infrastructure',
-      name: 'Azure Table Storage',
-      aliases: [],
-      summary: 'Partitioned ACID EGT backing store.',
-      tags: ['storage'],
-      sensitivity: 'internal',
-      confidence: 0.95,
-      reviewState: 'reviewed',
-      derivedFrom: ['src_seed_1'],
-      createdAt: now,
-      updatedAt: now,
-      version: 1,
+      ...reviewed, id: 'ent_vellum', kind: 'system', name: 'Vellum', aliases: ['Vellum KB'],
+      summary: 'MCP-only knowledge base with mandatory audit trail.', tags: ['architecture'], confidence: 0.99, version: 1,
     });
-
+    main.saveEntity({
+      ...reviewed, id: 'ent_azure', kind: 'infrastructure', name: 'Azure Table Storage', aliases: [],
+      summary: 'Partitioned ACID EGT backing store.', tags: ['storage'], confidence: 0.95, version: 1,
+    });
     main.saveClaim({
-      tenantId: TENANT_ID,
-      spaceId: SPACE_MAIN,
-      id: 'clm_zero_llm',
-      subjectEntityId: 'ent_vellum',
-      statement: 'Vellum keeps zero LLM calls on the server.',
-      status: 'fact',
-      confidence: 0.99,
-      sensitivity: 'internal',
-      reviewState: 'reviewed',
-      quotes: [
-        {
-          sourceId: 'src_seed_1',
-          quote: 'Vellum keeps zero LLM calls on the server',
-        },
-      ],
-      derivedFrom: ['src_seed_1'],
-      relatedEntityIds: ['ent_azure'],
-      createdByConnection: ownerPrincipal.connectionId,
-      createdAt: now,
-      updatedAt: now,
+      ...reviewed, id: 'clm_zero_llm', subjectEntityId: 'ent_vellum',
+      statement: 'Vellum keeps zero LLM calls on the server.', status: 'fact', confidence: 0.99,
+      quotes: [{ sourceId: 'src_seed_1', quote: 'Vellum keeps zero LLM calls on the server' }],
+      relatedEntityIds: ['ent_azure'], createdByConnection: ownerPrincipal.connectionId,
     });
-
     main.saveLink({
-      tenantId: TENANT_ID,
-      spaceId: SPACE_MAIN,
-      id: 'lnk_1',
-      fromEntityId: 'ent_vellum',
-      toEntityId: 'ent_azure',
-      relation: 'backed_by',
-      reason: 'Stores space state in partitioned entity groups',
-      sourceIds: ['src_seed_1'],
-      confidence: 0.95,
-      reviewState: 'reviewed',
-      createdAt: now,
+      ...seed, id: 'lnk_1', fromEntityId: 'ent_vellum', toEntityId: 'ent_azure', relation: 'backed_by',
+      reason: 'Stores space state in partitioned entity groups', sourceIds: ['src_seed_1'],
+      confidence: 0.95, reviewState: 'reviewed',
     });
-
     main.saveReview({
-      tenantId: TENANT_ID,
-      spaceId: SPACE_MAIN,
-      id: 'rev_seed_1',
-      kind: 'entity_merge',
-      status: 'open',
-      question: 'Merge Vellum KB into Vellum?',
-      detail: 'Alias overlap detected.',
-      subjectIds: ['ent_vellum'],
-      sourceIds: ['src_seed_1'],
-      options: [
-        { id: 'merge', label: 'Merge' },
-        { id: 'keep_separate', label: 'Keep separate' },
-      ],
+      ...seed, id: 'rev_seed_1', kind: 'entity_merge', status: 'open',
+      question: 'Merge Vellum KB into Vellum?', detail: 'Alias overlap detected.',
+      subjectIds: ['ent_vellum'], sourceIds: ['src_seed_1'],
+      options: [{ id: 'merge', label: 'Merge' }, { id: 'keep_separate', label: 'Keep separate' }],
       raisedByConnection: workerPrincipal.connectionId,
-      createdAt: now,
     });
 
     store = new StubSpaceStore([main, journal]);
@@ -366,14 +278,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
 
   describe('Authentication, body limits, and malformed JSON', () => {
     it('returns 401 on unauthenticated /mcp and /api/* requests', async () => {
-      const mcpRes = await fetch(`${server.url}/mcp`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json, text/event-stream',
-        },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
-      });
+      const mcpRes = await post('/mcp', listTools, {}, null);
       expect(mcpRes.status).toBe(401);
       expect(mcpRes.headers.get('www-authenticate')).toBe('Bearer');
       expect(mcpRes.headers.get('cache-control')).toBe('no-store');
@@ -382,69 +287,31 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       expect(apiRes.status).toBe(401);
       expect(apiRes.headers.get('cache-control')).toBe('no-store');
 
-      const badTokRes = await fetch(`${server.url}/api/auth/session`, {
-        headers: { Authorization: 'Bearer wrong_token' },
-      });
+      const badTokRes = await get('/api/auth/session', 'wrong_token');
       expect(badTokRes.status).toBe(401);
     });
 
     it('returns 413 when body exceeds maxBodyBytes and 400 on malformed JSON', async () => {
       const hugePayload = JSON.stringify({ title: 'big', content: 'x'.repeat(5000), why: 'test' });
 
-      const api413 = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/sources`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${OWNER_TOKEN}`,
-          'Content-Type': 'application/json',
-        },
-        body: hugePayload,
-      });
+      const api413 = await post(sources, hugePayload);
       expect(api413.status).toBe(413);
 
-      const mcp413 = await fetch(`${server.url}/mcp`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${OWNER_TOKEN}`,
-          'Content-Type': 'application/json',
-          Accept: 'application/json, text/event-stream',
-        },
-        body: hugePayload,
-      });
+      const mcp413 = await post('/mcp', hugePayload);
       expect(mcp413.status).toBe(413);
 
-      const api400 = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/sources`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${OWNER_TOKEN}`,
-          'Content-Type': 'application/json',
-        },
-        body: '{not-valid-json',
-      });
+      const api400 = await post(sources, '{not-valid-json');
       expect(api400.status).toBe(400);
 
-      const mcp400 = await fetch(`${server.url}/mcp`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${OWNER_TOKEN}`,
-          'Content-Type': 'application/json',
-          Accept: 'application/json, text/event-stream',
-        },
-        body: '{not-valid-json',
-      });
+      const mcp400 = await post('/mcp', '{not-valid-json');
       expect(mcp400.status).toBe(400);
     });
 
     it('handles GET /mcp (405) and DELETE /mcp (200) cleanly in stateless mode', async () => {
-      const getRes = await fetch(`${server.url}/mcp`, {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${OWNER_TOKEN}` },
-      });
+      const getRes = await get('/mcp');
       expect(getRes.status).toBe(405);
 
-      const delRes = await fetch(`${server.url}/mcp`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${OWNER_TOKEN}` },
-      });
+      const delRes = await fetch(server.url + '/mcp', { method: 'DELETE', headers: authHeaders(OWNER_TOKEN) });
       expect(delRes.status).toBe(200);
     });
   });
@@ -705,10 +572,6 @@ describe('@vellum/mcp-server live HTTP integration', () => {
   });
 
   describe('Human Viewer REST API (/api/*)', () => {
-    const authHeaders = (token: string) => ({ Authorization: `Bearer ${token}` });
-    const get = (path: string, token = OWNER_TOKEN) => fetch(server.url + path, { headers: authHeaders(token) });
-    const main = (path: string, token = OWNER_TOKEN) => get('/api/spaces/' + SPACE_MAIN + path, token);
-
     it('serves /api/auth/session and /api/spaces honoring allowedSpaces', async () => {
       const sessionRes = await get('/api/auth/session');
       expect(sessionRes.status).toBe(200);
@@ -757,14 +620,8 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       const sourcesList = (await sourcesRes.json()) as { sources: Array<{ id: string }> };
       expect(sourcesList.sources.some((s) => s.id === 'src_seed_1')).toBe(true);
 
-      const createSrcRes = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/sources`, {
-        method: 'POST',
-        headers: { ...authHeaders(OWNER_TOKEN), 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: 'REST Added Source',
-          content: 'Uploaded through the Human Viewer REST endpoint.',
-          why: 'human upload',
-        }),
+      const createSrcRes = await post(sources, {
+        title: 'REST Added Source', content: 'Uploaded through the Human Viewer REST endpoint.', why: 'human upload',
       });
       expect(createSrcRes.status).toBe(201);
       const createdSrc = (await createSrcRes.json()) as { source: { id: string } };
@@ -798,14 +655,9 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       const reviews = (await reviewsRes.json()) as { reviews: Array<{ id: string }> };
       expect(reviews.reviews.some((r) => r.id === 'rev_seed_1')).toBe(true);
 
-      const resolveRes = await fetch(
-        `${server.url}/api/spaces/${SPACE_MAIN}/reviews/rev_seed_1/resolve`,
-        {
-          method: 'POST',
-          headers: { ...authHeaders(OWNER_TOKEN), 'Content-Type': 'application/json' },
-          body: JSON.stringify({ optionId: 'merge', why: 'owner confirmed merge in viewer' }),
-        },
-      );
+      const resolveRes = await post(spacePath + '/reviews/rev_seed_1/resolve', {
+        optionId: 'merge', why: 'owner confirmed merge in viewer',
+      });
       expect(resolveRes.status).toBe(200);
       const resolved = (await resolveRes.json()) as { review: { status: string } };
       expect(resolved.review.status).toBe('resolved');
@@ -836,14 +688,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       expect(queueBody.stats.deadLetter).toBeGreaterThanOrEqual(1);
       expect(queueBody.items.some((i) => i.id === dlqEnq.workItem.id)).toBe(true);
 
-      const requeueRes = await fetch(
-        `${server.url}/api/spaces/${SPACE_MAIN}/queue/${dlqEnq.workItem.id}/requeue`,
-        {
-          method: 'POST',
-          headers: { ...authHeaders(OWNER_TOKEN), 'Content-Type': 'application/json' },
-          body: JSON.stringify({ why: 'requeued via human viewer' }),
-        },
-      );
+      const requeueRes = await post(spacePath + `/queue/${dlqEnq.workItem.id}/requeue`, { why: 'requeued via human viewer' });
       expect(requeueRes.status).toBe(200);
       const requeued = (await requeueRes.json()) as { workItem: { status: string } };
       expect(requeued.workItem.status).toBe('queued');
@@ -891,14 +736,9 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       expect(wrongMethod.status).toBe(405);
 
       // 409 resolving an already-resolved review
-      const conflictRes = await fetch(
-        `${server.url}/api/spaces/${SPACE_MAIN}/reviews/rev_seed_1/resolve`,
-        {
-          method: 'POST',
-          headers: { ...authHeaders(OWNER_TOKEN), 'Content-Type': 'application/json' },
-          body: JSON.stringify({ optionId: 'merge', why: 'duplicate resolve' }),
-        },
-      );
+      const conflictRes = await post(spacePath + '/reviews/rev_seed_1/resolve', {
+        optionId: 'merge', why: 'duplicate resolve',
+      });
       expect(conflictRes.status).toBe(409);
 
       const busy = vi.spyOn(store, 'search').mockRejectedValueOnce(
@@ -1046,15 +886,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
 
       // Scheme mismatch: https:// Origin on an http:// listener MUST return 403
       const parsedUrl = new URL(server.url);
-      const schemeMismatch = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/sources`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${WORKER_TOKEN}`,
-          'Content-Type': 'application/json',
-          Origin: `https://${parsedUrl.host}`,
-        },
-        body: JSON.stringify({}),
-      });
+      const schemeMismatch = await post(sources, {}, { Origin: `https://${parsedUrl.host}` }, WORKER_TOKEN);
       expect(schemeMismatch.status).toBe(403);
     });
 
@@ -1092,9 +924,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       expect(errMsg).not.toContain('at parse');
 
       // Also verify REST GET /queue returns redacted errors (even for pre-existing dirty store records)
-      const restQueue = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/queue?status=dead_letter`, {
-        headers: { Authorization: `Bearer ${OWNER_TOKEN}` },
-      });
+      const restQueue = await main('/queue?status=dead_letter');
       expect(restQueue.status).toBe(200);
       const queueBody = (await restQueue.json()) as {
         items: Array<{ id: string; errors: Array<{ message: string }> }>;
@@ -1155,9 +985,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
         return append(entry);
       });
       try {
-        const res = await fetch(`${server.url}/api/spaces/space_does_not_exist/overview`, {
-          headers: { Authorization: `Bearer ${READER_TOKEN}` },
-        });
+        const res = await get('/api/spaces/space_does_not_exist/overview', READER_TOKEN);
         expect(res.status).toBe(403);
 
         const mcpRes = await callMcpTool<ToolError>(READER_TOKEN, 'kb_search', {
@@ -1172,103 +1000,44 @@ describe('@vellum/mcp-server live HTTP integration', () => {
 
     it('rejects unknown extra keys via strict Zod schemas, blank why strings, and invalid ISO-8601 timestamps', async () => {
       // Unknown extra key on kb_search must be rejected
-      const extraKeyRes = await mcpRequest<McpToolCallResult>(OWNER_TOKEN, 'tools/call', {
-        name: 'kb_search',
-        arguments: { spaceId: SPACE_MAIN, query: 'Vellum', unexpectedExtraKey: 'boom' },
-      });
+      const extraKeyRes = await toolRequest(OWNER_TOKEN, 'kb_search', { query: 'Vellum', unexpectedExtraKey: 'boom' });
       expect(extraKeyRes.status).toBe(200);
       expect(extraKeyRes.body.result?.isError).toBe(true);
 
       // Blank whitespace-only why must be rejected
-      const blankWhyRes = await mcpRequest<McpToolCallResult>(OWNER_TOKEN, 'tools/call', {
-        name: 'kb_add_source',
-        arguments: {
-          spaceId: SPACE_MAIN,
-          title: 'Blank Why Test',
-          content: 'Some content',
-          why: '   ',
-        },
+      const blankWhyRes = await toolRequest(OWNER_TOKEN, 'kb_add_source', {
+        title: 'Blank Why Test', content: 'Some content', why: '   ',
       });
       expect(blankWhyRes.body.result?.isError).toBe(true);
 
       // Invalid ISO-8601 timestamp on kb_list_changes & audit_query must be rejected
-      const badSinceRes = await mcpRequest<McpToolCallResult>(OWNER_TOKEN, 'tools/call', {
-        name: 'kb_list_changes',
-        arguments: { spaceId: SPACE_MAIN, since: 'not-a-valid-date' },
-      });
+      const badSinceRes = await toolRequest(OWNER_TOKEN, 'kb_list_changes', { since: 'not-a-valid-date' });
       expect(badSinceRes.body.result?.isError).toBe(true);
 
-      const badAuditSince = await fetch(
-        `${server.url}/api/spaces/${SPACE_MAIN}/audit?since=not-a-timestamp`,
-        { headers: { Authorization: `Bearer ${OWNER_TOKEN}` } },
-      );
+      const badAuditSince = await main('/audit?since=not-a-timestamp');
       expect(badAuditSince.status).toBe(400);
 
       // Unknown extra key on REST POST body must return 400
-      const extraRestBody = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/sources`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${OWNER_TOKEN}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          title: 'Strict REST Test',
-          content: 'Body text',
-          why: 'testing strict schema',
-          rogueField: 123,
-        }),
+      const extraRestBody = await post(sources, {
+        title: 'Strict REST Test', content: 'Body text', why: 'testing strict schema', rogueField: 123,
       });
       expect(extraRestBody.status).toBe(400);
     });
 
     it('enforces Content-Type: application/json (415) on REST JSON POST routes and same-origin checks on mutations', async () => {
-      const wrongContentType = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/sources`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${OWNER_TOKEN}`,
-          'Content-Type': 'text/plain',
-        },
-        body: JSON.stringify({ title: 'x', content: 'y', why: 'z' }),
-      });
+      const wrongContentType = await post(sources, { title: 'x', content: 'y', why: 'z' }, { 'Content-Type': 'text/plain' });
       expect(wrongContentType.status).toBe(415);
 
-      const crossOriginRest = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/sources`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${OWNER_TOKEN}`,
-          'Content-Type': 'application/json',
-          Origin: 'https://evil.example',
-        },
-        body: JSON.stringify({ title: 'x', content: 'y', why: 'z' }),
-      });
+      const crossOriginRest = await post(sources, { title: 'x', content: 'y', why: 'z' }, { Origin: 'https://evil.example' });
       expect(crossOriginRest.status).toBe(403);
 
-      const crossOriginMcp = await fetch(`${server.url}/mcp`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${OWNER_TOKEN}`,
-          'Content-Type': 'application/json',
-          Accept: 'application/json, text/event-stream',
-          Origin: 'https://evil.example',
-        },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
-      });
+      const crossOriginMcp = await post('/mcp', listTools, { Origin: 'https://evil.example' });
       expect(crossOriginMcp.status).toBe(403);
 
       // Same-origin Origin header is permitted
-      const sameOriginRest = await fetch(`${server.url}/api/spaces/${SPACE_MAIN}/sources`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${OWNER_TOKEN}`,
-          'Content-Type': 'application/json',
-          Origin: server.url,
-        },
-        body: JSON.stringify({
-          title: 'Same Origin Source',
-          content: 'Allowed same-origin browser mutation.',
-          why: 'verify same-origin passes',
-        }),
-      });
+      const sameOriginRest = await post(sources, {
+        title: 'Same Origin Source', content: 'Allowed same-origin browser mutation.', why: 'verify same-origin passes',
+      }, { Origin: server.url });
       expect(sameOriginRest.status).toBe(201);
 
       // GET /auth/providers returns enabled providers
