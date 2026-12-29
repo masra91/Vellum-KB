@@ -139,15 +139,9 @@
     0 36px 80px -24px rgba(0, 0, 0, 0.72);
   --sheen: radial-gradient(circle, rgba(201, 163, 90, 0.2), transparent 70%);
 }
+*, *::before, *::after { box-sizing: border-box; }
 
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
-}
-
-html,
-body {
+html, body {
   margin: 0;
   padding: 0;
   min-height: 100%;
@@ -160,19 +154,9 @@ body {
   -moz-osx-font-smoothing: grayscale;
   overflow-wrap: anywhere;
 }
-
-html {
-  scroll-padding-top: calc(var(--topbar-h) + 12px);
-}
-
-html:has(.modal-backdrop, .drawer-backdrop, .mobile-drawer-backdrop) {
-  overflow: hidden;
-}
-
-::placeholder {
-  color: var(--stone);
-  opacity: 1;
-}
+html { scroll-padding-top: calc(var(--topbar-h) + 12px); }
+html:has(.modal-backdrop, .drawer-backdrop, .mobile-drawer-backdrop) { overflow: hidden; }
+::placeholder { color: var(--stone); opacity: 1; }
 
 /* Subtle paper-grain tooth across the study ground */
 body::after {
@@ -185,44 +169,23 @@ body::after {
   opacity: 0.55;
   mix-blend-mode: multiply;
 }
-
-:root[data-theme='dark'] body::after {
-  opacity: 0.32;
-  mix-blend-mode: soft-light;
-}
+:root[data-theme='dark'] body::after { opacity: 0.32; mix-blend-mode: soft-light; }
 
 #root {
   position: relative;
   z-index: 1;
   min-height: 100vh;
 }
+h1, h2, h3 { margin: 0; }
 
-h1,
-h2,
-h3,
-.font-voice {
+h1, h2, h3, .font-voice {
   font-family: var(--voice);
   font-weight: 500;
   letter-spacing: -0.01em;
 }
-
-.font-mono {
-  font-family: var(--mono);
-  font-variant-numeric: tabular-nums;
-}
-
-button,
-input,
-select,
-textarea {
-  font-family: inherit;
-  color: inherit;
-}
-
-:focus-visible {
-  outline: 2px solid var(--slate);
-  outline-offset: 2px;
-}
+.font-mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+button, input, select, textarea { font-family: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--slate); outline-offset: 2px; }
 
 /* ==========================================================================
    Vellum Brand Motion Signatures (MESH / RECURSE / View settle / Decision cue)
@@ -233,25 +196,12 @@ textarea {
   line-height: 0;
   flex-shrink: 0;
 }
-.dmk svg {
-  display: block;
-}
-.dmk .d-out,
-.dmk .d-mid {
-  transform-origin: center;
-}
-.dmk.is-working .d-out {
-  animation: dMeshOut 28s linear infinite;
-}
-.dmk.is-working .d-mid {
-  animation: dMeshMid 19s linear infinite;
-}
-.dmk.is-thinking .d-out {
-  animation: dRecurseOut 900ms cubic-bezier(0.5, 0, 0.9, 0.4) 1;
-}
-.dmk.is-thinking .d-mid {
-  animation: dRecurseMid 900ms cubic-bezier(0.5, 0, 0.9, 0.4) 1;
-}
+.dmk svg { display: block; }
+.dmk .d-out, .dmk .d-mid { transform-origin: center; }
+.dmk.is-working .d-out { animation: dMeshOut 28s linear infinite; }
+.dmk.is-working .d-mid { animation: dMeshMid 19s linear infinite; }
+.dmk.is-thinking .d-out { animation: dRecurseOut 900ms cubic-bezier(0.5, 0, 0.9, 0.4) 1; }
+.dmk.is-thinking .d-mid { animation: dRecurseMid 900ms cubic-bezier(0.5, 0, 0.9, 0.4) 1; }
 
 @keyframes dMeshOut {
   0% { transform: rotate(0deg); }
@@ -262,52 +212,27 @@ textarea {
   100% { transform: rotate(0deg); }
 }
 @keyframes dRecurseOut {
-  0% { transform: scale(1); }
-  45% { transform: scale(0.5); }
-  85% { transform: scale(0.5); }
-  85.1% { transform: scale(1); }
-  100% { transform: scale(1); }
+  0%, 85.1%, 100% { transform: scale(1); }
+  45%, 85% { transform: scale(0.5); }
 }
 @keyframes dRecurseMid {
-  0% { transform: scale(1); }
-  10% { transform: scale(1); }
-  55% { transform: scale(0.5); }
-  95% { transform: scale(0.5); }
-  95.1% { transform: scale(1); }
-  100% { transform: scale(1); }
+  0%, 10%, 95.1%, 100% { transform: scale(1); }
+  55%, 95% { transform: scale(0.5); }
 }
 
 @keyframes viewEnter {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 @keyframes modalEnter {
-  from {
-    opacity: 0;
-    transform: translateY(8px) scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 @keyframes drawerEnter {
-  from {
-    opacity: 0;
-    transform: translateX(18px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
+  from { opacity: 0; transform: translateX(18px); }
+  to { opacity: 1; transform: translateX(0); }
 }
 
 @keyframes decisionPulse {
@@ -319,28 +244,18 @@ textarea {
   0%, 100% { opacity: 0.45; }
   50% { opacity: 0.9; }
 }
-
-.view-enter {
-  animation: viewEnter var(--dur-settle) var(--e-out) both;
-}
-
-.decision-pulse {
-  animation: decisionPulse var(--dur-breathe) ease-in-out infinite;
-}
+.view-enter { animation: viewEnter var(--dur-settle) var(--e-out) both; }
+.decision-pulse { animation: decisionPulse var(--dur-breathe) ease-in-out infinite; }
 
 /* Reduced-motion compliance — zero all motion while keeping full visual clarity */
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
+  *, *::before, *::after {
     animation: none !important;
     transition: none !important;
     scroll-behavior: auto !important;
   }
 
-  .vellum-card--lift:hover,
-  .spotlight-item:hover,
-  .btn:hover:not(:disabled) {
+  .vellum-card--lift:hover, .spotlight-item:hover, .btn:hover:not(:disabled) {
     transform: none !important;
   }
 }
