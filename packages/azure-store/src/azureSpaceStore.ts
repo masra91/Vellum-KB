@@ -430,7 +430,6 @@ export class AzureSpaceStore implements SpaceStore {
       const { hits, withheldCount, hasStrongEvidence, abstentionRecommended, abstentionReason } =
         await searchIndex(t, q, { limit: o.limit, kinds: ['claim'] });
       const claims: EvidenceBundle['claims'] = [];
-      const blobs = new Map<string, string>();
       for (const h of hits) {
         const claim = t.get('claim', h.id)!;
         const quotes: EvidenceBundle['claims'][number]['quotes'] = [];
@@ -438,9 +437,8 @@ export class AzureSpaceStore implements SpaceStore {
           const { sourceId, quote } = citation;
           t.require('source', sourceId);
           const source = t.get('source', sourceId)!;
-          if (canReadSources && !blobs.has(sourceId)) blobs.set(sourceId, await t.raw(source));
           const fencedContext = canReadSources
-            ? evidenceContext(blobs.get(sourceId)!, sourceId, quote, citation.startOffset, citation.endOffset)
+            ? evidenceContext(await t.raw(source), sourceId, quote, citation.startOffset, citation.endOffset)
             : fenceUntrustedSource(quote, sourceId);
           quotes.push({ ...citation, sourceTitle: source.title, fencedContext });
         }
@@ -519,14 +517,23 @@ export class AzureSpaceStore implements SpaceStore {
     });
   }
   checkCitations(p: Principal, s: string, refs: CitationRef[], reason = 'Check citations') {
-    return this.run(p, s, 'kb.citations.check', reason, 'read', knowledge, async (t) => {
+    return this.run(p, s, 'kb.citations.check', reason, 'read', [], async (t) => {
+      // A single citation (or several quotes on the same evidence) needs at
+      // most three point reads. Keep a single range query for larger batches.
+      const first = refs[0];
+      if (first && refs.every(r =>
+        r.sourceId === first.sourceId && r.claimId === first.claimId && r.entityId === first.entityId)) {
+        await Promise.all([
+          t.loadPoint('source', first.sourceId),
+          first.claimId !== undefined && t.loadPoint('claim', first.claimId),
+          first.entityId !== undefined && t.loadPoint('entity', first.entityId),
+        ]);
+      } else if (first) await t.load(...knowledge);
       const results = [];
-      const blobs = new Map<string, string>();
       for (const citation of refs) {
         const src = t.get('source', citation.sourceId);
         const accepted = src?.status === 'accepted' && citation.quote.trim();
-        if (accepted && !blobs.has(src.id)) blobs.set(src.id, await t.raw(src));
-        results.push(citationResult(citation, !!src, accepted ? blobs.get(src.id) : undefined,
+        results.push(citationResult(citation, !!src, accepted ? await t.raw(src) : undefined,
           citation.claimId === undefined ? undefined : t.visible('claim', citation.claimId),
           citation.entityId === undefined ? undefined : t.visible('entity', citation.entityId)));
       }
@@ -660,26 +667,19 @@ export class AzureSpaceStore implements SpaceStore {
     return this.run(p, x.spaceId, 'queue.claim', x.why ?? 'Lease available work', 'queue_work', workKinds, t => claim(t, x));
   }
   heartbeatWork(p: Principal, x: HeartbeatWorkInput) {
-    return this.run(
-      p,
-      x.spaceId,
-      'queue.heartbeat',
-      x.why ?? 'Renew work lease',
-      'queue_work',
-      ['work'],
-      async (t) => {
-        const w = leased(t, x);
-        const expires = deadline(t, x.extendSeconds);
-        const updated = {
-          ...w,
-          leaseExpiresAt: expires > w.leaseExpiresAt! ? expires : w.leaseExpiresAt,
-          etag: id(),
-          updatedAt: t.now,
-        };
-        t.put('work', w.id, updated);
-        return updated;
-      },
-    );
+    return this.run(p, x.spaceId, 'queue.heartbeat', x.why ?? 'Renew work lease', 'queue_work', [], async t => {
+      await t.loadPoint('work', x.workItemId);
+      const w = leased(t, x);
+      const expires = deadline(t, x.extendSeconds);
+      const updated = {
+        ...w,
+        leaseExpiresAt: expires > w.leaseExpiresAt! ? expires : w.leaseExpiresAt,
+        etag: id(),
+        updatedAt: t.now,
+      };
+      t.put('work', w.id, updated);
+      return updated;
+    });
   }
   async commitWork(p: Principal, x: CommitWorkInput) {
     // Keep the hash, quoted text, staged bytes and committed source in sync
@@ -687,7 +687,7 @@ export class AzureSpaceStore implements SpaceStore {
     if (x.result.extractedText) x = structuredClone(x);
     const reserve = this.budget(p, x.result.followUpWork?.length ?? 0);
     let tx!: Tx;
-    const result = await this.run(p, x.spaceId, 'queue.commit', x.why, 'queue_work', workKinds, async (t) => {
+    const result = await this.run(p, x.spaceId, 'queue.commit', x.why, 'queue_work', [...workKinds, 'claim'], async (t) => {
       tx = t;
       t.subjects.workItemId = x.workItemId;
       check(x.idempotencyKey, 'Missing idempotency key');
@@ -701,36 +701,30 @@ export class AzureSpaceStore implements SpaceStore {
     return result;
   }
   failWork(p: Principal, x: FailWorkInput) {
-    return this.run(
-      p,
-      x.spaceId,
-      'queue.fail',
-      x.why ?? 'Report work failure',
-      'queue_work',
-      ['work'],
-      async (t) => {
-        const w = leased(t, x);
-        const deadLettered = !x.retryable || w.attempt >= w.maxAttempts;
-        w.errors.push({
-          attempt: w.attempt,
-          at: t.now,
-          connectionId: p.connectionId,
-          message: sanitizeWorkError(x.error),
-          retryable: x.retryable,
-        });
-        w.errors = w.errors.slice(-20);
-        w.availableAt = new Date(t.clock() + Math.min(60000, 1000 * 2 ** w.attempt)).toISOString();
-        t.seen.deadLettered = deadLettered;
-        return {
-          workItem: transition(t, w, deadLettered ? 'dead_letter' : 'queued'),
-          deadLettered,
-          auditEntryId: t.auditId,
-        };
-      },
-    );
+    return this.run(p, x.spaceId, 'queue.fail', x.why ?? 'Report work failure', 'queue_work', [], async t => {
+      await t.loadPoint('work', x.workItemId);
+      const w = leased(t, x);
+      const deadLettered = !x.retryable || w.attempt >= w.maxAttempts;
+      w.errors.push({
+        attempt: w.attempt,
+        at: t.now,
+        connectionId: p.connectionId,
+        message: sanitizeWorkError(x.error),
+        retryable: x.retryable,
+      });
+      w.errors = w.errors.slice(-20);
+      w.availableAt = new Date(t.clock() + Math.min(60000, 1000 * 2 ** w.attempt)).toISOString();
+      t.seen.deadLettered = deadLettered;
+      return {
+        workItem: transition(t, w, deadLettered ? 'dead_letter' : 'queued'),
+        deadLettered,
+        auditEntryId: t.auditId,
+      };
+    });
   }
   requeueDeadLetter(p: Principal, s: string, i: string, reason: string) {
-    return this.run(p, s, 'queue.requeue', reason, 'queue_admin', ['work'], async (t) => {
+    return this.run(p, s, 'queue.requeue', reason, 'queue_admin', [], async (t) => {
+      await t.loadPoint('work', i);
       t.require('work', i);
       const w = t.get('work', i)!;
       check(w.status === 'dead_letter', 'Work is not dead-lettered');

@@ -631,3 +631,29 @@ test('single-source reads avoid partition scans and withhold restricted or missi
     scan.mockRestore();
   }
 });
+
+test('point reads keep queue transitions and citation checks scoped to visible rows', async () => {
+  const { store, spaceId, source, lease } = await fixture();
+  const job = await lease();
+  const low = { ...p, maxSensitivity: 'shareable' as const };
+  const scan = vi.spyOn(clients.table, 'listEntities');
+  try {
+    await expect(store.heartbeatWork(low, job)).rejects.toThrow(/lease/);
+    expect((await store.heartbeatWork(p, job)).status).toBe('leased');
+    expect((await store.failWork(p, { ...job, error: 'failed', retryable: false })).deadLettered).toBe(true);
+    await expect(store.requeueDeadLetter(low, spaceId, job.workItemId, why)).rejects.toThrow(/restricted/);
+    expect((await store.requeueDeadLetter(p, spaceId, job.workItemId, why)).workItem.status).toBe('queued');
+
+    const ref = { sourceId: source.id, quote: 'Apples' };
+    expect(await store.checkCitations(low, spaceId, [ref])).toMatchObject([{ valid: false, sourceExists: false }]);
+    expect(await store.checkCitations(p, spaceId, [ref, ref])).toMatchObject([{ valid: true }, { valid: true }]);
+    expect(await store.checkCitations(p, spaceId, [{ ...ref, claimId: 'missing', entityId: 'unknown' }]))
+      .toMatchObject([{ valid: false, sourceExists: true, claimExists: false, entityExists: false }]);
+    expect(scan).not.toHaveBeenCalled();
+    expect(await store.checkCitations(p, spaceId, [ref, { ...ref, sourceId: 'unknown' }]))
+      .toMatchObject([{ valid: true }, { valid: false }]);
+    expect(scan).toHaveBeenCalledTimes(1);
+  } finally {
+    scan.mockRestore();
+  }
+});
