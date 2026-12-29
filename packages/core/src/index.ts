@@ -10,6 +10,6 @@ export * from './workErrors.js';
 export * from './fileSources.js';
 export { clearance } from './partition.js';
 export { cursorScope, changesPage } from './pagination.js';
-export { isoTime, sourceTiming, sourcePassage, entityCandidates } from './recall.js';
+export { isoTime, sourceTiming, sourcePassage, entityCandidates, evidenceContext } from './recall.js';
 export * from './search.js';
 export { reciprocalRankFuse, type SearchGraph } from './hybridRrf.js';
