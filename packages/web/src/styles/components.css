@@ -4,15 +4,6 @@
    ZERO left-border accent stripes!
    ========================================================================== */
 
-/* Shared layouts for cards, lists, toolbars and metadata */
-.stack { display: flex; flex-direction: column; gap: 10px; }
-.split-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.wrap { flex-wrap: wrap; }
 .tag-list { display: flex; flex-wrap: wrap; gap: 5px; }
 .mono-caption { font-size: 0.72rem; color: var(--stone); }
 .muted-note { font-size: 0.8rem; color: var(--stone); }
@@ -64,11 +55,7 @@
 }
 
 /* Buttons */
-.btn, .icon-btn, .filter-chip, .segmented__btn {
-  display: inline-flex;
-  align-items: center;
-  cursor: pointer;
-}
+.btn, .icon-btn, .filter-chip, .segmented__btn { display: inline-flex; align-items: center; }
 .btn, .icon-btn, .filter-chip { border: var(--hairline); background: var(--linen); }
 .btn, .icon-btn { justify-content: center; border-radius: var(--r-chip); }
 .btn {
@@ -110,7 +97,6 @@
   color: var(--ink);
   font-size: 0.88rem;
   font-weight: 550;
-  cursor: pointer;
   transition: border-color var(--quick), background var(--quick), transform var(--quick);
 }
 
@@ -435,7 +421,6 @@
   color: var(--slate-ink);
   font-size: 0.75rem;
   font-weight: 550;
-  cursor: pointer;
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -617,10 +602,10 @@ mark.search-hl {
 .source-details > :last-child, .source-fields--note > :first-child { grid-column: 1 / -1; }
 
 .source-enqueue {
+  cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  cursor: pointer;
   font-size: 0.85rem;
 }
 

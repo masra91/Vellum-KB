@@ -543,7 +543,7 @@ export const GraphView = React.memo(function GraphView({
         ref={inspectorRef}
         key={entity.id}
         tabIndex={-1}
-        className="graph-inspector"
+        className="graph-inspector column"
         aria-label={`Entity inspector for ${entity.name}`}
         onKeyDown={(e) => {
           if (e.key === 'Escape') closeInspector();
@@ -648,7 +648,7 @@ export const GraphView = React.memo(function GraphView({
 
   return (
     <div className={`graph-workspace view-enter ${inspectorData && selectedEntityId ? 'has-inspector' : ''}`}>
-      <div className="graph-canvas-card">
+      <div className="graph-canvas-card column">
         {/* Floating Toolbar */}
         <div className="graph-toolbar split-row wrap">
           <div className="graph-toolbar__group">

@@ -378,10 +378,10 @@ export const App: React.FC = () => {
       else if (activeCount > 0) badge = <span className="nav-badge nav-badge--neutral">{activeCount}</span>;
     }
     return (
-      <button key={item.id} type="button" className="nav-item" disabled={!isAuthenticated}
+      <button key={item.id} type="button" className="nav-item row" disabled={!isAuthenticated}
         aria-current={isAuthenticated && view === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}>
         <span className="nav-item__icon">{item.icon}</span>
-        <span className="nav-item__label">{item.label}</span>
+        <span className="nav-item__label truncate">{item.label}</span>
         {badge}
       </button>
     );
@@ -409,7 +409,7 @@ export const App: React.FC = () => {
         inert={sidebarHidden}
         role={mobileNavOpen ? 'dialog' : undefined}
         aria-modal={mobileNavOpen || undefined}
-        className={`sidebar ${mobileNavOpen ? 'is-open' : ''}`}
+        className={`sidebar column ${mobileNavOpen ? 'is-open' : ''}`}
         aria-label="Primary navigation"
         aria-hidden={sidebarHidden || undefined}
       >
@@ -417,7 +417,7 @@ export const App: React.FC = () => {
           <LatticeMark size={136} watermark />
         </div>
 
-        <div className="sidebar__brand">
+        <div className="sidebar__brand row">
           <button
             type="button"
             className="sidebar__brand-btn"
@@ -440,7 +440,7 @@ export const App: React.FC = () => {
           </button>
         </div>
 
-        <div className="space-picker">
+        <div className="space-picker column">
           <label htmlFor="space-selector" className="space-picker__label">
             Active Space
           </label>
@@ -468,12 +468,12 @@ export const App: React.FC = () => {
           </div>
         </div>
 
-        <nav className="sidebar__nav" aria-label="Views">
+        <nav className="sidebar__nav column" aria-label="Views">
           {navItems}
         </nav>
 
-        <div className="sidebar__footer">
-          <div className="sidebar__mode-pill">
+        <div className="sidebar__footer column">
+          <div className="sidebar__mode-pill row">
             <span
               className={`status-dot ${session?.mode === 'live' ? 'status-dot--live' : 'status-dot--synthetic'}`}
             />
@@ -488,19 +488,19 @@ export const App: React.FC = () => {
             </span>
           </div>
 
-          <div className="sidebar__footer-row">
+          <div className="sidebar__footer-row row">
             <button
               type="button"
-              className="account-btn"
+              className="account-btn row"
               aria-current={view === 'signin' || !isAuthenticated ? 'page' : undefined}
               onClick={() => navigate('signin')}
             >
               <span className="account-avatar" aria-hidden="true">
                 {initials}
               </span>
-              <span className="account-meta">
-                <span className="account-meta__name">{displayName}</span>
-                <span className="account-meta__role">
+              <span className="account-meta column">
+                <span className="account-meta__name truncate">{displayName}</span>
+                <span className="account-meta__role truncate">
                   {isAuthenticated ? 'Sign-In & MCP Tokens' : 'Sign in required'}
                 </span>
               </span>
@@ -519,9 +519,9 @@ export const App: React.FC = () => {
         </div>
       </aside>
 
-      <div className="workspace" inert={mobileNavOpen}>
-        <header className="topbar">
-          <div className="topbar__left">
+      <div className="workspace column" inert={mobileNavOpen}>
+        <header className="topbar row">
+          <div className="topbar__left row">
             <button
               ref={mobileMenuBtnRef}
               type="button"
@@ -542,7 +542,7 @@ export const App: React.FC = () => {
               aria-label="Open instant search command palette"
             >
               <IconSearch size={15} />
-              <span className="search-trigger__placeholder">
+              <span className="search-trigger__placeholder truncate">
                 {isAuthenticated
                   ? 'Search entities, claims, sources…'
                   : 'Sign in to search your spaces…'}
@@ -551,9 +551,9 @@ export const App: React.FC = () => {
             </button>
           </div>
 
-          <div className="topbar__right">
+          <div className="topbar__right row">
             {activeSpace && (
-              <span className="topbar__space-chip" title={`Space ID: ${activeSpace.spaceId}`}>
+              <span className="topbar__space-chip truncate" title={`Space ID: ${activeSpace.spaceId}`}>
                 <span>{activeSpace.name}</span>
                 <span className="topbar__space-seq">#{activeSpace.headSequence}</span>
               </span>

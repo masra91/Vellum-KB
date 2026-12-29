@@ -186,8 +186,22 @@ h1, h2, h3, .font-voice {
   letter-spacing: -0.01em;
 }
 .font-mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+button, [role="button"] { cursor: pointer; }
 button, input, select, textarea { font-family: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--slate); outline-offset: 2px; }
+
+/* Shared layouts for the shell, cards, lists and toolbars */
+.column, .stack { display: flex; flex-direction: column; }
+.stack { gap: 10px; }
+.row, .split-row { display: flex; align-items: center; }
+.split-row { justify-content: space-between; gap: 8px; }
+.wrap { flex-wrap: wrap; }
+
+.truncate {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 /* ==========================================================================
    Vellum Brand Motion Signatures (MESH / RECURSE / View settle / Decision cue)

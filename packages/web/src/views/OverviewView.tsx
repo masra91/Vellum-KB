@@ -173,7 +173,6 @@ export const OverviewView = React.memo(function OverviewView({
                   <g
                     key={node.id}
                     transform={`translate(${node.x}, ${node.y})`}
-                    style={{ cursor: 'pointer' }}
                     tabIndex={0}
                     role="button"
                     aria-label={`Inspect ${node.name}`}

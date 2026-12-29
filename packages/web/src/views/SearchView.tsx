@@ -91,7 +91,6 @@ export const SearchView = React.memo(function SearchView({ spaceId, initialQuery
               key={`${hit.kind}-${hit.id}`}
               type="button"
               className="vellum-card vellum-card--lift claim-card stack"
-              style={{ textAlign: 'left', cursor: 'pointer', width: '100%' }}
               onClick={() => onSelectHit(hit)}
             >
               <div className="split-row wrap">

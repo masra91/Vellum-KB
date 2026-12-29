@@ -19,11 +19,8 @@
 .kpi-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); margin-bottom: 20px; }
 
 /* Clickable cards and results */
-.kpi-card, .spotlight-item, .palette-item, .source-card, .review-option {
-  cursor: pointer;
-  text-align: left;
-}
-.kpi-card, .palette-item, .source-card { width: 100%; }
+button.vellum-card, .spotlight-item, .palette-item, .review-option, .hop-btn { text-align: left; }
+button.vellum-card, .palette-item { width: 100%; }
 
 .kpi-card {
   padding: 15px 14px;
@@ -73,6 +70,7 @@
 }
 
 .mini-graph-stage {
+  cursor: pointer;
   aspect-ratio: 2.125;
   max-height: 300px;
   border-radius: 10px;
@@ -80,7 +78,6 @@
   border: var(--hairline);
   overflow: hidden;
   position: relative;
-  cursor: pointer;
 }
 
 .mini-graph-stage__cta {
@@ -155,7 +152,6 @@
   min-height: 560px;
 }
 .graph-workspace.has-inspector { grid-template-columns: minmax(0, 1fr) 390px; }
-.graph-canvas-card, .graph-inspector { display: flex; flex-direction: column; }
 
 .graph-canvas-card {
   position: relative;
@@ -220,7 +216,7 @@
 .graph-edge {
   transition: opacity var(--quick), stroke-width var(--quick);
 }
-.graph-node { cursor: pointer; transition: opacity var(--quick); }
+.graph-node { transition: opacity var(--quick); }
 
 .graph-node:focus-visible, .mini-graph-stage [role="button"]:focus-visible {
   opacity: 1 !important;
@@ -252,7 +248,6 @@
   color: var(--ink-2);
   font-size: 0.76rem;
   font-weight: 600;
-  cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -344,8 +339,6 @@
   border: var(--hairline);
   background: var(--vellum);
   font-size: 0.81rem;
-  text-align: left;
-  cursor: pointer;
 }
 
 .hop-btn__rel {
