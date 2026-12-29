@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { Readable } from 'node:stream';
 import { readFileUpload } from '../fileUpload.js';
-import { afterEach, describe, expect, it as test, vi } from 'vitest';
+import { afterEach, describe, expect, it as test, onTestFinished, vi } from 'vitest';
 import {
   ALLOWED_FILE_MIMES,
   DEFAULT_DEV_PRINCIPAL,
@@ -13,6 +13,7 @@ import {
   type AuditQueryResult,
   type ClaimWorkResult,
   type SearchResponse,
+  type PrincipalContext,
   type SourceRecord,
 } from '@vellum/core';
 import { FileTokens } from '../fileTokens.js';
@@ -33,9 +34,33 @@ const file = {
   contentBase64: Buffer.from('Ferry log').toString('base64'),
   why,
 };
-type UploadRef = { uploadUrl: string; uploadToken: string; expiresAt: string };
+type UploadRef = { uploadUrl: string; uploadToken: string; expiresAt: string; maxBytes: number };
 type DownloadRef = { downloadUrl: string; fileToken: string; expiresAt: string };
 afterEach(() => { vi.restoreAllMocks(); });
+
+// A second listener has its own signing key and a local session over the same store.
+async function localListener(lab: Lab, options: { maxFileUploadBytes?: number; expectedOrigin?: string } = {},
+  principal: PrincipalContext = principals.alpha) {
+  const server = await startVellumServer({ store: lab.store, auth: createLocalDevAuthResolver(principal), ...options });
+  onTestFinished(server.close);
+  return server.url;
+}
+
+async function requestUpload(lab: Lab, url: string, id: number): Promise<UploadRef> {
+  const response = await fetch(url + '/mcp', {
+    method: 'POST', headers: lab.headers('alpha'),
+    body: JSON.stringify({
+      jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'kb_request_upload', arguments: { spaceId, why } },
+    }),
+  });
+  const { result } = await response.json() as { result: { content: { text: string }[] } };
+  return JSON.parse(result.content[0]!.text);
+}
+
+function rawUpload(lab: Lab, actor: keyof typeof principals, body: string | Buffer<ArrayBuffer>,
+  extra: Record<string, string> = {}) {
+  return fetch(lab.url + upload, { method: 'POST', headers: { ...lab.headers(actor), ...headers, ...extra }, body });
+}
 
 async function seeded(lab: Lab, sourceId: 'src-file-png' | 'src-file-pdf') {
   await seedSyntheticVault(lab.store);
@@ -164,17 +189,8 @@ describe('transfer and agent OCR through real HTTP, MCP, FTS and store', () => {
         { pages: [{ page: 1, text, role: 'owner' }] },
         { serverSeen: {} },
       ]) {
-        await lab.invoke(
-          'alpha',
-          'queue_commit',
-          {
-            ...commit,
-            result: {
-              extractedText: { ...commit.result.extractedText, ...patch },
-            },
-          },
-          'invalid',
-        );
+        const extractedText = { ...commit.result.extractedText, ...patch };
+        await lab.invoke('alpha', 'queue_commit', { ...commit, result: { extractedText } }, 'invalid');
       }
       expect(await lab.invoke('alpha', 'queue_commit', commit)).toMatchObject({ idempotentReplay: false });
       expect(await lab.invoke('alpha', 'queue_commit', commit)).toMatchObject({ idempotentReplay: true });
@@ -289,15 +305,8 @@ describe('file transport boundaries', () => {
     expect(atCap.source.byteLength).toBe(MAX_MCP_INLINE_FILE_BYTES);
     expect(atCap.workItemId).toBeUndefined();
     for (const size of [MAX_MCP_INLINE_FILE_BYTES + 1, MAX_MCP_INLINE_FILE_BYTES + 10]) {
-      const failure = await lab.invoke<{ error: string }>(
-        'alpha',
-        'kb_add_file_source',
-        {
-          ...file,
-          contentBase64: encoded(size),
-        },
-        'denied',
-      );
+      const input = { ...file, contentBase64: encoded(size) };
+      const failure = await lab.invoke<{ error: string }>('alpha', 'kb_add_file_source', input, 'denied');
       expect(failure.error).toContain('kb_request_upload');
     }
     for (const contentBase64 of ['%%%', 'abcd!!', 'Zg===', 'AB=='])
@@ -330,15 +339,8 @@ describe('file transport boundaries', () => {
   it('accepts exactly 10 MiB over the file route and streams the full original back', async ({ lab }) => {
     const bytes = Buffer.alloc(MAX_FILE_UPLOAD_BYTES, 7);
     bytes.write('GIF89a');
-    const response = await fetch(lab.url + upload, {
-      method: 'POST',
-      body: bytes,
-      headers: {
-        ...lab.headers('alpha'),
-        ...headers,
-        'Content-Type': 'image/gif',
-        'X-Vellum-Filename': 'test.gif',
-      },
+    const response = await rawUpload(lab, 'alpha', bytes, {
+      'Content-Type': 'image/gif', 'X-Vellum-Filename': 'test.gif',
     });
     expect(response.status).toBe(201);
     const { source } = (await response.json()) as AddFileSourceResult;
@@ -347,35 +349,16 @@ describe('file transport boundaries', () => {
   });
 
   it('enforces a lower server cap on raw, multipart and MCP requests, excluding multipart overhead', async ({ lab }) => {
-    const server = await startVellumServer({
-      store: lab.store,
-      auth: createLocalDevAuthResolver(principals.alpha),
-      maxFileUploadBytes: 5,
-    });
-    try {
-      for (const size of [5, 6]) {
-        const body = new FormData();
-        body.set('why', why);
-        body.set('file', new Blob(['a'.repeat(size)], { type: 'text/plain' }), 'part.txt');
-        const response = await fetch(server.url + upload, { method: 'POST', body });
-        expect(response.status).toBe(size === 5 ? 201 : 413);
-      }
-      expect((await fetch(server.url + upload, { method: 'POST', headers, body: '123456' })).status).toBe(413);
-      const response = await fetch(server.url + '/mcp', {
-        method: 'POST',
-        headers: lab.headers('alpha'),
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'tools/call',
-          params: { name: 'kb_request_upload', arguments: { spaceId, why } },
-        }),
-      });
-      const result = (await response.json()) as { result: { content: { text: string }[] } };
-      expect(JSON.parse(result.result.content[0]!.text).maxBytes).toBe(5);
-    } finally {
-      await server.close();
+    const url = await localListener(lab, { maxFileUploadBytes: 5 });
+    for (const size of [5, 6]) {
+      const body = new FormData();
+      body.set('why', why);
+      body.set('file', new Blob(['a'.repeat(size)], { type: 'text/plain' }), 'part.txt');
+      const response = await fetch(url + upload, { method: 'POST', body });
+      expect(response.status).toBe(size === 5 ? 201 : 413);
     }
+    expect((await fetch(url + upload, { method: 'POST', headers, body: '123456' })).status).toBe(413);
+    expect((await requestUpload(lab, url, 1)).maxBytes).toBe(5);
   });
 
   it('rejects invalid metadata, spoofed payloads, traversal and unsupported MIME types', async ({ lab }) => {
@@ -389,15 +372,7 @@ describe('file transport boundaries', () => {
     ];
     const unsupported = ['image/svg+xml', 'application/javascript', 'application/zip', 'application/octet-stream'];
     for (const extra of [...invalid, ...unsupported.map(type => ({ 'Content-Type': type }))]) {
-      const result = await fetch(lab.url + upload, {
-        method: 'POST',
-        body: 'invalid',
-        headers: {
-          ...lab.headers('alpha'),
-          ...headers,
-          ...extra,
-        },
-      });
+      const result = await rawUpload(lab, 'alpha', 'invalid', extra);
       expect(result.status).toBe(unsupported.includes(extra['Content-Type'] ?? '') ? 415 : 400);
     }
     expect((await lab.store.listSources(principals.alpha, spaceId)).sources).toHaveLength(0);
@@ -462,24 +437,10 @@ describe('scoped capabilities and live authorization', () => {
     expect((await fetch(lab.url + upload, { method: 'POST', headers, body: 'log' })).status).toBe(401);
     for (const actor of ['reader', 'annex', 'outsider'] as const) {
       expect((await lab.request(actor, path(sourceId))).status).toBe(403);
-      expect(
-        (await fetch(lab.url + upload, { method: 'POST', headers: { ...lab.headers(actor), ...headers }, body: 'log' }))
-          .status,
-      ).toBe(403);
+      expect((await rawUpload(lab, actor, 'log')).status).toBe(403);
     }
-    expect(
-      (
-        await fetch(lab.url + upload, {
-          method: 'POST',
-          headers: {
-            ...lab.headers('internal'),
-            ...headers,
-            'X-Vellum-Sensitivity': 'confidential',
-          },
-          body: 'log',
-        })
-      ).status,
-    ).toBe(403);
+    const restricted = await rawUpload(lab, 'internal', 'log', { 'X-Vellum-Sensitivity': 'confidential' });
+    expect(restricted.status).toBe(403);
     for (const actor of ['internal', 'beta'] as const) {
       for (const id of [sourceId, 'unknown']) {
         const unavailable = await lab.request(actor, path(id));
@@ -550,31 +511,12 @@ describe('scoped capabilities and live authorization', () => {
   });
 
   it('shares an ephemeral key across stateless requests only within its server', async ({ lab }) => {
-    const auth = createLocalDevAuthResolver(principals.alpha);
-    const server = await startVellumServer({ store: lab.store, auth });
-    try {
-      const response = await fetch(server.url + '/mcp', {
-        method: 'POST',
-        headers: lab.headers('alpha'),
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 2,
-          method: 'tools/call',
-          params: { name: 'kb_request_upload', arguments: { spaceId, why } },
-        }),
-      });
-      const envelope = (await response.json()) as { result: { content: { text: string }[] } };
-      const ref = JSON.parse(envelope.result.content[0]!.text) as UploadRef;
-      const init = { method: 'POST', headers: { ...headers, 'X-Vellum-Upload-Token': ref.uploadToken }, body: 'log' };
-      expect((await fetch(ref.uploadUrl, init)).status).toBe(201);
-      expect((await fetch(lab.url + upload, init)).status).toBe(401);
-      expect(
-        (await fetch(ref.uploadUrl, { ...init, headers: { ...headers, 'X-Vellum-File-Token': ref.uploadToken } }))
-          .status,
-      ).toBe(401);
-    } finally {
-      await server.close();
-    }
+    const ref = await requestUpload(lab, await localListener(lab), 2);
+    const send = (url: string, header: string) =>
+      fetch(url, { method: 'POST', headers: { ...headers, [header]: ref.uploadToken }, body: 'log' });
+    expect((await send(ref.uploadUrl, 'X-Vellum-Upload-Token')).status).toBe(201);
+    expect((await send(lab.url + upload, 'X-Vellum-Upload-Token')).status).toBe(401);
+    expect((await send(ref.uploadUrl, 'X-Vellum-File-Token')).status).toBe(401);
   });
 
   it('attenuates grants at mint and checks live membership again when redeemed', async ({ lab }) => {
@@ -590,16 +532,10 @@ describe('scoped capabilities and live authorization', () => {
     const grant = await lab.invoke<UploadRef>('alpha', 'kb_request_upload');
     space.members[0]!.maxSensitivity = 'embargoed';
     await lab.store.upsertSpace(space);
-    const send = () =>
-      fetch(grant.uploadUrl, {
-        method: 'POST',
-        body: 'new',
-        headers: {
-          ...headers,
-          'X-Vellum-Upload-Token': grant.uploadToken,
-          'X-Vellum-Sensitivity': 'internal',
-        },
-      });
+    const send = () => fetch(grant.uploadUrl, {
+      method: 'POST', body: 'new',
+      headers: { ...headers, 'X-Vellum-Upload-Token': grant.uploadToken, 'X-Vellum-Sensitivity': 'internal' },
+    });
     expect((await send()).status).toBe(403);
     space.members[0]!.role = 'reader';
     await lab.store.upsertSpace(space);
@@ -610,40 +546,33 @@ describe('scoped capabilities and live authorization', () => {
   });
 
   it('requires session CSRF proof and matching Origin, and never promotes untrusted callers', async ({ lab }) => {
-    const auth = createLocalDevAuthResolver({ ...principals.alpha, trustedDirectAdd: false, authMethod: 'microsoft' });
-    const server = await startVellumServer({ store: lab.store, auth, expectedOrigin: 'https://viewer.example' });
-    try {
-      const send = (extra: Record<string, string>) =>
-        fetch(server.url + upload, {
-          method: 'POST',
-          body: 'measurement',
-          headers: { ...headers, Cookie: 'session=fixture', ...extra },
-        });
-      const csrf = { 'X-CSRF-Token': 'fixture-proof' };
-      const same = { Origin: 'https://viewer.example' };
-      expect((await send({})).status).toBe(403);
-      expect((await send(csrf)).status).toBe(403);
-      expect((await send(same)).status).toBe(403);
-      expect((await send({ ...csrf, Origin: 'https://elsewhere.example' })).status).toBe(403);
-      const accepted = await send({ ...same, ...csrf });
-      expect(accepted.status).toBe(201);
-      const uploaded = (await accepted.json()) as AddFileSourceResult;
-      expect(uploaded).toMatchObject({ source: { status: 'pending_review' } });
-      expect((await lab.store.getQueueStats(principals.alpha, spaceId)).queued).toBe(0);
+    const url = await localListener(lab, { expectedOrigin: 'https://viewer.example' },
+      { ...principals.alpha, trustedDirectAdd: false, authMethod: 'microsoft' });
+    const send = (extra: Record<string, string>) => fetch(url + upload, {
+      method: 'POST', body: 'measurement', headers: { ...headers, Cookie: 'session=fixture', ...extra },
+    });
+    const csrf = { 'X-CSRF-Token': 'fixture-proof' };
+    const same = { Origin: 'https://viewer.example' };
+    expect((await send({})).status).toBe(403);
+    expect((await send(csrf)).status).toBe(403);
+    expect((await send(same)).status).toBe(403);
+    expect((await send({ ...csrf, Origin: 'https://elsewhere.example' })).status).toBe(403);
+    const accepted = await send({ ...same, ...csrf });
+    expect(accepted.status).toBe(201);
+    const uploaded = (await accepted.json()) as AddFileSourceResult;
+    expect(uploaded).toMatchObject({ source: { status: 'pending_review' } });
+    expect((await lab.store.getQueueStats(principals.alpha, spaceId)).queued).toBe(0);
 
-      // Owner rejecting the untrusted upload blocks direct REST file downloads too.
-      const reviews = await lab.store.listReviews(principals.alpha, spaceId, 'open');
-      const rev = reviews.find((r) => r.sourceIds.includes(uploaded.source.id))!;
-      await lab.store.resolveReview(principals.alpha, {
-        spaceId,
-        reviewId: rev.id,
-        optionId: 'reject',
-        why: 'Reject untrusted file',
-      });
-      expect((await lab.request('alpha', path(uploaded.source.id))).status).toBe(404);
-    } finally {
-      await server.close();
-    }
+    // Owner rejecting the untrusted upload blocks direct REST file downloads too.
+    const reviews = await lab.store.listReviews(principals.alpha, spaceId, 'open');
+    const rev = reviews.find((r) => r.sourceIds.includes(uploaded.source.id))!;
+    await lab.store.resolveReview(principals.alpha, {
+      spaceId,
+      reviewId: rev.id,
+      optionId: 'reject',
+      why: 'Reject untrusted file',
+    });
+    expect((await lab.request('alpha', path(uploaded.source.id))).status).toBe(404);
   });
 });
 
