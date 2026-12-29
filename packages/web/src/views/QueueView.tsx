@@ -1,21 +1,23 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { PageHeader } from '../components/PageHeader';
+import { EmptyState, ErrorBanner } from '../components/Feedback';
 import type { QueueStats, WorkItem, WorkItemStatus } from '@vellum/core';
+import { errorMessage } from '../lib/errors';
 import { vellumClient } from '../api/client';
 import { formatCountdown, formatRelativeTime } from '../lib/format';
 import { IconRefresh } from '../components/Icons';
-import { OdometerNumber } from '../components/OdometerNumber';
+import { MetricCard, type MetricTone } from '../components/MetricCard';
 import { QueueStatusPill } from '../components/Pills';
 
 interface QueueViewProps {
   spaceId: string;
   stats: QueueStats;
   items: WorkItem[];
-  disabled?: boolean;
-  onRequeued: (workItemId: string, auditEntryId: string) => void;
-  onError?: (message: string) => void;
+  onSuccess: (message: string) => void;
+  onError: (message: string) => void;
 }
 
-const STATUS_CARDS: Array<{ key: WorkItemStatus; label: string; statField: keyof QueueStats; tone?: string }> = [
+const STATUS_CARDS: Array<{ key: WorkItemStatus; label: string; statField: keyof QueueStats; tone?: MetricTone }> = [
   { key: 'queued', label: 'Queued', statField: 'queued' },
   { key: 'leased', label: 'Leased (Active)', statField: 'leased', tone: 'viridian' },
   { key: 'done', label: 'Done', statField: 'done' },
@@ -23,14 +25,13 @@ const STATUS_CARDS: Array<{ key: WorkItemStatus; label: string; statField: keyof
   { key: 'dead_letter', label: 'Dead Letter', statField: 'deadLetter', tone: 'oxide' },
 ];
 
-export const QueueView: React.FC<QueueViewProps> = ({
+export const QueueView = React.memo(function QueueView({
   spaceId,
   stats,
   items,
-  disabled = false,
-  onRequeued,
+  onSuccess,
   onError,
-}) => {
+}: QueueViewProps) {
   const [statusFilter, setStatusFilter] = useState<WorkItemStatus | 'all'>('all');
   const [expandedErrors, setExpandedErrors] = useState<Record<string, boolean>>({});
   const [requeueTarget, setRequeueTarget] = useState<string | null>(null);
@@ -51,7 +52,6 @@ export const QueueView: React.FC<QueueViewProps> = ({
   );
 
   async function submitRequeue(workItemId: string) {
-    if (disabled) return;
     if (!requeueWhy.trim()) {
       setRequeueError('Please enter a rationale ("Why") before requeuing.');
       return;
@@ -63,12 +63,12 @@ export const QueueView: React.FC<QueueViewProps> = ({
       setRequeueTarget(null);
       setRequeueWhy('');
       setRequeueError(null);
-      onRequeued(workItemId, res.auditEntryId);
+      onSuccess(`Requeued ${workItemId} and logged audit entry ${res.auditEntryId}.`);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to requeue work item.';
+      const msg = errorMessage(err, 'Unable to requeue work item.');
       // Preserve requeueTarget & requeueWhy draft on failure
       setRequeueError(msg);
-      onError?.(`Requeue failed: ${msg}`);
+      onError(`Requeue failed: ${msg}`);
     } finally {
       setBusyId(null);
     }
@@ -76,50 +76,32 @@ export const QueueView: React.FC<QueueViewProps> = ({
 
   return (
     <div className="view-enter">
-      <div className="page-header">
-        <div>
-          <p className="page-header__eyebrow">Transactional Agent Work Queue</p>
-          <h1 className="page-header__title">Work Queue Monitor</h1>
-          <p className="page-header__subtitle">
-            Leased execution with optimistic ETag concurrency, bounded retries, deterministic verbatim-citation gates, and inspectable dead-letter recovery.
-          </p>
-        </div>
+      <PageHeader
+        eyebrow="Transactional Agent Work Queue"
+        title="Work Queue Monitor"
+        subtitle="Leased execution with optimistic ETag concurrency, bounded retries, deterministic verbatim-citation gates, and inspectable dead-letter recovery."
+      >
         {statusFilter !== 'all' && (
           <button type="button" className="btn btn--sm" onClick={() => setStatusFilter('all')}>
             Show all statuses ({items.length})
           </button>
         )}
-      </div>
+      </PageHeader>
 
       {/* Status KPI Cards */}
       <section className="queue-kpi-grid" aria-label="Queue status counts">
         {STATUS_CARDS.map((card) => {
-          const val = Number(stats[card.statField] ?? 0);
-          const active = statusFilter === card.key;
+          const value = Number(stats[card.statField] ?? 0);
           return (
-            <button
+            <MetricCard
               key={card.key}
-              type="button"
-              className={`vellum-card vellum-card--lift kpi-card ${card.key === 'needs_review' && val > 0 ? 'vellum-card--ember' : ''}`}
-              style={active ? { borderColor: 'var(--slate)', background: 'var(--tint-slate)' } : undefined}
-              aria-pressed={active}
+              label={card.label}
+              value={value}
+              detail="Click to filter"
+              tone={value > 0 ? card.tone : undefined}
+              pressed={statusFilter === card.key}
               onClick={() => setStatusFilter((prev) => (prev === card.key ? 'all' : card.key))}
-            >
-              <span className="kpi-card__label">{card.label}</span>
-              <OdometerNumber
-                value={val}
-                className={`kpi-card__value ${
-                  card.tone === 'oxide' && val > 0
-                    ? 'kpi-card__value--oxide'
-                    : card.tone === 'ember' && val > 0
-                      ? 'kpi-card__value--ember'
-                      : card.tone === 'viridian' && val > 0
-                        ? 'kpi-card__value--viridian'
-                        : ''
-                }`}
-              />
-              <span className="kpi-card__sub">Click to filter</span>
-            </button>
+            />
           );
         })}
       </section>
@@ -127,9 +109,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
       {/* Work Items List */}
       <div className="queue-list">
         {!filtered.length && (
-          <div className="vellum-card empty-state" role="status">
-            <p className="empty-state__title">No work items in this queue</p>
-          </div>
+          <EmptyState title="No work items in this queue" role="status" />
         )}
         {filtered.map((item) => {
           const showErr = Boolean(expandedErrors[item.id]);
@@ -167,7 +147,6 @@ export const QueueView: React.FC<QueueViewProps> = ({
                     <button
                       type="button"
                       className="btn btn--viridian btn--sm"
-                      disabled={disabled}
                       onClick={() => {
                         setRequeueError(null);
                         setRequeueTarget(isRequeuing ? null : item.id);
@@ -228,9 +207,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
                     />
                   </div>
                   {requeueError && (
-                    <div className="notice-banner notice-banner--ember" role="alert">
-                      {requeueError}
-                    </div>
+                    <ErrorBanner>{requeueError}</ErrorBanner>
                   )}
                   <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
                     <button
@@ -246,7 +223,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
                     <button
                       type="button"
                       className="btn btn--primary btn--sm"
-                      disabled={disabled || !requeueWhy.trim() || busyId === item.id}
+                      disabled={!requeueWhy.trim() || busyId === item.id}
                       onClick={() => void submitRequeue(item.id)}
                     >
                       {busyId === item.id ? 'Requeuing…' : 'Confirm Requeue'}
@@ -286,4 +263,4 @@ export const QueueView: React.FC<QueueViewProps> = ({
       </div>
     </div>
   );
-};
+});

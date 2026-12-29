@@ -97,6 +97,12 @@ describe('synthetic field notebook', () => {
 });
 
 describe('ACL and sensitivity boundaries', () => {
+  async function claimCustom(sourceId: string) {
+    await store.enqueueWork(p, { spaceId, type: 'custom', inputRefs: [sourceId], priority: 100, why });
+    const { workItem } = (await store.claimWork(p, { spaceId }))!;
+    return { spaceId, workItemId: workItem.id, leaseToken: workItem.leaseToken!, why };
+  }
+
   it('isolates equal space IDs across tenants and denies nonmembers, readers writing, invalid grants and out-of-scope sessions', async () => {
     const space = (await store.getSpace(p.tenantId, spaceId))!;
     const other = { ...p, tenantId: 'other' };
@@ -148,14 +154,9 @@ describe('ACL and sensitivity boundaries', () => {
   });
 
   it('rejects hidden citations and protects completed receipts and follow-ups at the highest cited label', async () => {
-    await store.enqueueWork(p, { spaceId, type: 'custom', inputRefs: ['run-17'], priority: 100, why });
-    const { workItem } = (await store.claimWork(p, { spaceId }))!;
     const request = {
-      spaceId,
-      workItemId: workItem.id,
-      leaseToken: workItem.leaseToken!,
+      ...await claimCustom('run-17'),
       idempotencyKey: 'cost',
-      why,
       result: {
         claims: [
           {
@@ -175,7 +176,7 @@ describe('ACL and sensitivity boundaries', () => {
     expect((await store.listWorkItems(restricted, spaceId)).map((w) => w.id)).not.toContain(
       committed.enqueuedWorkIds[0],
     );
-    expect((await store.queryAudit(restricted, { spaceId, subjectId: workItem.id })).entries).toEqual([]);
+    expect((await store.queryAudit(restricted, { spaceId, subjectId: request.workItemId })).entries).toEqual([]);
   });
 
   it('prevents indirect access via work, reviews, low-sensitivity derivations and idempotency replay', async () => {
@@ -205,14 +206,9 @@ describe('ACL and sensitivity boundaries', () => {
     await expect(
       store.resolveReview(restricted, { spaceId, reviewId: reviewId!, optionId: 'accept', why }),
     ).rejects.toThrow('Review not found');
-    await store.enqueueWork(p, { spaceId, type: 'custom', inputRefs: ['bid'], priority: 100, why });
-    const { workItem } = (await store.claimWork(p, { spaceId }))!;
     await store.commitWork(p, {
-      spaceId,
-      workItemId: workItem.id,
-      leaseToken: workItem.leaseToken!,
+      ...await claimCustom('bid'),
       idempotencyKey: 'commit',
-      why,
       result: {
         entities: [{ id: 'secret', name: 'Restricted', kind: 'system', derivedFrom: ['run-17'], confidence: 1 }],
       },

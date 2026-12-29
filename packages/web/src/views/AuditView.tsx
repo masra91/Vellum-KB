@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { PageHeader } from '../components/PageHeader';
+import { EmptyState, ErrorBanner } from '../components/Feedback';
+import { SearchField } from '../components/Filters';
 import type { AuditAction, AuditEntry, AuditQueryFilter, AuditQueryResult } from '@vellum/core';
+import { errorMessage, isAbortError } from '../lib/errors';
 import { vellumClient } from '../api/client';
 import { formatRelativeTime, formatShortDate } from '../lib/format';
-import { IconSearch } from '../components/Icons';
 import { AuditOutcomePill } from '../components/Pills';
 
 const KNOWN_AUDIT_ACTIONS: readonly AuditAction[] = [
@@ -34,12 +37,6 @@ const KNOWN_AUDIT_ACTIONS: readonly AuditAction[] = [
 
 const PAGE_LIMIT = 50;
 
-function isAbortError(err: unknown): boolean {
-  return err instanceof DOMException
-    ? err.name === 'AbortError'
-    : err instanceof Error && err.name === 'AbortError';
-}
-
 function toIsoBoundary(dateTimeLocal: string, endOfDay = false): string | undefined {
   const trimmed = dateTimeLocal.trim();
   if (!trimmed) return undefined;
@@ -64,11 +61,9 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
   const [sinceInput, setSinceInput] = useState('');
   const [untilInput, setUntilInput] = useState('');
 
-  const [entries, setEntries] = useState<AuditEntry[]>(initialResult.entries);
-  const [totalMatched, setTotalMatched] = useState<number>(initialResult.totalMatched);
-  const [nextCursor, setNextCursor] = useState<string | undefined>(initialResult.nextCursor);
-  const [loading, setLoading] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
+  const [result, setResult] = useState(initialResult);
+  const { entries, totalMatched, nextCursor } = result;
+  const [loading, setLoading] = useState<'query' | 'more' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>(() => {
     const first = initialResult.entries[0]?.id;
@@ -77,34 +72,29 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
 
   const knownConnectionsRef = useRef(new Set<string>());
   const moreRequest = useRef<AbortController | null>(null);
-  const isFirstRenderRef = useRef(true);
 
   // Sync with fresh space bundle when spaceId or initialResult changes
   useEffect(() => {
     for (const e of initialResult.entries) {
       knownConnectionsRef.current.add(e.connectionId);
     }
-    setEntries(initialResult.entries);
-    setTotalMatched(initialResult.totalMatched);
-    setNextCursor(initialResult.nextCursor);
+    setResult(initialResult);
     setError(null);
     const first = initialResult.entries[0]?.id;
     setExpandedIds(first ? { [first]: true } : {});
   }, [spaceId, initialResult]);
 
-  const actions = useMemo(() => {
-    const set = new Set<AuditAction>(KNOWN_AUDIT_ACTIONS);
-    for (const e of entries) set.add(e.action);
-    return Array.from(set).sort();
+  const { actions, connections } = useMemo(() => {
+    const actions = new Set<AuditAction>(KNOWN_AUDIT_ACTIONS);
+    const connections = new Set(knownConnectionsRef.current);
+    for (const entry of entries) {
+      actions.add(entry.action);
+      connections.add(entry.connectionId);
+    }
+    return { actions: [...actions].sort(), connections: [...connections].sort() };
   }, [entries]);
 
-  const connections = useMemo(() => {
-    const set = new Set<string>(knownConnectionsRef.current);
-    for (const e of entries) set.add(e.connectionId);
-    return Array.from(set).sort();
-  }, [entries]);
-
-  const buildFilter = (cursor?: string): AuditQueryFilter => ({
+  const filter = useMemo<AuditQueryFilter>(() => ({
     spaceId,
     action: actionFilter === 'all' ? undefined : actionFilter,
     connectionId: connectionFilter === 'all' ? undefined : connectionFilter,
@@ -113,8 +103,7 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
     since: toIsoBoundary(sinceInput, false),
     until: toIsoBoundary(untilInput, true),
     limit: PAGE_LIMIT,
-    cursor,
-  });
+  }), [spaceId, actionFilter, connectionFilter, text, subjectId, sinceInput, untilInput]);
 
   const hasActiveFilters =
     actionFilter !== 'all' ||
@@ -124,49 +113,50 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
     sinceInput.trim().length > 0 ||
     untilInput.trim().length > 0;
 
-  // Query server-side GET /api/spaces/:spaceId/audit whenever any filter changes
-  useEffect(() => {
-    if (isFirstRenderRef.current) {
-      isFirstRenderRef.current = false;
-      return;
-    }
-
-    moreRequest.current?.abort();
-    setLoadingMore(false);
-    setLoading(true);
-    const controller = new AbortController();
-    let active = true;
-    const timer = window.setTimeout(() => {
-      setError(null);
-      void vellumClient
-        .queryAudit(buildFilter(undefined), controller.signal)
-        .then((res) => {
-          if (!active || controller.signal.aborted) return;
-          for (const e of res.entries) knownConnectionsRef.current.add(e.connectionId);
-          setEntries(res.entries);
-          setTotalMatched(res.totalMatched);
-          setNextCursor(res.nextCursor);
-          const first = res.entries[0]?.id;
-          if (first) {
-            setExpandedIds((prev) => (Object.keys(prev).length === 0 ? { [first]: true } : prev));
+  const query = useCallback(async (signal: AbortSignal, cursor?: string) => {
+    setError(null);
+    try {
+      const page = await vellumClient.queryAudit({ ...filter, cursor }, signal);
+      if (signal.aborted) return;
+      for (const entry of page.entries) knownConnectionsRef.current.add(entry.connectionId);
+      if (cursor) {
+        setResult((prev) => {
+          const seen = new Set(prev.entries.map((entry) => entry.id));
+          const entries = [...prev.entries];
+          for (const entry of page.entries) {
+            if (seen.has(entry.id)) continue;
+            seen.add(entry.id);
+            entries.push(entry);
           }
-        })
-        .catch((err) => {
-          if (!active || controller.signal.aborted || isAbortError(err)) return;
-          setError(err instanceof Error ? err.message : 'Unable to query audit trail.');
-        })
-        .finally(() => {
-          if (active && !controller.signal.aborted) setLoading(false);
+          return { ...page, entries };
         });
-    }, 150);
+      } else {
+        setResult(page);
+        const first = page.entries[0]?.id;
+        if (first) setExpandedIds((prev) => Object.keys(prev).length ? prev : { [first]: true });
+      }
+    } catch (err) {
+      if (signal.aborted || (!cursor && isAbortError(err))) return;
+      setError(errorMessage(err, cursor ? 'Unable to load more audit entries.' : 'Unable to query audit trail.'));
+    } finally {
+      if (!signal.aborted) setLoading(null);
+    }
+  }, [filter]);
 
+  // The space bundle already contains the initial page. Only query when a filter changes.
+  const previousFilter = useRef(filter);
+  useEffect(() => {
+    if (filter === previousFilter.current) return;
+    previousFilter.current = filter;
+    moreRequest.current?.abort();
+    setLoading('query');
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => void query(controller.signal), 150);
     return () => {
-      active = false;
       window.clearTimeout(timer);
       controller.abort();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [spaceId, actionFilter, connectionFilter, text, subjectId, sinceInput, untilInput]);
+  }, [filter, query]);
 
   useEffect(() => () => moreRequest.current?.abort(), []);
 
@@ -174,34 +164,16 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   }, []);
 
-  async function handleLoadMore() {
-    if (!nextCursor || loading || loadingMore) return;
+  const rows = useMemo(() => entries.map((entry) => (
+    <AuditRow key={entry.id} entry={entry} expanded={Boolean(expandedIds[entry.id])} onToggle={toggleEntry} />
+  )), [entries, expandedIds, toggleEntry]);
+
+  function handleLoadMore() {
+    if (!nextCursor || loading) return;
     const controller = new AbortController();
     moreRequest.current = controller;
-    setLoadingMore(true);
-    setError(null);
-    try {
-      const res = await vellumClient.queryAudit(buildFilter(nextCursor), controller.signal);
-      if (controller.signal.aborted) return;
-      for (const e of res.entries) knownConnectionsRef.current.add(e.connectionId);
-      setEntries((prev) => {
-        const seen = new Set(prev.map((p) => p.id));
-        const merged = [...prev];
-        for (const item of res.entries) {
-          if (!seen.has(item.id)) {
-            seen.add(item.id);
-            merged.push(item);
-          }
-        }
-        return merged;
-      });
-      setTotalMatched(res.totalMatched);
-      setNextCursor(res.nextCursor);
-    } catch (err) {
-      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Unable to load more audit entries.');
-    } finally {
-      if (!controller.signal.aborted) setLoadingMore(false);
-    }
+    setLoading('more');
+    void query(controller.signal, nextCursor);
   }
 
   function clearFilters() {
@@ -215,14 +187,11 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
 
   return (
     <div className="view-enter">
-      <div className="page-header">
-        <div>
-          <p className="page-header__eyebrow">Mandatory Append-Only Ledger</p>
-          <h1 className="page-header__title">Audit Explorer</h1>
-          <p className="page-header__subtitle">
-            Every read, ingest, review decision, queue transition, and auth denial records a human-readable “Why” alongside authoritative Server Seen facts vs. self-reported Agent Claimed metadata.
-          </p>
-        </div>
+      <PageHeader
+        eyebrow="Mandatory Append-Only Ledger"
+        title="Audit Explorer"
+        subtitle="Every read, ingest, review decision, queue transition, and auth denial records a human-readable “Why” alongside authoritative Server Seen facts vs. self-reported Agent Claimed metadata."
+      >
         <div className="page-header__actions">
           <span className="pill pill--mono pill--viridian" data-testid="audit-matched-count">
             {entries.length < totalMatched
@@ -235,23 +204,12 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
             </button>
           )}
         </div>
-      </div>
+      </PageHeader>
 
       <div className="vellum-card vellum-card--pad" style={{ marginBottom: 16 }}>
         <div className="filter-bar" style={{ marginBottom: 10 }}>
-          <div className="filter-bar__search">
-            <span className="filter-bar__search-icon">
-              <IconSearch size={15} />
-            </span>
-            <input
-              className="input"
-              type="search"
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              placeholder="Search rationale (“Why”) or server facts…"
-              aria-label="Search audit trail text"
-            />
-          </div>
+          <SearchField label="Search audit trail text" value={text} onChange={setText}
+            placeholder="Search rationale (“Why”) or server facts…" />
 
           <input
             className="input"
@@ -319,7 +277,7 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
             />
           </label>
 
-          {loading && (
+          {loading === 'query' && (
             <span className="font-mono" style={{ fontSize: '0.74rem', color: 'var(--stone)' }}>
               Querying server…
             </span>
@@ -328,29 +286,15 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
       </div>
 
       {error && (
-        <div className="notice-banner notice-banner--ember" role="alert" style={{ marginBottom: 14 }}>
-          {error}
-        </div>
+        <ErrorBanner style={{ marginBottom: 14 }}>{error}</ErrorBanner>
       )}
 
       {entries.length === 0 ? (
-        <div className="vellum-card empty-state">
-          <p className="empty-state__title">No matching audit entries</p>
-          <p className="empty-state__desc">
-            Try clearing a filter or widening the time range to inspect the append-only ledger.
-          </p>
-        </div>
+        <EmptyState title="No matching audit entries">
+          Try clearing a filter or widening the time range to inspect the append-only ledger.
+        </EmptyState>
       ) : (
-        <div className="audit-list">
-          {entries.map((entry) => (
-            <AuditRow
-              key={entry.id}
-              entry={entry}
-              expanded={Boolean(expandedIds[entry.id])}
-              onToggle={toggleEntry}
-            />
-          ))}
-        </div>
+        <div className="audit-list">{rows}</div>
       )}
 
       {nextCursor && (
@@ -358,10 +302,10 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
           <button
             type="button"
             className="btn"
-            disabled={loading || loadingMore}
-            onClick={() => void handleLoadMore()}
+            disabled={Boolean(loading)}
+            onClick={handleLoadMore}
           >
-            {loadingMore
+            {loading === 'more'
               ? 'Loading more…'
               : `Load more (${totalMatched - entries.length} remaining)`}
           </button>
@@ -425,33 +369,31 @@ const AuditRow = React.memo(function AuditRow({ entry, expanded, onToggle }: {
 
       {expanded && (
         <div className="audit-verify-grid">
-          <div className="audit-verify-box">
-            <div className="audit-verify-box__head audit-verify-box__head--server">
-              <span>Server Seen</span>
-              <span className="font-mono" style={{ fontSize: '0.67rem' }}>
-                Authoritative · Verified
-              </span>
-            </div>
-            <pre className="audit-verify-box__pre">
-              {JSON.stringify(entry.serverSeen, null, 2)}
-            </pre>
-          </div>
-
-          <div className="audit-verify-box">
-            <div className="audit-verify-box__head audit-verify-box__head--agent">
-              <span>Agent Claimed</span>
-              <span className="font-mono" style={{ fontSize: '0.67rem' }}>
-                Self-reported · Unverified
-              </span>
-            </div>
-            <pre className="audit-verify-box__pre">
-              {entry.agentClaimed
-                ? JSON.stringify(entry.agentClaimed, null, 2)
-                : 'No agent-claimed metadata (human or server-originated action).'}
-            </pre>
-          </div>
+          <Verification side="server" title="Server Seen" note="Authoritative · Verified" data={entry.serverSeen} />
+          <Verification side="agent" title="Agent Claimed" note="Self-reported · Unverified" data={entry.agentClaimed} />
         </div>
       )}
     </article>
   );
 });
+
+function Verification({ side, title, note, data }: {
+  side: 'server' | 'agent';
+  title: string;
+  note: string;
+  data: AuditEntry['serverSeen'] | AuditEntry['agentClaimed'];
+}) {
+  return (
+    <div className="audit-verify-box">
+      <div className={`audit-verify-box__head audit-verify-box__head--${side}`}>
+        <span>{title}</span>
+        <span className="font-mono" style={{ fontSize: '0.67rem' }}>{note}</span>
+      </div>
+      <pre className="audit-verify-box__pre">
+        {side === 'agent' && !data
+          ? 'No agent-claimed metadata (human or server-originated action).'
+          : JSON.stringify(data, null, 2)}
+      </pre>
+    </div>
+  );
+}

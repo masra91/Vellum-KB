@@ -11,7 +11,7 @@ export interface AgentContext {
   prompt: string;
   endpoint: Endpoint;
 }
-export interface AgentCompletion {
+interface AgentCompletion {
   output: string;
   trace: string[];
   tokens: number;

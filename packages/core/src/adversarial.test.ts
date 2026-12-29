@@ -45,6 +45,12 @@ describe('partition custody', () => {
   const sourceInput = { spaceId, title: 'Field log', content: 'A tide log.', why, autoEnqueueExtract: false };
   const task = { spaceId, type: 'custom' as const, inputRefs: [], why };
 
+  async function claimTask(leaseSeconds?: number) {
+    await store.enqueueWork(owner, task);
+    const { workItem } = (await store.claimWork(owner, { spaceId, leaseSeconds }))!;
+    return { workItem, proof: { spaceId, workItemId: workItem.id, leaseToken: workItem.leaseToken! } };
+  }
+
   beforeEach(async () => {
     store = new InMemorySpaceStore();
     for (const tenantId of ['t_alpha', 't_beta']) {
@@ -153,9 +159,7 @@ describe('partition custody', () => {
 
   it('checks lease principal independently of connection and never shortens a renewal', async () => {
     vi.useFakeTimers();
-    await store.enqueueWork(owner, task);
-    const { workItem } = (await store.claimWork(owner, { spaceId, leaseSeconds: 60 }))!;
-    const proof = { spaceId, workItemId: workItem.id, leaseToken: workItem.leaseToken! };
+    const { workItem, proof } = await claimTask(60);
     await expect(store.heartbeatWork(worker, proof)).rejects.toThrow(/holder/i);
     await expect(store.failWork(worker, { ...proof, error: 'late', retryable: false })).rejects.toThrow(/holder/i);
     await expect(store.commitWork(worker, { ...proof, result: {}, idempotencyKey: 'attempt', why }))
@@ -179,11 +183,8 @@ describe('partition custody', () => {
     const resolution = { spaceId, reviewId: reviewId!, optionId: 'accept', why };
     await expect(store.resolveReview(worker, resolution)).rejects.toThrow(/denied/i);
     await expect(store.search({ ...worker, allowedSpaces: ['*'] }, spaceId, 'log')).rejects.toThrow(/denied/i);
-    await store.enqueueWork(owner, task);
-    const { workItem } = (await store.claimWork(owner, { spaceId }))!;
-    await store.failWork(owner, {
-      spaceId, workItemId: workItem.id, leaseToken: workItem.leaseToken!, error: 'stop', retryable: false,
-    });
+    const { workItem, proof } = await claimTask();
+    await store.failWork(owner, { ...proof, error: 'stop', retryable: false });
     await expect(store.requeueDeadLetter(worker, spaceId, workItem.id, why)).rejects.toThrow(/denied/i);
     expect((await store.queryAudit(owner, { spaceId, action: 'auth.denied' })).totalMatched).toBe(3);
     expect((await store.resolveReview(owner, resolution)).review.status).toBe('resolved');
@@ -201,14 +202,13 @@ describe('partition custody', () => {
   });
 
   it('keeps server observations independent from the caller and deep-copies every audit view', async () => {
-    await store.enqueueWork(owner, task);
-    const { workItem } = (await store.claimWork(owner, { spaceId }))!;
+    const { workItem, proof } = await claimTask();
     const agentMeta = {
       model: 'self-reported', toolsUsed: ['agent-only'], attempt: 99, connectionId: 'wrong', principalId: 'wrong',
       checksPassed: ['agent-only'], headSequence: 99,
     };
     const request = {
-      spaceId, workItemId: workItem.id, leaseToken: workItem.leaseToken!, idempotencyKey: 'sample', why,
+      ...proof, idempotencyKey: 'sample', why,
       result: {}, agentMeta, serverSeen: { headSequence: 999 }, sequence: 999,
     };
     const commit = await store.commitWork(owner, request);

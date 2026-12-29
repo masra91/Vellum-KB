@@ -1,3 +1,4 @@
+/// <reference lib="es2024.collection" />
 import type { SensitivityLabel, SourceKind, CitationRef } from '@vellum/core';
 
 export const scales = { small: 200, medium: 1_500, large: 5_000, xlarge: 10_000 } as const;
@@ -11,15 +12,10 @@ export function resolveScale(input: string): Scale {
   throw new Error('Unknown scale ' + input);
 }
 
-export interface MemoryCheckpoints {
-  baseline: NodeJS.MemoryUsage;
-  postGenerate: NodeJS.MemoryUsage;
-  postIngest: NodeJS.MemoryUsage;
-  postFtsRebuild: NodeJS.MemoryUsage;
-  postSnapshot: NodeJS.MemoryUsage;
-  peakDuringEval: NodeJS.MemoryUsage;
-  postTeardown: NodeJS.MemoryUsage;
-}
+export const memoryCheckpoints = [
+  'baseline', 'postGenerate', 'postIngest', 'postFtsRebuild', 'postSnapshot', 'peakDuringEval', 'postTeardown',
+] as const;
+export type MemoryCheckpoints = Record<typeof memoryCheckpoints[number], NodeJS.MemoryUsage>;
 
 export const classes = [
   'needle_in_haystack',

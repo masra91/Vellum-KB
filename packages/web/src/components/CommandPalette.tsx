@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { SearchHitItem, SearchResponse } from '@vellum/core';
-import { vellumClient } from '../api/client';
-import { splitHighlight, splitSnippet } from '../lib/format';
+import { EmptyState, ErrorBanner } from './Feedback';
+import type { SearchHitItem } from '@vellum/core';
+import { useSearch, type ResultKind } from '../lib/useSearch';
+import { HitPills, HitText, KindChips } from './SearchResults';
 import { useFocusTrap } from '../lib/useFocusTrap';
 import { IconClose, IconSearch, IconShield } from './Icons';
-import { EntityKindPill, ReviewStatePill, SensitivityPill } from './Pills';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -15,96 +15,31 @@ interface CommandPaletteProps {
   onOpenFullSearch: (query: string) => void;
 }
 
-type KindOption = 'all' | 'entity' | 'claim' | 'source';
-
-const KIND_LABELS: Record<KindOption, string> = {
+const KIND_LABELS: Record<ResultKind, string> = {
   all: 'All types',
   entity: 'Entities',
   claim: 'Claims',
   source: 'Sources',
 };
 
-function isAbortError(err: unknown): boolean {
-  return err instanceof DOMException
-    ? err.name === 'AbortError'
-    : err instanceof Error && err.name === 'AbortError';
-}
-
-export const CommandPalette: React.FC<CommandPaletteProps> = ({
+export const CommandPalette = React.memo(function CommandPalette({
   open,
   spaceId,
   spaceName,
   onClose,
   onSelectHit,
   onOpenFullSearch,
-}) => {
+}: CommandPaletteProps) {
   const [query, setQuery] = useState('');
-  const [kindFilter, setKindFilter] = useState<KindOption>('all');
-  const [result, setResult] = useState<SearchResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [kindFilter, setKindFilter] = useState<ResultKind>('all');
+  const { result, loading, error } = useSearch(spaceId, open ? query : '', kindFilter, 16, 'Search failed.');
   const [selectedIdx, setSelectedIdx] = useState(0);
   const panelRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useFocusTrap(open, panelRef, inputRef);
 
-  useEffect(() => {
-    setResult(null);
-    setError(null);
-    setSelectedIdx(0);
-  }, [spaceId]);
-
-  useEffect(() => {
-    if (!open) {
-      setResult(null);
-      return;
-    }
-    setSelectedIdx(0);
-    setError(null);
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const trimmed = query.trim();
-    if (!trimmed) {
-      setResult(null);
-      setError(null);
-      setLoading(false);
-      setSelectedIdx(0);
-      return;
-    }
-
-    const controller = new AbortController();
-    let active = true;
-    setResult(null);
-    setLoading(true);
-    setError(null);
-    const handle = window.setTimeout(() => {
-      const kinds = kindFilter === 'all' ? undefined : [kindFilter];
-      void vellumClient
-        .search(spaceId, trimmed, { kinds, limit: 16, signal: controller.signal })
-        .then((res) => {
-          if (!active || controller.signal.aborted) return;
-          setResult(res);
-          setSelectedIdx(0);
-        })
-        .catch((err) => {
-          if (!active || controller.signal.aborted || isAbortError(err)) return;
-          setResult(null);
-          setError(err instanceof Error ? err.message : 'Search failed.');
-        })
-        .finally(() => {
-          if (active && !controller.signal.aborted) setLoading(false);
-        });
-    }, 35);
-
-    return () => {
-      active = false;
-      window.clearTimeout(handle);
-      controller.abort();
-    };
-  }, [open, spaceId, query, kindFilter]);
+  useEffect(() => setSelectedIdx(0), [open, result]);
 
   useEffect(() => {
     if (!open) return;
@@ -180,19 +115,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         </div>
 
         <div className="palette-filters">
-          <div className="chip-group" role="group" aria-label="Filter result kind">
-            {(['all', 'entity', 'claim', 'source'] as const).map((k) => (
-              <button
-                key={k}
-                type="button"
-                className="filter-chip"
-                aria-pressed={kindFilter === k}
-                onClick={() => setKindFilter(k)}
-              >
-                {KIND_LABELS[k]}
-              </button>
-            ))}
-          </div>
+          <KindChips label="Filter result kind" labels={KIND_LABELS} kind={kindFilter} onChange={setKindFilter} />
           {result && (
             <span className="font-mono" role="status" style={{ fontSize: '0.72rem', color: 'var(--stone)' }}>
               {result.hits.length} {result.hits.length === 1 ? 'hit' : 'hits'} · {result.elapsedMs.toFixed(1)}ms
@@ -202,9 +125,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
         {error && (
           <div style={{ padding: '10px 12px 0' }}>
-            <div className="notice-banner notice-banner--ember" role="alert" style={{ padding: '8px 12px', fontSize: '0.78rem' }}>
-              {error}
-            </div>
+            <ErrorBanner style={{ padding: '8px 12px', fontSize: '0.78rem' }}>{error}</ErrorBanner>
           </div>
         )}
 
@@ -222,23 +143,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
         <div className="palette-results" id="search-options" role="listbox" aria-label="Search results">
           {!trimmedQuery ? (
-            <div className="empty-state" style={{ padding: '28px 16px' }}>
-              <p className="empty-state__title">Start typing to search {spaceName}</p>
-              <p className="empty-state__desc">
-                Try searching for &ldquo;ferry&rdquo;, &ldquo;Cascadia&rdquo;, &ldquo;Substation 4&rdquo;, or &ldquo;Ed25519&rdquo;.
-              </p>
-            </div>
-          ) : loading && !result ? (
-            <div className="empty-state" style={{ padding: '28px 16px' }}>
-              <p className="empty-state__title">Searching…</p>
-            </div>
+            <EmptyState title={`Start typing to search ${spaceName}`} card={false} style={{ padding: '28px 16px' }}>
+              Try searching for &ldquo;ferry&rdquo;, &ldquo;Cascadia&rdquo;, &ldquo;Substation 4&rdquo;, or &ldquo;Ed25519&rdquo;.
+            </EmptyState>
+          ) : loading ? (
+            <EmptyState title="Searching…" card={false} style={{ padding: '28px 16px' }} />
           ) : hits.length === 0 ? (
-            <div className="empty-state" style={{ padding: '28px 16px' }}>
-              <p className="empty-state__title">No matching records</p>
-              <p className="empty-state__desc">
-                Try another keyword or clear a kind filter.
-              </p>
-            </div>
+            <EmptyState title="No matching records" card={false} style={{ padding: '28px 16px' }}>
+              Try another keyword or clear a kind filter.
+            </EmptyState>
           ) : (
             hits.map((hit, idx) => (
               <button
@@ -257,38 +170,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               >
                 <div className="palette-item__top">
                   <span className="palette-item__title">
-                    {splitHighlight(hit.title, query, null).map((seg, sIdx) =>
-                      seg.match ? (
-                        <mark key={sIdx} className="search-hl">
-                          {seg.text}
-                        </mark>
-                      ) : (
-                        <React.Fragment key={sIdx}>{seg.text}</React.Fragment>
-                      ),
-                    )}
+                    <HitText hit={hit} query={query} title />
                   </span>
                   <span className="palette-item__pills">
-                    {hit.entityKind ? (
-                      <EntityKindPill kind={hit.entityKind} />
-                    ) : (
-                      <span className="pill pill--stone">{hit.kind}</span>
-                    )}
-                    <SensitivityPill value={hit.sensitivity} />
-                    {hit.reviewState && (hit.reviewState === 'disputed' || hit.reviewState === 'reviewed' || hit.reviewState === 'unreviewed') && (
-                      <ReviewStatePill state={hit.reviewState} />
-                    )}
+                    <HitPills hit={hit} />
                   </span>
                 </div>
                 <div className="palette-item__snippet">
-                  {splitSnippet(hit, query).map((seg, sIdx) =>
-                    seg.match ? (
-                      <mark key={sIdx} className="search-hl">
-                        {seg.text}
-                      </mark>
-                    ) : (
-                      <React.Fragment key={sIdx}>{seg.text}</React.Fragment>
-                    ),
-                  )}
+                  <HitText hit={hit} query={query} />
                 </div>
               </button>
             ))
@@ -311,4 +200,4 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       </div>
     </div>
   );
-};
+});

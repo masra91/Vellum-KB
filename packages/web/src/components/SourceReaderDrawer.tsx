@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { EmptyState, ErrorBanner } from './Feedback';
 import type { SourceRecord, WorkItem } from '@vellum/core';
+import { errorMessage, isAbortError } from '../lib/errors';
 import { vellumClient } from '../api/client';
 import { formatBytes, formatShortDate } from '../lib/format';
 import { isFileSource, isRasterImage } from '../lib/sourceFiles';
@@ -10,15 +12,9 @@ import { TabList } from './TabList';
 
 interface SourceReaderDrawerProps {
   spaceId: string;
-  sourceId: string | null;
+  sourceId: string;
   ocrWork?: WorkItem;
   onClose: () => void;
-}
-
-function isAbortError(err: unknown): boolean {
-  return err instanceof DOMException
-    ? err.name === 'AbortError'
-    : err instanceof Error && err.name === 'AbortError';
 }
 
 function OriginalFile({ source }: { source: SourceRecord }) {
@@ -123,39 +119,27 @@ function SourceContent({ source, rawContent, ocrWork }: {
   );
 }
 
-export const SourceReaderDrawer: React.FC<SourceReaderDrawerProps> = ({
+export const SourceReaderDrawer = React.memo(function SourceReaderDrawer({
   spaceId,
   sourceId,
   ocrWork,
   onClose,
-}) => {
+}: SourceReaderDrawerProps) {
   const [data, setData] = useState<{ source: SourceRecord; rawContent: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   const panelRef = useRef<HTMLDivElement>(null);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
 
-  const isOpen = Boolean(sourceId);
-  useFocusTrap(isOpen, panelRef, closeBtnRef);
+  useFocusTrap(true, panelRef, closeBtnRef);
 
   useEffect(() => {
-    if (!sourceId) {
-      setData(null);
-      setError(null);
-      setLoading(false);
-      return;
-    }
     const controller = new AbortController();
-    let active = true;
-    setLoading(true);
-    setError(null);
-    setData(null);
-
     void vellumClient
       .getSource(spaceId, sourceId, controller.signal)
       .then((res) => {
-        if (!active || controller.signal.aborted) return;
+        if (controller.signal.aborted) return;
         if (!res) {
           setError('Source not found or not accessible.');
         } else {
@@ -163,29 +147,23 @@ export const SourceReaderDrawer: React.FC<SourceReaderDrawerProps> = ({
         }
       })
       .catch((err) => {
-        if (!active || controller.signal.aborted || isAbortError(err)) return;
-        setError(err instanceof Error ? err.message : 'Unable to load raw source.');
+        if (controller.signal.aborted || isAbortError(err)) return;
+        setError(errorMessage(err, 'Unable to load raw source.'));
       })
       .finally(() => {
-        if (active && !controller.signal.aborted) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
 
-    return () => {
-      active = false;
-      controller.abort();
-    };
+    return () => controller.abort();
   }, [spaceId, sourceId]);
 
   useEffect(() => {
-    if (!sourceId) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [sourceId, onClose]);
-
-  if (!sourceId) return null;
+  }, [onClose]);
 
   return (
     <div
@@ -235,15 +213,11 @@ export const SourceReaderDrawer: React.FC<SourceReaderDrawerProps> = ({
 
         <div className="drawer-panel__body">
           {error && (
-            <div className="notice-banner notice-banner--ember" role="alert">
-              {error}
-            </div>
+            <ErrorBanner>{error}</ErrorBanner>
           )}
 
           {loading && !data && !error && (
-            <div className="empty-state">
-              <p className="empty-state__title">Loading verbatim source…</p>
-            </div>
+            <EmptyState title="Loading verbatim source…" card={false} />
           )}
 
           {data && (
@@ -269,4 +243,4 @@ export const SourceReaderDrawer: React.FC<SourceReaderDrawerProps> = ({
       </div>
     </div>
   );
-};
+});

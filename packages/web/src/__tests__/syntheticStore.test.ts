@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { getAuthLoginUrl, VellumApiClient } from '../api/client';
 import { createSyntheticStore } from '../data/syntheticFallback';
 import { splitHighlight } from '../lib/format';
-import { computeFitViewport, computeGraphLayout } from '../lib/graphLayout';
+import { computeFitViewport, computeGraphLayout, graphLayout } from '../lib/graphLayout';
 
 describe('Synthetic Study Store & Mutations', () => {
   it('ships a rich two-space Marrow Bay dataset meeting all scale requirements', () => {
@@ -27,6 +27,35 @@ describe('Synthetic Study Store & Mutations', () => {
     const claims = store.listClaims('personal-lab').claims;
     const contradictions = claims.filter((c) => c.contradictsClaimIds && c.contradictsClaimIds.length > 0);
     expect(contradictions.length).toBeGreaterThanOrEqual(4); // 2 paired contradictions
+  });
+
+  it('preserves seed provenance, queue limits and the corresponding dead-letter audit facts', () => {
+    const store = createSyntheticStore();
+    const spaceId = 'personal-lab';
+    const claims = store.listClaims(spaceId).claims;
+    expect(claims.find(c => c.id === 'clm-28')).toMatchObject({
+      derivedFrom: ['src-01', 'src-07'], quotes: [{ sourceId: 'src-07' }],
+    });
+    expect(claims.find(c => c.id === 'clm-30')?.derivedFrom).toEqual(['src-03', 'src-10']);
+    const failures = store.queryAudit({ spaceId, action: 'queue.dead_letter' }).entries;
+    expect(failures.map(entry => entry.id)).toEqual(['aud-406', 'aud-405']);
+    for (const entry of failures) {
+      const work = store.getQueue(spaceId).items.find(item => item.id === entry.subjectIds.workItemId);
+      expect(work?.maxAttempts).toBe(3);
+      expect(entry.serverSeen).toMatchObject({ attempt: 3, maxAttempts: 3 });
+    }
+  });
+
+  it('builds text source references and byte lengths from the raw contents of their own spaces', () => {
+    const store = createSyntheticStore();
+    for (const { spaceId } of store.listSpaces()) {
+      for (const source of store.listSources(spaceId).sources) {
+        if (source.originalBlobRef) continue;
+        const { rawContent } = store.getSource(spaceId, source.id)!;
+        expect(source.blobRef).toBe(`blobs/${spaceId}/${source.id}.txt`);
+        expect(source.byteLength).toBe(Buffer.byteLength(rawContent, 'utf8'));
+      }
+    }
   });
 
   it('verifies every synthetic claim quote appears verbatim in its cited raw source', () => {
@@ -111,6 +140,22 @@ describe('Synthetic Study Store & Mutations', () => {
     expect(res.workItem.attempt).toBe(0);
     expect(store.getQueue('personal-lab').stats.deadLetter).toBe(beforeDlq - 1);
     expect(store.queryAudit({ spaceId: 'personal-lab' }).entries[0]?.action).toBe('queue.requeue');
+  });
+
+  it('shares settled coordinates within one graph and keeps compact and refreshed layouts separate', () => {
+    const store = createSyntheticStore();
+    const graph = store.getGraph('personal-lab');
+    const desktop = graphLayout(graph);
+    const compact = graphLayout(graph, true);
+    expect(graphLayout(graph)).toBe(desktop);
+    expect(graphLayout(graph, true)).toBe(compact);
+    expect(compact.nodes).toEqual(computeGraphLayout(graph.nodes, graph.edges, 560, 780));
+    expect(compact.nodes).not.toEqual(desktop.nodes);
+    store.resolveReview('personal-lab', 'rev-01', { optionId: 'adopt-phased-cap', why: 'Use the interim cap.' });
+    const refreshed = graphLayout(store.getGraph('personal-lab'));
+    const charger = (layout: typeof desktop) => layout.nodes.find(n => n.id === 'ent-cascadia-charger');
+    expect(charger(desktop)?.reviewState).toBe('disputed');
+    expect(charger(refreshed)?.reviewState).toBe('reviewed');
   });
 
   it('computes deterministic non-overlapping graph layout and valid fit viewport', () => {

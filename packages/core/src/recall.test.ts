@@ -8,11 +8,12 @@ import { Partition } from './partition.js';
 const spaceId = 'readings', why = 'Check station history', since = '2000-01-01';
 const owner = { ...DEFAULT_DEV_PRINCIPAL, allowedSpaces: [spaceId] };
 const internal = { ...owner, maxSensitivity: 'internal' as const };
-const store = new InMemorySpaceStore();
+let store: InMemorySpaceStore;
 const add = async (title: string, content: string, opts: Partial<AddSourceInput> = {}) =>
   (await store.addSource(owner, { spaceId, why, title, content, autoEnqueueExtract: false, ...opts })).source;
 
 beforeEach(async () => {
+  store = new InMemorySpaceStore();
   await store.upsertSpace({
     tenantId: owner.tenantId, spaceId, name: spaceId, ownerId: owner.principalId, visibility: 'private',
     defaultSensitivity: 'internal', headSequence: 0, indexSequence: 0, createdAt: since, updatedAt: since,

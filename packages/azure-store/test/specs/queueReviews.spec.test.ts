@@ -1,11 +1,6 @@
-import { randomBytes, randomUUID } from 'node:crypto';
-import { once } from 'node:events';
-import { createServer, type Server } from 'node:http';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { randomUUID } from 'node:crypto';
 import { afterEach, expect, vi } from 'vitest';
 import {
-  InMemorySpaceStore,
   type AddDirectiveResult,
   type AddSourceResult,
   type ClaimWorkResult,
@@ -21,15 +16,12 @@ import {
   type WorkItem,
 } from '@vellum/core';
 import { wiringScan } from '../../../core/src/syntheticFiles.js';
-import { createVellumHttpHandler } from '../../../mcp-server/src/index.js';
 import { bindFeature } from '../../../../specs/behavior/gherkin.js';
-import { AzureSpaceStore, createAzureAuthResolver, mintBearerToken } from '../../src/index.js';
+import { AzureSpaceStore } from '../../src/index.js';
+import { bearerApi, json, memoryStore, post, sessions } from './harness.js';
 import { emulator } from '../emulator.js';
 
 const clients = emulator();
-const servers: Server[] = [];
-const connections: Client[] = [];
-const memories: InMemorySpaceStore[] = [];
 const why = 'Record the survey evidence';
 const note = 'Checked the signed field log';
 const transcription = 'Vermilion circuit';
@@ -39,39 +31,13 @@ const accounts = ['Juniper bridge opened in April.', 'Juniper bridge opened in M
 const failure = 'Scanner unavailable';
 const privateDiagnostic = failure + ' password=sample-pass\n    at readScan (/private/reader.ts:34:2)';
 
-afterEach(async () => {
-  vi.useRealTimers();
-  try {
-    await Promise.all(connections.splice(0).map(client => client.close()));
-  } finally {
-    await Promise.all(servers.splice(0).map(server => new Promise<void>((resolve, reject) => {
-      server.close(error => error ? reject(error) : resolve());
-      server.closeAllConnections();
-    })));
-    for (const memory of memories.splice(0)) memory.close();
-  }
-});
-
-async function json<T>(response: Response, status = 200): Promise<T> {
-  const body = await response.json();
-  expect(response.status, JSON.stringify(body)).toBe(status);
-  return body;
-}
-
-function post(body: object): RequestInit {
-  return {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  };
-}
+afterEach(() => { vi.useRealTimers(); });
 
 async function library(storage: string) {
   expect(['Azure', 'memory']).toContain(storage);
-  const store = storage === 'Azure' ? new AzureSpaceStore(clients) : new InMemorySpaceStore();
-  if (store instanceof InMemorySpaceStore) memories.push(store);
+  const store = storage === 'Azure' ? new AzureSpaceStore(clients) : memoryStore();
 
-  const tenantId = 'queue-reviews';
+  const tenantId = randomUUID();
   const spaceId = randomUUID();
   const now = new Date().toISOString();
   const members: SpaceRecord['members'] = [];
@@ -105,48 +71,20 @@ async function library(storage: string) {
   person('oauth-reader', 'reader', oauth);
   person('oauth-editor', 'editor', oauth);
   person('queue-only-owner', 'owner', ['queue_work']);
-  await store.upsertSpace({
+  const space: SpaceRecord = {
     tenantId, spaceId, name: 'Survey library', ownerId: 'owner', visibility: 'private',
     defaultSensitivity: 'internal', createdAt: now, updatedAt: now, headSequence: 0, indexSequence: 0, members,
-  });
-
-  const auth = createAzureAuthResolver({
-    tenantId, spaceId, origin: 'https://vellum.example', signingKey: randomBytes(32).toString('base64url'),
-    allowedPrincipals: [...new Set(members.map(member => member.principalId))].join(','),
-    providers: {}, tokens: clients.tokens, audit: store,
-  });
-  const server = createServer(createVellumHttpHandler({ store, auth }));
-  servers.push(server);
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const address = server.address();
-  if (!address || typeof address === 'string') throw Error('Missing test server address');
-  const base = 'http://127.0.0.1:' + address.port;
-
-  const headers = new Map<string, { authorization: string }>();
-  async function authorization(actor: string) {
-    const existing = headers.get(actor);
-    if (existing) return existing;
+  };
+  await store.upsertSpace(space);
+  const api = bearerApi(store, clients.tokens, space, members.map(m => m.principalId), 30);
+  function principal(actor: string) {
     const p = people.get(actor);
     if (!p) throw Error('Unknown actor ' + actor);
-    const grant = await mintBearerToken(clients.tokens, {
-      ...p, label: actor, dailyItemQuota: 30, enabled: true,
-    });
-    const header = { authorization: 'Bearer ' + grant.token };
-    headers.set(actor, header);
-    return header;
+    return p;
   }
-  const mcp = new Map<string, Client>();
+  const getSession = sessions(actor => api.connect(principal(actor)));
   async function call(actor: string, name: string, args: Record<string, unknown>) {
-    let client = mcp.get(actor);
-    if (!client) {
-      client = new Client({ name: actor, version: '1.0.0' });
-      connections.push(client);
-      await client.connect(new StreamableHTTPClientTransport(new URL(base + '/mcp'), {
-        requestInit: { headers: await authorization(actor) },
-      }));
-      mcp.set(actor, client);
-    }
+    const client = await getSession(actor);
     return client.callTool({ name, arguments: { spaceId, ...args } });
   }
   async function tool<T>(actor: string, name: string, args: Record<string, unknown> = {}): Promise<T> {
@@ -162,9 +100,7 @@ async function library(storage: string) {
     return JSON.stringify(result);
   }
   async function request(path: string, init: RequestInit = {}, actor = 'owner') {
-    const requestHeaders = new Headers(init.headers);
-    requestHeaders.set('authorization', (await authorization(actor)).authorization);
-    return fetch(base + '/api/spaces/' + spaceId + path, { ...init, headers: requestHeaders });
+    return api.request(principal(actor), path, init);
   }
   function addSource(content: string, sensitivity: 'internal' | 'confidential' = 'internal') {
     return request('/sources', post({ title: 'Survey notes', content, sensitivity, why, autoEnqueueExtract: false }))

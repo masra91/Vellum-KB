@@ -10,6 +10,7 @@ import { AzureSpaceStore } from '../src/azureSpaceStore.js';
 import { rebuildSpaceIndex } from '../src/maintenance.js';
 import { indexPath } from '../src/sqliteSnapshot.js';
 import { digest, immutable, Tx } from '../src/storage.js';
+import { privateSpace } from './space.js';
 import { emulator } from './emulator.js';
 
 const clients = emulator();
@@ -30,12 +31,7 @@ async function fixture(tenantId = 'harbors', spaceId: string = randomUUID()) {
   const reader: PrincipalContext = { ...owner, scopes: ['read', 'read_sources'], maxSensitivity: 'internal' };
   const now = '2025-06-01T00:00:00Z';
   const store = new AzureSpaceStore(clients);
-  await store.upsertSpace({
-    tenantId, spaceId, name: 'Harbor', ownerId: owner.principalId, visibility: 'private', defaultSensitivity: 'internal',
-    members: [{ principalId: owner.principalId, role: 'owner', addedAt: now, addedBy: owner.principalId,
-      maxSensitivity: 'embargoed' }],
-    createdAt: now, updatedAt: now, indexSequence: 0, headSequence: 0,
-  });
+  await store.upsertSpace(privateSpace(owner, spaceId, 'Harbor', now));
   async function add(title: string, content: string, sensitivity: SensitivityLabel = 'internal') {
     const { source } = await store.addSource(owner, {
       spaceId, title, content, sensitivity, autoEnqueueExtract: false, why,
