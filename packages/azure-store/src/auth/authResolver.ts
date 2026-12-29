@@ -30,33 +30,12 @@ export interface AuthOptions {
   allowedPrincipals?: string;
   audit: Pick<SpaceStore, 'appendAudit'>;
 }
-const sessionScopes: ConnectionScope[] = [
-  'read',
-  'read_sources',
-  'suggest',
-  'add_source',
-  'queue_read',
-  'queue_work',
-  'queue_admin',
-  'audit_read',
-  'review_decide',
-  'admin',
-];
-const oauthScopes: ConnectionScope[] = [
-  'read',
-  'read_sources',
-  'suggest',
-  'add_source',
-  'queue_read',
-  'queue_work',
-];
+const oauthScopes: ConnectionScope[] = ['read', 'read_sources', 'suggest', 'add_source', 'queue_read', 'queue_work'];
+const sessionScopes: ConnectionScope[] = [...oauthScopes, 'queue_admin', 'audit_read', 'review_decide', 'admin'];
+
 function readCookie(req: IncomingMessage, name: string) {
-  return (
-    req.headers.cookie
-      ?.split(/;\s*/)
-      .find((v) => v.startsWith(name + '='))
-      ?.slice(name.length + 1) ?? ''
-  );
+  const prefix = name + '=';
+  return req.headers.cookie?.split(/;\s*/).find(value => value.startsWith(prefix))?.slice(prefix.length) ?? '';
 }
 async function body(req: IncomingMessage, json = false) {
   check(
@@ -77,6 +56,10 @@ function unique(p: URLSearchParams) {
   check(new Set(p.keys()).size === p.size, 'Duplicate parameter');
   return p;
 }
+async function readForm(req: IncomingMessage) {
+  return unique(new URLSearchParams(await body(req)));
+}
+
 export function createAzureAuthResolver(options: AuthOptions) {
   const { tenantId, spaceId, origin, signingKey, providers, tokens } = options;
   segment(tenantId);
@@ -129,11 +112,12 @@ export function createAzureAuthResolver(options: AuthOptions) {
       agentClaimed: {},
     });
   }
-  function csrf(req: IncomingMessage, sessionToken: string) {
-    check(
-      req.headers.origin === origin && equal(req.headers['x-csrf-token'], sessionToken),
-      'CSRF validation failed',
-    );
+  // OAuth consent is a separate form proof bound to the session and redirect.
+  async function viewerSession(req: IncomingMessage, mutating = req.method !== 'GET' && req.method !== 'HEAD') {
+    const current = await session(req);
+    if (mutating)
+      check(req.headers.origin === origin && equal(req.headers['x-csrf-token'], current.csrf), 'CSRF validation failed');
+    return current;
   }
   return {
     getEnabledProviders: () => [...fed.enabled],
@@ -164,9 +148,7 @@ export function createAzureAuthResolver(options: AuthOptions) {
           return { ok: true, principal };
         }
         check(new URL(req.url ?? '/', origin).pathname !== '/mcp', 'Bearer required');
-        const current = await session(req);
-        if (!['GET', 'HEAD'].includes(req.method ?? '')) csrf(req, current.csrf);
-        return { ok: true, principal: current.principal };
+        return { ok: true, principal: (await viewerSession(req)).principal };
       } catch (e) {
         const forbidden =
           e instanceof Error && ['CSRF validation failed', 'Access denied'].includes(e.message);
@@ -196,6 +178,10 @@ export function createAzureAuthResolver(options: AuthOptions) {
         res.end();
         return true;
       };
+      const login = async (name: Provider, continuation?: string) => {
+        const start = await fed.start(name, continuation);
+        return redirect(start.location, [start.cookie]);
+      };
       const recovery = (principalId?: string) => {
         const page = signInRecovery(principalId);
         res.writeHead(403, page.headers);
@@ -206,28 +192,23 @@ export function createAzureAuthResolver(options: AuthOptions) {
         const params = unique(url.searchParams),
           get = req.method === 'GET',
           post = req.method === 'POST';
-        if (
-          get &&
-          ['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp'].includes(
-            path,
-          )
-        )
+        if (get && (path === '/.well-known/oauth-protected-resource' || path === '/.well-known/oauth-protected-resource/mcp'))
           return json(oauth.metadata.resource);
         if (get && path === '/.well-known/oauth-authorization-server') return json(oauth.metadata.server);
         if (get && path === '/auth/providers') return json({ enabledProviders: fed.enabled });
         if (get && (path === '/auth/login' || path.startsWith('/auth/login/'))) {
           const name = (path.split('/')[3] ?? params.get('provider') ?? 'microsoft') as Provider;
-          const start = await fed.start(name);
-          return redirect(start.location, [start.cookie]);
+          return await login(name);
         }
         if (path.startsWith('/auth/callback/')) {
           const name = path.slice('/auth/callback/'.length) as Provider;
           check(name === 'apple' ? post : get, 'Invalid callback');
-          res.setHeader('Set-Cookie', cookie(transactionCookie));
+          const clearLogin = cookie(transactionCookie);
+          res.setHeader('Set-Cookie', clearLogin);
           const result = await fed.complete(
             name,
             readCookie(req, transactionCookie),
-            post ? unique(new URLSearchParams(await body(req))) : params,
+            post ? await readForm(req) : params,
           );
           const principalId = await linkedPrincipal(options.links, tenantId, result.identity);
           if (!allowed(principalId)) {
@@ -235,12 +216,11 @@ export function createAzureAuthResolver(options: AuthOptions) {
             return recovery(principalId);
           }
           const issued = await issueSession(jwt, result.identity, result.displayName);
-          return redirect(result.continuation, [cookie(transactionCookie), issued.cookie]);
+          return redirect(result.continuation, [clearLogin, issued.cookie]);
         }
         if (get && path === '/auth/csrf') return json({ csrfToken: (await session(req)).csrf });
         if (post && path === '/auth/logout') {
-          const current = await session(req);
-          csrf(req, current.csrf);
+          const current = await viewerSession(req, true);
           await tokens.upsertEntity({
             partitionKey: 'session-revoked',
             rowKey: current.revocationKey,
@@ -252,14 +232,11 @@ export function createAzureAuthResolver(options: AuthOptions) {
         if (post && path === '/oauth/register')
           return json(oauth.register(JSON.parse(await body(req, true))), 201);
         if (post && path === '/oauth/token')
-          return json(await oauth.exchange(unique(new URLSearchParams(await body(req)))));
+          return json(await oauth.exchange(await readForm(req)));
         if ((get || post) && path === '/oauth/authorize') {
           const binding = oauth.binding(params);
           const browser = await session(req).catch(() => null);
-          if (!browser && get) {
-            const start = await fed.start('microsoft', path + url.search);
-            return redirect(start.location, [start.cookie]);
-          }
+          if (!browser && get) return await login('microsoft', path + url.search);
           check(browser, 'Sign in required');
           const { principal, csrf } = browser;
           if (get) {
@@ -282,7 +259,7 @@ export function createAzureAuthResolver(options: AuthOptions) {
             );
             return true;
           }
-          const form = unique(new URLSearchParams(await body(req)));
+          const form = await readForm(req);
           const proof = await jwt.verify('consent', form.get('proof') ?? '');
           check(
             req.headers.origin === origin &&
@@ -298,17 +275,9 @@ export function createAzureAuthResolver(options: AuthOptions) {
       } catch {
         await deny('Invalid authentication request');
         if (path.startsWith('/auth/')) return recovery();
-        return json(
-          {
-            error:
-              path === '/oauth/token'
-                ? 'invalid_grant'
-                : path === '/oauth/register'
-                  ? 'invalid_client_metadata'
-                  : 'invalid_request',
-          },
-          400,
-        );
+        const error = path === '/oauth/token' ? 'invalid_grant'
+          : path === '/oauth/register' ? 'invalid_client_metadata' : 'invalid_request';
+        return json({ error }, 400);
       }
     },
   };
