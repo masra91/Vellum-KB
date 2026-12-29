@@ -136,7 +136,7 @@ export const ReviewsView = React.memo(function ReviewsView({
                         <button
                           key={opt.id}
                           type="button"
-                          className="review-option"
+                          className="review-option stack"
                           aria-pressed={chosenOption === opt.id}
                           onClick={() => update(rev.id, { optionId: opt.id })}
                         >
@@ -194,11 +194,11 @@ export const ReviewsView = React.memo(function ReviewsView({
                           {rev.resolution.resolvedBy} · {formatShortDate(rev.resolution.resolvedAt)}
                         </span>
                       </div>
-                      <p style={{ margin: 0, fontSize: '0.86rem', color: 'var(--ink)' }}>
+                      <p style={{ fontSize: '0.86rem', color: 'var(--ink)' }}>
                         <strong>Why:</strong> {rev.resolution.why}
                       </p>
                       {rev.resolution.note && (
-                        <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--stone)' }}>
+                        <p className="muted-note">
                           Note: {rev.resolution.note}
                         </p>
                       )}

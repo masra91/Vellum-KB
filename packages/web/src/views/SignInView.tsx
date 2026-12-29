@@ -99,7 +99,7 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
               <LatticeMark size={26} />
             </div>
             <div>
-              <h2 id="auth-card-heading" className="font-voice" style={{ margin: 0, fontSize: '1.25rem' }}>
+              <h2 id="auth-card-heading" style={{ fontSize: '1.25rem' }}>
                 {principal ? 'Active Vellum Session' : 'Sign in to Vellum'}
               </h2>
               <p style={{ margin: '2px 0 0', fontSize: '0.8rem', color: 'var(--stone)' }}>
@@ -203,7 +203,7 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
         <section className="vellum-card auth-card stack" aria-labelledby="tokens-heading">
           <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
             <div>
-              <h2 id="tokens-heading" className="font-voice" style={{ margin: 0, fontSize: '1.22rem' }}>
+              <h2 id="tokens-heading" style={{ fontSize: '1.22rem' }}>
                 Scoped MCP Connection Tokens
               </h2>
               <p style={{ margin: '3px 0 0', fontSize: '0.8rem', color: 'var(--stone)' }}>
@@ -223,10 +223,10 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
                 <IconShield size={16} />
                 <span>Server-side hashed token registry</span>
               </div>
-              <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--ink-2)', lineHeight: 1.55 }}>
+              <p style={{ fontSize: '0.84rem', color: 'var(--ink-2)', lineHeight: 1.55 }}>
                 Managed server-side via hashed connection token table — raw tokens are never exposed to the browser.
               </p>
-              <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--stone)', lineHeight: 1.5 }}>
+              <p style={{ fontSize: '0.78rem', color: 'var(--stone)', lineHeight: 1.5 }}>
                 Agent connections authenticate directly to <code className="font-mono">/mcp</code> using OAuth 2.1 or scoped bearer tokens verified via SHA-256 + timing-safe comparison.
               </p>
             </div>

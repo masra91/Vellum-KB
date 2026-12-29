@@ -29,6 +29,7 @@
   --ink-2: #464b52;
   --stone: #6a6456;
   --hair: #e0d6be;
+  --hairline: 1px solid var(--hair);
   --hair-strong: #cfc2a4;
 
   /* Quiet tinted fills for pills, active rows, and banners (never left stripes) */
@@ -81,6 +82,7 @@
   /* Motion scale */
   --e-out: cubic-bezier(0.2, 0.7, 0.3, 1);
   --dur-quick: 180ms;
+  --quick: var(--dur-quick) var(--e-out);
   --dur-state: 240ms;
   --dur-settle: 320ms;
   --dur-breathe: 2.2s;
@@ -176,7 +178,7 @@ body::after {
   z-index: 1;
   min-height: 100vh;
 }
-h1, h2, h3 { margin: 0; }
+h1, h2, h3, p, pre { margin: 0; }
 
 h1, h2, h3, .font-voice {
   font-family: var(--voice);

@@ -105,7 +105,7 @@ export const SearchView = React.memo(function SearchView({ spaceId, initialQuery
               <p className="claim-card__statement" style={{ fontFamily: hit.kind === 'entity' ? 'var(--voice)' : undefined }}>
                 <HitText hit={hit} query={query} title />
               </p>
-              <p style={{ margin: 0, fontSize: '0.83rem', color: 'var(--stone)', lineHeight: 1.5 }}>
+              <p className="record-summary">
                 <HitText hit={hit} query={query} />
               </p>
             </button>

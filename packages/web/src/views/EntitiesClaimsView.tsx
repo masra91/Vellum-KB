@@ -146,7 +146,7 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
               </div>
 
               <h2 className="entity-card__name">{ent.name}</h2>
-              <p style={{ margin: 0, fontSize: '0.83rem', color: 'var(--stone)', lineHeight: 1.5 }}>
+              <p className="record-summary">
                 {ent.summary}
               </p>
 

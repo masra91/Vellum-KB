@@ -20,7 +20,7 @@
   top: 0;
   height: 100dvh;
   background: var(--parchment);
-  border-right: 1px solid var(--hair);
+  border-right: var(--hairline);
   padding: 18px 14px 14px;
   gap: 14px;
   overflow-y: auto;
@@ -66,7 +66,6 @@
   align-items: center;
   padding: 4px 6px;
   margin: -4px -6px;
-  color: var(--ink);
 }
 .sidebar__brand-btn:hover { background: var(--nav-hover-bg); }
 
@@ -76,7 +75,6 @@
   font-weight: 600;
   letter-spacing: -0.015em;
   line-height: 1;
-  color: var(--ink);
 }
 
 .sidebar__sub {
@@ -106,14 +104,13 @@
 /* Sidebar and menu controls */
 .space-picker__select, .sidebar__mode-pill, .account-btn, .theme-btn, .mobile-menu-btn {
   background: var(--linen);
-  border: 1px solid var(--hair);
+  border: var(--hairline);
   border-radius: var(--r-chip);
 }
 
 .space-picker__select, .account-btn {
-  color: var(--ink);
   cursor: pointer;
-  transition: border-color var(--dur-quick) var(--e-out), background var(--dur-quick) var(--e-out);
+  transition: border-color var(--quick), background var(--quick);
 }
 
 .space-picker__select {
@@ -144,7 +141,7 @@
   color: var(--ink-2);
   font-size: 0.88rem;
   font-weight: 450;
-  transition: background var(--dur-quick) var(--e-out), color var(--dur-quick) var(--e-out);
+  transition: background var(--quick), color var(--quick);
 }
 .nav-item:hover:not(:disabled) { background: var(--nav-hover-bg); color: var(--ink); }
 .nav-item:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -166,7 +163,7 @@
   width: 18px;
   height: 18px;
   color: var(--stone);
-  transition: color var(--dur-quick) var(--e-out);
+  transition: color var(--quick);
 }
 .nav-item[aria-current='page'] .nav-item__icon { color: var(--slate); }
 
@@ -196,7 +193,7 @@
 .sidebar__footer {
   gap: 8px;
   padding-top: 10px;
-  border-top: 1px solid var(--hair);
+  border-top: var(--hairline);
 }
 
 .sidebar__mode-pill {
@@ -243,7 +240,7 @@
   height: 38px;
   color: var(--ink-2);
   cursor: pointer;
-  transition: border-color var(--dur-quick) var(--e-out), color var(--dur-quick) var(--e-out);
+  transition: border-color var(--quick), color var(--quick);
 }
 .theme-btn:hover { border-color: var(--slate); color: var(--slate); }
 
@@ -261,7 +258,7 @@
   padding: 0 24px;
   background: var(--topbar-bg);
   backdrop-filter: blur(10px);
-  border-bottom: 1px solid var(--hair);
+  border-bottom: var(--hairline);
 }
 .topbar__left { gap: 10px; min-width: 0; }
 
@@ -269,7 +266,6 @@
   display: none;
   width: 40px;
   height: 40px;
-  color: var(--ink);
   align-items: center;
   justify-content: center;
   cursor: pointer;
@@ -280,7 +276,7 @@
   display: inline-flex;
   align-items: center;
   border-radius: var(--r-pill);
-  border: 1px solid var(--hair);
+  border: var(--hairline);
   background: var(--linen);
 }
 
@@ -309,7 +305,7 @@
   font-size: 0.84rem;
   cursor: pointer;
   box-shadow: var(--shadow-card);
-  transition: border-color var(--dur-quick) var(--e-out), color var(--dur-quick) var(--e-out), box-shadow var(--dur-quick) var(--e-out);
+  transition: border-color var(--quick), color var(--quick), box-shadow var(--quick);
 }
 .search-trigger:hover:not(:disabled) { border-color: var(--slate); color: var(--ink); }
 .search-trigger:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -321,7 +317,7 @@
   padding: 2px 6px;
   border-radius: 5px;
   background: var(--parchment);
-  border: 1px solid var(--hair);
+  border: var(--hairline);
   color: var(--stone);
   flex-shrink: 0;
 }
@@ -355,7 +351,7 @@
   color: var(--stone);
   margin: 0 0 4px;
 }
-.page-header__title, .overview-hero__greeting { line-height: 1.15; color: var(--ink); }
+.page-header__title, .overview-hero__greeting { line-height: 1.15; }
 .page-header__title { font-size: 1.85rem; }
 
 .page-header__subtitle {

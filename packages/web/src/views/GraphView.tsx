@@ -617,7 +617,7 @@ export const GraphView = React.memo(function GraphView({
               Verified Claims ({claims.length})
             </h3>
             {claims.length === 0 ? (
-              <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--stone)' }}>
+              <p className="muted-note">
                 No claims recorded directly on this entity yet.
               </p>
             ) : (
@@ -628,7 +628,7 @@ export const GraphView = React.memo(function GraphView({
                       <ClaimPills claim={claim} />
                       <ConfidenceMeter value={claim.confidence} />
                     </div>
-                    <p style={{ margin: 0, fontSize: '0.84rem', fontWeight: 500, lineHeight: 1.45 }}>
+                    <p style={{ fontSize: '0.84rem', fontWeight: 500, lineHeight: 1.45 }}>
                       {claim.statement}
                     </p>
                     <ClaimQuotes claim={claim} sources={sourceById} onOpenSource={onOpenSource}>

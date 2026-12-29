@@ -132,7 +132,7 @@ export const OverviewView = React.memo(function OverviewView({
               <h2 id="mini-graph-heading" className="section-head__title">
                 Knowledge Graph Preview
               </h2>
-              <p style={{ margin: '2px 0 0', fontSize: '0.78rem', color: 'var(--stone)' }}>
+              <p className="section-head__desc">
                 Click any node to inspect its verified claims, quotes, and connections
               </p>
             </div>
@@ -277,7 +277,7 @@ export const OverviewView = React.memo(function OverviewView({
             <h2 id="recent-audit-heading" className="section-head__title">
               Recent Audit Trail
             </h2>
-            <p style={{ margin: '2px 0 0', fontSize: '0.78rem', color: 'var(--stone)' }}>
+            <p className="section-head__desc">
               Every read, ingest, review decision, and queue transition records an immutable “Why”
             </p>
           </div>
