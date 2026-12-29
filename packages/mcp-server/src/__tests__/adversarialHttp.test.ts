@@ -18,7 +18,8 @@ it.each(['start', 'handleRequest'] as const)(
   async (phase) => {
     const lab = await startLab();
     const controller = new AbortController();
-    const { promise: pending, resolve: resume } = Promise.withResolvers<void>();
+    let resume!: () => void;
+    const pending = new Promise<void>((resolve) => { resume = resolve; });
     const transport = StreamableHTTPServerTransport.prototype;
     const delayed = vi.spyOn(transport, phase).mockReturnValueOnce(pending);
     const close = vi.spyOn(transport, 'close').mockRejectedValue(new Error('close failed'));
