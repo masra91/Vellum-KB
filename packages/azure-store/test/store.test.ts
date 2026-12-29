@@ -657,3 +657,30 @@ test('point reads keep queue transitions and citation checks scoped to visible r
     scan.mockRestore();
   }
 });
+
+test('queue polls load only eligible inputs and batch distinct references', async () => {
+  const { store, spaceId, source, lease } = await fixture();
+  await store.commitWork(p, await lease());
+  const job = { spaceId, type: 'custom' as const, inputRefs: ['fruit'], why };
+  const scan = vi.spyOn(clients.table, 'listEntities');
+  const point = vi.spyOn(clients.table, 'getEntity');
+  try {
+    expect(await store.claimWork(p, { spaceId })).toBeNull();
+    expect(point.mock.calls.every(([, key]) => key === 'head!')).toBe(true);
+    await expect(store.enqueueWork({ ...p, maxSensitivity: 'shareable' }, job)).rejects.toThrow(/restricted/);
+    const { workItem } = await store.enqueueWork(p, job);
+    expect(await store.claimWork(p, { spaceId })).toMatchObject({ workItem: { id: workItem.id }, sources: [] });
+    expect(scan).toHaveBeenCalledTimes(2);
+    for (const [options] of scan.mock.calls) {
+      expect(options?.queryOptions?.filter).toContain("RowKey ge 'work!'");
+      expect(options?.queryOptions?.filter).not.toMatch(/source!|entity!|claim!/);
+    }
+
+    await store.enqueueWork(p, { ...job, inputRefs: [source.id, 'fruit'] });
+    expect(await store.claimWork(p, { spaceId })).toMatchObject({ sources: [{ id: source.id }] });
+    expect(scan).toHaveBeenCalledTimes(5); // One input range for enqueue, one for claim, one work scan.
+  } finally {
+    point.mockRestore();
+    scan.mockRestore();
+  }
+});

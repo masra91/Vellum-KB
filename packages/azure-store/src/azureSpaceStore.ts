@@ -55,12 +55,12 @@ import {
   commit,
   deadline,
   leased,
+  loadWorkInputs,
   makeWork,
   publish,
   review,
   stats,
   transition,
-  workKinds,
 } from './queue.js';
 
 type Kinds = Parameters<Tx['load']>;
@@ -630,24 +630,20 @@ export class AzureSpaceStore implements SpaceStore {
   }
   enqueueWork(p: Principal, x: EnqueueWorkInput) {
     const reserve = this.budget(p);
-    return this.run(
-      p,
-      x.spaceId,
-      'queue.enqueue',
-      x.why,
-      can(p, 'queue_work') ? 'queue_work' : 'queue_admin',
-      workKinds,
-      async (t) =>
-        t.replay('queue.enqueue', x.idempotencyKey, x, async () => {
-          const workItem = makeWork(t, x);
-          await reserve();
-          t.subjects.workItemId = workItem.id;
-          return { workItem, idempotentReplay: false, auditEntryId: t.auditId };
-        }),
-    );
+    const scope = can(p, 'queue_work') ? 'queue_work' : 'queue_admin';
+    return this.run(p, x.spaceId, 'queue.enqueue', x.why, scope, [], async t => {
+      if (x.parentWorkItemId || x.dependsOn?.length) await t.load('work', 'source', 'entity');
+      else await loadWorkInputs(t, [x]);
+      return t.replay('queue.enqueue', x.idempotencyKey, x, async () => {
+        const workItem = makeWork(t, x);
+        await reserve();
+        t.subjects.workItemId = workItem.id;
+        return { workItem, idempotentReplay: false, auditEntryId: t.auditId };
+      });
+    });
   }
   claimWork(p: Principal, x: ClaimWorkInput) {
-    return this.run(p, x.spaceId, 'queue.claim', x.why ?? 'Lease available work', 'queue_work', workKinds, t => claim(t, x));
+    return this.run(p, x.spaceId, 'queue.claim', x.why ?? 'Lease available work', 'queue_work', ['work'], t => claim(t, x));
   }
   heartbeatWork(p: Principal, x: HeartbeatWorkInput) {
     return this.run(p, x.spaceId, 'queue.heartbeat', x.why ?? 'Renew work lease', 'queue_work', [], async t => {
@@ -670,7 +666,7 @@ export class AzureSpaceStore implements SpaceStore {
     if (x.result.extractedText) x = structuredClone(x);
     const reserve = this.budget(p, x.result.followUpWork?.length ?? 0);
     let tx!: Tx;
-    const result = await this.run(p, x.spaceId, 'queue.commit', x.why, 'queue_work', [...workKinds, 'claim'], async (t) => {
+    const result = await this.run(p, x.spaceId, 'queue.commit', x.why, 'queue_work', ['work', ...knowledge], async (t) => {
       tx = t;
       t.subjects.workItemId = x.workItemId;
       check(x.idempotencyKey, 'Missing idempotency key');
