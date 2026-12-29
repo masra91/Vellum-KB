@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReviewRecord, SearchHitItem, SpaceRecord } from '@vellum/core';
 import { errorMessage, isAbortError } from './lib/errors';
+import { useMobileViewport, useReducedMotion } from './lib/media';
 import { vellumClient } from './api/client';
 import type { SessionInfo } from './data/syntheticFallback';
 import { AddSourceModal } from './components/AddSourceModal';
@@ -105,9 +106,10 @@ export const App: React.FC = () => {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [addSourceOpen, setAddSourceOpen] = useState(false);
   const [readerSourceId, setReaderSourceId] = useState<string | null>(null);
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [mobileQuery] = useState(() => typeof window === 'undefined' ? null : window.matchMedia?.('(max-width: 800px)'));
-  const [isMobileViewport, setIsMobileViewport] = useState(mobileQuery?.matches ?? false);
+  const isMobileViewport = useMobileViewport();
+  const reducedMotion = useReducedMotion();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const mobileNavOpen = isMobileViewport && menuOpen;
   const sidebarHidden = isMobileViewport && !mobileNavOpen;
   const [markThinking, setMarkThinking] = useState(false);
   const [toast, notify] = useState<string | null>(null);
@@ -130,22 +132,15 @@ export const App: React.FC = () => {
     return () => clearTimeout(t);
   }, [toast]);
 
-  // Track mobile viewport for sidebar inertness
+  // A trip through desktop layout closes the mobile drawer.
   useEffect(() => {
-    if (!mobileQuery) return;
-    const onChange = (e: MediaQueryListEvent) => {
-      setIsMobileViewport(e.matches);
-      if (!e.matches) setMobileNavOpen(false);
-    };
-    setIsMobileViewport(mobileQuery.matches);
-    mobileQuery.addEventListener('change', onChange);
-    return () => mobileQuery.removeEventListener('change', onChange);
-  }, [mobileQuery]);
+    if (!isMobileViewport) setMenuOpen(false);
+  }, [isMobileViewport]);
 
   useFocusTrap(mobileNavOpen, sidebarRef);
 
   const closeMobileNav = useCallback(() => {
-    setMobileNavOpen(false);
+    setMenuOpen(false);
     mobileMenuBtnRef.current?.focus();
   }, []);
 
@@ -265,8 +260,8 @@ export const App: React.FC = () => {
 
   const navigate = useCallback((nextView: AppViewId, opts?: RouteOptions) => {
     applyRoute(nextView, opts);
-    setMobileNavOpen(false);
-    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) setMarkThinking(true);
+    setMenuOpen(false);
+    if (!reducedMotion) setMarkThinking(true);
 
     const params = new URLSearchParams();
     if (opts?.tab) params.set('tab', opts.tab);
@@ -276,7 +271,7 @@ export const App: React.FC = () => {
     if (window.location.hash !== targetHash) {
       window.history.replaceState(null, '', targetHash);
     }
-  }, [applyRoute]);
+  }, [applyRoute, reducedMotion]);
 
   // Invalidate old requests immediately, before the next space's effects run.
   const resetSpace = useCallback((nextId: string) => {
@@ -372,14 +367,14 @@ export const App: React.FC = () => {
     (item.status === 'queued' || item.status === 'leased')) : undefined, [bundle, readerSourceId]);
 
   const reviewCount = bundle?.openReviews.length ?? 0;
-  const queue = bundle?.queue.stats;
-  const activeCount = queue ? queue.queued + queue.leased : 0;
+  const { queued = 0, leased = 0, deadLetter = 0 } = bundle?.queue.stats ?? {};
+  const activeCount = queued + leased;
   const navItems = useMemo(() => NAV_ITEMS.map((item) => {
     let badge;
     if (item.id === 'reviews' && reviewCount > 0) {
       badge = <span className="nav-badge nav-badge--ember">{reviewCount}</span>;
-    } else if (item.id === 'queue' && queue) {
-      if (queue.deadLetter > 0) badge = <span className="nav-badge nav-badge--oxide">{`${queue.deadLetter} DLQ`}</span>;
+    } else if (item.id === 'queue') {
+      if (deadLetter > 0) badge = <span className="nav-badge nav-badge--oxide">{`${deadLetter} DLQ`}</span>;
       else if (activeCount > 0) badge = <span className="nav-badge nav-badge--neutral">{activeCount}</span>;
     }
     return (
@@ -390,7 +385,7 @@ export const App: React.FC = () => {
         {badge}
       </button>
     );
-  }), [isAuthenticated, view, navigate, reviewCount, queue, activeCount]);
+  }), [isAuthenticated, view, navigate, reviewCount, deadLetter, activeCount]);
 
   const displayName = session?.principal?.displayName ?? 'Signed Out';
   const initials = isAuthenticated ? displayName.split(' ', 2).map((p) => p[0]).join('').toUpperCase() : 'SO';
@@ -531,7 +526,7 @@ export const App: React.FC = () => {
               ref={mobileMenuBtnRef}
               type="button"
               className="mobile-menu-btn"
-              onClick={() => setMobileNavOpen(true)}
+              onClick={() => setMenuOpen(true)}
               aria-label="Open navigation menu"
               aria-controls="primary-navigation"
               aria-expanded={mobileNavOpen}
