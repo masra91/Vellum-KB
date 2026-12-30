@@ -39,6 +39,8 @@ type AuthResolution =
       status: 401 | 403;
       error: string;
       auditInfo?: AuthAuditInfo;
+      /** `WWW-Authenticate` challenge for a 401; the server sends `Bearer` when omitted. */
+      wwwAuthenticate?: string;
     };
 
 /**

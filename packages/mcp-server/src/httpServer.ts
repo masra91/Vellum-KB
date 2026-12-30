@@ -279,7 +279,8 @@ async function authenticateRequest(
     // Do not mask the primary 401/403 response if an underlying store rejects synthetic global keys.
   }
 
-  sendJson(res, status, { error }, status === 401 ? { 'WWW-Authenticate': 'Bearer' } : undefined);
+  const challenge = authResult.wwwAuthenticate ?? 'Bearer';
+  sendJson(res, status, { error }, status === 401 ? { 'WWW-Authenticate': challenge } : undefined);
   return null;
 }
 

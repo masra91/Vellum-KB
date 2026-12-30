@@ -15,10 +15,11 @@ import {
   type ProviderConfig,
 } from './federatedAuth.js';
 import { createMcpOAuth, OAuthError, requireOAuth } from './mcpOAuth.js';
+import { consentPage } from './consentPage.js';
 
 type Resolution =
   | { ok: true; principal: PrincipalContext }
-  | { ok: false; status: 401 | 403; error: string; auditInfo: { reason: string } };
+  | { ok: false; status: 401 | 403; error: string; auditInfo: { reason: string }; wwwAuthenticate?: string };
 export interface AuthOptions {
   tenantId: string;
   spaceId: string;
@@ -158,12 +159,18 @@ export function createAzureAuthResolver(options: AuthOptions) {
       } catch (e) {
         const forbidden =
           e instanceof Error && ['CSRF validation failed', 'Access denied'].includes(e.message);
+        // RFC 9728: tell MCP clients where to discover how to authorize this resource.
+        const challenge = !forbidden && URL.parse(req.url ?? '/', origin)?.pathname === '/mcp';
         // M1 persists this denial through appendAudit, including anonymous requests.
         return {
           ok: false,
           status: forbidden ? 403 : 401,
           error: forbidden ? 'Forbidden' : 'Authentication required',
           auditInfo: { reason: forbidden ? 'request_denied' : 'authentication_required' },
+          ...(challenge && {
+            wwwAuthenticate:
+              'Bearer resource_metadata="' + origin + '/.well-known/oauth-protected-resource/mcp", scope="vellum"',
+          }),
         };
       }
     },
@@ -249,24 +256,9 @@ export function createAzureAuthResolver(options: AuthOptions) {
           const { principal, csrf } = browser;
           if (get) {
             const proof = await jwt.sign('consent', { binding, csrf, sub: principal.principalId }, 300);
-            res.writeHead(200, {
-              // Preserve the same-origin form POST's Origin without sending the authorization query.
-              'Referrer-Policy': 'strict-origin',
-              'Content-Security-Policy':
-                "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' " +
-                new URL(binding.redirect).origin,
-              'Content-Type': 'text/html; charset=utf-8',
-            });
-            // The redirect is strictly matched against fixed callback patterns.
-            res.end(
-              '<!doctype html><title>Authorize Vellum</title><h1>Connect to Vellum?</h1><p>Callback <code>' +
-                binding.redirect +
-                '</code></p><p>Allow reading internal knowledge and sources, proposing additions, and processing the work queue in ' +
-                spaceId +
-                '? The connection can renew access for up to 30 days.</p><form method="post"><input type="hidden" name="proof" value="' +
-                proof +
-                '"><button name="approve" value="yes">Allow access</button></form><a href="/">Cancel</a>',
-            );
+            const page = consentPage({ redirect: binding.redirect, spaceId, proof });
+            res.writeHead(200, page.headers);
+            res.end(page.body);
             return true;
           }
           const form = await readForm(req);

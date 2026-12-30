@@ -1,8 +1,11 @@
 import { test, expect, vi, type TestContext } from 'vitest';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage } from 'node:http';
 import { once } from 'node:events';
 import { generateKeyPair, exportJWK, exportPKCS8, jwtVerify, SignJWT } from 'jose';
+import type { SpaceStore } from '@vellum/core';
+import { createVellumHttpHandler } from '../../mcp-server/src/index.js';
+import { consentPage } from '../src/auth/consentPage.js';
 import { digest } from '../src/storage.js';
 import { emulator } from './emulator.js';
 import {
@@ -601,6 +604,100 @@ test.for([
   expect(exchange.status).toBe(200);
   expect(await exchange.json()).toMatchObject({ refresh_token: expect.stringMatching(/^[\w-]{43}$/) });
 });
+test('consent page is styled only by its hashed stylesheet and keeps the guarded form POST', async (context) => {
+  const request = await authServer(context);
+  const { query } = oauthFlow();
+  const cookie = (await issueSession(jwt, identity, 'Tester')).cookie.split(';')[0]!;
+  const target = '/oauth/authorize?' + query;
+  const consent = await request(target, { headers: { cookie } });
+  expect(consent.status).toBe(200);
+  const html = await consent.text();
+  const styles = [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)];
+  expect(styles).toHaveLength(1);
+  const css = styles[0]![1]!;
+  const csp = consent.headers.get('content-security-policy')!;
+  expect(csp.split(';').map((part) => part.trim())).toEqual([
+    "default-src 'none'",
+    "style-src 'sha256-" + createHash('sha256').update(css, 'utf8').digest('base64') + "'",
+    "base-uri 'none'",
+    "frame-ancestors 'none'",
+    "form-action 'self' https://claude.ai",
+  ]);
+  expect(csp).not.toContain('*');
+  expect(csp).not.toContain("'unsafe-inline'");
+  expect(Object.fromEntries(consent.headers)).toMatchObject({
+    'referrer-policy': 'strict-origin',
+    'x-content-type-options': 'nosniff',
+    'cache-control': 'no-store',
+    'content-type': 'text/html; charset=utf-8',
+  });
+  expect(html).not.toContain("'unsafe-inline'");
+  expect(html).not.toMatch(/\sstyle=|<script|<link|@import|url\(|\son\w+=/i);
+  expect(css).not.toMatch(/border-(left|inline-start)|inset|::before|::after/);
+  expect(css).toContain('prefers-color-scheme: dark');
+  expect(html).toContain('<h1>Connect to Vellum?</h1>');
+  expect(html).toContain('>https://claude.ai</');
+  expect(html).toContain('>' + claudeRedirect + '</code>');
+  expect(html).toContain('<strong>space</strong>');
+  expect(html).toContain('renew access for up to 30 days');
+  expect(html).toMatch(
+    /<form method="post"><input type="hidden" name="proof" value="[\w.-]+"><button type="submit" name="approve" value="yes">Allow access<\/button><\/form>\s*<a href="\/">Cancel<\/a>/,
+  );
+  const proof = /name="proof" value="([^"]+)"/.exec(html)![1]!;
+  const submit = (headers: Record<string, string>, fields: Record<string, string>) => request(target, {
+    method: 'POST', redirect: 'manual', headers, body: new URLSearchParams(fields),
+  });
+  await expectOAuthError(await submit({ cookie }, { proof, approve: 'yes' }), 'access_denied');
+  await expectOAuthError(await submit({ cookie, origin: 'https://other.example' }, { proof, approve: 'yes' }), 'access_denied');
+  await expectOAuthError(await submit({ cookie, origin }, { proof: proof + 'x', approve: 'yes' }), 'access_denied');
+  await expectOAuthError(await submit({ cookie, origin }, { proof }), 'access_denied');
+  const approved = await submit({ cookie, origin }, { proof, approve: 'yes' });
+  expect(approved.status).toBe(303);
+  expect(approved.headers.get('location')!.startsWith(claudeRedirect + '?')).toBe(true);
+});
+
+test('consent page HTML-escapes every interpolated value', () => {
+  const hostile = '"\'><script>&';
+  const { body } = consentPage({
+    redirect: 'https://client.example/callback?' + hostile,
+    spaceId: hostile,
+    proof: hostile,
+  });
+  expect(body).not.toContain('<script');
+  expect(body).toContain('value="&quot;&#39;&gt;&lt;script&gt;&amp;"');
+  expect(body).toContain('<strong>&quot;&#39;&gt;&lt;script&gt;&amp;</strong>');
+  expect(body).toContain('https://client.example/callback?&quot;&#39;&gt;&lt;script&gt;&amp;</code>');
+});
+
+test('MCP 401 responses advertise protected-resource metadata while the REST API stays plain Bearer', async (context) => {
+  const appendAudit = vi.fn();
+  const server = createServer(createVellumHttpHandler({
+    store: { appendAudit } as unknown as SpaceStore,
+    auth: resolver(),
+  }));
+  context.onTestFinished(async () => {
+    const closed = once(server, 'close');
+    server.close();
+    server.closeAllConnections();
+    await closed;
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
+  const expected = 'Bearer resource_metadata="' + origin + '/.well-known/oauth-protected-resource/mcp", scope="vellum"';
+  for (const authorization of [undefined, 'Bearer invalid', 'Bearer not.a.jwt', 'Basic invalid']) {
+    const headers: Record<string, string> = authorization ? { authorization } : {};
+    for (const method of ['POST', 'GET', 'DELETE']) {
+      const response = await fetch(base + '/mcp', { method, headers });
+      expect([method, response.status, response.headers.get('www-authenticate')]).toEqual([method, 401, expected]);
+    }
+    for (const path of ['/api/spaces', '/api/auth/session']) {
+      const response = await fetch(base + path, { headers });
+      expect([path, response.status, response.headers.get('www-authenticate')]).toEqual([path, 401, 'Bearer']);
+    }
+  }
+});
+
 test('optional identity links require an explicit enabled row scoped to the tenant', async () => {
   const other = { ...identity, provider: 'google' as const, issuer: providers.google.issuer };
   const rowKey = principalIdFor(other);
