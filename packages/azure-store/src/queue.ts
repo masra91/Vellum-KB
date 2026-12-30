@@ -1,5 +1,5 @@
 import {
-  committedClaim, committedEntity, fenceUntrustedSource, newUlid, queuedWork, queueStats,
+  committedClaim, committedEntity, fenceUntrustedSource, findOpenWork, isOpenWork, newUlid, queuedWork, queueStats,
   rejectEntityConflicts, releaseLease, validateCommitBaseline, validateConfidence as confidence, workOrder,
 } from '@vellum/core';
 import type {
@@ -32,7 +32,14 @@ export async function loadWorkInputs(tx: Tx, items: Pick<WorkItem, 'inputRefs'>[
 export function stats(tx: Tx): QueueStats {
   return queueStats(tx.spaceId, tx.all('work'));
 }
-export function makeWork(tx: Tx, input: EnqueueWorkInput) {
+/**
+ * Returns the identical open job instead, if the caller can see one. Load all work
+ * first unless the inputs are new. The head's etag rejects the write if another
+ * request changed the queue after that read, and the retry then finds its job.
+ */
+export function makeWork(
+  tx: Tx, input: EnqueueWorkInput, open = tx.all('work'),
+): { item: WorkItem; alreadyOpen?: true } {
   const { inputRefs, dependsOn = [], maxAttempts = 3, parentWorkItemId } = input;
   check(
     input.why?.trim() && Number.isSafeInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= 20,
@@ -50,9 +57,14 @@ export function makeWork(tx: Tx, input: EnqueueWorkInput) {
     if (source) check(source.status === 'accepted', 'Source requires approval');
     tx.require(source ? 'source' : 'entity', ref);
   }
+  const existing = findOpenWork(input, open);
+  if (existing) {
+    tx.require('work', existing.id);
+    return { item: existing, alreadyOpen: true };
+  }
   const item = queuedWork(input, tx.head, tx.actor.principalId, depth, maxAttempts, tx.now, id);
   tx.put('work', item.id, item);
-  return item;
+  return { item };
 }
 export function transition(tx: Tx, w: WorkItem, status: WorkItemStatus) {
   const updated = releaseLease(w, status, tx.now, id());
@@ -394,7 +406,18 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     });
     return i;
   });
-  const enqueuedWorkIds = followUpWork.map((f) => makeWork(tx, { ...f, spaceId, parentWorkItemId: w.id }).id);
+  const outcome: WorkItemStatus = raisedReviewIds.length ? 'needs_review' : 'done';
+  // This job's row still says leased. Match follow-ups against the status it is about to have.
+  const open = followUpWork.length
+    ? tx.all('work').map((item) => (item.id === w.id ? { ...item, status: outcome } : item)).filter(isOpenWork)
+    : [];
+  const alreadyOpenWorkIds: string[] = [];
+  const enqueuedWorkIds = followUpWork.map((f) => {
+    const { item, alreadyOpen } = makeWork(tx, { ...f, spaceId, parentWorkItemId: w.id }, open);
+    if (alreadyOpen) alreadyOpenWorkIds.push(item.id);
+    else open.push(item);
+    return item.id;
+  });
   // Durable outbox: only the winning EGT may publish the named artifact.
   // A crash after submit can be repaired on replay or by maintenance.
   const bytes = Buffer.from(JSON.stringify(input.result));
@@ -442,7 +465,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     artifactHash: digest(bytes),
     extractedSourceId: updated?.id,
   };
-  transition(tx, completed, raisedReviewIds.length ? 'needs_review' : 'done');
+  transition(tx, completed, outcome);
   tx.seen.checksPassed = ['lease', 'baseSequence', 'provenance', 'quotes', 'references'];
   tx.agent = input.agentMeta ?? {};
   return {
@@ -454,6 +477,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     savedLinkIds,
     raisedReviewIds,
     enqueuedWorkIds,
+    ...(alreadyOpenWorkIds.length && { alreadyOpenWorkIds }),
     auditEntryId: tx.auditId,
   };
 }

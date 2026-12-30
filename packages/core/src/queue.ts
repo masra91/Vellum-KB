@@ -1,5 +1,5 @@
 import {
-  committedClaim, committedEntity, queuedWork, rejectEntityConflicts, releaseLease, validateCommitBaseline, workOrder,
+  committedClaim, committedEntity, findOpenWork, queuedWork, rejectEntityConflicts, releaseLease, validateCommitBaseline, workOrder,
 } from './storeRecords.js';
 import { randomUUID } from 'node:crypto';
 import type {
@@ -31,7 +31,8 @@ export function transition(item: WorkItem, status: WorkItemStatus): WorkItem {
   return releaseLease(sanitizeWorkItem(item), status, now(), newUlid());
 }
 
-export function enqueue(op: Operation, input: EnqueueWorkInput): WorkItem {
+/** Returns the identical open job instead, if the caller can see one. */
+export function enqueue(op: Operation, input: EnqueueWorkInput): { workItem: WorkItem; alreadyOpen?: true } {
   const d = op.data;
   assertText(input.why, 'Enqueue why');
   const parent = input.parentWorkItemId ? d.work.get(input.parentWorkItemId) : undefined;
@@ -53,10 +54,12 @@ export function enqueue(op: Operation, input: EnqueueWorkInput): WorkItem {
     if (!d.work.has(id)) throw new Error('Missing dependency');
     op.requireVisible(id);
   }
+  const existing = findOpenWork(input, op.readable(d.work.values()));
+  if (existing) return { workItem: sanitizeWorkItem(existing), alreadyOpen: true };
   const work = queuedWork(input, d.space, op.principal.principalId, depth, maxAttempts, now(), newUlid);
   d.saveWork(work, parent && d.label(parent.id));
   op.requireVisible(work.id);
-  return work;
+  return { workItem: work };
 }
 
 export function extractionWork(source: SourceRecord) {
@@ -81,9 +84,9 @@ export function extractionWork(source: SourceRecord) {
 }
 
 export function enqueueChild(op: Operation, input: EnqueueWorkInput) {
-  const item = enqueue(op, input);
-  op.event('queue.enqueue', input.why, { workItemId: item.id }, { depth: item.depth, type: item.type });
-  return item.id;
+  const { workItem: { id, depth, type }, alreadyOpen } = enqueue(op, input);
+  op.event('queue.enqueue', input.why, { workItemId: id }, { depth, type, ...(alreadyOpen && { alreadyOpen }) });
+  return { id, alreadyOpen };
 }
 
 function describeLease(op: Operation, item: WorkItem) {
@@ -373,9 +376,11 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
     { ...transition(item, raisedReviewIds.length ? 'needs_review' : 'done'), commitSequence },
     resultLabel,
   );
-  const enqueuedWorkIds = (result.followUpWork ?? []).map((work) =>
+  const followUps = (result.followUpWork ?? []).map((work) =>
     enqueueChild(op, { ...work, spaceId: d.space.spaceId, parentWorkItemId: item.id }),
   );
+  const enqueuedWorkIds = followUps.map(({ id }) => id);
+  const alreadyOpenWorkIds = followUps.filter(({ alreadyOpen }) => alreadyOpen).map(({ id }) => id);
   if (enqueuedWorkIds.length) d.labels.set(item.id, classification([...outputIds, ...enqueuedWorkIds]));
   // Only record a spent token. Live lease credentials never enter the audit stream.
   op.seen.leaseToken = item.leaseToken;
@@ -389,6 +394,7 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
     savedLinkIds,
     raisedReviewIds,
     enqueuedWorkIds,
+    ...(alreadyOpenWorkIds.length && { alreadyOpenWorkIds }),
     idempotentReplay: false,
     auditEntryId: op.auditId,
   };

@@ -107,7 +107,8 @@ function enqueueExtraction(t: Tx, source: SourceRecord, why: string) {
         extractionHint: 'Download the original and return extractedText with page anchors when available.',
       }
     : undefined;
-  const item = makeWork(t, { type, spaceId: t.spaceId, inputRefs: [source.id], payload, why });
+  // Adding a source needs no work rows: nothing can reference its new ID yet.
+  const { item } = makeWork(t, { type, spaceId: t.spaceId, inputRefs: [source.id], payload, why });
   t.subjects.workItemId = item.id;
   return { id: item.id, type } as const;
 }
@@ -690,13 +691,14 @@ export class AzureSpaceStore implements SpaceStore {
     const reserve = this.budget(p);
     const scope = can(principalForSpace(p, x.spaceId), 'queue_work') ? 'queue_work' : 'queue_admin';
     return this.run(p, x.spaceId, 'queue.enqueue', x.why, scope, [], async t => {
-      if (x.parentWorkItemId || x.dependsOn?.length) await t.load('work', 'source', 'entity');
-      else await loadWorkInputs(t, [x]);
       return t.replay('queue.enqueue', x.idempotencyKey, x, async () => {
-        const workItem = makeWork(t, x);
-        await reserve();
+        if (x.parentWorkItemId || x.dependsOn?.length) await t.load('work', 'source', 'entity');
+        else await Promise.all([t.load('work'), loadWorkInputs(t, [x])]);
+        const { item: workItem, alreadyOpen } = makeWork(t, x);
         t.subjects.workItemId = workItem.id;
-        return { workItem, idempotentReplay: false, auditEntryId: t.auditId };
+        if (alreadyOpen) t.seen.alreadyOpen = true;
+        else await reserve();
+        return { workItem, ...(alreadyOpen && { alreadyOpen }), idempotentReplay: false, auditEntryId: t.auditId };
       });
     });
   }

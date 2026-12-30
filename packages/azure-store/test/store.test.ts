@@ -676,7 +676,7 @@ test('queue polls load only eligible inputs and batch distinct references', asyn
     await expect(store.enqueueWork({ ...p, maxSensitivity: 'shareable' }, job)).rejects.toThrow(/restricted/);
     const { workItem } = await store.enqueueWork(p, job);
     expect(await store.claimWork(p, { spaceId })).toMatchObject({ workItem: { id: workItem.id }, sources: [] });
-    expect(scan).toHaveBeenCalledTimes(2);
+    expect(scan).toHaveBeenCalledTimes(4); // Each claim and enqueue scans work only.
     for (const [options] of scan.mock.calls) {
       expect(options?.queryOptions?.filter).toContain("RowKey ge 'work!'");
       expect(options?.queryOptions?.filter).not.toMatch(/source!|entity!|claim!/);
@@ -684,7 +684,7 @@ test('queue polls load only eligible inputs and batch distinct references', asyn
 
     await store.enqueueWork(p, { ...job, inputRefs: [source.id, 'fruit'] });
     expect(await store.claimWork(p, { spaceId })).toMatchObject({ sources: [{ id: source.id }] });
-    expect(scan).toHaveBeenCalledTimes(5); // One input range for enqueue, one for claim, one work scan.
+    expect(scan).toHaveBeenCalledTimes(8); // One input range and one work scan each for enqueue and claim.
   } finally {
     point.mockRestore();
     scan.mockRestore();

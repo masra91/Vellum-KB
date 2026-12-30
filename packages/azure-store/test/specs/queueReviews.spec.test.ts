@@ -6,6 +6,7 @@ import {
   type ClaimWorkResult,
   type CommitWorkInput,
   type CommitWorkResult,
+  type EnqueueWorkResult,
   type EntityLookup,
   type EvidenceBundle,
   type PrincipalContext,
@@ -110,9 +111,9 @@ async function library(storage: string) {
     return request('/sources', post({ title: 'Survey notes', content, sensitivity, why, autoEnqueueExtract: false }))
       .then(response => json<AddSourceResult>(response, 201));
   }
-  async function enqueue(inputRefs: string[] = [], maxAttempts = 3) {
+  async function enqueue(inputRefs: string[] = [], maxAttempts = 3, payload = {}) {
     return (await tool<{ workItem: WorkItem }>('owner', 'queue_enqueue', {
-      type: 'custom', inputRefs, maxAttempts, why,
+      type: 'custom', inputRefs, maxAttempts, payload, why,
     })).workItem;
   }
   async function claim(actor = 'worker-one') {
@@ -164,6 +165,7 @@ type QueueWorld = {
   queued: WorkItem[];
   entity: WorkCommitEntityInput;
   revision: number;
+  requests: EnqueueWorkResult[];
 };
 
 bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-ocr-lifecycle.feature', import.meta.url), bind => {
@@ -266,7 +268,7 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
 
   bind('two workers claim updates to the same existing entity', async w => {
     await seedSurvey(w);
-    await w.library.enqueue(w.entity.derivedFrom);
+    await w.library.enqueue(w.entity.derivedFrom, 3, { span: 'western' });
     w.first = (await w.library.take()).workItem;
     w.current = (await w.library.take('worker-two')).workItem;
     expect(w.current.id).not.toBe(w.first.id);
@@ -460,6 +462,47 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
   bind('a read-only collaborator cannot submit results for the lease', async w => {
     expect(await w.library.denied('reader', 'queue_commit', submission(w.current))).toMatch(/scope|denied|forbidden/i);
     expect(await w.library.queue()).toMatchObject({ items: [{ id: w.workId, status: 'leased' }] });
+  });
+
+  // Each worker describes the same task in its own way.
+  const requestSurvey = (w: QueueWorld, actor: string) => w.library.tool<EnqueueWorkResult>(actor, 'queue_enqueue', {
+    type: 'custom', inputRefs: [w.source.source.id], why: 'Requested by ' + actor,
+    payload: actor === 'worker-one' ? { site: 'juniper', spans: [1, 2] } : { spans: [1, 2], site: 'juniper' },
+  });
+  bind('a source that needs a survey', async w => { w.source = await w.library.addSource(accounts[0]); });
+  bind('two workers request the same survey one after the other', async w => {
+    w.requests = [await requestSurvey(w, 'worker-one'), await requestSurvey(w, 'worker-two')];
+    expect(w.requests[0]!.alreadyOpen).toBeUndefined();
+    expect(w.requests[1]!.alreadyOpen).toBe(true);
+  });
+  bind('two workers request the same survey at the same moment', async w => {
+    w.requests = await Promise.all(['worker-one', 'worker-two'].map(actor => requestSurvey(w, actor)));
+  });
+  bind('both workers receive the same task', async w => {
+    w.workId = w.requests[0]!.workItem.id;
+    expect(w.requests[1]!.workItem.id).toBe(w.workId);
+    expect((await w.library.queue()).items.map(item => item.id)).toEqual([w.workId]);
+  });
+  bind('exactly one worker is told that the task already existed', w => {
+    expect(w.requests.filter(request => request.alreadyOpen)).toHaveLength(1);
+  });
+  bind('a worker has completed a requested survey', async w => {
+    w.workId = (await requestSurvey(w, 'worker-one')).workItem.id;
+    const { workItem } = await w.library.take();
+    expect(workItem.id).toBe(w.workId);
+    await w.library.tool('worker-one', 'queue_commit', submission(workItem));
+  });
+  bind('another worker requests the same survey', async w => { w.requests = [await requestSurvey(w, 'worker-two')]; });
+  bind('a new task is queued alongside the completed one', async w => {
+    const { workItem, alreadyOpen } = w.requests[0]!;
+    expect(alreadyOpen).toBeUndefined();
+    expect(workItem.id).not.toBe(w.workId);
+    const { items } = await w.library.queue();
+    expect(items).toHaveLength(2);
+    expect(items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: w.workId, status: 'done' }),
+      expect.objectContaining({ id: workItem.id, status: 'queued' }),
+    ]));
   });
 
   const viewers = ['session-reader', 'session-editor', 'oauth-reader', 'oauth-editor'];

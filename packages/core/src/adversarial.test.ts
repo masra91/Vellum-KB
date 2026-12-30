@@ -146,6 +146,7 @@ describe('partition custody', () => {
     for (const p of [owner, worker, { ...owner, connectionId: 'other' }, { ...owner, tenantId: 't_beta' }]) {
       const first = await store.enqueueWork(p, input);
       expect(first.idempotentReplay).toBe(false);
+      expect(first.alreadyOpen).toBe(ids.has(first.workItem.id) || undefined);
       ids.add(first.workItem.id);
       const replay = await store.enqueueWork(p, { ...input, payload: { region: { a: 2, b: 1 }, bands: [1, 2] } });
       expect(replay).toEqual({ ...first, idempotentReplay: true });
@@ -154,7 +155,8 @@ describe('partition custody', () => {
       expect((await store.addSource(p, { ...sourceInput, idempotencyKey: input.idempotencyKey })).idempotentReplay)
         .toBe(false);
     }
-    expect(ids.size).toBe(4);
+    // Receipts stay separate even though callers in the same space share one open job.
+    expect(ids.size).toBe(2);
   });
 
   it('checks lease principal independently of connection and never shortens a renewal', async () => {

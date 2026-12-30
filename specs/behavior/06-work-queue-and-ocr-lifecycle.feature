@@ -130,6 +130,32 @@ Feature: Work queue and OCR lifecycle
       | memory  |
       | Azure   |
 
+  Scenario Outline: Workers who request the same task <timing> share it
+    Given a private library backed by <storage>
+    And a source that needs a survey
+    When two workers request the same survey <timing>
+    Then both workers receive the same task
+    And exactly one worker is told that the task already existed
+
+    Examples:
+      | storage | timing              |
+      | memory  | one after the other |
+      | memory  | at the same moment  |
+      | Azure   | one after the other |
+      | Azure   | at the same moment  |
+
+  Scenario Outline: A finished task can be requested again
+    Given a private library backed by <storage>
+    And a source that needs a survey
+    And a worker has completed a requested survey
+    When another worker requests the same survey
+    Then a new task is queued alongside the completed one
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
   Scenario: Broad sign-in permissions do not change what a role may do with the queue
     Given a private library backed by Azure
     And the owner queues a task
