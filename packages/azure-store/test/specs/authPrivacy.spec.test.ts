@@ -445,18 +445,24 @@ bindFeature<ReturnType<typeof createWorld>>(
       const offered = [...w.review!.page.matchAll(/name="space_([^"]+)"><option value="none" selected>/g)].map(match => match[1]!);
       expect(offered.sort()).toEqual([...w.libraries].sort());
     });
-    bind('the owner allows reading in the first library, writing in the second and administration in the third', async w => {
+    bind('the owner grants read-only, worker, and companion access in the first three libraries respectively', async w => {
       const [first, second, third] = w.libraries as [string, string, string];
-      await w.connectClient({ [first]: 'read', [second]: 'write', [third]: 'admin' });
+      await w.connectClient({ [first]: 'read', [second]: 'worker', [third]: 'companion' });
     });
     bind('the client can only read in the first library', async w => {
       expect(await w.abilities(w.libraries[0]!)).toEqual(['read']);
     });
-    bind('the client can read and add sources in the second library', async w => {
-      expect(await w.abilities(w.libraries[1]!)).toEqual(['read', 'add']);
+    bind('the client can process work and read in the second library', async w => {
+      expect(await w.abilities(w.libraries[1]!)).toEqual(['read']);
+      const response = await w.callClient('queue_claim', { spaceId: w.libraries[1], why });
+      expect(await response.json()).toMatchObject({ result: { content: [{ text: expect.stringContaining('"claimed":false') }] } });
     });
-    bind('the client can also inspect the audit trail in the third library', async w => {
-      expect(await w.abilities(w.libraries[2]!)).toEqual(['read', 'add', 'audit']);
+    bind('the client can add sources and read in the third library', async w => {
+      expect(await w.abilities(w.libraries[2]!)).toEqual(['read', 'add']);
+      const response = await w.callClient('queue_claim', { spaceId: w.libraries[2], why });
+      expect(await response.json()).toMatchObject({
+        result: { isError: true, content: [{ text: expect.stringContaining('FORBIDDEN_SCOPE') }] },
+      });
     });
     bind('the fourth library stays closed to the client', async w => { expect(await w.abilities(w.libraries[3]!)).toEqual([]); });
     bind('a library created later stays closed to the client', async w => {
@@ -471,9 +477,13 @@ bindFeature<ReturnType<typeof createWorld>>(
     });
     bind('the owner\'s approval includes {change}', async (w, _, change) => {
       const { approve } = await w.reviewClient();
-      const unknown = change === 'a library that was not offered';
-      if (!unknown) expect(change).toBe('an access level that does not exist');
-      w.response = await approve(unknown ? { [randomUUID()]: 'read' } : { [w.library.spaceId]: 'everything' });
+      const permissions = {
+        'a library that was not offered': { [randomUUID()]: 'read' },
+        'an access level that does not exist': { [w.library.spaceId]: 'everything' },
+        'a new legacy admin grant': { [w.library.spaceId]: 'admin' },
+      };
+      expect(permissions).toHaveProperty(change);
+      w.response = await approve(permissions[change as keyof typeof permissions]);
     });
     bind('the approval is refused and no client is connected', async w => {
       expect([w.response!.status, w.response!.headers.get('location')]).toEqual([400, null]);

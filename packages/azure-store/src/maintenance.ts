@@ -131,6 +131,8 @@ function expectedFiles(t: Tx) {
     // Early text sources point both references at the same original.
     if (s.textBlobRef && s.textBlobRef !== s.blobRef)
       files.set(s.textBlobRef, { path: s.textBlobRef, hash: t.row('source', s.id)?.textHash ?? '' });
+    for (const { blobRef, sha256 } of t.textVersions(s))
+      if (blobRef) files.set(blobRef, { path: blobRef, hash: sha256 });
   }
   for (const w of t.all('work')) {
     const { resultArtifactRef: path, artifactHash: hash } = w as typeof w & { artifactHash?: string };
@@ -304,7 +306,7 @@ export function gcOrphanBlobs(
     const candidates = new Map<string, string>();
     for await (const b of t.db.container.listBlobsFlat({ prefix: t.prefix })) {
       if (
-        /^(sources\/[^/]+\/(?:raw\.txt|original|text\.txt)|artifacts\/[^/]+\.json|staging\/[^/]+|index\/library-\d+\.db)$/.test(
+        /^(sources\/[^/]+\/(?:raw\.txt|original|text(?:-v\d+)?\.txt)|artifacts\/[^/]+\.json|staging\/[^/]+|index\/library-\d+\.db)$/.test(
           b.name.slice(t.prefix.length),
         ) &&
         b.properties.lastModified.getTime() < cutoff
@@ -316,6 +318,8 @@ export function gcOrphanBlobs(
       candidates.delete(s.blobRef);
       if (s.originalBlobRef) candidates.delete(s.originalBlobRef);
       if (s.textBlobRef) candidates.delete(s.textBlobRef);
+      // Citations can still refer to text that a newer version has replaced.
+      for (const { blobRef } of t.textVersions(s)) if (blobRef) candidates.delete(blobRef);
     }
     for (const w of t.all('work'))
       if (w.resultArtifactRef) {

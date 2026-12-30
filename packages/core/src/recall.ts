@@ -1,28 +1,26 @@
-import type { EntityLookup, EntityRecord, PassageOptions, SourceRecord, SourceTiming } from './contracts.js';
+import type { EntityLookup, EntityRecord, PassageOptions, SourceRecord, SourceTiming, WebSourceMetadata } from './contracts.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
 import { verifyQuoteInSource as matchQuoteInSource } from './validators.js';
+import { isoTime } from './webSource.js';
+export { isoTime };
 
-// Date.parse alone accepts non-ISO values and rolls impossible days
-// into the next month. Keep store calls as strict as the wire schemas.
-export function isoTime(value: string) {
-  const date = value.slice(0, 10);
-  const ms = Date.parse(value);
-  if (!/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i.test(value) ||
-      !Number.isFinite(ms) || !new Date(date).toISOString().startsWith(date))
-    throw new Error('Invalid ISO timestamp');
-  return ms;
+/** Provenance to return beside a quote or passage, omitted when the source has none. */
+export function sourceWebFields({ url, capturedAt }: WebSourceMetadata): WebSourceMetadata {
+  return { ...(url && { url }), ...(capturedAt && { capturedAt }) };
 }
 
 export function sourceTiming(
   input: SourceTiming, reference: (id: string) => SourceRecord | undefined,
 ): SourceTiming {
-  const { effectiveAt, supersedesSourceId, supersededBySourceId } = input;
-  if (effectiveAt !== undefined) isoTime(effectiveAt);
+  const { effectiveAt, effectiveUntil, supersedesSourceId, supersededBySourceId } = input;
+  const from = effectiveAt === undefined ? undefined : isoTime(effectiveAt);
+  if (effectiveUntil !== undefined && isoTime(effectiveUntil) < (from ?? -Infinity))
+    throw new Error('Invalid effective range: effectiveUntil is before effectiveAt');
   for (const id of [supersedesSourceId, supersededBySourceId]) {
     if (id === undefined) continue;
     if (reference(id)?.status !== 'accepted') throw new Error('Invalid source reference');
   }
-  return { effectiveAt, supersedesSourceId, supersededBySourceId };
+  return { effectiveAt, effectiveUntil, supersedesSourceId, supersededBySourceId };
 }
 
 export function entityCandidates(visible: Iterable<EntityRecord>, input: string) {

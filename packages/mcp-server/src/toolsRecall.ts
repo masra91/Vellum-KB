@@ -1,31 +1,58 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { canonicalSpacePermission, SPACE_PERMISSION_LABELS } from '@vellum/core';
 import { z } from 'zod';
 import { ChangeKindSchema, SearchKindSchema, nonBlank, passageQuerySchema } from './validation.js';
 import { connectionOverview, listChanges } from './responses.js';
 import { reachableSpaces } from './authTypes.js';
 import {
-  READ, cursor, defineTool, nonEmpty, optionalCount, pageLimit, sinceTimestamp, sourceSubject, strict,
+  READ, cursor, defineTool, describeTool, nonEmpty, optionalCount, pageLimit, sinceTimestamp, sourceSubject, strict,
   toolFailure, toolResult, untilTimestamp, type ToolContext,
 } from './toolShared.js';
 
-// Takes no space, so it has no space access check. It reports only spaces the store lists for this connection.
+const startConfig = {
+  title: 'Start Here',
+  description: 'Call this first. Returns your identity, the spaces you can reach, your role set and scopes in each space, and open work and review counts.',
+  inputSchema: strict({}),
+  annotations: READ,
+};
+
+export const startToolDefinition = describeTool('kb_start', startConfig);
+
+// Every authenticated connection can start. The store limits the returned spaces to current membership.
 export function registerStartTool(server: McpServer, { store, principal }: ToolContext) {
-  server.registerTool('kb_start', {
-    title: 'Start Here',
-    description: 'Call this first. Returns your identity, the spaces this connection can reach with your permission in each, and their open work and review counts.',
-    inputSchema: strict({}),
-    annotations: READ,
-  }, async () => {
+  server.registerTool('kb_start', startConfig, async () => {
     try {
-      return toolResult(await connectionOverview(store, principal, await reachableSpaces(store, principal)));
+      const overview = await connectionOverview(store, principal, await reachableSpaces(store, principal));
+      return toolResult({
+        ...overview,
+        spaces: overview.spaces.map(space => ({
+          ...space,
+          roleLabel: space.permission === 'custom' ? 'Custom scopes' : SPACE_PERMISSION_LABELS[canonicalSpacePermission(space.permission)],
+        })),
+      });
     } catch (err) {
       return toolFailure(err);
     }
   });
 }
 
+const textVersion = (description: string) => z.number().int().positive().optional().describe(description);
+
 export const recallTools = [
   // Query and recall
+  defineTool('kb_browse', ['read'], READ, {
+    title: 'Browse Space Contents',
+    description: 'List every source or entity in a space, oldest first, without search words. Returns summaries, never source text. A page may hold fewer items than limit; continue with nextCursor until hasMore is false.',
+    fields: {
+      target: z.enum(['sources', 'entities']).describe('Choose what to list.'),
+      kind: nonBlank('Filter by exact kind. Sources: note, article, meeting, clip, document or agent-note. Entities: the kind shown on each entity, such as person.').optional(),
+      status: nonBlank('Filter sources by status (accepted, pending_review, blocked, deleted) or entities by review state (unreviewed, reviewed, disputed).').optional(),
+      limit: z.number().int().min(1).max(50).optional().describe('Set the maximum items on this page, from 1 to 50. Default 25.'),
+      cursor: nonBlank('Copy the returned nextCursor unchanged and keep the same target and filters.').max(2048).optional(),
+    },
+    run: ({ spaceId, ...options }, { store, principal }) => store.browseSpace(principal, spaceId, options),
+  }),
+
   defineTool('kb_search', ['read'], READ, {
     title: 'Search Knowledge Base',
     description: 'Search visible knowledge. Check abstentionRecommended and missingQueryTerms before answering. Use nextCursor with the same filters.',
@@ -84,10 +111,11 @@ export const recallTools = [
       query: passageQuerySchema,
       startOffset: optionalCount('Start the passage at this zero-based character offset.'),
       maxChars: z.number().int().min(1).max(20_000).optional().describe('Set the maximum passage length in characters, from 1 to 20,000.'),
+      textVersion: textVersion('Read this numbered version of a file\'s extracted text instead of the current one.'),
     },
-    run: async ({ spaceId, sourceId, quote, query, startOffset, maxChars }, { store, principal }) => {
+    run: async ({ spaceId, sourceId, quote, query, startOffset, maxChars, textVersion }, { store, principal }) => {
       const passage = await store.getSourcePassage(principal, spaceId, sourceId,
-        { quote, query, startOffset, maxChars }, 'Read source passage');
+        { quote, query, startOffset, maxChars, textVersion }, 'Read source passage');
       return passage ?? { found: false, sourceId, passage: null };
     },
     subjects: sourceSubject,
@@ -112,6 +140,7 @@ export const recallTools = [
       citations: z.array(strict({
         sourceId: nonBlank('Use the ID of the immutable source.'), quote: nonEmpty('Copy the exact text you expect to find in the cited source.'),
         claimId: nonBlank('Give the ID of the claim associated with the citation.').optional(), entityId: nonBlank('Give the ID of the entity associated with the citation.').optional(),
+        textVersion: textVersion('Check only this numbered version of a file\'s extracted text.'),
       })).min(1).max(100).describe('Provide up to 100 citations to check against their sources.'),
     },
     run: async (args, { store, principal }) => {

@@ -6,21 +6,44 @@ import {
   type SpaceStore,
 } from '@vellum/core';
 import { z } from 'zod';
-import { NonBlankStringSchema, SourceTitleSchema } from './validation.js';
+import {
+  NonBlankStringSchema, SourceKindSchema, SourceTitleSchema, capturedAt, sourceFields, webUrl,
+} from './validation.js';
 
 const MAX_FORM_OVERHEAD = 64 * 1024;
 const MAX_PART_HEADERS = 8192;
+const flag = z
+  .enum(['true', 'false'])
+  .transform((value) => value === 'true')
+  .optional();
+function parseJson(value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+// The same optional metadata as kb_add_source, as form fields or X-Vellum-* headers.
 const metadata = z
   .object({
     title: SourceTitleSchema.optional(),
+    kind: SourceKindSchema.optional(),
+    url: webUrl().optional(),
+    capturedAt: capturedAt().optional(),
     why: NonBlankStringSchema,
     idempotencyKey: NonBlankStringSchema.optional(),
-    autoEnqueue: z
-      .enum(['true', 'false'])
-      .transform((value) => value === 'true')
-      .optional(),
+    origin: z.string().optional(),
+    tags: z.string().transform(parseJson).pipe(sourceFields.tags).optional(),
+    authoredByAgent: flag,
+    effectiveAt: sourceFields.effectiveAt,
+    effectiveUntil: sourceFields.effectiveUntil,
+    supersedesSourceId: sourceFields.supersedesSourceId,
+    supersededBySourceId: sourceFields.supersededBySourceId,
+    autoEnqueueExtract: flag,
+    autoEnqueue: flag, // The earlier name of autoEnqueueExtract.
   })
   .strict();
+const headerName = (name: string) => name.replace(/[A-Z]/g, (letter) => '-' + letter.toLowerCase());
 
 function tooLarge(maxBytes: number): never {
   throw Object.assign(new Error('File upload exceeds limit of ' + maxBytes + ' bytes'), { status: 413 });
@@ -223,17 +246,18 @@ export async function readFileUpload(
     req.resume();
     throw error;
   }
-  const field = (name: string, header: string) => form?.fields.get(name) ?? req.headers['x-vellum-' + header];
-  const parsed = metadata.safeParse({
-    title: field('title', 'title'),
-    why: field('why', 'why'),
-    idempotencyKey: field('idempotencyKey', 'idempotency-key'),
-    autoEnqueue: field('autoEnqueue', 'auto-enqueue'),
-  });
-  if (!parsed.success) throw new Error('Invalid file metadata. A non-empty why is required.');
+  const parsed = metadata.safeParse(Object.fromEntries(Object.keys(metadata.shape).map(
+    (name) => [name, form?.fields.get(name) ?? req.headers['x-vellum-' + headerName(name)]])));
+  if (!parsed.success) {
+    const issue = parsed.error.issues.find(i => ['kind', 'url', 'capturedAt'].includes(String(i.path[0])));
+    throw new Error('Invalid file metadata. ' + (issue ? issue.path[0] + ': ' + issue.message : 'A non-empty why is required.'));
+  }
+  const { autoEnqueueExtract, autoEnqueue = autoEnqueueExtract, ...fields } = parsed.data;
+  if (autoEnqueueExtract !== undefined && autoEnqueueExtract !== autoEnqueue)
+    throw new Error('Invalid file metadata. autoEnqueue contradicts autoEnqueueExtract.');
   const filename = form ? form.filename : req.headers['x-vellum-filename'];
   if (typeof filename !== 'string') throw new Error('Invalid or missing filename');
   const mimeType = form ? (form.mimeType ?? '') : media;
   const bytes = Buffer.concat(blocks, size);
-  return validatedUpload({ spaceId, filename, mimeType, bytes, ...parsed.data }, maxBytes);
+  return validatedUpload({ spaceId, filename, mimeType, bytes, ...fields, autoEnqueue }, maxBytes);
 }

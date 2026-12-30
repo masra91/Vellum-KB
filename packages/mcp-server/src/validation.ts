@@ -1,4 +1,4 @@
-import { isoTime, MAX_CONNECTION_NAME, SPACE_PERMISSIONS, SPACE_SLUG_PATTERN, type AuditAction } from '@vellum/core';
+import { isoTime, MAX_ANSWER_CHARS, MAX_CONNECTION_NAME, MAX_WEB_URL_LENGTH, safeWebUrl, SPACE_PERMISSIONS, SPACE_SLUG_PATTERN, type AuditAction } from '@vellum/core';
 import { z } from 'zod';
 
 export function isIsoTimestamp(val: string): boolean {
@@ -87,6 +87,14 @@ export const whySchema = () => z.string().trim()
 export const timestamp = (description: string) => z.string().trim()
   .refine(isIsoTimestamp, { message: 'Supply an ISO-8601 timestamp such as 2026-01-15T09:30:00Z' })
   .describe(description);
+// No trim here: safeWebUrl must see the raw value.
+export const webUrl = () => z.string()
+  .refine(value => safeWebUrl(value) !== undefined, {
+    message: 'Invalid url: supply an http or https address of up to ' + MAX_WEB_URL_LENGTH +
+      ' characters, without credentials, spaces or control characters',
+  })
+  .describe('Give the http or https address the content came from, such as https://example.com/page. Required when you add an article or clip.');
+export const capturedAt = () => timestamp('Give the time you captured the content in ISO-8601 format, such as 2026-01-15T09:30:00Z. Required when you add an article or clip.');
 export const sourceTitle = () => nonBlank('Give the source a title of up to 500 characters.').max(500);
 export const idempotencyKey = () => nonBlank('Use a key such as import-notes-001 and reuse it only when retrying the same request.');
 
@@ -100,12 +108,17 @@ export const sourceFields = {
   content: z.string().min(1).describe('Provide the full text to save as an immutable source.'),
   origin: z.string().optional().describe('Say where the source came from, such as its original URL.'),
   kind: SourceKindSchema.optional().describe('Choose the category that best describes the source.'),
+  url: webUrl().optional(),
+  capturedAt: capturedAt().optional(),
   authoredByAgent: z.boolean().optional().describe('Set this to true if an agent authored the source.'),
   idempotencyKey: idempotencyKey().optional(),
   why: whySchema(),
   effectiveAt: timestamp('Give the effective time in ISO-8601 format, such as 2026-01-15T09:30:00Z.').optional(),
   supersedesSourceId: nonBlank('Give the ID of the older source this one supersedes.').optional(),
   supersededBySourceId: nonBlank('Give the ID of the newer source that supersedes this one.').optional(),
+  effectiveUntil: timestamp('Give the time the source stops applying, such as 2026-06-30T00:00:00Z.').optional(),
+  tags: z.array(z.string().trim().min(1).max(64)).max(32).optional()
+    .describe('Label the source with up to 32 short tags, such as ["harbor", "survey"].'),
   autoEnqueueExtract: z.boolean().optional().describe('Set this to true to queue extraction after ingest.'),
 };
 const ConnectionReasonSchema = NonBlankWhySchema.max(2048).optional();
@@ -116,7 +129,11 @@ export const UpdateConnectionBodySchema = z.object({
 }).strict();
 export const RevokeConnectionBodySchema = z.object({ why: ConnectionReasonSchema }).strict();
 export const reviewFields = {
-  optionId: nonBlank('Use the ID of the selected option from the review item.'),
-  note: z.string().optional().describe('Add a note explaining the decision.'),
+  optionId: nonBlank('Use the ID of the selected option from the review item. Required for source_approval and directive reviews. For other reviews give this, answerText, or both.').optional(),
+  // No trim here: the owner's words are saved exactly as given.
+  answerText: z.string().max(MAX_ANSWER_CHARS)
+    .refine(value => value.trim() !== '', { message: 'Provide a non-blank answer.' }).optional()
+    .describe('Give the owner’s answer to a question in their exact words, up to 10,000 characters. Do not reword or summarize it. It is saved as an accepted source that can be searched and cited. Not accepted for source_approval or directive reviews.'),
+  note: z.string().optional().describe('Add a comment on the decision. It is not saved as a source, so put the owner’s answer in answerText.'),
   why: whySchema(),
 };

@@ -1,5 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
+import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
+import type { CallToolResult, Tool, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import {
   CommitConflictError,
   type AuditEntry,
@@ -60,6 +61,15 @@ export function toolFailure(err: unknown): CallToolResult {
   return toolResult({ error: mcpErrorMessage(err), code: 'TOOL_ERROR' }, true);
 }
 
+type ToolConfig = { title: string; description: string; inputSchema: z.AnyZodObject; annotations: ToolAnnotations };
+
+export function describeTool(name: VellumMcpToolName, { inputSchema, ...config }: ToolConfig): Tool {
+  return {
+    name, ...config,
+    inputSchema: toJsonSchemaCompat(inputSchema, { strictUnions: true, pipeStrategy: 'input' }) as Tool['inputSchema'],
+  };
+}
+
 export function defineTool<Shape extends z.ZodRawShape>(
   name: VellumMcpToolName,
   requiredScopes: readonly ConnectionScope[],
@@ -74,7 +84,7 @@ export function defineTool<Shape extends z.ZodRawShape>(
 ) {
   const config = { title, description, inputSchema: toolInput(fields), annotations };
   const actionLabel = 'mcp:' + name;
-  return (server: McpServer, context: ToolContext) => {
+  function register(server: McpServer, context: ToolContext) {
     server.registerTool(name, config, async (args) => {
       try {
         const input = args as ToolArgs<Shape>;
@@ -89,7 +99,8 @@ export function defineTool<Shape extends z.ZodRawShape>(
         return toolFailure(err);
       }
     });
-  };
+  }
+  return { register, definition: describeTool(name, config), requiredScopes };
 }
 
 export const READ = { readOnlyHint: true, openWorldHint: false };

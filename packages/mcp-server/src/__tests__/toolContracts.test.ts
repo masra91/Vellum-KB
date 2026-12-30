@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
-import type { AddDirectiveResult, AuditQueryResult, ClaimWorkResult, WorkItem } from '@vellum/core';
+import type { AddDirectiveResult, AuditQueryResult, ClaimWorkResult, CommitWorkResult, ReviewRecord, WorkItem } from '@vellum/core';
 import { createLocalDevAuthResolver, createStaticBearerAuthResolver } from '../authTypes.js';
-import { hasReservedKey } from '../validation.js';
+import { hasReservedKey, reviewFields } from '../validation.js';
 import { principals, proof, seedSurvey, startLab, why } from './securityFixture.js';
 
 
@@ -32,6 +32,29 @@ it('preserves directive details and the decision note when filtering resolved re
   expect(await lab.invoke('alpha', 'kb_list_reviews', { status: 'resolved' })).toMatchObject({
     reviews: [{ id: reviewId, resolution: decision }],
   });
+  await expect(lab.invoke('alpha', 'kb_resolve_review', { reviewId, answerText: 'Yes.', why })).rejects.toThrow();
+});
+
+it('saves an answer in the owner’s exact words and describes each way to answer', async () => {
+  const lab = await startLab();
+  const { sourceId } = await seedSurvey(lab.store, principals.alpha, 'Lakeside');
+  await lab.invoke('alpha', 'queue_enqueue', { type: 'custom', inputRefs: [sourceId], why });
+  const { workItem } = await lab.invoke<ClaimWorkResult>('alpha', 'queue_claim', { capabilities: ['custom'], why });
+  const { raisedReviewIds: [reviewId] } = await lab.invoke<CommitWorkResult>('alpha', 'queue_commit', {
+    ...proof(workItem), idempotencyKey: 'ask', why, result: { reviews: [{
+      kind: 'disambiguation', question: 'Which shore?', detail: 'Unclear', subjectIds: [], sourceIds: [sourceId],
+      options: [{ id: 'north', label: 'North' }],
+    }] },
+  });
+  const answerText = ' The north shore,\n past the pier. ';
+  const { review } = await lab.invoke<{ review: ReviewRecord }>('alpha', 'kb_resolve_review', { reviewId, answerText, why });
+  expect(review).toMatchObject({ status: 'resolved', answerText });
+  expect(await lab.store.getSource(principals.alpha, review.spaceId, review.answerSourceId!))
+    .toMatchObject({ rawContent: answerText, source: { status: 'accepted', answerToReviewId: reviewId } });
+
+  expect(reviewFields.optionId.safeParse(undefined).success).toBe(true);
+  expect(reviewFields.answerText.safeParse(' \n').success).toBe(false);
+  for (const field of Object.values(reviewFields)) expect(field.description).toBeTruthy();
 });
 
 const task = { type: 'custom', inputRefs: [], why };

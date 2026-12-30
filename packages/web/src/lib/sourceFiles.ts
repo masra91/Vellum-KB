@@ -5,6 +5,8 @@ export interface UploadFileInput {
   file: File;
   title?: string;
   why: string;
+  url?: string;
+  capturedAt?: string;
   autoEnqueue?: boolean;
 }
 

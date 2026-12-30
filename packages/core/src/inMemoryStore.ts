@@ -11,6 +11,8 @@ import type {
   AuditAction,
   AuditEntry,
   AuditQueryFilter,
+  BrowseOptions,
+  BrowsePage,
   CitationRef,
   ClaimRecord,
   ClaimWorkInput,
@@ -28,6 +30,7 @@ import type {
   SourceRecord,
   CreateConnectionInput,
   CreateSpaceInput,
+  EntityRecord,
   McpConnectionRecord,
   SpaceRecord,
   SpaceStore,
@@ -38,24 +41,27 @@ import type {
 import { newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError } from './spaceCreation.js';
 import {
   ConnectionError, connectionAudit, connectionReason, GLOBAL_AUDIT_SPACE, isGlobalAudit, newConnectionRecord,
-  ownsConnection, principalForSpace, requireConnectionManager, updatedConnection,
+  ownsConnection, principalForSpace, requireConnectionManager, spaceMemberAllowsScope, updatedConnection,
 } from './connections.js';
 import { currentAuditOutcome, withoutLegacyLabels } from './legacyRecords.js';
 import { buildSafeContentDisposition, prepareFileUpload } from './fileSources.js';
 import { type AuditInput, auditFacts, canAccessSpace, now, Operation, Partition } from './partition.js';
 import { sanitizeAuditEntry, sanitizeWorkItem } from './workErrors.js';
 import * as queue from './queue.js';
-import { resolveOpenReview, type ReviewHandlers } from './reviewResolve.js';
+import { ReviewDecisionAccessError, resolveOpenReview, type ReviewHandlers } from './reviewResolve.js';
 import { resolveSourceApproval } from './reviewSourceApproval.js';
 import { resolveDirective } from './reviewDirective.js';
 import { resolveContradiction } from './reviewContradiction.js';
 import { resolveEntityMerge } from './reviewEntityMerge.js';
 import { newUlid } from './ulid.js';
 import { changesPage, cursorScope, sourceSummary } from './pagination.js';
-import { entityCandidates, evidenceContext, sourcePassage, sourceTiming } from './recall.js';
+import { entityCandidates, evidenceContext, sourcePassage, sourceTiming, sourceWebFields } from './recall.js';
+import { checkedWebMetadata } from './webSource.js';
 import { searchKnowledge, searchMetadata } from './search.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
-import { citationResult, entityConnections, graphView, hasScope, proposedDirective } from './storeRecords.js';
+import {
+  citationResult, entityConnections, graphView, hasScope, proposedDirective, withoutTextHistory,
+} from './storeRecords.js';
 import { assertText } from './validators.js';
 
 const partitionKey = (tenantId: string, spaceId: string) => JSON.stringify([tenantId, spaceId]);
@@ -65,7 +71,6 @@ const scopes: Partial<Record<AuditAction, ConnectionScope>> = {
   'kb.source.upload_file': 'add_source',
   'kb.source.download_file': 'read_sources',
   'kb.directive.add': 'suggest',
-  'review.resolve': 'review_decide',
   'queue.enqueue': 'queue_work',
   'queue.claim': 'queue_work',
   'queue.heartbeat': 'queue_work',
@@ -81,6 +86,98 @@ const reviewHandlers: ReviewHandlers = new Map([
   ['contradiction', resolveContradiction],
   ['entity_merge', resolveEntityMerge],
 ]);
+
+const BROWSE_DEFAULT_LIMIT = 25;
+const BROWSE_MAX_LIMIT = 50;
+// Room is left under 32 KiB for the envelope and cursor.
+const BROWSE_ITEM_BYTES = 28 * 1024;
+const BROWSE_KINDS = ['note', 'article', 'meeting', 'clip', 'document', 'agent-note'];
+const BROWSE_STATUSES = {
+  sources: ['accepted', 'pending_review', 'blocked', 'deleted'],
+  entities: ['unreviewed', 'reviewed', 'disputed'],
+};
+
+function shorten(value: string, max: number) {
+  // Slice before splitting into code points: values can be megabytes long.
+  const points = Array.from(value.slice(0, max * 2 + 2));
+  return points.length > max ? points.slice(0, max - 1).join('') + '…' : value;
+}
+
+/**
+ * Build one `browseSpace` page. Both adapters supply only rows their access checks allow.
+ * The cursor is a keyset position, not an offset, so writes during a walk do not shift it.
+ */
+export function browsePage(
+  principal: PrincipalContext, spaceId: string, options: BrowseOptions,
+  rows: { sources: SourceRecord[]; entities: EntityRecord[]; claims: Iterable<ClaimRecord> },
+): BrowsePage {
+  const { target, kind, status, cursor, limit = BROWSE_DEFAULT_LIMIT } = options;
+  if (target !== 'sources' && target !== 'entities') throw new Error('Invalid target: use sources or entities');
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > BROWSE_MAX_LIMIT)
+    throw new Error(`Invalid page limit: use 1 to ${BROWSE_MAX_LIMIT}`);
+  if (status !== undefined && !BROWSE_STATUSES[target].includes(status))
+    throw new Error(`Invalid status for ${target}: use ${BROWSE_STATUSES[target].join(', ')}`);
+  if (target === 'sources' && kind !== undefined && !BROWSE_KINDS.includes(kind))
+    throw new Error(`Invalid kind for sources: use ${BROWSE_KINDS.join(', ')}`);
+
+  const fingerprint = createHash('sha256').update(JSON.stringify(
+    [cursorScope(principal, spaceId, 0), target, kind ?? null, status ?? null],
+  )).digest('base64url');
+  let after: { createdAt: string; id: string } | undefined;
+  if (cursor !== undefined) {
+    try {
+      const [scope, createdAt, id] = JSON.parse(Buffer.from(cursor, 'base64url').toString());
+      if (scope !== fingerprint || typeof createdAt !== 'string' || typeof id !== 'string') throw Error();
+      after = { createdAt, id };
+    } catch {
+      throw new Error('Invalid cursor for this query or space revision');
+    }
+  }
+  // Code unit order, independent of the server's locale.
+  const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+  const order = (a: { createdAt: string; id: string }, b: { createdAt: string; id: string }) =>
+    compare(a.createdAt, b.createdAt) || compare(a.id, b.id);
+  const all: Array<SourceRecord | EntityRecord> = target === 'sources' ? rows.sources : rows.entities;
+  const matched = all.filter(row => (kind === undefined || row.kind === kind) &&
+    (status === undefined || ('status' in row ? row.status : row.reviewState) === status)).sort(order);
+  const remaining = after ? matched.filter(row => order(row, after) > 0) : matched;
+
+  const facts = new Map<string, number>();
+  for (const claim of rows.claims) {
+    if (claim.reviewState === 'superseded') continue;
+    const cited = target === 'sources'
+      ? [...claim.derivedFrom, ...claim.quotes.map(quote => quote.sourceId)]
+      : [claim.subjectEntityId, ...claim.relatedEntityIds];
+    for (const id of new Set(cited)) facts.set(id, (facts.get(id) ?? 0) + 1);
+  }
+  const summarize = (row: SourceRecord | EntityRecord) => 'status' in row ? {
+    id: row.id, title: shorten(row.title, 200), kind: row.kind, status: row.status,
+    origin: shorten(row.origin, 200), ingestedAt: row.createdAt,
+    extractionStatus: row.extractionStatus ?? 'ready' as const, factCount: facts.get(row.id) ?? 0,
+  } : {
+    id: row.id, name: shorten(row.name, 200), kind: shorten(row.kind, 80),
+    aliases: row.aliases.slice(0, 10).map(alias => shorten(alias, 80)), updatedAt: row.updatedAt,
+    reviewState: row.reviewState, factCount: facts.get(row.id) ?? 0,
+  };
+
+  const items: BrowsePage['items'] = [];
+  let bytes = 0;
+  for (const row of remaining.slice(0, limit)) {
+    const item = summarize(row);
+    bytes += Buffer.byteLength(JSON.stringify(item)) + 1;
+    // Always return one item so a walk makes progress.
+    if (items.length && bytes > BROWSE_ITEM_BYTES) break;
+    items.push(item);
+  }
+  const hasMore = items.length < remaining.length;
+  const last = remaining[items.length - 1];
+  return {
+    target, items, totalCount: matched.length, hasMore,
+    ...(hasMore && last && {
+      nextCursor: Buffer.from(JSON.stringify([fingerprint, last.createdAt, last.id])).toString('base64url'),
+    }),
+  };
+}
 
 // structuredClone preserves shared backing stores. V8's base serializer rejects
 // SharedArrayBuffer even through views, Map keys or cycles. Check the snapshot
@@ -302,7 +399,8 @@ export class InMemorySpaceStore implements SpaceStore {
       !canAccessSpace(p, current.space) ||
       !hasScope(p, scope) ||
       (write && role === 'reader') ||
-      (['review_decide', 'queue_admin'].includes(scope) && role !== 'owner')
+      (scope === 'queue_admin' && role !== 'owner') ||
+      ((scope === 'review_answer' || scope === 'review_decide') && !spaceMemberAllowsScope(role, scope))
     ) {
       const denial: AuditInput = {
         tenantId: p.tenantId,
@@ -339,7 +437,7 @@ export class InMemorySpaceStore implements SpaceStore {
       return write ? current.transaction(execute) : execute();
     } catch (error) {
       new Operation(current, p).event(
-        action,
+        error instanceof ReviewDecisionAccessError ? 'auth.denied' : action,
         why?.trim() || 'Missing required reason',
         subjects,
         { error: error instanceof Error ? error.message : 'Operation failed' },
@@ -368,10 +466,12 @@ export class InMemorySpaceStore implements SpaceStore {
           const source: SourceRecord = {
             ...d.key,
             ...sourceTiming(i, ref => d.sources.get(ref)?.source),
+            ...checkedWebMetadata(p, i.kind ?? 'note', i),
             id,
             title: i.title,
             kind: i.kind ?? 'note',
             origin: i.origin ?? 'manual',
+            tags: i.tags,
             status: accepted ? 'accepted' : 'pending_review',
             authoredByAgent: i.authoredByAgent ?? i.kind === 'agent-note',
             addedBy: p.principalId,
@@ -468,7 +568,8 @@ export class InMemorySpaceStore implements SpaceStore {
   async listSources(p: PrincipalContext, spaceId: string) {
     return this.run(p, spaceId, 'kb.source.read_passage', 'List source records', op => {
       const sources = Array.from(op.data.sources.values(), row => row.source);
-      return { sources: hasScope(op.principal, 'read_sources') ? sources : sources.map(source => sourceSummary(source)) };
+      return { sources: hasScope(op.principal, 'read_sources')
+        ? sources : sources.map(source => sourceSummary(withoutTextHistory(source))) };
     }, { scope: 'read' });
   }
 
@@ -481,9 +582,11 @@ export class InMemorySpaceStore implements SpaceStore {
     return this.run(p, spaceId, 'kb.source.read_passage', why, op => {
       const row = op.data.sources.get(sourceId);
       if (!row) return null;
-      const { start, length, ...passage } = sourcePassage(row.rawContent, sourceId, query);
-      op.seen = { start, length };
-      return { sourceId, title: row.source.title, ...passage };
+      const text = op.data.citedText(row.source, { ...query, sourceId });
+      if (text === undefined) return null;
+      const { start, length, ...passage } = sourcePassage(text, sourceId, query);
+      op.seen = { start, length, ...(query.textVersion !== undefined && { textVersion: query.textVersion }) };
+      return { sourceId, title: row.source.title, ...sourceWebFields(row.source), ...passage };
     }, { subjects: { sourceId } });
   }
 
@@ -535,11 +638,12 @@ export class InMemorySpaceStore implements SpaceStore {
         const quotes = claim.quotes.map(citation => {
           const { sourceId, quote } = citation;
           op.requireRecord(sourceId);
-          const { source, rawContent } = d.sources.get(sourceId)!;
+          const { source } = d.sources.get(sourceId)!;
+          // Claims without a version were saved when their source had only one.
           const fencedContext = canReadSources
-            ? evidenceContext(rawContent, sourceId, quote, citation.startOffset, citation.endOffset)
+            ? evidenceContext(d.textAt(sourceId, citation.textVersion ?? 1) ?? '', sourceId, quote, citation.startOffset, citation.endOffset)
             : fenceUntrustedSource(quote, sourceId);
-          return { sourceId, sourceTitle: source.title, quote, fencedContext };
+          return { sourceId, sourceTitle: source.title, ...sourceWebFields(source), quote, fencedContext };
         });
         return {
           claim,
@@ -603,13 +707,26 @@ export class InMemorySpaceStore implements SpaceStore {
       graphView(spaceId, [...d.entities.values()], d.claims.values(), d.links.values()));
   }
 
+  async browseSpace(p: PrincipalContext, spaceId: string, options: BrowseOptions) {
+    return this.run(p, spaceId, 'kb.changes.read', options.why ?? 'Browse space contents', (op) => {
+      const d = op.data;
+      const page = browsePage(op.principal, spaceId, options, {
+        sources: options.target === 'sources' ? Array.from(d.sources.values(), row => row.source) : [],
+        entities: options.target === 'entities' ? [...d.entities.values()] : [],
+        claims: d.claims.values(),
+      });
+      op.seen = { browse: page.target, returned: page.items.length, totalCount: page.totalCount };
+      return page;
+    });
+  }
+
   async listChanges(p: PrincipalContext, spaceId: string, since: string, options: string | ChangesOptions = {}) {
     const opts = typeof options === 'string' ? { why: options } : options;
     return this.run(p, spaceId, 'kb.changes.read', opts.why ?? 'Catch up on recent changes', (op) => {
       const d = op.data;
       const kinds = new Set(opts.kinds ?? ['source', 'entity', 'claim', 'audit']);
       return changesPage(cursorScope(op.principal, spaceId, d.space.headSequence), since, opts, {
-        sources: kinds.has('source') ? Array.from(d.sources.values(), s => s.source) : [],
+        sources: kinds.has('source') ? Array.from(d.sources.values(), s => withoutTextHistory(s.source)) : [],
         entities: kinds.has('entity') ? [...d.entities.values()] : [],
         claims: kinds.has('claim') ? [...d.claims.values()] : [],
         auditEntries: hasScope(op.principal, 'audit_read') && kinds.has('audit') ? d.audit : [],
@@ -624,7 +741,9 @@ export class InMemorySpaceStore implements SpaceStore {
         const { sourceId, claimId, entityId } = citation;
         const row = op.data.sources.get(sourceId);
         return citationResult(citation, !!row,
-          row?.source.status === 'accepted' ? row.rawContent : undefined,
+          row?.source.status === 'accepted'
+            ? op.data.citedText(row.source, citation, claimId === undefined ? undefined : op.data.claims.get(claimId))
+            : undefined,
           claimId === undefined ? undefined : op.data.claims.has(claimId),
           entityId === undefined ? undefined : op.data.entities.has(entityId));
       });
@@ -678,13 +797,14 @@ export class InMemorySpaceStore implements SpaceStore {
   }
 
   async resolveReview(p: PrincipalContext, i: ResolveReviewInput) {
+    const scope = hasScope(principalForSpace(p, i.spaceId), 'review_answer') ? 'review_answer' : 'review_decide';
     return this.run(
       p,
       i.spaceId,
       'review.resolve',
       i.why,
-      (op) => resolveOpenReview(op, p, i, reviewHandlers),
-      { write: true, subjects: { reviewId: i.reviewId } },
+      (op) => resolveOpenReview(op, op.principal, i, reviewHandlers),
+      { write: true, scope, subjects: { reviewId: i.reviewId } },
     );
   }
 

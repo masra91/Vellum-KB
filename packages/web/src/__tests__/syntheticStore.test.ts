@@ -9,14 +9,17 @@ describe('Synthetic Study Store & Mutations', () => {
     const store = createSyntheticStore();
     const [claude, chatgpt] = store.listConnections();
     expect([claude, chatgpt].map((agent) => [agent!.sessionGeneration, Boolean(agent!.reconnectedAt)])).toEqual([[2, true], [1, false]]);
-    expect(claude.spacePermissions).toEqual({ 'personal-lab': 'write', 'harbor-research': 'read' });
+    expect(claude.spacePermissions).toEqual({ 'personal-lab': 'worker+companion', 'harbor-research': 'read' });
     expect(chatgpt.spacePermissions).toEqual({ 'personal-lab': 'read' });
     const id = claude.connectionId;
     expect(() => store.updateConnectionGrants(id, { spacePermissions: { missing: 'read' } })).toThrow(
       expect.objectContaining({ status: 400 }),
     );
-    const updated = store.updateConnectionGrants(id, { spacePermissions: { 'personal-lab': 'admin' } });
-    expect(updated.spacePermissions).toEqual({ 'personal-lab': 'admin' });
+    expect(() => store.updateConnectionGrants(id, { spacePermissions: { 'personal-lab': 'admin' } })).toThrow(
+      expect.objectContaining({ status: 400 }),
+    );
+    const updated = store.updateConnectionGrants(id, { spacePermissions: { 'personal-lab': 'companion' } });
+    expect(updated.spacePermissions).toEqual({ 'personal-lab': 'companion' });
     expect(updated.updatedAt).not.toBe(claude.updatedAt);
     const revoked = store.revokeConnection(id);
     expect(revoked).toMatchObject({ status: 'revoked', revokedAt: revoked.updatedAt });
@@ -125,6 +128,34 @@ describe('Synthetic Study Store & Mutations', () => {
     expect(audit.totalMatched).toBe(beforeAudit + 1);
     expect(audit.entries[0]?.action).toBe('review.resolve');
     expect(audit.entries[0]?.why).toContain('1.9 MW grid limit');
+  });
+
+  it('saves a written answer once, word for word, and refuses one on an approval', () => {
+    const store = createSyntheticStore();
+    const space = 'personal-lab';
+    const answerText = '  Keep both ratings:\n1.9 MW until the quokka transformer arrives. ';
+    const { review } = store.resolveReview(space, 'rev-01', { answerText, why: 'Known plan.' });
+    expect(review).toMatchObject({ status: 'resolved', answerText });
+    expect(review.resolution?.optionId).toBeUndefined();
+    const saved = store.getSource(space, review.answerSourceId!)!;
+    expect(saved.rawContent).toBe(answerText);
+    expect(saved.source).toMatchObject({ status: 'accepted', answerToReviewId: 'rev-01', byteLength: new TextEncoder().encode(answerText).length });
+    expect(store.search(space, 'quokka').hits.map(h => h.id)).toEqual([review.answerSourceId]);
+    // Words alone decide nothing about the disputed claims.
+    expect(store.listClaims(space).claims.find(c => c.id === 'clm-04')?.reviewState).toBe('disputed');
+
+    const again = store.resolveReview(space, 'rev-01', { answerText: answerText.trim(), why: 'Passed on twice.' });
+    expect(again).toMatchObject({ idempotentReplay: true, review: { answerSourceId: review.answerSourceId } });
+    expect(() => store.resolveReview(space, 'rev-01', { answerText: 'Something else.', why: 'No.' })).toThrow(/already resolved/);
+    const { items } = store.getQueue(space);
+    expect(items.filter(w => w.inputRefs.includes(review.answerSourceId!))).toMatchObject([{
+      type: 'extract_source', payload: { reviewId: 'rev-01', question: review.question, answerText, answerSourceId: review.answerSourceId },
+    }]);
+
+    expect(() => store.resolveReview(space, 'rev-02', { why: 'Nothing said.' })).toThrow(/choose an option/);
+    for (const id of ['rev-03', 'rev-04']) {
+      expect(() => store.resolveReview(space, id, { answerText, why: 'No.' })).toThrow(/Invalid answerText/);
+    }
   });
 
   it('adds an immutable source, auto-enqueues extraction, and logs to audit', () => {

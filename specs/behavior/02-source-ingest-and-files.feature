@@ -16,6 +16,22 @@ Feature: Source ingest and immutable files
     When the owner approves the addition
     Then the source appears in search
 
+  Scenario Outline: An agent's web <kind> records where and when it was captured
+    When an agent adds a "<kind>" without its web address and capture time
+    Then the addition is refused and nothing is saved
+    When the agent adds the "<kind>" with its web address and capture time
+    And the owner approves the addition
+    Then search and the quoted passage show the web address and capture time
+
+    Examples:
+      | kind    |
+      | article |
+      | clip    |
+
+  Scenario: A web address that could run code is refused
+    When the owner adds a text source with the address "javascript:alert(1)"
+    Then the addition is refused and nothing is saved
+
   Scenario Outline: Retrying a <kind> addition preserves the existing record and work
     Given the owner has added a <kind> with an idempotency key
     When the owner repeats the same addition

@@ -9,11 +9,11 @@ import { principals, since, spaceId } from './securityFixture.js';
 
 /** The catalog-wide rule: only writes take a caller's `why`, and every read is still audited. */
 const READS = [
-  'kb_start', 'kb_search', 'kb_evidence', 'kb_get_entity', 'kb_get_connections', 'kb_get_source_passage',
+  'kb_start', 'kb_browse', 'kb_search', 'kb_evidence', 'kb_get_entity', 'kb_get_connections', 'kb_get_source_passage',
   'kb_get_source_file_ref', 'kb_list_changes', 'kb_check_citations', 'kb_list_reviews', 'queue_status', 'audit_query',
 ] as const satisfies readonly VellumMcpToolName[];
 const WRITES = [
-  'kb_add_source', 'kb_request_upload', 'kb_add_file_source', 'kb_add_directive', 'kb_resolve_review',
+  'kb_add_source', 'kb_request_upload', 'kb_add_directive', 'kb_resolve_review',
   'queue_enqueue', 'queue_claim', 'queue_heartbeat', 'queue_commit', 'queue_fail', 'queue_requeue_dead_letter',
 ] as const satisfies readonly VellumMcpToolName[];
 
@@ -66,6 +66,7 @@ export async function startWhyContract(store: SpaceStore) {
 
   const sourceId = source.id;
   const reads: Record<(typeof READS)[number], Read> = {
+    kb_browse: { args: { target: 'sources' }, action: 'kb.changes.read' },
     kb_start: { args: {}, action: 'kb.changes.read' },
     kb_search: { args: { query: 'marker' }, action: 'kb.search' },
     kb_evidence: { args: { query: 'marker' }, action: 'kb.evidence' },
@@ -84,7 +85,6 @@ export async function startWhyContract(store: SpaceStore) {
   const writes: Record<(typeof WRITES)[number], Args> = {
     kb_add_source: { title: 'Another survey', content: 'Text' },
     kb_request_upload: {},
-    kb_add_file_source: { filename: 'more.txt', mimeType: 'text/plain', contentBase64: 'SGVsbG8=' },
     kb_add_directive: { kind: 'guidance', targetId: sourceId, summary: 'Keep the spelling' },
     kb_resolve_review: { reviewId: 'absent', optionId: 'accept' },
     queue_enqueue: { type: 'custom', inputRefs: [] },

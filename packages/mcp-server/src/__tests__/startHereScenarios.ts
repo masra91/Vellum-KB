@@ -3,7 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {
   allowedSpacesFromPermissions, unionScopesFromPermissions,
-  type PrincipalContext, type SpacePermission, type SpaceRecord, type SpaceStore,
+  type PrincipalContext, type SpacePermission, type SpacePermissionSet, type SpaceRecord, type SpaceStore,
 } from '@vellum/core';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import {
@@ -18,9 +18,8 @@ const spaceToolArgs: Record<Exclude<VellumMcpToolName, 'kb_start'>, Record<strin
   kb_search: { query: 'x' }, kb_evidence: { query: 'x' }, kb_get_entity: { entityIdOrName: 'x' },
   kb_get_connections: { entityId: 'x' }, kb_get_source_passage: { sourceId: 'x' },
   kb_get_source_file_ref: { sourceId: 'x' }, kb_list_changes: { since: at },
-  kb_check_citations: { citations: [{ sourceId: 'x', quote: 'x' }] }, kb_list_reviews: {}, queue_status: {},
+  kb_browse: { target: 'sources' }, kb_check_citations: { citations: [{ sourceId: 'x', quote: 'x' }] }, kb_list_reviews: {}, queue_status: {},
   kb_add_source: { title: 'x', content: 'x', why }, kb_request_upload: { why },
-  kb_add_file_source: { filename: 'x.txt', mimeType: 'text/plain', contentBase64: 'eA==', why },
   kb_add_directive: { kind: 'guidance', targetId: 'x', summary: 'x', why },
   queue_enqueue: { type: 'custom', inputRefs: [], why }, queue_claim: { why }, queue_heartbeat: lease,
   queue_commit: { ...lease, idempotencyKey: 'x', why, result: {} },
@@ -130,7 +129,7 @@ export function startHereScenarios(createStore: () => SpaceStore) {
     expect(started.data).toEqual({
       agent: { principalId: 'owner', connectionId: 'conn_research', name: 'Research helper' },
       spaces: [{
-        spaceId, displayName: 'Field Notes', permission: 'write',
+        spaceId, displayName: 'Field Notes', permission: 'worker+companion', roleLabel: 'Worker + Companion',
         scopes: unionScopesFromPermissions({ [spaceId]: 'write' }),
         openWorkByType: {
           custom: { queued: 1, leased: 1, needsReview: 0 },
@@ -166,7 +165,7 @@ export function startHereScenarios(createStore: () => SpaceStore) {
     const started = await call('kb_start', {});
     expect(started.data.spaceIdOptional).toBe(false);
     expect(started.data.spaces.map((s: Record<string, unknown>) => [s.spaceId, s.displayName, s.permission])).toEqual([
-      ['archive', 'Old Archive', 'read'], ['field-notes', 'Field Notes', 'write'],
+      ['archive', 'Old Archive', 'read'], ['field-notes', 'Field Notes', 'worker+companion'],
     ]);
     expect(started.text).not.toMatch(secrets);
     const search = vi.spyOn(store, 'search');
@@ -203,9 +202,11 @@ export function startHereScenarios(createStore: () => SpaceStore) {
 
   test('removing membership takes effect on the next call, despite the stale grant', async () => {
     const { store, space, agent, connect } = await world();
-    const { call } = await connect(agent({ 'field-notes': 'write' }));
+    const { call, client } = await connect(agent({ 'field-notes': 'write' }));
     expect((await call('kb_search', { query: 'x' })).isError).toBe(false);
+    expect((await client.listTools()).tools.map(tool => tool.name)).toContain('queue_claim');
     await store.upsertSpace(space('field-notes', 'Field Notes', 'stranger'));
+    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(['kb_start']);
     expect((await call('kb_start', {})).data.spaces).toEqual([]);
     expect((await call('kb_search', { query: 'x' })).data).toEqual(noSpaces);
   });
@@ -225,16 +226,127 @@ export function startHereScenarios(createStore: () => SpaceStore) {
     const { spacePermissions: _, ...flat } = agent({});
     const { call } = await connect({ ...flat, allowedSpaces: ['field-notes', 'former-lab'], scopes: ['add_source'] });
     expect((await call('kb_start', {})).data.spaces).toEqual([
-      { spaceId: 'field-notes', displayName: 'Field Notes', permission: 'custom', scopes: ['add_source'] },
+      { spaceId: 'field-notes', displayName: 'Field Notes', permission: 'custom', roleLabel: 'Custom scopes', scopes: ['add_source'] },
     ]);
     const added = await call('kb_add_source', { title: 'Note', content: 'Text', why });
     expect(added.data.source.spaceId).toBe('field-notes');
     expect((await call('kb_search', { query: 'x' })).data.code).toBe('FORBIDDEN_SCOPE');
   });
 
-  test('lists 23 described tools, none of which requires spaceId', async () => {
+  const abilities: Partial<Record<VellumMcpToolName, readonly string[]>> = {
+    kb_add_source: ['companion'], kb_request_upload: ['companion'],
+    kb_add_directive: ['companion'], kb_resolve_review: ['companion'],
+    queue_enqueue: ['worker'], queue_claim: ['worker'], queue_heartbeat: ['worker'],
+    queue_commit: ['worker'], queue_fail: ['worker'],
+    queue_requeue_dead_letter: [], audit_query: [],
+  };
+  const allows = (name: VellumMcpToolName, role: SpacePermissionSet) => name === 'kb_start' || role === 'admin' ||
+    (role !== 'none' && (!abilities[name] ||
+      abilities[name].some(required => role === required || role === 'worker+companion')));
+
+  test.each([
+    ['none', 1], ['read', 12], ['worker', 17], ['companion', 16], ['worker+companion', 21], ['admin', 23],
+  ] as const)('lists and authorizes the %s catalog with %i tools', async (permission, count) => {
     const { agent, connect } = await world();
-    const { client } = await connect(agent({}));
+    const spaceId = 'field-notes';
+    const { call, client } = await connect(agent({ [spaceId]: permission }));
+    const expected = VELLUM_MCP_TOOL_NAMES.filter(name => allows(name, permission));
+    expect(expected).toHaveLength(count);
+    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(expected);
+    for (const name of VELLUM_MCP_TOOL_NAMES) {
+      const args = name === 'kb_start' ? {} : { spaceId, ...spaceToolArgs[name] };
+      const result = await call(name, args);
+      if (expected.includes(name)) {
+        // Missing fixture IDs may produce a domain error after authorization.
+        expect(result.data.code ?? '', name).not.toMatch(/^FORBIDDEN/);
+        expect(result.data.error ?? '', name).not.toMatch(/access denied|forbidden/i);
+      } else {
+        expect(result.data.code, name).toBe(permission === 'none' ? 'FORBIDDEN_SPACE' : 'FORBIDDEN_SCOPE');
+      }
+    }
+  });
+
+  test('worker and companion grants share a catalog while calls and approvals stay scoped to their space', async () => {
+    const { store, owner, agent, connect } = await world();
+    const workerSpace = 'archive', companionSpace = 'field-notes';
+    const principal = agent({ [workerSpace]: 'worker', [companionSpace]: 'companion', 'former-lab': 'admin' });
+    const { client, call } = await connect(principal);
+    const { tools } = await client.listTools();
+    expect(tools.map(({ name }) => name)).toEqual(VELLUM_MCP_TOOL_NAMES.filter(name => allows(name, 'worker+companion')));
+    expect((await call('kb_start')).data.spaces).toMatchObject([
+      { spaceId: workerSpace, permission: 'worker', roleLabel: 'Worker' },
+      { spaceId: companionSpace, permission: 'companion', roleLabel: 'Companion' },
+    ]);
+
+    const job = await store.enqueueWork(owner, { spaceId: workerSpace, type: 'custom', inputRefs: [], why });
+    const claim = await call('queue_claim', { spaceId: workerSpace, capabilities: ['custom'], why });
+    expect(claim.data).toMatchObject({ claimed: true, workItem: { id: job.workItem.id } });
+    expect((await call('queue_claim', { spaceId: companionSpace, why })).data.code).toBe('FORBIDDEN_SCOPE');
+
+    const sourceArgs = { title: 'Field notebook', content: 'Notes about the north pond.', why };
+    expect((await call('kb_add_source', { spaceId: workerSpace, ...sourceArgs })).data.code).toBe('FORBIDDEN_SCOPE');
+    const added = await call('kb_add_source', { spaceId: companionSpace, ...sourceArgs });
+    expect(added.data.source).toMatchObject({ status: 'pending_review', spaceId: companionSpace });
+    const { source } = await store.addSource(owner, { ...sourceArgs, spaceId: companionSpace, title: 'Owner notebook' });
+    const proposed = await call('kb_add_directive', {
+      spaceId: companionSpace, kind: 'correction', targetId: source.id, summary: 'Clarify the pond location', why,
+    });
+    expect(proposed.isError, proposed.text).toBe(false);
+
+    const reviewKinds = ['disambiguation', 'contradiction', 'entity_merge'] as const;
+    await store.enqueueWork(owner, { spaceId: companionSpace, type: 'custom', inputRefs: [source.id], why });
+    const raised = await store.claimWork(owner, { spaceId: companionSpace, capabilities: ['custom'] });
+    const committed = await store.commitWork(owner, {
+      spaceId: companionSpace, workItemId: raised.workItem!.id, leaseToken: raised.workItem!.leaseToken!,
+      idempotencyKey: 'questions', why,
+      result: {
+        reviews: reviewKinds.map(kind => ({
+          kind, question: 'Which record should we use?', detail: 'Check the field notebook',
+          subjectIds: [source.id], sourceIds: [source.id], options: [{ id: 'answer', label: 'Use the owner notebook' }],
+        })),
+      },
+    });
+    const [arbitraryQuestion] = committed.raisedReviewIds;
+    expect((await call('kb_resolve_review', {
+      spaceId: workerSpace, reviewId: arbitraryQuestion, optionId: 'answer', why,
+    })).data.code).toBe('FORBIDDEN_SCOPE');
+    await expect(store.resolveReview(agent({ [companionSpace]: 'worker' }), {
+      spaceId: companionSpace, reviewId: arbitraryQuestion!, optionId: 'answer', why,
+    })).rejects.toThrow(/access denied/i);
+    for (const [index, kind] of reviewKinds.entries()) {
+      const args = { spaceId: companionSpace, reviewId: committed.raisedReviewIds[index]!, optionId: 'answer', why };
+      if (index === 0) {
+        await expect(store.resolveReview(principal, args)).resolves.toMatchObject({ review: { kind, status: 'resolved' } });
+      } else {
+        expect((await call('kb_resolve_review', args)).data).toMatchObject({ review: { kind, status: 'resolved' } });
+      }
+    }
+    expect((await store.getQueueStats(owner, companionSpace)).done).toBe(1);
+
+    const waiting = await store.listReviews(owner, companionSpace, 'open');
+    for (const [kind, optionId] of [['source_approval', 'approve'], ['directive', 'accept']] as const) {
+      const review = waiting.find(item => item.kind === kind);
+      expect(review, kind).toBeDefined();
+      const args = { spaceId: companionSpace, reviewId: review!.id, optionId, why };
+      // Even admin in another reachable space cannot approve in the companion space.
+      const crossSpace = agent({ [workerSpace]: 'admin', [companionSpace]: 'companion' });
+      await expect(store.resolveReview(crossSpace, args)).rejects.toThrow(/access denied/i);
+      await expect(store.resolveReview(agent({ [companionSpace]: 'worker+companion' }), args))
+        .rejects.toThrow(/access denied/i);
+      for (const choice of [optionId, 'reject']) {
+        const refusal = await call('kb_resolve_review', { ...args, optionId: choice });
+        expect(refusal.isError, refusal.text).toBe(true);
+        expect(refusal.data.error).toMatch(/access denied/i);
+      }
+      expect(await store.listReviews(owner, companionSpace, 'open')).toContainEqual(review);
+      await expect(store.resolveReview(agent({ [companionSpace]: 'admin' }), args))
+        .resolves.toMatchObject({ review: { id: review!.id, status: 'resolved' } });
+    }
+  });
+
+  test('lists 24 described tools, none of which requires spaceId', async () => {
+    const { agent, connect } = await world();
+    const { client } = await connect(agent({ 'field-notes': 'admin' }));
     const { tools } = await client.listTools();
     expect(tools.map(tool => tool.name)).toEqual([...VELLUM_MCP_TOOL_NAMES]);
     expect(tools).toHaveLength(23);
