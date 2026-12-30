@@ -17,4 +17,5 @@ export { sourceTiming, sourcePassage, entityCandidates, evidenceContext, sourceW
 export * from './search.js';
 export { reciprocalRankFuse, type SearchGraph } from './hybridRrf.js';
 export * from './storeRecords.js';
+export * from './reviewAnswer.js';
 export * from './webSource.js';

@@ -607,6 +607,7 @@ export class AzureSpaceStore implements SpaceStore {
     );
   }
   resolveReview(p: Principal, x: ResolveReviewInput) {
+    const reserve = this.budget(p);
     const scope = can(principalForSpace(p, x.spaceId), 'review_answer') ? 'review_answer' : 'review_decide';
     return this.run(
       p,
@@ -615,7 +616,7 @@ export class AzureSpaceStore implements SpaceStore {
       x.why,
       scope,
       ['review', 'source', 'directive', 'claim', 'work'],
-      async (t, scoped) => resolveOpenReview(t, scoped, x, reviewHandlers),
+      async (t, scoped) => resolveOpenReview(t, scoped, x, reviewHandlers, reserve),
     );
   }
   enqueueWork(p: Principal, x: EnqueueWorkInput) {
