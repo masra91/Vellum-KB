@@ -4,11 +4,12 @@ import { check, digest, isMissingEntity, status } from '../storage.js';
 import { equal, fresh } from './bearerTokens.js';
 import { challenge, type Signer } from './federatedAuth.js';
 import type { Allowed } from './allowlist.js';
+import type { McpConnectionRecord } from '@vellum/core/contracts';
 
 const grants = ['authorization_code', 'refresh_token'] as const;
 const opaqueToken = /^[\w-]{43}$/;
 const clientIdFormat = /^[\w-]{43}\.[\w-]{43}$/;
-const refreshLifetime = 30 * 86400_000;
+export const refreshLifetime = 30 * 86400_000;
 const accessLifetime = 900;
 
 const descriptions = {
@@ -73,16 +74,19 @@ function oauthMetadata(origin: string, audience: string) {
   };
 }
 type Binding = { clientId: string; redirect: string; state: string; pkce: string };
-type CodeGrant = { clientId: string; redirect: string; principalId: string; pkce: string; expires: number };
+type CodeGrant = { clientId: string; redirect: string; principalId: string; connectionId: string; pkce: string; expires: number };
 type RefreshGrant = {
   clientId: string;
   principalId: string;
+  connectionId: string;
   familyId: string;
   expires: number;
   familyExpires: number;
   used: boolean;
   keyTag: string;
 };
+
+type Session = Pick<RefreshGrant, 'clientId' | 'principalId' | 'connectionId' | 'familyId'>;
 
 function plainObject(input: unknown): input is Record<string, unknown> {
   if (input === null || typeof input !== 'object') return false;
@@ -96,6 +100,8 @@ export function createMcpOAuth(
   jwt: Signer,
   table: TableClient,
   allowed: Allowed,
+  /** Reads the current record on every call. Null unless active, unexpired and owned by the principal. */
+  liveConnection: (principalId: string, connectionId: unknown) => Promise<McpConnectionRecord | null>,
 ) {
   const audience = origin + '/mcp';
   function clientId(normalized: string, nonce: string) {
@@ -108,9 +114,9 @@ export function createMcpOAuth(
     );
   }
   // Binds a stored grant to the signing key, so rotating the key invalidates it.
-  function refreshKeyTag(familyId: string, clientId: string, principalId: string) {
+  function refreshKeyTag({ familyId, clientId, principalId, connectionId }: Session) {
     return createHmac('sha256', key)
-      .update(JSON.stringify(['refresh-key', familyId, clientId, principalId]))
+      .update(JSON.stringify(['refresh-key', familyId, clientId, principalId, connectionId]))
       .digest('base64url');
   }
   function validateTarget(params: URLSearchParams) {
@@ -139,9 +145,10 @@ export function createMcpOAuth(
       throw error;
     }
   }
-  async function issueTokens(clientId: string, principalId: string, familyId: string, familyExpires: number, now: number) {
+  async function issueTokens(session: Session, familyExpires: number, now: number) {
+    const { clientId, principalId, connectionId, familyId } = session;
     const access_token = await jwt.sign(
-      audience, { sub: principalId, client_id: clientId, scope: 'vellum', jti: fresh() }, accessLifetime,
+      audience, { sub: principalId, client_id: clientId, cid: connectionId, scope: 'vellum', jti: fresh() }, accessLifetime,
     );
     const refresh_token = fresh();
     await table.createEntity<RefreshGrant>({
@@ -149,11 +156,12 @@ export function createMcpOAuth(
       rowKey: digest(refresh_token),
       clientId,
       principalId,
+      connectionId,
       familyId,
       expires: Math.min(familyExpires, now + refreshLifetime),
       familyExpires,
       used: false,
-      keyTag: refreshKeyTag(familyId, clientId, principalId),
+      keyTag: refreshKeyTag(session),
     });
     return { access_token, refresh_token, token_type: 'Bearer', expires_in: accessLifetime, scope: 'vellum' };
   }
@@ -176,7 +184,9 @@ export function createMcpOAuth(
       throw error;
     }
     requireOAuth(/^[\w.~-]{43,128}$/.test(verifier) && equal(challenge(verifier), row.pkce), 'invalid_grant');
-    return issueTokens(clientId, row.principalId, fresh(), now + refreshLifetime, now);
+    const { principalId, connectionId } = row;
+    requireOAuth(await liveConnection(principalId, connectionId), 'invalid_grant');
+    return issueTokens({ clientId, principalId, connectionId, familyId: fresh() }, now + refreshLifetime, now);
   }
   async function revokeReusedFamily(row: RefreshGrant): Promise<never> {
     await table.upsertEntity({ partitionKey: 'refresh-revoked', rowKey: row.familyId, expires: row.familyExpires }, 'Replace');
@@ -190,7 +200,7 @@ export function createMcpOAuth(
     const now = Date.now();
     requireOAuth(
       row.etag && row.expires > now && row.familyExpires > now && equal(clientId, row.clientId) && allowed(row.principalId) &&
-        typeof row.keyTag === 'string' && equal(row.keyTag, refreshKeyTag(row.familyId, row.clientId, row.principalId)),
+        typeof row.keyTag === 'string' && equal(row.keyTag, refreshKeyTag(row)),
       'invalid_grant',
     );
     const revoked = await table.getEntity('refresh-revoked', row.familyId).catch((error: unknown) => {
@@ -199,6 +209,8 @@ export function createMcpOAuth(
     requireOAuth(!revoked, 'invalid_grant');
     if (row.used === true) return revokeReusedFamily(row);
     requireOAuth(row.used === false, 'invalid_grant');
+    // Check before consuming the token. A revoked connection can never be renewed.
+    requireOAuth(await liveConnection(row.principalId, row.connectionId), 'invalid_grant');
     try {
       await table.updateEntity({ partitionKey: 'refresh', rowKey, used: true }, 'Merge', { etag: row.etag });
     } catch (error) {
@@ -206,7 +218,7 @@ export function createMcpOAuth(
       if (isMissingEntity(error)) throw new OAuthError('invalid_grant');
       throw error;
     }
-    return issueTokens(clientId, row.principalId, row.familyId, row.familyExpires, now);
+    return issueTokens(row, row.familyExpires, now);
   }
   return {
     metadata: oauthMetadata(origin, audience),
@@ -252,7 +264,7 @@ export function createMcpOAuth(
       );
       return { ...client, state, pkce };
     },
-    async authorize(binding: Binding, principalId: string) {
+    async authorize(binding: Binding, principalId: string, connectionId: string) {
       requireOAuth(allowed(principalId), 'access_denied');
       const code = fresh();
       await table.createEntity({
@@ -262,6 +274,7 @@ export function createMcpOAuth(
         redirect: binding.redirect,
         pkce: binding.pkce,
         principalId,
+        connectionId,
         expires: Date.now() + 90000,
       });
       const url = new URL(binding.redirect);
@@ -283,7 +296,9 @@ export function createMcpOAuth(
           typeof claims.client_id === 'string',
         'Access denied',
       );
-      return { principalId: claims.sub, connectionId: 'oauth-' + digest(claims.client_id) };
+      const connection = await liveConnection(claims.sub, claims.cid);
+      check(connection, 'Connection unavailable');
+      return connection;
     },
   };
 }

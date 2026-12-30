@@ -1,0 +1,139 @@
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import {
+  allowedSpacesFromPermissions, canManageConnections, connectionName, effectiveSpacePermission, InMemorySpaceStore,
+  isSpacePermission, MCP_TOOL_PERMISSIONS, normalizeSpacePermissions, principalForSpace, scopesForSpacePermission,
+  SPACE_PERMISSIONS, unionScopesFromPermissions, type PrincipalContext, type SpacePermission,
+  type UpdateConnectionGrantsInput,
+} from './index.js';
+
+const owner: PrincipalContext = {
+  tenantId: 'tenant', principalId: 'owner', displayName: 'Owner', authMethod: 'microsoft', connectionId: 'viewer',
+  allowedSpaces: ['*'], scopes: ['admin'], maxSensitivity: 'embargoed',
+};
+const read = ['read', 'read_sources', 'queue_read'];
+const write = [...read, 'add_source', 'suggest', 'queue_work'];
+
+describe('space permissions', () => {
+  test('tiers are cumulative and map 22 tools as 10 read, 9 write and 3 admin', () => {
+    const tools = Object.values(MCP_TOOL_PERMISSIONS);
+    expect(SPACE_PERMISSIONS.map(tier => tools.filter(tool => tool === tier).length)).toEqual([0, 10, 9, 3]);
+    expect(SPACE_PERMISSIONS.map(scopesForSpacePermission)).toEqual([
+      [], read, write, [...write, 'review_decide', 'queue_admin', 'audit_read', 'admin'],
+    ]);
+    expect(scopesForSpacePermission('owner' as SpacePermission)).toEqual([]);
+    scopesForSpacePermission('read').push('admin');
+    expect(scopesForSpacePermission('read')).toEqual(read);
+  });
+
+  test('normalizing drops none and rejects unknown tiers, unsafe spaces and non-objects', () => {
+    expect(isSpacePermission('toString')).toBe(false);
+    const map = normalizeSpacePermissions({ alpha: 'read', beta: 'none', 'gamma-1': 'admin' });
+    expect({ ...map }).toEqual({ alpha: 'read', 'gamma-1': 'admin' });
+    expect(Object.getPrototypeOf(map)).toBeNull();
+    for (const input of [
+      null, undefined, 'read', ['read'], { alpha: 'owner' }, { alpha: undefined }, { '*': 'admin' }, { '': 'read' },
+      { 'a/b': 'read' }, { a__b: 'read' }, { constructor: 'read' }, { prototype: 'read' }, { toString: 'none' },
+      JSON.parse('{"__proto__":"admin"}'), { ['x'.repeat(181)]: 'read' },
+    ]) expect(() => normalizeSpacePermissions(input), JSON.stringify(input)).toThrow(/Invalid/);
+  });
+
+  test('derives allowed spaces and the union of scopes', () => {
+    expect(allowedSpacesFromPermissions({ beta: 'write', alpha: 'read', gamma: 'none' })).toEqual(['alpha', 'beta']);
+    expect(unionScopesFromPermissions({})).toEqual([]);
+    expect(unionScopesFromPermissions({ alpha: 'read', beta: 'write' })).toEqual(write);
+  });
+
+  test('a map is authoritative: unlisted and inherited names are none whatever the flat grants say', () => {
+    const mixed: PrincipalContext = {
+      ...owner, spacePermissions: { alpha: 'read', beta: 'admin', odd: 'root' as SpacePermission },
+    };
+    expect(['alpha', 'beta', 'gamma', 'odd', 'toString', '__proto__'].map(id => effectiveSpacePermission(mixed, id)))
+      .toEqual(['read', 'admin', 'none', 'none', 'none', 'none']);
+    expect(principalForSpace(mixed, 'alpha')).toMatchObject({ allowedSpaces: ['alpha'], scopes: read });
+    expect(principalForSpace(mixed, 'gamma')).toMatchObject({ allowedSpaces: [], scopes: [] });
+    expect(principalForSpace(owner, 'gamma')).toBe(owner);
+    expect([canManageConnections(owner), canManageConnections(mixed)]).toEqual([true, false]);
+  });
+
+  test('principals without a map keep their flat grants', () => {
+    const legacy = { ...owner, allowedSpaces: ['alpha'], scopes: scopesForSpacePermission('write') };
+    expect([effectiveSpacePermission(legacy, 'alpha'), effectiveSpacePermission(legacy, 'beta')]).toEqual(['write', 'none']);
+  });
+
+  test('names are trimmed, single-line and bounded', () => {
+    expect(connectionName('  My\n helper ')).toBe('My  helper');
+    for (const name of ['', ' \u0000 ', 'x'.repeat(81), 1]) expect(() => connectionName(name)).toThrow(/1–80/);
+  });
+});
+
+describe('in-memory connections', () => {
+  let store: InMemorySpaceStore;
+  afterEach(() => store.close());
+  const input = { kind: 'oauth' as const, name: 'Claude', clientOrigin: 'https://claude.ai', clientLabel: 'Claude' };
+  async function setup() {
+    store = new InMemorySpaceStore();
+    await store.createSpace(owner, { name: 'Alpha' });
+    return vi.spyOn(store, 'appendAudit');
+  }
+
+  test('creates, edits, revokes and audits each change once', async () => {
+    const audit = await setup();
+    const created = await store.createConnection(owner, { ...input, spacePermissions: { alpha: 'write' } });
+    const id = created.connectionId;
+    expect(await store.listConnections(owner)).toEqual([created]);
+    created.spacePermissions.alpha = 'admin';
+    expect((await store.getConnection(owner, id))!.spacePermissions).toEqual({ alpha: 'write' });
+    await store.updateConnectionGrants(owner, { connectionId: id, spacePermissions: { alpha: 'none' }, name: 'Helper', why: 'Close' });
+    expect(await store.getConnection(owner, id)).toMatchObject({ name: 'Helper', spacePermissions: {} });
+    expect(await store.revokeConnection(owner, id, 'Done')).toMatchObject({ status: 'revoked', revokedAt: expect.any(String) });
+    await expect(store.updateConnectionGrants(owner, { connectionId: id, spacePermissions: {} })).rejects.toMatchObject({ status: 409 });
+    expect(audit.mock.calls.map(([entry]) => [entry.action, entry.spaceId, entry.why])).toEqual([
+      ['connection.create', '_global', 'Connect a new client'], ['connection.update_grants', '_global', 'Close'],
+      ['connection.revoke', '_global', 'Done'],
+    ]);
+    const saved = await Promise.all(audit.mock.results.map(result => result.value));
+    expect(saved[0]).toMatchObject({ serverSeen: { targetConnectionId: id, connectionId: 'viewer', spacePermissions: { alpha: 'write' } } });
+  });
+
+  test('refuses grants for spaces that do not exist and invalid reasons without changing anything', async () => {
+    const audit = await setup();
+    await expect(store.createConnection(owner, { ...input, spacePermissions: { future: 'read' } })).rejects.toMatchObject({ status: 400 });
+    const { connectionId } = await store.createConnection(owner, { ...input, spacePermissions: {} });
+    const rejected: Omit<UpdateConnectionGrantsInput, 'connectionId'>[] =
+      [{ spacePermissions: { future: 'read' } }, { spacePermissions: { alpha: 'read' }, why: ' ' }];
+    for (const change of rejected)
+      await expect(store.updateConnectionGrants(owner, { connectionId, ...change })).rejects.toMatchObject({ status: 400 });
+    await expect(store.revokeConnection(owner, connectionId, 'x'.repeat(2049))).rejects.toMatchObject({ status: 400 });
+    expect(await store.getConnection(owner, connectionId)).toMatchObject({ status: 'active', spacePermissions: {} });
+    expect(audit).toHaveBeenCalledTimes(1);
+  });
+
+  test('only the owning principal manages a connection, and a connection reads only itself', async () => {
+    await setup();
+    const { connectionId } = await store.createConnection(owner, { ...input, spacePermissions: { alpha: 'admin' } });
+    const self: PrincipalContext = {
+      ...owner, connectionId, allowedSpaces: ['alpha'], scopes: scopesForSpacePermission('admin'), spacePermissions: { alpha: 'admin' },
+    };
+    expect(await store.getConnection(self, connectionId)).toMatchObject({ connectionId });
+    for (const attempt of [
+      () => store.listConnections(self), () => store.getConnection(self, 'conn_other'),
+      () => store.updateConnectionGrants(self, { connectionId, spacePermissions: {} }),
+      () => store.revokeConnection(self, connectionId, 'No'), () => store.createConnection(self, { ...input, spacePermissions: {} }),
+    ]) await expect(attempt()).rejects.toMatchObject({ status: 403 });
+    for (const other of [{ ...owner, principalId: 'other' }, { ...owner, tenantId: 'other' }]) {
+      expect(await store.listConnections(other)).toEqual([]);
+      expect(await store.getConnection(other, connectionId)).toBeNull();
+      await expect(store.revokeConnection(other, connectionId, 'No')).rejects.toMatchObject({ status: 404 });
+    }
+  });
+
+  test('only connection changes and denials may be audited outside a space', async () => {
+    await setup();
+    const entry = {
+      tenantId: 'tenant', principalId: 'owner', connectionId: 'viewer', why: 'Test', subjectIds: {}, outcome: 'ok' as const, serverSeen: {},
+    };
+    await expect(store.appendAudit({ ...entry, spaceId: '_global', action: 'connection.create' })).resolves.toMatchObject({ spaceId: '_global' });
+    await expect(store.appendAudit({ ...entry, spaceId: 'missing', action: 'connection.create' })).rejects.toThrow(/not found/);
+    await expect(store.appendAudit({ ...entry, spaceId: '_global', action: 'space.create' })).rejects.toThrow(/not found/);
+  });
+});

@@ -46,6 +46,10 @@ export type ConnectionScope =
   | 'review_decide'
   | 'admin';
 
+/** What one connection may do in one space, in increasing order. */
+export const SPACE_PERMISSIONS = ['none', 'read', 'write', 'admin'] as const;
+export type SpacePermission = (typeof SPACE_PERMISSIONS)[number];
+
 export interface PrincipalContext {
   tenantId: TenantId;
   principalId: PrincipalId;
@@ -62,6 +66,11 @@ export interface PrincipalContext {
   /** Spaces this connection/session is permitted to access ('*' only for owner session). */
   allowedSpaces: string[];
   scopes: ConnectionScope[];
+  /**
+   * Per-space tiers of a managed connection. When present they are authoritative: an unlisted
+   * space is `none`, and `scopes` is only the union across spaces, never authority in one space.
+   */
+  spacePermissions?: Record<SpaceId, SpacePermission>;
   maxSensitivity: SensitivityLabel;
   /** True when the connection is a trusted direct-add source (else new agent sources wait for review). */
   trustedDirectAdd?: boolean;
@@ -109,6 +118,8 @@ export interface ConnectionTokenRecord {
   tokenHash: string;
   allowedSpaces: SpaceId[];
   scopes: ConnectionScope[];
+  /** When present, `allowedSpaces` and `scopes` are derived from this map. */
+  spacePermissions?: Record<SpaceId, SpacePermission>;
   maxSensitivity: SensitivityLabel;
   dailyItemQuota: number;
   trustedDirectAdd: boolean;
@@ -116,6 +127,46 @@ export interface ConnectionTokenRecord {
   createdAt: string;
   lastUsedAt?: string;
   expiresAt?: string;
+}
+
+export type ConnectionKind = 'oauth' | 'bearer';
+
+/** A client the owner approved. Read live on every request, so edits and revocation are immediate. */
+export interface McpConnectionRecord {
+  connectionId: string;
+  tenantId: TenantId;
+  principalId: PrincipalId;
+  kind: ConnectionKind;
+  name: string;
+  clientOrigin: string;
+  clientLabel: string;
+  /** Only granted spaces are listed. Every other space, including future ones, is `none`. */
+  spacePermissions: Record<SpaceId, SpacePermission>;
+  status: 'active' | 'revoked';
+  createdAt: string;
+  updatedAt: string;
+  lastUsedAt?: string;
+  expiresAt?: string;
+  revokedAt?: string;
+}
+
+export interface CreateConnectionInput {
+  connectionId?: string;
+  kind: ConnectionKind;
+  name: string;
+  clientOrigin: string;
+  clientLabel: string;
+  spacePermissions: Record<SpaceId, SpacePermission>;
+  expiresAt?: string;
+  why?: string;
+}
+
+export interface UpdateConnectionGrantsInput {
+  connectionId: string;
+  name?: string;
+  /** Replaces the whole map. Omitted spaces become `none`. */
+  spacePermissions: Record<SpaceId, SpacePermission>;
+  why?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -554,6 +605,9 @@ export type AuditAction =
   | 'audit.query'
   | 'index.rebuild'
   | 'space.create'
+  | 'connection.create'
+  | 'connection.update_grants'
+  | 'connection.revoke'
   | 'auth.denied';
 
 export interface AuditEntry {
@@ -840,6 +894,14 @@ export interface SpaceStore {
   getSpace(tenantId: TenantId, spaceId: SpaceId): Promise<SpaceRecord | null>;
   listSpaces(principal: PrincipalContext): Promise<SpaceRecord[]>;
   upsertSpace(space: SpaceRecord): Promise<void>;
+
+  // Connections. Only the owning principal's tenant-wide session may manage them.
+  listConnections?(principal: PrincipalContext): Promise<McpConnectionRecord[]>;
+  /** A connection may also read its own record. */
+  getConnection?(principal: PrincipalContext, connectionId: string): Promise<McpConnectionRecord | null>;
+  createConnection?(principal: PrincipalContext, input: CreateConnectionInput): Promise<McpConnectionRecord>;
+  updateConnectionGrants?(principal: PrincipalContext, input: UpdateConnectionGrantsInput): Promise<McpConnectionRecord>;
+  revokeConnection?(principal: PrincipalContext, connectionId: string, why: string): Promise<McpConnectionRecord>;
 
   // Sources
   addSource(principal: PrincipalContext, input: AddSourceInput): Promise<AddSourceResult>;

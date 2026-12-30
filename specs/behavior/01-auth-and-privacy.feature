@@ -93,3 +93,54 @@ Feature: Auth, identity and privacy
     When the owner signs out
     Then the browser is told to clear the session
     And a later request using the previous session must authenticate again
+
+  Scenario: The owner chooses what a connected client may do in each library
+    Given the owner has three more private libraries
+    And the owner signs in with Microsoft
+    When the owner reviews a new client's request to connect
+    Then every library is offered with no access selected
+    When the owner allows reading in the first library, writing in the second and administration in the third
+    Then the client can only read in the first library
+    And the client can read and add sources in the second library
+    And the client can also inspect the audit trail in the third library
+    And the fourth library stays closed to the client
+    And a library created later stays closed to the client
+
+  Scenario: Approving a client without choosing any library grants nothing
+    Given the owner signs in with Microsoft
+    When the owner approves a new client without choosing any access
+    Then the client is connected but every library stays closed to it
+
+  Scenario Outline: An approval that does not match the consent page is refused
+    Given the owner signs in with Microsoft
+    When the owner's approval includes <change>
+    Then the approval is refused and no client is connected
+
+    Examples:
+      | change                                |
+      | "a library that was not offered"      |
+      | "an access level that does not exist" |
+
+  Scenario: Changed permissions apply to the client's next request
+    Given the owner signs in with Microsoft
+    And a connected client may write in the library
+    When the owner limits the client to reading
+    Then the client's next attempt to add a source is refused
+    And the client can still read the library
+    When the owner removes the client's access to the library
+    Then the client's next attempt to read is refused
+
+  Scenario: Revoking a connected client cuts it off immediately
+    Given the owner signs in with Microsoft
+    And a connected client may write in the library
+    When the owner revokes the client
+    Then the client must authorize again on its next request
+    And the client cannot renew its access
+    And the owner sees the client listed as revoked
+
+  Scenario: Only the owner's signed-in session manages connected clients
+    Given the owner signs in with Microsoft
+    And a connected client may write in the library
+    When a holder of a library bearer token tries to list, change and revoke connected clients
+    Then each attempt is refused and recorded
+    And the client keeps the access the owner chose

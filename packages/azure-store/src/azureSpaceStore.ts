@@ -1,4 +1,5 @@
 import {
+  ConnectionError, connectionReason, isGlobalAudit, normalizeSpacePermissions, principalForSpace, requireConnectionManager,
   newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError,
   changesPage, cursorScope, entityCandidates, evidenceContext, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming,
   citationResult, entityConnections, graphView, hasScope as can, proposedDirective, uploadedSource,
@@ -6,6 +7,9 @@ import {
 import type {
   SpaceStore,
   CreateSpaceInput,
+  CreateConnectionInput,
+  McpConnectionRecord,
+  UpdateConnectionGrantsInput,
   ChangesOptions,
   SearchOptions,
   PassageOptions,
@@ -51,6 +55,7 @@ import {
   type Storage,
 } from './storage.js';
 import { buildSafeContentDisposition, prepareFileUpload } from './fileExtraction.js';
+import { connectionStore } from './auth/connectionStore.js';
 import { reserveItems } from './auth/bearerTokens.js';
 import { searchIndex } from './sqliteSnapshot.js';
 import {
@@ -187,7 +192,7 @@ export class AzureSpaceStore implements SpaceStore {
       },
     })) {
       const s = JSON.parse(r.data) as SpaceRecord;
-      if (members(p, s))
+      if (members(principalForSpace(p, s.spaceId), s))
         spaces.push(
           await this.run(p, s.spaceId, 'kb.changes.read', 'List accessible spaces', 'read', [], async (t) =>
             publicSpace(t.head),
@@ -196,12 +201,47 @@ export class AzureSpaceStore implements SpaceStore {
     }
     return spaces;
   }
+  private connections() {
+    check(this.db.tokens, 'Missing connections table');
+    return connectionStore(this.db.tokens, this, this.db.now);
+  }
+  async listConnections(p: Principal) {
+    requireConnectionManager(p);
+    return this.connections().list(p);
+  }
+  async getConnection(p: Principal, connectionId: string) {
+    if (p.connectionId !== connectionId) requireConnectionManager(p);
+    // Without a credentials table no managed connection can exist.
+    return this.db.tokens ? this.connections().get(p, connectionId) : null;
+  }
+  async createConnection(p: Principal, input: CreateConnectionInput): Promise<McpConnectionRecord> {
+    requireConnectionManager(p);
+    await this.assertGrantable(p, input.spacePermissions);
+    return this.connections().create(p, input);
+  }
+  async updateConnectionGrants(p: Principal, input: UpdateConnectionGrantsInput): Promise<McpConnectionRecord> {
+    requireConnectionManager(p);
+    await this.assertGrantable(p, input.spacePermissions);
+    return this.connections().update(p, input);
+  }
+  async revokeConnection(p: Principal, connectionId: string, reason: string): Promise<McpConnectionRecord> {
+    requireConnectionManager(p);
+    return this.connections().revoke(p, connectionId, connectionReason(reason, 'Revoke connection'));
+  }
+  // A grant for a space that does not exist yet would silently open it on creation.
+  private async assertGrantable(p: Principal, permissions: CreateConnectionInput['spacePermissions']) {
+    const requested = Object.keys(normalizeSpacePermissions(permissions));
+    await Promise.all(requested.map(async spaceId => {
+      const tx = new Tx(this.db, p.tenantId, spaceId, p);
+      if (!(await tx.open()) || !members(p, tx.head)) throw new ConnectionError(400, 'Invalid space in permissions');
+    }));
+  }
   async appendAudit(entry: Omit<AuditEntry, 'id' | 'ts' | 'sequence'> & { ts?: string }) {
     return retry(async () => {
       const t = new Tx(this.db, entry.tenantId, entry.spaceId, entry);
       if (!(await t.open())) {
-        check(entry.action === 'auth.denied', 'Missing space');
-        // Anonymous denials can precede bootstrap. Never create a space as
+        check(isGlobalAudit(entry), 'Missing space');
+        // Tenant-wide entries have no space, and anonymous denials can precede bootstrap. Never create a space as
         // a side effect of an invalid request.
         const audit: AuditEntry = {
           ...entry,
@@ -225,14 +265,16 @@ export class AzureSpaceStore implements SpaceStore {
     });
   }
   private async run<T>(
-    p: Principal,
+    caller: Principal,
     spaceId: string,
     action: Action,
     reason: string,
     scope: ConnectionScope,
     kinds: readonly Kinds[number][],
-    fn: (t: Tx) => Promise<T>,
+    fn: (t: Tx, p: Principal) => Promise<T>,
   ): Promise<T> {
+    // Callbacks must use this principal: it holds only the authority granted in this space.
+    const p = principalForSpace(caller, spaceId);
     let exists = false;
     try {
       return await retry(async () => {
@@ -242,7 +284,7 @@ export class AzureSpaceStore implements SpaceStore {
         t.authorize(p, scope);
         why(reason);
         await t.load(...kinds);
-        const result = await fn(t);
+        const result = await fn(t, p);
         // A read can span pages and blob downloads. Retry if data or membership changed.
         if (
           !t.tx.actions.length &&
@@ -406,7 +448,7 @@ export class AzureSpaceStore implements SpaceStore {
     });
   }
   listSources(p: Principal, s: string) {
-    return this.run(p, s, 'kb.source.read_passage', 'List sources', 'read', ['source'], async (t) => {
+    return this.run(p, s, 'kb.source.read_passage', 'List sources', 'read', ['source'], async (t, p) => {
       const { rows, withheldCount } = filtered(t, 'source');
       const sources = await t.sourceViews(rows, can(p, 'read_sources'));
       return { sources, withheldCount };
@@ -430,7 +472,7 @@ export class AzureSpaceStore implements SpaceStore {
     });
   }
   search(p: Principal, s: string, q: string, o: SearchOptions = {}) {
-    return this.run(p, s, 'kb.search', o.why ?? 'Search knowledge', 'read', [], async (t) => {
+    return this.run(p, s, 'kb.search', o.why ?? 'Search knowledge', 'read', [], async (t, p) => {
       const kinds: Kinds = [...knowledge];
       const sources = can(p, 'read_sources');
       if (o.mode === 'hybrid_rrf' && sources) kinds.push('link');
@@ -441,7 +483,7 @@ export class AzureSpaceStore implements SpaceStore {
     });
   }
   evidence(p: Principal, s: string, q: string, o: { limit?: number; why?: string } = {}) {
-    return this.run(p, s, 'kb.evidence', o.why ?? 'Retrieve evidence', 'read', knowledge, async (t) => {
+    return this.run(p, s, 'kb.evidence', o.why ?? 'Retrieve evidence', 'read', knowledge, async (t, p) => {
       const canReadSources = can(p, 'read_sources');
       const { hits, withheldCount, hasStrongEvidence, abstentionRecommended, abstentionReason } =
         await searchIndex(t, q, { limit: o.limit, kinds: ['claim'] });
@@ -519,7 +561,7 @@ export class AzureSpaceStore implements SpaceStore {
   }
   listChanges(p: Principal, s: string, since: string, options: string | ChangesOptions = {}) {
     const opts = typeof options === 'string' ? { why: options } : options;
-    return this.run(p, s, 'kb.changes.read', opts.why ?? 'List changes', 'read', [], async t => {
+    return this.run(p, s, 'kb.changes.read', opts.why ?? 'List changes', 'read', [], async (t, p) => {
       const kinds = new Set(opts.kinds ?? [...knowledge, 'audit'] as const);
       if (!canAudit(t, p) || t.ceiling !== 3) kinds.delete('audit');
       await t.load(...kinds);
@@ -646,7 +688,7 @@ export class AzureSpaceStore implements SpaceStore {
   }
   enqueueWork(p: Principal, x: EnqueueWorkInput) {
     const reserve = this.budget(p);
-    const scope = can(p, 'queue_work') ? 'queue_work' : 'queue_admin';
+    const scope = can(principalForSpace(p, x.spaceId), 'queue_work') ? 'queue_work' : 'queue_admin';
     return this.run(p, x.spaceId, 'queue.enqueue', x.why, scope, [], async t => {
       if (x.parentWorkItemId || x.dependsOn?.length) await t.load('work', 'source', 'entity');
       else await loadWorkInputs(t, [x]);
@@ -777,7 +819,7 @@ export class AzureSpaceStore implements SpaceStore {
     );
   }
   getOverview(p: Principal, s: string) {
-    return this.run(p, s, 'kb.changes.read', 'View space overview', 'read', [], async t => {
+    return this.run(p, s, 'kb.changes.read', 'View space overview', 'read', [], async (t, p) => {
       const kinds: Kinds = [...knowledge, 'link', 'review'];
       if (can(p, 'queue_read') || can(p, 'queue_work')) kinds.push('work');
       const includeAudit = canAudit(t, p) && t.ceiling === 3;

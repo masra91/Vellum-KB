@@ -1,5 +1,6 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { TableClient } from '@azure/data-tables';
+import { allowedSpacesFromPermissions, normalizeSpacePermissions, unionScopesFromPermissions } from '@vellum/core';
 import type { ConnectionTokenRecord, PrincipalContext } from '@vellum/core/contracts';
 import { check, digest, findRow, retry, segment, validLabel } from '../storage.js';
 import { allowlist } from './allowlist.js';
@@ -12,7 +13,17 @@ export function equal(a: unknown, b: string) {
   );
 }
 const partitionKey = 'pat';
-export async function mintBearerToken(table: TableClient, grant: Grant) {
+// The map is authoritative. Derive the flat fields so they can never disagree with it.
+function withSpacePermissions<T extends Pick<Grant, 'spacePermissions' | 'allowedSpaces' | 'scopes'>>(grant: T): T {
+  if (grant.spacePermissions === undefined) return grant;
+  const spacePermissions = normalizeSpacePermissions(grant.spacePermissions);
+  return {
+    ...grant, spacePermissions, allowedSpaces: allowedSpacesFromPermissions(spacePermissions),
+    scopes: unionScopesFromPermissions(spacePermissions),
+  };
+}
+export async function mintBearerToken(table: TableClient, input: Grant) {
+  const grant = withSpacePermissions(input);
   check(
     grant.allowedSpaces.length &&
       grant.allowedSpaces.every((s) => s !== '*' && segment(s)) &&
@@ -47,7 +58,12 @@ export async function verifyBearerToken(
   const hash = digest(token);
   const row = await findRow<{ data: string }>(table, partitionKey, hash);
   if (!row) return null;
-  const g: ConnectionTokenRecord = JSON.parse(row.data);
+  let g: ConnectionTokenRecord = JSON.parse(row.data);
+  try {
+    g = withSpacePermissions(g);
+  } catch {
+    return null;
+  }
   if (
     !equal(g.tokenHash, hash) ||
     g.enabled !== true ||
@@ -71,6 +87,7 @@ export async function verifyBearerToken(
     connectionId: g.connectionId,
     allowedSpaces: g.allowedSpaces,
     scopes: g.scopes,
+    ...(g.spacePermissions && { spacePermissions: g.spacePermissions }),
     maxSensitivity: g.maxSensitivity,
     trustedDirectAdd: g.trustedDirectAdd,
     dailyItemQuota: g.dailyItemQuota,
