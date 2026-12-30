@@ -442,6 +442,46 @@ test('rotates an opaque refresh token and revokes the family on reuse without le
     client_id, form.get('code')!, form.get('code_verifier')!, client.clientSecret]) expect(diagnostics).not.toContain(value);
 });
 
+test('rotating the signing key invalidates refresh grants without consuming or revoking them', async (context) => {
+  const { tokens } = clients;
+  const { oauth, codeForm, refreshForm } = oauthFlow();
+  const { refresh_token } = await oauth.exchange(await codeForm());
+  const spent = (await oauth.exchange(await codeForm())).refresh_token;
+  await oauth.exchange(refreshForm(spent));
+  const rotated = await authServer(context, createAzureAuthResolver({
+    origin,
+    signingKey: opaque(),
+    tokens,
+    providers: { microsoft: client },
+    tenantId: 'tenant',
+    spaceId: 'space',
+    allowedPrincipals: principalId,
+    audit: { appendAudit: vi.fn() },
+  }));
+  for (const token of [refresh_token, spent])
+    await expectOAuthError(await rotated('/oauth/token', { method: 'POST', body: refreshForm(token) }), 'invalid_grant');
+  await expect(tokens.getEntity('refresh', digest(refresh_token))).resolves.toMatchObject({ used: false });
+  const { familyId } = await tokens.getEntity<{ familyId: string }>('refresh', digest(spent));
+  await expect(tokens.getEntity('refresh-revoked', familyId)).rejects.toMatchObject({ statusCode: 404 });
+});
+
+test('refresh fails closed on a stored grant with a missing or tampered key tag', async (context) => {
+  const { tokens } = clients;
+  const request = await authServer(context);
+  const { oauth, codeForm, refreshForm } = oauthFlow();
+  const { refresh_token } = await oauth.exchange(await codeForm());
+  const rowKey = digest(refresh_token);
+  const { clientId, principalId: owner, familyId, expires, familyExpires, used } = await tokens.getEntity<{
+    clientId: string; principalId: string; familyId: string; expires: number; familyExpires: number; used: boolean;
+  }>('refresh', rowKey);
+  const untagged = { partitionKey: 'refresh', rowKey, clientId, principalId: owner, familyId, expires, familyExpires, used };
+  for (const tag of [{}, { keyTag: '' }, { keyTag: opaque() }, { keyTag: 1 }]) {
+    await tokens.updateEntity({ ...untagged, ...tag }, 'Replace');
+    await expectOAuthError(await request('/oauth/token', { method: 'POST', body: refreshForm(refresh_token) }), 'invalid_grant');
+    await expect(tokens.getEntity('refresh', rowKey)).resolves.toMatchObject({ used: false });
+  }
+});
+
 test('refresh rejects other clients, foreign resources, invalid scopes, missing grants, expiration and removed principals', async () => {
   const { oauth, codeForm, refreshForm } = oauthFlow();
   const { refresh_token } = await oauth.exchange(await codeForm());

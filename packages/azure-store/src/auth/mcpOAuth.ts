@@ -81,6 +81,7 @@ type RefreshGrant = {
   expires: number;
   familyExpires: number;
   used: boolean;
+  keyTag: string;
 };
 
 function plainObject(input: unknown): input is Record<string, unknown> {
@@ -105,6 +106,12 @@ export function createMcpOAuth(
         .update(JSON.stringify(['dcr', normalized, nonce]))
         .digest('base64url')
     );
+  }
+  // Binds a stored grant to the signing key, so rotating the key invalidates it.
+  function refreshKeyTag(familyId: string, clientId: string, principalId: string) {
+    return createHmac('sha256', key)
+      .update(JSON.stringify(['refresh-key', familyId, clientId, principalId]))
+      .digest('base64url');
   }
   function validateTarget(params: URLSearchParams) {
     const resource = params.get('resource') ?? audience;
@@ -146,6 +153,7 @@ export function createMcpOAuth(
       expires: Math.min(familyExpires, now + refreshLifetime),
       familyExpires,
       used: false,
+      keyTag: refreshKeyTag(familyId, clientId, principalId),
     });
     return { access_token, refresh_token, token_type: 'Bearer', expires_in: accessLifetime, scope: 'vellum' };
   }
@@ -181,7 +189,8 @@ export function createMcpOAuth(
     const row = await readGrant<RefreshGrant>('refresh', rowKey);
     const now = Date.now();
     requireOAuth(
-      row.etag && row.expires > now && row.familyExpires > now && equal(clientId, row.clientId) && allowed(row.principalId),
+      row.etag && row.expires > now && row.familyExpires > now && equal(clientId, row.clientId) && allowed(row.principalId) &&
+        typeof row.keyTag === 'string' && equal(row.keyTag, refreshKeyTag(row.familyId, row.clientId, row.principalId)),
       'invalid_grant',
     );
     const revoked = await table.getEntity('refresh-revoked', row.familyId).catch((error: unknown) => {
