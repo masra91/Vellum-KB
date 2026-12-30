@@ -1,5 +1,6 @@
 import type { AddFileSourceResult, AddSourceResult } from '@vellum/core';
 import { expect, onTestFinished, test } from 'vitest';
+import { DEFAULT_DEV_PRINCIPAL, InMemorySpaceStore, seedSyntheticVault } from '@vellum/core';
 import { createLocalDevAuthResolver, startVellumServer, VELLUM_MCP_TOOL_NAMES } from '../index.js';
 import { base, createLabStore, principals, spaceId, startLab, why, type Lab } from './securityFixture.js';
 
@@ -110,9 +111,25 @@ test('keeps REST strict for token callers', async () => {
   expect((await lab.request('alpha', base + '/sources', { ...note, kind: 'article', ...web })).status).toBe(201);
 });
 
-test('lets the local owner use the Viewer without provenance while MCP stays strict', async () => {
+test('judges the raw address on every ingest route, before any trimming', async () => {
+  const lab = await startLab();
+  const padded = url + ' '.repeat(2049 - url.length);
+  for (const bad of ['\t' + url, url + '\n', padded]) {
+    const extra = { url: bad, capturedAt };
+    for (const [name, args] of [
+      ['kb_add_source', note], ['kb_add_file_source', { ...inline, why }], ['kb_request_upload', { why }],
+    ] as const) expect((await call(lab, name, { ...args, ...extra })).isError, name + JSON.stringify(bad)).toBe(true);
+    expect((await lab.request('alpha', base + '/sources', { ...note, ...extra })).status).toBe(400);
+    const posted = await post(lab, await ticket(lab), extra);
+    expect(posted.status, await posted.text()).toBe(400);
+  }
+  expect(await listed(lab)).toEqual([]);
+});
+
+test.each([DEFAULT_DEV_PRINCIPAL.connectionId, 'conn_local_dev'])(
+  'lets the local owner (%s) use the Viewer without provenance while MCP stays strict', async connectionId => {
   const store = await createLabStore();
-  const local = { ...principals.alpha, connectionId: 'conn_local_dev' };
+  const local = { ...principals.alpha, connectionId };
   const server = await startVellumServer({ mode: 'synthetic', store, auth: createLocalDevAuthResolver(local) });
   onTestFinished(async () => { await server.close(); store.close(); });
   const send = (path: string, body: object) => fetch(server.url + path, {
@@ -141,4 +158,24 @@ test('lets the local owner use the Viewer without provenance while MCP stays str
     method: 'POST', body, headers: { 'X-Vellum-Upload-Token': uploadToken },
   });
   expect(refused.status).toBe(400);
+});
+
+test('serves the real local-dev wiring: the Viewer may omit provenance, MCP may not', async () => {
+  const store = new InMemorySpaceStore();
+  await seedSyntheticVault(store);
+  const server = await startVellumServer({ store, auth: createLocalDevAuthResolver(DEFAULT_DEV_PRINCIPAL) });
+  onTestFinished(async () => { await server.close(); store.close(); });
+  const send = (path: string, body: object) => fetch(server.url + path, {
+    method: 'POST', body: JSON.stringify(body),
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+  });
+  const article = { ...note, kind: 'article' };
+  const viewer = await send('/api/spaces/personal-lab/sources', article);
+  expect(viewer.status, await viewer.text()).toBe(201);
+  const agent = await send('/mcp', {
+    jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name: 'kb_add_source', arguments: { ...article, spaceId: 'personal-lab' } },
+  });
+  const { result } = await agent.json() as { result: Result };
+  expect(result).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(required) }] });
 });

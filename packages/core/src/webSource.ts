@@ -2,8 +2,12 @@
 import type { PrincipalContext, SourceKind, WebSourceMetadata } from './contracts.js';
 
 export const MAX_WEB_URL_LENGTH = 2048;
-/** Connection of the local-dev owner, whose REST calls are the owner using the Viewer. */
-export const LOCAL_DEV_CONNECTION_ID = 'conn_local_dev';
+/**
+ * Connections of the local-dev owner, whose REST calls are the owner using the Viewer: the resolver
+ * default and `DEFAULT_DEV_PRINCIPAL`. Both are set in code. Issued connection IDs start with `conn_`
+ * followed by a generated ULID, so no agent connection can take either one.
+ */
+const LOCAL_DEV_CONNECTION_IDS: readonly string[] = ['conn_local_dev', 'local-dev'];
 
 // Date.parse alone accepts non-ISO values and rolls impossible days
 // into the next month. Keep store calls as strict as the wire schemas.
@@ -21,11 +25,12 @@ export function isoTime(value: string) {
  * render-time guard: only a value returned here may become an href.
  */
 export function safeWebUrl(value: unknown): string | undefined {
-  if (typeof value !== 'string') return;
-  const text = value.trim();
-  // The URL parser silently drops tabs and newlines and repairs backslashes, so refuse them first.
-  if (text.length > MAX_WEB_URL_LENGTH || /[\s\\\p{Cc}\p{Cf}]/u.test(text) || !/^https?:\/\/[^/?#]/i.test(text))
+  // Judge the raw value: trimming would hide leading or trailing control characters and excess length.
+  if (typeof value !== 'string' || value.length > MAX_WEB_URL_LENGTH || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value))
     return;
+  const text = value.trim();
+  // The URL parser repairs backslashes and encodes spaces, so refuse both.
+  if (/[\s\\]/.test(text) || !/^https?:\/\/[^/?#]/i.test(text)) return;
   try {
     const url = new URL(text);
     if ((url.protocol === 'http:' || url.protocol === 'https:') && url.hostname &&
@@ -65,7 +70,7 @@ export function requireWebMetadata(kind: SourceKind, { url, capturedAt }: WebSou
 
 /** Token callers are agents. Viewer sessions sign in through an identity provider. */
 export function isAgentPrincipal(principal: PrincipalContext) {
-  return principal.authMethod === 'api_token' && principal.connectionId !== LOCAL_DEV_CONNECTION_ID;
+  return principal.authMethod === 'api_token' && !LOCAL_DEV_CONNECTION_IDS.includes(principal.connectionId);
 }
 
 /** The single rule both stores apply before saving a source. */

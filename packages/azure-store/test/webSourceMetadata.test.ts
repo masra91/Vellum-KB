@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { InMemorySpaceStore, type AddSourceInput, type PrincipalContext, type SpaceStore } from '@vellum/core';
+import { DEFAULT_DEV_PRINCIPAL, InMemorySpaceStore, type AddSourceInput, type PrincipalContext, type SpaceStore } from '@vellum/core';
 import { describe, expect, onTestFinished, test } from 'vitest';
 import { AzureSpaceStore } from '../src/index.js';
 import { emulator } from './emulator.js';
@@ -91,6 +91,24 @@ describe.each(['memory', 'Azure'] as const)('web source metadata (%s store)', st
           await expect(add({ url, capturedAt: bad }, principal), bad).rejects.toThrow('Invalid capturedAt');
       }
     expect(await listed()).toEqual([]);
+  });
+
+  test('judges the raw address, before any trimming', async () => {
+    const { agent, viewer, text, file, listed } = await library();
+    const padded = url + ' '.repeat(2049 - url.length);
+    for (const principal of [agent, viewer])
+      for (const add of [text, file])
+        for (const bad of ['\t' + url, url + '\n', url + '\r', '\u2028' + url, '\ufeff' + url, padded])
+          await expect(add({ url: bad, capturedAt }, principal), JSON.stringify(bad)).rejects.toThrow('Invalid url');
+    expect(await listed()).toEqual([]);
+  });
+
+  test('exempts both local-dev owner connections and no other token connection', async () => {
+    const { agent, text, file } = await library();
+    for (const connectionId of [DEFAULT_DEV_PRINCIPAL.connectionId, 'conn_local_dev'])
+      for (const add of [text, file])
+        expect((await add({ kind: 'article' }, { ...agent, connectionId })).source).not.toHaveProperty('url');
+    await expect(text({ kind: 'article' })).rejects.toThrow('url and capturedAt are required');
   });
 
   test('stores the canonical address and accepts plain http', async () => {

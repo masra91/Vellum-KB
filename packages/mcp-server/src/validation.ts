@@ -87,7 +87,8 @@ export const whySchema = () => z.string().trim()
 export const timestamp = (description: string) => z.string().trim()
   .refine(isIsoTimestamp, { message: 'Supply an ISO-8601 timestamp such as 2026-01-15T09:30:00Z' })
   .describe(description);
-export const webUrl = () => z.string().trim()
+// No trim here: safeWebUrl must see the raw value.
+export const webUrl = () => z.string()
   .refine(value => safeWebUrl(value) !== undefined, {
     message: 'Invalid url: supply an http or https address of up to ' + MAX_WEB_URL_LENGTH +
       ' characters, without credentials, spaces or control characters',
