@@ -13,11 +13,7 @@
 # macOS Finder metadata
 .DS_Store
 
-# Root-level build artifacts & local junk that must never be committed (the app lives
-# in app/; its real lockfile is app/package-lock.json, which IS tracked). These leaked
-# in via #333 and were removed in the cleanup; ignore them so they can't return.
-# (app's own build output — app/dist — is ignored by app/.gitignore.)
+# Root-level build artifacts and local test output.
 node_modules/
 packages/*/dist/
 test-results/
-/package-lock.json
