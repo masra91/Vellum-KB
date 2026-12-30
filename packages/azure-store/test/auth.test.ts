@@ -1,4 +1,4 @@
-import { test, expect, vi, type TestContext } from 'vitest';
+import { test, expect, onTestFinished, vi, type TestContext } from 'vitest';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage } from 'node:http';
 import { once } from 'node:events';
@@ -6,7 +6,7 @@ import { generateKeyPair, exportJWK, exportPKCS8, jwtVerify, SignJWT } from 'jos
 import { InMemorySpaceStore, allowedSpacesFromPermissions, unionScopesFromPermissions, type McpConnectionRecord, type PrincipalContext, type SpacePermission, type SpaceStore } from '@vellum/core';
 import { createVellumHttpHandler } from '../../mcp-server/src/index.js';
 import { clientLabel, consentPage } from '../src/auth/consentPage.js';
-import { connectionStore } from '../src/auth/connectionStore.js';
+import { connectionStore, connectionVersion } from '../src/auth/connectionStore.js';
 import { digest } from '../src/storage.js';
 import { emulator } from './emulator.js';
 import { privateSpace } from './space.js';
@@ -785,13 +785,15 @@ test('session verification fails closed when the Azurite tokens table is missing
 });
 
 // Real storage, the real HTTP handler, and the owner's browser session: everything but the identity provider.
-async function managed(context: TestContext) {
+async function managed(context: TestContext, storage = 'Azure') {
   const tenantId = randomUUID();
   const owner: PrincipalContext = {
     tenantId, principalId, connectionId: 'viewer', displayName: 'Owner', authMethod: 'microsoft',
     scopes: ['admin'], allowedSpaces: ['*'], trustedDirectAdd: true,
   };
-  const store = new AzureSpaceStore(clients);
+  const memory = storage === 'memory' ? new InMemorySpaceStore() : undefined;
+  if (memory) context.onTestFinished(() => memory.close());
+  const store: SpaceStore = memory ?? new AzureSpaceStore(clients);
   const names = { alpha: 'Alpha', beta: 'Beta', gamma: 'Gamma', delta: 'Delta' };
   for (const [id, name] of Object.entries(names)) await store.upsertSpace(privateSpace(owner, id, name));
   const appendAudit = vi.spyOn(store, 'appendAudit');
@@ -834,18 +836,22 @@ async function managed(context: TestContext) {
   const token = (fields: Record<string, string>) =>
     request('/oauth/token', { method: 'POST', body: new URLSearchParams(fields) });
   const list = async () => (await (await api('')).json() as { connections: McpConnectionRecord[] }).connections;
-  async function connect(permissions: Record<string, string>, name = '') {
+  // The auth resolver keeps agents in the credentials table whichever store holds the knowledge.
+  const agent = async (id: string) => (await connectionStore(clients.tokens, store).get(owner, id))!;
+  const connect = (permissions: Record<string, string>, name = '') => approve({
+    connection_name: name, ...Object.fromEntries(Object.entries(permissions).map(([id, tier]) => ['space_' + id, tier])),
+  });
+  const reconnect = (existingConnectionId: string) => approve({ existingConnectionId });
+  async function approve(fields: Record<string, string>) {
     const { client_id, code_verifier, submit } = await consent();
-    const approved = await submit({
-      connection_name: name, ...Object.fromEntries(Object.entries(permissions).map(([id, tier]) => ['space_' + id, tier])),
-    });
+    const approved = await submit(fields);
     expect(approved.status).toBe(303);
     const code = new URL(approved.headers.get('location')!).searchParams.get('code')!;
     const exchanged = await token({ grant_type: 'authorization_code', client_id, redirect_uri: claudeRedirect, code_verifier, code });
     expect(exchanged.status).toBe(200);
     const tokens = await exchanged.json() as { access_token: string; refresh_token: string };
     const claims = await jwt.verify(audience, tokens.access_token);
-    return { ...tokens, client_id, connection: (await list()).find(record => record.connectionId === claims.cid)! };
+    return { ...tokens, client_id, connection: await agent(String(claims.cid).split('~')[0]!) };
   }
   const mcp = (access: string, name: string, args: Record<string, unknown>) => request('/mcp', {
     method: 'POST',
@@ -854,6 +860,20 @@ async function managed(context: TestContext) {
     },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
   });
+  async function result<T>(access: string, name: string, args: Record<string, unknown>) {
+    const response = await mcp(access, name, args);
+    const { result } = await response.json() as { result: { isError?: boolean; content: { text: string }[] } };
+    expect(result.isError, result.content[0]!.text).toBeFalsy();
+    return JSON.parse(result.content[0]!.text) as T;
+  }
+  const refresh = ({ client_id, refresh_token }: { client_id: string; refresh_token: string }) =>
+    token({ grant_type: 'refresh_token', client_id, refresh_token });
+  /** The sign-in is dead: MCP asks the client to authorize again and its refresh token is refused. */
+  async function expectDead(signIn: { access_token: string; refresh_token: string; client_id: string }) {
+    const response = await mcp(signIn.access_token, 'kb_search', { spaceId: 'alpha', query: 'survey' });
+    expect([response.status, response.headers.get('www-authenticate')]).toEqual([401, mcpChallenge]);
+    await expectOAuthError(await refresh(signIn), 'invalid_grant');
+  }
   /** 'ok', or the tool's error code. */
   async function call(access: string, name: string, args: Record<string, unknown>) {
     const response = await mcp(access, name, args);
@@ -865,7 +885,8 @@ async function managed(context: TestContext) {
   const write = (access: string, spaceId: string) =>
     call(access, 'kb_add_source', { spaceId, title: 'Survey', content: randomUUID(), why: 'Test write access' });
   const audits = (action: string) => appendAudit.mock.calls.map(([entry]) => entry).filter(entry => entry.action === action);
-  return { store, owner, tenantId, request, api, consent, token, list, connect, mcp, call, search, write, audits, browser };
+  return { store, owner, tenantId, request, api, consent, token, list, connect, reconnect, agent, mcp, result, refresh, expectDead,
+    call, search, write, audits, browser };
 }
 const mcpChallenge = 'Bearer resource_metadata="' + origin + '/.well-known/oauth-protected-resource/mcp", scope="vellum"';
 
@@ -1329,4 +1350,243 @@ test('bearer tokens may carry per-space permissions without changing existing to
 test('labels clients by their callback host', () => {
   expect([chatgptRedirect, claudeRedirect, claudeComRedirect, 'http://localhost:1/callback', 'http://[::1]:1/callback'].map(clientLabel))
     .toEqual(['ChatGPT', 'Claude', 'Claude', 'Local MCP client', 'Local MCP client']);
+});
+
+test.each(['memory', 'Azure'])('a reconnected agent keeps its id, history and idempotency receipts in the %s store', async (storage) => {
+  const w = await managed({ onTestFinished } as unknown as TestContext, storage);
+  const { source: seed } = await w.store.addSource(w.owner, {
+    spaceId: 'alpha', title: 'Seed', content: 'The harbor survey took 12 days.', why: 'Seed', autoEnqueueExtract: false,
+  });
+  const first = await w.connect({ alpha: 'admin' }, 'Research helper');
+  const id = first.connection.connectionId;
+  const addArgs = { spaceId: 'alpha', title: 'Field note', content: 'Field note', why: 'Record', idempotencyKey: 'add-1' };
+  const enqueueArgs = { spaceId: 'alpha', type: 'verify_claims', inputRefs: [seed.id], why: 'Extract', idempotencyKey: 'enqueue-1' };
+  type Receipt = { idempotentReplay: boolean; auditEntryId: string };
+  const added = await w.result<Receipt & { source: { id: string } }>(first.access_token, 'kb_add_source', addArgs);
+  const enqueued = await w.result<Receipt>(first.access_token, 'queue_enqueue', enqueueArgs);
+  const { workItem } = await w.result<{ workItem: { id: string; leaseToken: string } }>(
+    first.access_token, 'queue_claim', { spaceId: 'alpha', capabilities: ['verify_claims'] });
+  const commit = (key: string, workItem: { id: string; leaseToken: string }, name: string) => ({
+    spaceId: 'alpha', workItemId: workItem.id, leaseToken: workItem.leaseToken, idempotencyKey: key, why: 'Save findings',
+    result: {
+      entities: [{ id: name, kind: 'project', name, confidence: 1, derivedFrom: [seed.id] }],
+      claims: [{ subjectEntityId: name, statement: `${name} took 12 days`, status: 'fact', confidence: 1,
+        quotes: [{ sourceId: seed.id, quote: 'took 12 days' }] }],
+    },
+  });
+  const commitArgs = commit('commit-1', workItem, 'harbor-survey');
+  const committed = await w.result<Receipt>(first.access_token, 'queue_commit', commitArgs);
+  expect([added, enqueued, committed].map(receipt => receipt.idempotentReplay)).toEqual([false, false, false]);
+
+  const second = await w.reconnect(id);
+  expect(second.connection).toMatchObject({
+    connectionId: id, name: 'Research helper', spacePermissions: { alpha: 'admin' }, permissionSources: { alpha: 'owner' },
+    createdAt: first.connection.createdAt, sessionGeneration: 2, reconnectedAt: expect.any(String), status: 'active',
+  });
+  const access = second.access_token;
+  const replayed = { idempotentReplay: true };
+  expect(await w.result(access, 'kb_add_source', addArgs)).toEqual({ ...added, ...replayed });
+  expect(await w.result(access, 'queue_enqueue', enqueueArgs)).toEqual({ ...enqueued, ...replayed });
+  expect(await w.result(access, 'queue_commit', commitArgs)).toEqual({ ...committed, ...replayed });
+  expect((await w.store.listSources(w.owner, 'alpha')).sources).toHaveLength(2);
+
+  // New work after reconnecting carries the same id as the work before it.
+  const later = await w.result<{ source: { id: string } }>(access, 'kb_add_source', { ...addArgs, content: 'Later', idempotencyKey: 'add-2' });
+  await w.result(access, 'queue_enqueue', { ...enqueueArgs, payload: { round: 2 }, idempotencyKey: 'enqueue-2' });
+  const next = await w.result<{ workItem: { id: string; leaseToken: string } }>(
+    access, 'queue_claim', { spaceId: 'alpha', capabilities: ['verify_claims'] });
+  await w.result(access, 'queue_commit', commit('commit-2', next.workItem, 'pier-survey'));
+  for (const source of [added.source.id, later.source.id])
+    expect(await w.store.getSource(w.owner, 'alpha', source)).toMatchObject({ source: { connectionId: id } });
+  for (const entity of ['harbor-survey', 'pier-survey']) {
+    const found = (await w.store.getEntity(w.owner, 'alpha', entity))!;
+    expect(found.claims.map(claim => claim.createdByConnection)).toEqual([id]);
+  }
+  for (const action of ['kb.source.add', 'queue.commit'] as const) {
+    const { entries } = await w.store.queryAudit(w.owner, { spaceId: 'alpha', action, connectionId: id });
+    expect(entries.map(entry => entry.outcome).sort()).toEqual(['idempotent_replay', 'ok', 'ok']);
+  }
+  expect(w.audits('connection.reconnect')).toEqual([expect.objectContaining({
+    spaceId: '_global', principalId, outcome: 'ok',
+    serverSeen: expect.objectContaining({ targetConnectionId: id, sessionGeneration: 2, previousStatus: 'active' }),
+  })]);
+}, 30000);
+
+test('reconnecting ends the previous sign-in, including unused codes, and keeps replay protection', async (context) => {
+  const w = await managed(context);
+  const first = await w.connect({ alpha: 'write' });
+  const id = first.connection.connectionId;
+  const rotated = { ...first, ...await (await w.refresh(first)).json() as { access_token: string; refresh_token: string } };
+  // Approved but not yet exchanged when the owner approves another reconnect.
+  const pending = await w.consent();
+  const approved = await pending.submit({ existingConnectionId: id });
+  const code = new URL(approved.headers.get('location')!).searchParams.get('code')!;
+  await w.expectDead(rotated);
+  const third = await w.reconnect(id);
+  expect(third.connection.sessionGeneration).toBe(3);
+  await expectOAuthError(await w.token({
+    grant_type: 'authorization_code', client_id: pending.client_id, redirect_uri: claudeRedirect, code_verifier: pending.code_verifier, code,
+  }), 'invalid_grant');
+  expect(await w.list()).toHaveLength(1);
+  // Reusing a spent token of the old family is still detected, and does not touch the new family.
+  await w.expectDead(first);
+  expect(w.audits('auth.denied').map(entry => entry.why)).toContain('oauth_refresh_reuse_detected');
+  const next = await w.refresh(third);
+  expect(next.status).toBe(200);
+  const renewed = { ...third, ...await next.json() as { access_token: string; refresh_token: string } };
+  expect(await w.write(renewed.access_token, 'alpha')).toBe('ok');
+  await expectOAuthError(await w.refresh(third), 'invalid_grant');
+  await expectOAuthError(await w.refresh(renewed), 'invalid_grant');
+}, 15000);
+
+test('a reconnect that lands during a refresh wins', async (context) => {
+  const w = await managed(context);
+  const first = await w.connect({ alpha: 'write' });
+  const { submit } = await w.consent();
+  const { tokens } = clients;
+  const write = tokens.updateEntity.bind(tokens);
+  let raced = false;
+  const update = vi.spyOn(tokens, 'updateEntity').mockImplementation(async (...args) => {
+    if (args[0].partitionKey === 'refresh' && !raced) {
+      raced = true;
+      expect((await submit({ existingConnectionId: first.connection.connectionId })).status).toBe(303);
+    }
+    return write(...args);
+  });
+  try {
+    await expectOAuthError(await w.refresh(first), 'invalid_grant');
+  } finally {
+    update.mockRestore();
+  }
+  expect(raced).toBe(true);
+  expect(await w.agent(first.connection.connectionId)).toMatchObject({ sessionGeneration: 2 });
+  await w.expectDead(first);
+});
+
+test('only the owner choosing a revoked agent revives it, and earlier credentials stay dead', async (context) => {
+  const w = await managed(context);
+  const first = await w.connect({ alpha: 'write' }, 'Helper');
+  const id = first.connection.connectionId;
+  const { uploadToken } = await w.result<{ uploadToken: string }>(first.access_token, 'kb_request_upload', { spaceId: 'alpha' });
+  const upload = async (token: string) => (await w.request('/api/spaces/alpha/files', {
+    method: 'POST', body: randomUUID(),
+    headers: { 'x-vellum-upload-token': token, 'content-type': 'text/plain', 'x-vellum-filename': 'a.txt', 'x-vellum-why': 'Test' },
+  })).status;
+  expect(await upload(uploadToken)).toBe(201);
+  const stale = await w.consent();
+  expect((await w.api('/' + id + '/revoke', 'POST')).status).toBe(200);
+  await w.expectDead(first);
+  // The owner approved a page that showed this agent as active, before it was revoked.
+  await expectOAuthError(await stale.submit({ existingConnectionId: id }), 'access_denied');
+  // Approving a new agent leaves the revoked one alone.
+  expect((await w.connect({ alpha: 'read' })).connection.connectionId).not.toBe(id);
+  await w.expectDead(first);
+  expect(await w.agent(id)).toMatchObject({ status: 'revoked' });
+
+  const { html } = await w.consent();
+  expect(html).toMatch(new RegExp(`value="${id}"><span><strong>Helper</strong> <span class="status">Revoked</span>`));
+  const second = await w.reconnect(id);
+  expect(second.connection).toMatchObject({ connectionId: id, status: 'active', name: 'Helper', spacePermissions: { alpha: 'write' } });
+  expect(second.connection).not.toHaveProperty('revokedAt');
+  expect(await w.write(second.access_token, 'alpha')).toBe('ok');
+  await w.expectDead(first);
+  expect(await upload(uploadToken)).toBe(401);
+  const fresh = await w.result<{ uploadToken: string }>(second.access_token, 'kb_request_upload', { spaceId: 'alpha' });
+  expect(await upload(fresh.uploadToken)).toBe(201);
+  expect(w.audits('connection.reconnect')).toEqual([expect.objectContaining({
+    serverSeen: expect.objectContaining({ previousStatus: 'revoked' }),
+  })]);
+}, 15000);
+
+test('consent refuses to reconnect agents that are foreign, tampered with, changed or already reconnected', async (context) => {
+  const w = await managed(context);
+  const { connection: { connectionId: id } } = await w.connect({ alpha: 'read' });
+  const store = connections();
+  const input = { kind: 'oauth' as const, name: 'Foreign agent', clientOrigin: 'https://claude.ai', clientLabel: 'Claude', spacePermissions: {} };
+  const foreign = [
+    { tenantId: w.tenantId, principalId: 'google-other', connectionId: 'viewer' },
+    { tenantId: 'elsewhere', principalId, connectionId: 'viewer' },
+  ];
+  const foreignIds = [];
+  for (const owner of foreign) foreignIds.push((await store.create(owner, input)).connectionId);
+  const bearer = (await store.create(w.owner, { ...input, kind: 'bearer', name: 'Bearer agent' })).connectionId;
+  const { html, submit } = await w.consent();
+  expect(html).not.toMatch(/Foreign agent|Bearer agent/);
+  expect([...html.matchAll(/name="existingConnectionId" value="([^"]*)"/g)].map(match => match[1])).toEqual(['', id]);
+
+  for (const target of [...foreignIds, bearer, id + '~1', id + 'x', id.toLowerCase() + ' ', 'conn_missing', '__proto__', 'constructor'])
+    await expectOAuthError(await submit({ existingConnectionId: target }), 'access_denied');
+  await expectOAuthError(await submit({ existingConnectionId: id }, { cookie: w.browser.cookie }), 'access_denied');
+  await expectOAuthError(await submit({ existingConnectionId: id }, { ...w.browser, origin: 'https://other.example' }), 'access_denied');
+  // The store checks ownership and kind itself, whatever a proof says.
+  for (const target of [...foreignIds, bearer]) {
+    const record = JSON.parse((await clients.tokens.getEntity<{ data: string }>('conn', target)).data) as McpConnectionRecord;
+    await expect(connections().reconnect(w.owner, {
+      connectionId: target, version: connectionVersion(record), clientOrigin: 'https://claude.ai', clientLabel: 'Claude',
+      expiresAt: new Date().toISOString(),
+    })).rejects.toMatchObject({ status: target === bearer ? 409 : 404 });
+    expect((await clients.tokens.getEntity<{ data: string }>('conn', target)).data).toBe(JSON.stringify(record));
+  }
+
+  // Permissions widened after the page was shown.
+  await w.api('/' + id, 'PATCH', { spacePermissions: { alpha: 'admin' } });
+  await expectOAuthError(await submit({ existingConnectionId: id }), 'access_denied');
+  const current = await w.consent();
+  expect((await current.submit({ existingConnectionId: id })).status).toBe(303);
+  await expectOAuthError(await current.submit({ existingConnectionId: id }), 'access_denied');
+  expect(await w.agent(id)).toMatchObject({ sessionGeneration: 2 });
+  expect(await w.list()).toHaveLength(2);
+});
+
+test('records and tokens from before reconnecting existed keep working until the owner reconnects', async (context) => {
+  const w = await managed(context);
+  const { tokens } = clients;
+  const first = await w.connect({ alpha: 'write' });
+  const id = first.connection.connectionId;
+  const { data } = await tokens.getEntity<{ data: string }>('conn', id);
+  const save = (record: object) => tokens.updateEntity({ partitionKey: 'conn', rowKey: id, data: JSON.stringify(record) }, 'Replace');
+  const { sessionGeneration: _, permissionSources: __, ...legacy } = JSON.parse(data) as McpConnectionRecord;
+  await save(legacy);
+  // The first sign-in is the bare connection id, exactly as earlier releases issued it.
+  expect((await jwt.verify(audience, first.access_token)).cid).toBe(id);
+  expect(await tokens.getEntity('refresh', digest(first.refresh_token))).toMatchObject({ connectionId: id });
+  expect(await w.write(first.access_token, 'alpha')).toBe('ok');
+  expect(await w.list()).toEqual([expect.objectContaining({ connectionId: id, sessionGeneration: 1, permissionSources: { alpha: 'owner' } })]);
+  const rotated = { ...first, ...await (await w.refresh(first)).json() as { access_token: string; refresh_token: string } };
+  expect(await w.search(rotated.access_token, 'alpha')).toBe('ok');
+  await save(legacy);
+  const second = await w.reconnect(id);
+  expect(second.connection).toMatchObject({ sessionGeneration: 2, permissionSources: { alpha: 'owner' } });
+  await w.expectDead(rotated);
+
+  const record = JSON.parse((await tokens.getEntity<{ data: string }>('conn', id)).data) as object;
+  for (const damage of [{ sessionGeneration: 0 }, { sessionGeneration: '2' }, { sessionGeneration: null }, { permissionSources: { alpha: 'nobody' } }]) {
+    await save({ ...record, ...damage });
+    expect((await w.mcp(second.access_token, 'kb_search', { spaceId: 'alpha', query: 'x' })).status).toBe(401);
+    // The damaged agent is not offered, and does not stop the owner from approving another.
+    expect((await w.consent()).html).not.toContain(id);
+  }
+}, 15000);
+
+test('the agent chooser offers a new agent first, escapes records and caps long lists', async (context) => {
+  const w = await managed(context);
+  expect((await w.consent()).html).not.toContain('existingConnectionId');
+  const { connection: record } = await w.connect({ alpha: 'read', beta: 'write' });
+  const hostile = '"\'><script>&';
+  const agents: McpConnectionRecord[] = [
+    { ...record, name: hostile, clientLabel: hostile, clientOrigin: hostile, spacePermissions: { [hostile]: 'read' }, lastUsedAt: hostile },
+    { ...record, connectionId: 'conn_old', expiresAt: '2020-01-02T00:00:00.000Z', spacePermissions: {} },
+  ];
+  const { body } = consentPage({
+    redirect: claudeRedirect, spaces: [{ spaceId: 'alpha', name: 'Alpha' }], agents, hiddenAgents: 2, proof: 'proof',
+  });
+  expect(body).not.toContain('<script');
+  expect(body).toMatch(/name="existingConnectionId" value="" checked><span><strong>Create a new agent</);
+  expect(body.match(/ checked>/g)).toHaveLength(1);
+  expect(body).toContain('Expired <time datetime="2020-01-02T00:00:00.000Z">2020-01-02</time>');
+  expect(body).toContain('Permissions: None');
+  expect(body).toContain('2 older agents are not shown.');
+  const { html } = await w.consent();
+  expect(html).toContain('Permissions: Alpha: Read, Beta: Write');
+  expect(html).toContain('<span class="status active">Active</span>');
 });

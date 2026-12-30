@@ -5,7 +5,9 @@ import {
   type ConnectionScope,
   type CreateConnectionInput,
   type McpConnectionRecord,
+  type PermissionGrantSource,
   type PrincipalContext,
+  type ReconnectConnectionInput,
   type SpacePermission,
   type UpdateConnectionGrantsInput,
 } from './contracts.js';
@@ -82,6 +84,41 @@ export function normalizeSpacePermissions(input: unknown): Record<string, SpaceP
   return result;
 }
 
+/**
+ * One source per granted space. A missing source means the owner, who was the only grantor before
+ * sources were recorded. An unknown source is refused, like an unknown tier.
+ */
+export function normalizePermissionSources(
+  spacePermissions: Readonly<Record<string, SpacePermission>>, input: unknown = {},
+): Record<string, PermissionGrantSource> {
+  if (!input || typeof input !== 'object' || Array.isArray(input))
+    throw new ConnectionError(400, 'Invalid permission sources');
+  const sources = input as Record<string, unknown>;
+  const result: Record<string, PermissionGrantSource> = Object.create(null);
+  for (const spaceId of Object.keys(spacePermissions)) {
+    const source = Object.hasOwn(sources, spaceId) ? sources[spaceId] : 'owner';
+    if (source !== 'owner') throw new ConnectionError(400, 'Invalid permission source');
+    result[spaceId] = source;
+  }
+  return result;
+}
+
+/** The sign-in a record accepts. Throws on a corrupt value rather than guessing which tokens are current. */
+export function connectionGeneration({ sessionGeneration = 1 }: Pick<McpConnectionRecord, 'sessionGeneration'>): number {
+  if (!Number.isSafeInteger(sessionGeneration) || sessionGeneration < 1)
+    throw new ConnectionError(400, 'Invalid connection sign-in');
+  return sessionGeneration;
+}
+
+/** Validate a stored record and fill in the fields that older records lack. */
+export function normalizeConnectionRecord(record: McpConnectionRecord): McpConnectionRecord {
+  const spacePermissions = normalizeSpacePermissions(record.spacePermissions);
+  return {
+    ...record, spacePermissions, sessionGeneration: connectionGeneration(record),
+    permissionSources: normalizePermissionSources(spacePermissions, record.permissionSources),
+  };
+}
+
 export function allowedSpacesFromPermissions(map: Readonly<Record<string, SpacePermission>>): string[] {
   return Object.keys(map).filter(spaceId => isSpacePermission(map[spaceId]) && map[spaceId] !== 'none').sort();
 }
@@ -122,7 +159,7 @@ export const GLOBAL_AUDIT_SPACE = '_global';
 /** Tenant-wide entries that may be recorded without an existing space. */
 export function isGlobalAudit({ action, spaceId }: Pick<AuditEntry, 'action' | 'spaceId'>): boolean {
   return action === 'auth.denied' || (spaceId === GLOBAL_AUDIT_SPACE &&
-    ['connection.create', 'connection.update_grants', 'connection.revoke'].includes(action));
+    ['connection.create', 'connection.reconnect', 'connection.update_grants', 'connection.revoke'].includes(action));
 }
 
 /** A tenant-wide owner session. A connection can never manage connections, including itself. */
@@ -170,9 +207,10 @@ export function newConnectionRecord(
   if (kind !== 'oauth' && kind !== 'bearer') throw new ConnectionError(400, 'Invalid connection kind');
   if (expiresAt !== undefined && !Number.isFinite(Date.parse(expiresAt)))
     throw new ConnectionError(400, 'Invalid connection expiry');
+  const spacePermissions = normalizeSpacePermissions(input.spacePermissions);
   return {
     connectionId, tenantId, principalId, kind, name: connectionName(input.name), clientOrigin, clientLabel,
-    spacePermissions: normalizeSpacePermissions(input.spacePermissions),
+    spacePermissions, permissionSources: normalizePermissionSources(spacePermissions), sessionGeneration: 1,
     status: 'active', createdAt: now, updatedAt: now, ...(expiresAt !== undefined && { expiresAt }),
   };
 }
@@ -182,10 +220,28 @@ export function updatedConnection(
 ): McpConnectionRecord {
   if (!isConnectionActive(record, Date.parse(now)))
     throw new ConnectionError(409, 'Connection is revoked or expired. Connect the client again.');
+  const spacePermissions = normalizeSpacePermissions(input.spacePermissions);
   return {
     ...record, updatedAt: now,
     name: input.name === undefined ? record.name : connectionName(input.name),
-    spacePermissions: normalizeSpacePermissions(input.spacePermissions),
+    // Only the owner edits permissions, so every entry of the new map is the owner's.
+    spacePermissions, permissionSources: normalizePermissionSources(spacePermissions),
+  };
+}
+
+/**
+ * Attach a new sign-in to an existing agent, including an expired or revoked one. Only the owner's
+ * explicit choice on the consent page may lead here. The new generation ends every earlier sign-in.
+ */
+export function reconnectedConnection(
+  record: McpConnectionRecord, input: ReconnectConnectionInput, now: string,
+): McpConnectionRecord {
+  if (record.kind !== 'oauth') throw new ConnectionError(409, 'Only OAuth connections can be reconnected');
+  if (!Number.isFinite(Date.parse(input.expiresAt))) throw new ConnectionError(400, 'Invalid connection expiry');
+  const { revokedAt: _, ...kept } = record;
+  return {
+    ...kept, status: 'active', sessionGeneration: connectionGeneration(record) + 1, reconnectedAt: now, updatedAt: now,
+    clientOrigin: input.clientOrigin, clientLabel: input.clientLabel, expiresAt: input.expiresAt,
   };
 }
 
@@ -201,7 +257,8 @@ export function connectionAudit(
     // `connectionId` is the actor, so the managed connection needs its own key.
     serverSeen: {
       targetConnectionId: record.connectionId, kind: record.kind, name: record.name, clientOrigin: record.clientOrigin,
-      spacePermissions: { ...record.spacePermissions },
+      spacePermissions: { ...record.spacePermissions }, sessionGeneration: connectionGeneration(record),
+      ...(action === 'connection.reconnect' && previous && { previousStatus: previous.status }),
       ...(previous && { previousSpacePermissions: { ...previous.spacePermissions } }),
     },
   };

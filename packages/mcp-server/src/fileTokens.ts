@@ -19,6 +19,8 @@ const claimsSchema = z
     tenantId: z.string().min(1),
     principalId: z.string().min(1),
     connectionId: z.string().min(1),
+    // Absent from tokens issued before agents could reconnect, and for unmanaged connections.
+    sessionGeneration: z.number().int().positive().optional(),
     spaceId: z.string().min(1),
     sourceId: z.string().min(1).optional(),
     trustedDirectAdd: z.boolean(),
@@ -50,13 +52,14 @@ export class FileTokens {
   }
 
   issue(principal: PrincipalContext, target: FileTarget) {
-    const { tenantId, principalId, connectionId } = principal;
+    const { tenantId, principalId, connectionId, sessionGeneration } = principal;
     const exp = Date.now() + TTL_MS;
     const claims = claimsSchema.parse({
       ...target,
       tenantId,
       principalId,
       connectionId,
+      sessionGeneration,
       trustedDirectAdd: target.kind === 'upload' && principal.trustedDirectAdd === true,
       exp,
     });
@@ -84,6 +87,7 @@ export class FileTokens {
         tenantId: claims.tenantId,
         principalId: claims.principalId,
         connectionId: claims.connectionId,
+        ...(claims.sessionGeneration !== undefined && { sessionGeneration: claims.sessionGeneration }),
         displayName: 'File transfer',
         authMethod: 'api_token',
         trustedDirectAdd: claims.trustedDirectAdd,

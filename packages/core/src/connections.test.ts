@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   allowedSpacesFromPermissions, canManageConnections, connectionName, effectiveSpacePermission, InMemorySpaceStore,
-  isSpacePermission, MCP_TOOL_PERMISSIONS, normalizeSpacePermissions, principalForSpace, scopesForSpacePermission,
-  SPACE_PERMISSIONS, unionScopesFromPermissions, type PrincipalContext, type SpacePermission,
+  isSpacePermission, MCP_TOOL_PERMISSIONS, newConnectionRecord, normalizeConnectionRecord, normalizeSpacePermissions,
+  principalForSpace, reconnectedConnection, scopesForSpacePermission, updatedConnection, SPACE_PERMISSIONS, unionScopesFromPermissions, type McpConnectionRecord, type PrincipalContext, type SpacePermission,
   type UpdateConnectionGrantsInput,
 } from './index.js';
 
@@ -63,6 +63,43 @@ describe('space permissions', () => {
   test('names are trimmed, single-line and bounded', () => {
     expect(connectionName('  My\n helper ')).toBe('My  helper');
     for (const name of ['', ' \u0000 ', 'x'.repeat(81), 1]) expect(() => connectionName(name)).toThrow(/1–80/);
+  });
+});
+
+describe('lasting agents', () => {
+  const at = '2026-01-01T00:00:00.000Z', later = '2026-02-01T00:00:00.000Z', expiresAt = '2026-03-03T00:00:00.000Z';
+  const create = (kind: 'oauth' | 'bearer' = 'oauth') => newConnectionRecord(owner, {
+    kind, name: 'Helper', clientOrigin: 'https://claude.ai', clientLabel: 'Claude', spacePermissions: { alpha: 'write' }, expiresAt: later,
+  }, at);
+  const signIn = { connectionId: 'ignored', clientOrigin: 'https://chatgpt.com', clientLabel: 'ChatGPT', expiresAt };
+
+  test('reconnecting keeps the identity and permissions and starts a new sign-in', () => {
+    const record = create();
+    expect(record).toMatchObject({ sessionGeneration: 1, permissionSources: { alpha: 'owner' } });
+    const revoked: McpConnectionRecord = { ...record, status: 'revoked', revokedAt: at };
+    for (const previous of [record, revoked]) {
+      expect(reconnectedConnection(previous, signIn, later)).toEqual({
+        ...record, clientOrigin: 'https://chatgpt.com', clientLabel: 'ChatGPT', expiresAt,
+        sessionGeneration: 2, reconnectedAt: later, updatedAt: later,
+      });
+    }
+    expect(() => reconnectedConnection(create('bearer'), signIn, later)).toThrow(/Only OAuth/);
+    expect(() => reconnectedConnection(record, { ...signIn, expiresAt: 'never' }, later)).toThrow(/expiry/);
+  });
+
+  test('permission sources follow the granted spaces', () => {
+    const changed = updatedConnection(create(), { connectionId: 'ignored', spacePermissions: { alpha: 'none', beta: 'read' } }, at);
+    expect(changed).toMatchObject({ spacePermissions: { beta: 'read' }, permissionSources: { beta: 'owner' }, sessionGeneration: 1 });
+    expect({ ...changed.permissionSources }).toEqual({ beta: 'owner' });
+  });
+
+  test('older records read as the first sign-in with owner grants, and damaged ones are refused', () => {
+    const { sessionGeneration: _, permissionSources: __, ...legacy } = create();
+    expect(normalizeConnectionRecord(legacy)).toEqual({ ...legacy, sessionGeneration: 1, permissionSources: { alpha: 'owner' } });
+    for (const damage of [
+      { sessionGeneration: 0 }, { sessionGeneration: 1.5 }, { sessionGeneration: '2' }, { sessionGeneration: null },
+      { permissionSources: [] }, { permissionSources: null }, { permissionSources: { alpha: 'nobody' } },
+    ]) expect(() => normalizeConnectionRecord({ ...legacy, ...damage } as McpConnectionRecord), JSON.stringify(damage)).toThrow(/Invalid/);
   });
 });
 

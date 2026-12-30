@@ -423,14 +423,22 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
     expect(await w.library.claim('worker-two')).toBeNull();
   });
 
-  bind('the owner uploads a scanned image', async w => {
+  async function upload(w: QueueWorld, autoEnqueue: boolean) {
     w.original = wiringScan();
     const body = new FormData();
     body.append('why', why);
     body.append('file', new Blob([new Uint8Array(w.original)], { type: 'image/png' }), 'scan.png');
+    body.append('autoEnqueue', String(autoEnqueue));
     w.source = await json<AddSourceResult>(await w.library.request('/files', { method: 'POST', body }), 201);
-    expect(w.source.workItemId).toBeTruthy();
+    expect(!!w.source.workItemId).toBe(autoEnqueue);
     w.workId = w.source.workItemId!;
+  }
+  bind('the owner uploads a scanned image', w => upload(w, true));
+  bind('the owner uploads a scanned image with automatic extraction off', w => upload(w, false));
+  bind('the owner queues text extraction for the image', async w => {
+    w.workId = (await w.library.tool<EnqueueWorkResult>('owner', 'queue_enqueue', {
+      type: 'extract_text', inputRefs: [w.source.source.id], why,
+    })).workItem.id;
   });
   bind('a worker can claim text extraction for the image', async w => {
     const result = await w.library.take();
@@ -446,6 +454,20 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
     expect(await w.library.tool('worker-one', 'queue_commit', submission(w.current, {
       extractedText: { sourceId: w.source.source.id, text: transcription, pages: [{ page: 1, text: transcription }] },
     }))).toMatchObject({ workItemId: w.workId });
+  });
+  bind('the worker submits the transcription and asks for fact extraction', async w => {
+    await w.library.tool('worker-one', 'queue_commit', submission(w.current, {
+      extractedText: { sourceId: w.source.source.id, text: transcription },
+      followUpWork: [{ type: 'extract_source', inputRefs: [w.source.source.id], why }],
+    }));
+  });
+  bind('text extraction is complete and one fact extraction task is queued', async w => {
+    const { items } = await w.library.queue();
+    expect(items).toHaveLength(2);
+    expect(items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: w.workId, type: 'extract_text', status: 'done' }),
+      expect.objectContaining({ type: 'extract_source', status: 'queued', inputRefs: [w.source.source.id] }),
+    ]));
   });
   bind('readers can find the image by its transcription', async w => {
     expect((await search(w)).hits).toMatchObject([{ id: w.source.source.id }]);
