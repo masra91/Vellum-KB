@@ -64,7 +64,6 @@ function buildCommit(w: WorkItem): CommitWorkInput {
         id,
         name: id,
         kind: 'system',
-        confidence: 0.9,
         derivedFrom: [sourceId],
       })),
       claims: [
@@ -72,7 +71,6 @@ function buildCommit(w: WorkItem): CommitWorkInput {
           subjectEntityId: 'fleet',
           statement: 'Two ferries serve the bay.',
           status: 'fact',
-          confidence: 0.97,
           quotes: [{ sourceId, quote: 'two ferries' }],
         },
       ],
@@ -83,7 +81,6 @@ function buildCommit(w: WorkItem): CommitWorkInput {
           relation: 'serves',
           reason: 'Ferry landing',
           sourceIds: [sourceId],
-          confidence: 0.8,
         },
       ],
       followUpWork: [{ type: 'verify_claims', inputRefs: ['fleet'], why: 'Check fleet size' }],

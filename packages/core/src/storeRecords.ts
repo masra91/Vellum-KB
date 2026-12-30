@@ -34,12 +34,12 @@ export function graphView(
     const id = claim.subjectEntityId;
     if (!isSuperseded(claim)) counts.set(id, (counts.get(id) ?? 0) + 1);
   }
-  const nodes = entities.map(({ id, kind, name, summary, tags, confidence, reviewState, derivedFrom }) => ({
-    id, kind, name, summary, tags, confidence, reviewState,
+  const nodes = entities.map(({ id, kind, name, summary, tags, reviewState, derivedFrom }) => ({
+    id, kind, name, summary, tags, reviewState,
     claimCount: counts.get(id) ?? 0, sourceCount: derivedFrom.length,
   }));
-  const edges = [...links].filter(link => !isSuperseded(link)).map(({ id, fromEntityId: from, toEntityId: to, relation, reason, confidence }) =>
-    ({ id, from, to, relation, reason, confidence }));
+  const edges = [...links].filter(link => !isSuperseded(link)).map(({ id, fromEntityId: from, toEntityId: to, relation, reason }) =>
+    ({ id, from, to, relation, reason }));
   return { spaceId, nodes, edges };
 }
 
@@ -243,7 +243,7 @@ export function textHistory(source: SourceRecord, legacySha256: string): SourceT
     ...(method === 'pdf_text_layer' && {
       extractedAt: source.createdAt, extractedByPrincipalId: source.addedBy, extractedByConnectionId: source.connectionId,
     }),
-    pageCount: source.pageCount, confidence: source.extractionConfidence,
+    pageCount: source.pageCount,
   }];
 }
 
@@ -266,7 +266,7 @@ export function withUploadedText(source: SourceRecord, text: string, sha256: str
     textVersions: [{
       version: 1, blobRef: source.textBlobRef, sha256, method: source.extractionMethod!,
       extractedAt: source.createdAt, extractedByPrincipalId: source.addedBy, extractedByConnectionId: source.connectionId,
-      pages: pageAnchors(source.pages, text), pageCount: source.pageCount, confidence: source.extractionConfidence,
+      pages: pageAnchors(source.pages, text), pageCount: source.pageCount,
     }],
   };
 }
@@ -399,7 +399,7 @@ export function committedEntity(
   input: WorkCommitEntityInput, prior: EntityRecord | undefined, stamp: CommitStamp,
 ): EntityRecord {
   return {
-    ...stamp, name: input.name, kind: input.kind, confidence: input.confidence, reviewState: 'unreviewed',
+    ...stamp, name: input.name, kind: input.kind, reviewState: 'unreviewed',
     aliases: input.aliases ?? prior?.aliases ?? [], tags: input.tags ?? prior?.tags ?? [],
     summary: input.summary ?? prior?.summary ?? '', createdAt: prior?.createdAt ?? stamp.updatedAt,
     version: (prior?.version ?? 0) + 1, derivedFrom: [...new Set([...(prior?.derivedFrom ?? []), ...input.derivedFrom])],
@@ -409,9 +409,9 @@ export function committedEntity(
 export function committedClaim(
   input: WorkCommitClaimInput, stamp: CommitStamp, workItemId: string, createdByConnection: string,
 ): ClaimRecord {
-  const { subjectEntityId, statement, status, quotes, confidence, relatedEntityIds = [], contradictsClaimIds } = input;
+  const { subjectEntityId, statement, status, quotes, relatedEntityIds = [], contradictsClaimIds } = input;
   return {
-    ...stamp, subjectEntityId, statement, status, quotes, confidence, relatedEntityIds, contradictsClaimIds,
+    ...stamp, subjectEntityId, statement, status, quotes, relatedEntityIds, contradictsClaimIds,
     workItemId, createdByConnection, createdAt: stamp.updatedAt, reviewState: 'unreviewed',
     derivedFrom: [...new Set(quotes.map(q => q.sourceId))],
   };

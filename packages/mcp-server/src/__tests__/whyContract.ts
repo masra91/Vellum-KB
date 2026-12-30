@@ -42,7 +42,7 @@ export async function startWhyContract(store: SpaceStore) {
   const { workItem } = (await store.claimWork(observer, { spaceId, why }))!;
   await store.commitWork(observer, {
     spaceId, workItemId: workItem.id, leaseToken: workItem.leaseToken!, idempotencyKey: 'seed', why,
-    result: { entities: [{ id: 'marker', kind: 'place', name: 'North marker', confidence: 1, derivedFrom: [source.id] }] },
+    result: { entities: [{ id: 'marker', kind: 'place', name: 'North marker', derivedFrom: [source.id] }] },
   });
 
   const token = randomUUID();

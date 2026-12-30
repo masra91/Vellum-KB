@@ -161,12 +161,10 @@ describe('Vellum Human Viewer CSS & Security Design-Rule Guards', () => {
     expect(hits).toEqual([]);
   });
 
-  it('enforces confidence-bar block rendering, palette focus-visible rings, accessible ember contrast, and proper pluralization', () => {
-    const componentsCss = fs.readFileSync(path.join(SRC_DIR, 'styles', 'components.css'), 'utf8');
+  it('enforces palette focus-visible rings, accessible ember contrast, and proper pluralization', () => {
     const viewsCss = fs.readFileSync(path.join(SRC_DIR, 'styles', 'views.css'), 'utf8');
     const tokensCss = fs.readFileSync(path.join(SRC_DIR, 'styles', 'tokens.css'), 'utf8');
 
-    expect(componentsCss).toMatch(/\.confidence-meter__fill[\s\S]*?display:\s*block;/);
     expect(viewsCss).toMatch(/\.palette-input:focus-visible\s*\{[\s\S]*?outline:\s*2px solid/);
     expect(tokensCss).toContain('--ember-fill: #96491b');
     expect(tokensCss).toContain('--ember-ink: #863f14');

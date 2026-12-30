@@ -24,7 +24,6 @@ export interface FileExtraction {
   text: string;
   pages?: ExtractedPageAnchor[];
   pageCount?: number;
-  confidence?: number;
 }
 
 export function sanitizeUploadFilename(raw: string): string {
@@ -150,7 +149,7 @@ export function uploadedSource(
     addedBy: principal.principalId, connectionId: principal.connectionId, idempotencyKey: input.idempotencyKey,
     contentHash: file.sha256, byteLength: file.byteLength, mimeType: file.mimeType, originalFilename: file.filename,
     originalBlobRef: fields.blobRef, extractionStatus: extracted.status, extractionMethod: extracted.method,
-    extractionConfidence: extracted.confidence, pages: extracted.pages, pageCount: extracted.pageCount,
+    pages: extracted.pages, pageCount: extracted.pageCount,
     ...(input.autoEnqueue === false && { autoEnqueueExtract: false }),
   };
 }

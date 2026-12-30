@@ -242,7 +242,6 @@ export interface SourceTextVersion {
   /** Absent when unknown, or when a long history leaves no room for them. */
   pages?: SourcePageAnchor[];
   pageCount?: number;
-  confidence?: number;
 }
 
 export interface SourceTiming {
@@ -295,8 +294,6 @@ export interface SourceRecord extends SourceTiming, WebSourceMetadata {
   extractionStatus?: ExtractionStatus;
   /** How the derived text was obtained. */
   extractionMethod?: ExtractionMethod;
-  /** Confidence (0..1) reported by backend extractor or OCR worker. */
-  extractionConfidence?: number;
   /** Number of pages when known (e.g. PDF or multi-page OCR). */
   pageCount?: number;
   /** Optional page/section anchors for derived text. */
@@ -320,7 +317,6 @@ export interface EntityRecord {
   aliases: string[];
   summary: string;
   tags: string[];
-  confidence: number;
   reviewState: 'unreviewed' | 'reviewed' | 'disputed';
   derivedFrom: string[]; // source IDs
   createdAt: string;
@@ -353,7 +349,6 @@ export interface ClaimRecord extends Supersession {
   subjectEntityId: string;
   statement: string;
   status: ClaimStatus;
-  confidence: number;
   reviewState: 'unreviewed' | 'reviewed' | 'disputed' | 'superseded';
   quotes: ClaimQuote[];
   derivedFrom: string[]; // source IDs
@@ -377,7 +372,6 @@ export interface LinkRecord extends Supersession {
   relation: string;
   reason: string;
   sourceIds: string[];
-  confidence: number;
   reviewState: 'unreviewed' | 'reviewed' | 'superseded';
   /** Links that now record this relation. Empty when the new reading has no counterpart. */
   replacedByLinkIds?: string[];
@@ -592,7 +586,6 @@ export interface WorkerClaim {
   id: string;
   statement: string;
   status: ClaimStatus;
-  confidence: number;
   reviewState: ClaimRecord['reviewState'];
   /** `fencedQuote` holds the verbatim quote inside untrusted-source delimiters. */
   quotes: Array<{ sourceId: string; fencedQuote: string }>;
@@ -673,7 +666,6 @@ export interface WorkCommitEntityInput {
   aliases?: string[];
   summary?: string;
   tags?: string[];
-  confidence: number;
   derivedFrom: string[];
 }
 
@@ -681,7 +673,6 @@ export interface WorkCommitClaimInput {
   subjectEntityId: string;
   statement: string;
   status: ClaimStatus;
-  confidence: number;
   quotes: ClaimQuote[];
   relatedEntityIds?: string[];
   contradictsClaimIds?: string[];
@@ -693,7 +684,6 @@ export interface WorkCommitLinkInput {
   relation: string;
   reason: string;
   sourceIds: string[];
-  confidence: number;
 }
 
 export interface WorkCommitReviewInput {
@@ -710,7 +700,6 @@ export interface WorkCommitExtractedTextInput {
   text: string;
   pages?: ExtractedPageAnchor[];
   method?: 'agent_ocr' | 'backend_parser';
-  confidence?: number;
 }
 
 export interface CommitWorkInput {
@@ -862,8 +851,6 @@ export interface PassageOptions {
 }
 
 export interface SearchOptions {
-  /** Defaults to lexical. Hybrid adds local graph and similarity leads. */
-  mode?: 'lexical' | 'hybrid_rrf';
   kinds?: SearchHitItem['kind'][];
   limit?: number;
   cursor?: string;
@@ -1012,7 +999,6 @@ export interface GraphNodeDTO {
   name: string;
   summary: string;
   tags: string[];
-  confidence: number;
   reviewState: EntityRecord['reviewState'];
   claimCount: number;
   sourceCount: number;
@@ -1024,7 +1010,6 @@ export interface GraphEdgeDTO {
   to: string;
   relation: string;
   reason: string;
-  confidence: number;
 }
 
 export interface GraphResponse {

@@ -137,15 +137,15 @@ export async function seedSurvey(
     spaceId, ...proof(workItem), why, idempotencyKey: marker,
     result: {
       entities: [entityId, otherId].map((id) => ({
-        id, kind: 'place', name: id, summary: text, confidence: 1, derivedFrom: [source.id],
+        id, kind: 'place', name: id, summary: text, derivedFrom: [source.id],
       })),
       claims: [{
-        statement: text, subjectEntityId: entityId, status: 'fact', confidence: 1,
+        statement: text, subjectEntityId: entityId, status: 'fact',
         quotes: [{ sourceId: source.id, quote: text }],
       }],
       links: [{
         fromEntityId: entityId, toEntityId: otherId, relation: 'within', reason: text,
-        sourceIds: [source.id], confidence: 1,
+        sourceIds: [source.id],
       }],
     },
   });

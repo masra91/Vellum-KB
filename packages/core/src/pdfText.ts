@@ -245,7 +245,6 @@ export function extractPdf(bytes: Uint8Array): FileExtraction {
       text,
       pages,
       pageCount: Math.max(fallback.pageCount ?? 0, groups.length),
-      confidence: 0.95,
     };
   } catch {
     // Malformed or oversized compressed data is never exposed as source text.

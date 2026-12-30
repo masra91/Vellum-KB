@@ -174,7 +174,7 @@ type QueueWorld = {
 
 bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-ocr-lifecycle.feature', import.meta.url), bind => {
   function surveyEntity(sourceId: string, site = 'juniper'): WorkCommitEntityInput {
-    return { id: 'bridge-' + site, name: 'Bridge at ' + site, kind: 'place', confidence: 1, derivedFrom: [sourceId] };
+    return { id: 'bridge-' + site, name: 'Bridge at ' + site, kind: 'place', derivedFrom: [sourceId] };
   }
   async function seedEntities(w: QueueWorld, entities: WorkCommitEntityInput[]) {
     await w.library.enqueue(entities.flatMap(entity => entity.derivedFrom));
@@ -197,7 +197,7 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
     return submission(w.current, {
       entities: [w.entity],
       claims: [{
-        subjectEntityId, statement: accounts[0], status: 'fact', confidence: 1,
+        subjectEntityId, statement: accounts[0], status: 'fact',
         quotes: [{ sourceId: w.source.source.id, quote }],
       }],
     });
@@ -600,17 +600,17 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
   }
   // The bridge's one account, supported by every source given.
   const account = (sourceIds: string[], statement: string = accounts[0]) => ({
-    subjectEntityId: 'bridge-juniper', statement, status: 'fact' as const, confidence: 1,
+    subjectEntityId: 'bridge-juniper', statement, status: 'fact' as const,
     quotes: sourceIds.map(sourceId => ({ sourceId, quote: accounts[0] })),
   });
   function bridgeReading(w: QueueWorld): CommitWorkInput['result'] {
     const sourceId = w.source.source.id;
-    const river = { id: 'river', name: 'Juniper river', kind: 'place', confidence: 1, derivedFrom: [sourceId] };
+    const river = { id: 'river', name: 'Juniper river', kind: 'place', derivedFrom: [sourceId] };
     return {
       entities: [surveyEntity(sourceId), river], claims: [account([sourceId])],
       links: [{
         fromEntityId: 'bridge-juniper', toEntityId: 'river', relation: 'crosses', reason: accounts[0],
-        sourceIds: [sourceId], confidence: 1,
+        sourceIds: [sourceId],
       }],
     };
   }
@@ -728,7 +728,7 @@ bindFeature<ReviewWorld>(new URL('../../../../specs/behavior/07-directives-revie
     w.accountSource = sourceId;
     const item = await w.library.enqueue([sourceId]);
     const claim = (subjectEntityId: string) => ({
-      subjectEntityId, statement, status: 'fact' as const, confidence: 1,
+      subjectEntityId, statement, status: 'fact' as const,
       quotes: [{ sourceId, quote: statement }],
       ...(conflicting ? { contradictsClaimIds: [w.claimIds[0]!] } : {}),
     });
@@ -736,7 +736,7 @@ bindFeature<ReviewWorld>(new URL('../../../../specs/behavior/07-directives-revie
     if (!conflicting) {
       const seeded = await w.library.tool<CommitWorkResult>('worker-one', 'queue_commit', submission(
         (await w.library.take()).workItem, {
-          entities: [{ kind: 'place', name: 'Juniper bridge', confidence: 1, derivedFrom: [sourceId] }],
+          entities: [{ kind: 'place', name: 'Juniper bridge', derivedFrom: [sourceId] }],
         },
       ));
       expect(seeded.workItemId).toBe(item.id);
@@ -868,7 +868,7 @@ bindFeature<ReviewWorld>(new URL('../../../../specs/behavior/07-directives-revie
     const { workItem } = await nextWorker(w);
     const committed = await w.library.tool<CommitWorkResult>('worker-one', 'queue_commit', submission(workItem, {
       claims: [{
-        subjectEntityId: w.entityId, statement: accounts[0], status: 'fact', confidence: 1,
+        subjectEntityId: w.entityId, statement: accounts[0], status: 'fact',
         quotes: [{ sourceId: w.accountSource, quote: accounts[0] }],
       }],
     }));

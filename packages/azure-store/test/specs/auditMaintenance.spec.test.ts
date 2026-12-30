@@ -237,9 +237,9 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../specs/behavior/
         spaceId: w.spaceId, workItemId: work.id, leaseToken: work.leaseToken!, why: writeReason,
         idempotencyKey: 'index-notebook', result: {
           entities: [{ id: w.entityId, kind: 'place', name: 'Observatory', summary: 'Observatory notebook',
-            confidence: 1, derivedFrom: [sourceId] }],
+            derivedFrom: [sourceId] }],
           claims: [{ statement: 'The observatory keeps records', subjectEntityId: w.entityId, status: 'fact',
-            confidence: 1, quotes: [{ sourceId, quote: 'observatory notebook' }] }],
+            quotes: [{ sourceId, quote: 'observatory notebook' }] }],
         },
       });
       w.claimId = result.savedClaimIds[0]!;

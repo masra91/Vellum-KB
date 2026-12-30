@@ -51,9 +51,9 @@ async function fixture() {
   const work = (await store.claimWork(owner, { spaceId, capabilities: ['extract_text'] }))!.workItem;
   await store.commitWork(owner, {
     spaceId, workItemId: work.id, leaseToken: work.leaseToken!, idempotencyKey: randomUUID(), why, result: {
-      extractedText: { sourceId: scan.id, text: ocrText, method: 'agent_ocr', confidence: 0.9 },
-      entities: [{ id: 'orchard', name: 'Orchard', kind: 'farm', confidence: 1, derivedFrom: [scan.id] }],
-      claims: [{ subjectEntityId: 'orchard', statement: 'Harvest happens in July', status: 'fact', confidence: 1,
+      extractedText: { sourceId: scan.id, text: ocrText, method: 'agent_ocr' },
+      entities: [{ id: 'orchard', name: 'Orchard', kind: 'farm', derivedFrom: [scan.id] }],
+      claims: [{ subjectEntityId: 'orchard', statement: 'Harvest happens in July', status: 'fact',
         quotes: [{ sourceId: scan.id, quote: 'Harvest in July.' }] }],
     },
   });

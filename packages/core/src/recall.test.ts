@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import {
   DEFAULT_DEV_PRINCIPAL, InMemorySpaceStore, UNTRUSTED_SOURCE_DELIMITER_NOTE,
-  evidenceContext, fenceUntrustedSource, sourcePassage, type AddSourceInput, type EntityRecord,
+  evidenceContext, fenceUntrustedSource, searchKnowledge, sourcePassage, type AddSourceInput, type EntityRecord,
 } from './index.js';
 import { Partition } from './partition.js';
 
@@ -29,7 +29,7 @@ async function graph() {
   partition.saveSource({ source, rawContent: source.preview });
   const entity: EntityRecord = {
     tenantId, spaceId, id: 'engine', name: 'North Distribution Station', kind: 'machine', aliases: ['Fog', 'Nora'],
-    summary: '', tags: ['compressor'], confidence: 1, reviewState: 'reviewed',
+    summary: '', tags: ['compressor'], reviewState: 'reviewed',
     derivedFrom: [source.id], createdAt: since, updatedAt: since, version: 1,
   };
   partition.saveEntity(entity);
@@ -37,7 +37,7 @@ async function graph() {
   for (const reviewState of ['reviewed', 'superseded'] as const) {
     partition.saveClaim({
       tenantId, spaceId, id: reviewState, subjectEntityId: entity.id, statement: 'Piston seal', status: 'fact',
-      confidence: 1, reviewState, derivedFrom: [source.id], relatedEntityIds: [],
+      reviewState, derivedFrom: [source.id], relatedEntityIds: [],
       quotes: [{ sourceId: source.id, quote: source.preview }], createdByConnection: 'a', createdAt: since, updatedAt: since,
     });
   }
@@ -198,4 +198,26 @@ it('uses a valid explicit citation range to select a later occurrence of the sam
     .toBe(fenceUntrustedSource(raw.slice(start - 160), 'log'));
   expect(evidenceContext(raw, 'log', quote, start, end + 1))
     .toBe(fenceUntrustedSource(raw.slice(0, firstEnd + 160), 'log'));
+});
+
+it('rechecks spellings and short codes when a search caller edits an entity in place', async () => {
+  const source = await add('Handbook', 'Condenser service.');
+  const partition = new Partition((await store.getSpace(owner.tenantId, spaceId))!);
+  partition.saveSource({ source, rawContent: source.preview });
+  const entity = { name: 'Glass Pier', aliases: ['Old Jetty'], tags: ['harbor'], derivedFrom: [source.id] };
+  const find = (query: string) => searchKnowledge({
+    scope: [spaceId], visibleEntities: [entity], superseded: new Set(),
+    read: request => partition.index.read(request), visible: () => true,
+  }, query, { kinds: ['source'] }).hits.length;
+
+  for (const query of ['GP', 'Old Jetty', 'harbor']) expect(find(query)).toBe(1);
+  expect(find('gp')).toBe(0);
+  entity.aliases[0] = 'North Jetty';
+  entity.tags[0] = 'berth';
+  for (const query of ['Old Jetty', 'harbor']) expect(find(query)).toBe(0);
+  for (const query of ['North Jetty', 'berth']) expect(find(query)).toBe(1);
+  entity.name = 'Port Landing';
+  expect(find('GP')).toBe(0);
+  expect(find('PL')).toBe(1);
+  partition.index.close();
 });

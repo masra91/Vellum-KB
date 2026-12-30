@@ -24,7 +24,7 @@ async function fixture(storage: string, entityIds: string[]) {
     spaceId, title: 'Record', content: 'A record.', why, autoEnqueueExtract: false,
   });
   const entities = entityIds.map((id, i) =>
-    ({ id, name: 'Entity ' + i, kind: 'thing', confidence: 1, derivedFrom: [source.id] }));
+    ({ id, name: 'Entity ' + i, kind: 'thing', derivedFrom: [source.id] }));
 
   async function call(name: string, args: object) {
     const result = await client.callTool({ name, arguments: { spaceId, ...args } });

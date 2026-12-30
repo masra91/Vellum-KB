@@ -40,9 +40,9 @@ async function fixture(storage: string) {
   });
   const reprocess = async (sourceId: string, result: Result) => commit(await work('reprocess_source', [sourceId]), result);
   const entity = (id: string, sourceId: string, name = 'Juniper bridge', kind = 'place') =>
-    ({ id, name, kind, confidence: 1, derivedFrom: [sourceId] });
+    ({ id, name, kind, derivedFrom: [sourceId] });
   const fact = (statement: string, sourceId: string, quote = statement, subjectEntityId = bridge) => ({
-    subjectEntityId, statement, status: 'fact' as const, confidence: 1, quotes: [{ sourceId, quote }],
+    subjectEntityId, statement, status: 'fact' as const, quotes: [{ sourceId, quote }],
   });
   const sourceId = await add(text);
   const seeded = await reprocess(sourceId, {
@@ -63,10 +63,9 @@ async function fixture(storage: string) {
   const lookup = async (id = bridge) => (await store.getEntity(owner, spaceId, id))!;
   async function visible() {
     const search = await store.search(owner, spaceId, 'Juniper', { kinds: ['claim'] });
-    const hybrid = await store.search(owner, spaceId, 'Juniper', { kinds: ['claim'], mode: 'hybrid_rrf' });
     const evidence = await store.evidence(owner, spaceId, 'Juniper');
     const views = [
-      search.hits.map(h => h.id), hybrid.hits.map(h => h.id), evidence.claims.map(c => c.claim.id),
+      search.hits.map(h => h.id), evidence.claims.map(c => c.claim.id),
       (await lookup()).claims.map(c => c.id),
     ].map(ids => ids.sort());
     // Every reader must agree on which claims are active.
