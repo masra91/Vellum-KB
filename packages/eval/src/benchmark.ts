@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
-  SqliteFtsIndex, searchMetadata, isAtMostAsRestrictiveAs, type SourceRecord, type CommitWorkResult, type CommitWorkInput,
+  SqliteFtsIndex, searchMetadata, type SourceRecord, type CommitWorkResult, type CommitWorkInput,
   type EntityRecord, type ClaimRecord, type LinkRecord,
 } from '@vellum/core';
 import type { MemoryCheckpoints } from './types.js';
@@ -45,7 +45,7 @@ export function memoryReport(points: MemoryCheckpoints, documents: number, snaps
 
 // Reconstruct index inputs exclusively from successful writes. No private access
 // to live partitions or read-back through a privileged principal. The fixture
-// commits only single-source jobs, all with the source's sensitivity.
+// commits only single-source jobs.
 function partitionInputs(rows: Row[], jobs: SeedJob[]) {
   const partitions = Map.groupBy(rows, ({ source }) => JSON.stringify([source.tenantId, source.spaceId]));
   return [...partitions.values()].map(group => {
@@ -55,16 +55,16 @@ function partitionInputs(rows: Row[], jobs: SeedJob[]) {
     for (const { sourceId, result, committed } of jobs) {
       const source = byId.get(sourceId);
       if (!source) continue;
-      const { tenantId, spaceId, createdAt, sensitivity, connectionId } = source;
+      const { tenantId, spaceId, createdAt, connectionId } = source;
       // Use a same-width source timestamp as a proxy for the commit timestamp.
       const base = { tenantId, spaceId, createdAt, reviewState: 'unreviewed' as const };
       result.entities?.forEach((entity, i) => {
         const id = committed.savedEntityIds[i]!;
-        entities.set(id, { ...base, ...entity, id, sensitivity, updatedAt: createdAt, version: 1,
+        entities.set(id, { ...base, ...entity, id, updatedAt: createdAt, version: 1,
           summary: entity.summary ?? '', tags: entity.tags ?? [], aliases: entity.aliases ?? [] });
       });
       result.claims?.forEach((claim, i) => {
-        claims.push({ ...base, ...claim, id: committed.savedClaimIds[i]!, sensitivity,
+        claims.push({ ...base, ...claim, id: committed.savedClaimIds[i]!,
           updatedAt: createdAt, createdByConnection: connectionId, workItemId: committed.workItemId,
           derivedFrom: [sourceId], relatedEntityIds: claim.relatedEntityIds ?? [] });
       });
@@ -123,20 +123,19 @@ function snapshotProxy(group: PartitionInputs, path: string) {
     const insert = db.prepare('INSERT INTO docs VALUES (?,?,?,?,?)');
     for (const { source: s, text } of group.sources) {
       if (s.supersedesSourceId) {
-        route.run('source', s.id, JSON.stringify({ sensitivity: s.sensitivity, supersedesSourceId: s.supersedesSourceId }));
+        route.run('source', s.id, JSON.stringify({ supersedesSourceId: s.supersedesSourceId }));
         sourceRoutes++;
       }
       if (s.extractionStatus !== 'needs_ocr')
         insert.run('source', s.id, s.title, text, JSON.stringify(searchMetadata(s)));
     }
     for (const e of group.entities.values()) {
-      const { name, aliases, tags, sensitivity, derivedFrom } = e;
-      route.run('entity', e.id, JSON.stringify({ name, aliases, tags, sensitivity, derivedFrom }));
+      const { name, aliases, tags, derivedFrom } = e;
+      route.run('entity', e.id, JSON.stringify({ name, aliases, tags, derivedFrom }));
       insert.run('entity', e.id, name, [e.summary, ...aliases, ...tags].join(' '), JSON.stringify(searchMetadata(e)));
     }
     for (const c of group.claims) {
-      const subject = group.entities.get(c.subjectEntityId);
-      const title = subject && isAtMostAsRestrictiveAs(subject.sensitivity, c.sensitivity) ? subject.name : c.statement;
+      const title = group.entities.get(c.subjectEntityId)?.name ?? c.statement;
       insert.run('claim', c.id, title, [c.statement, ...c.quotes.map(q => q.quote)].join(' '), JSON.stringify(searchMetadata(c)));
     }
   } finally {

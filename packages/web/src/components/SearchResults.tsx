@@ -1,7 +1,7 @@
 import { memo } from 'react';
 import type { SearchHitItem } from '@vellum/core';
 import { splitHighlight, splitSnippet } from '../lib/format';
-import { EntityKindPill, ReviewStatePill, SensitivityPill } from './Pills';
+import { EntityKindPill, ReviewStatePill } from './Pills';
 
 export const HitPills = memo(function HitPills({ hit, showSuperseded }: {
   hit: SearchHitItem;
@@ -11,7 +11,6 @@ export const HitPills = memo(function HitPills({ hit, showSuperseded }: {
   return (
     <>
       {hit.entityKind ? <EntityKindPill kind={hit.entityKind} /> : <span className="pill pill--stone">{hit.kind}</span>}
-      <SensitivityPill value={hit.sensitivity} />
       {(state === 'disputed' || state === 'reviewed' || state === 'unreviewed' ||
         (showSuperseded && state === 'superseded')) && <ReviewStatePill state={state} />}
     </>

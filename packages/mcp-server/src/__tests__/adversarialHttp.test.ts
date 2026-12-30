@@ -272,34 +272,23 @@ it('publishes no audit mutation route and records only the successful reads', as
   });
 });
 
-it.each(['shareable', 'internal'] as const)('filters Viewer records and counts before pagination for %s', async (actor) => {
+it('counts all Viewer records before pagination, for any connection to the space', async () => {
   const lab = await startLab();
   await seedSurvey(lab.store, principals.alpha, 'Maple');
-  await seedSurvey(lab.store, principals.alpha, 'Willow', 'internal');
-  const hidden = await seedSurvey(lab.store, principals.alpha, 'Orchid', 'confidential');
-  const withheld = actor === 'shareable' ? 2 : 1;
-  const visible = 3 - withheld;
+  await seedSurvey(lab.store, principals.alpha, 'Willow');
+  await seedSurvey(lab.store, principals.beta, 'Orchid');
   for (const [path, counts] of [
-    ['/search?q=Survey&limit=1', { withheldCount: 4 * withheld, hits: [expect.anything()] }],
-    ['/sources', { withheldCount: withheld }],
-    ['/entities', { withheldCount: 2 * withheld }],
-    ['/claims', { withheldCount: withheld }],
-    ['/graph', { withheldCount: 2 * withheld }],
-    ['/overview', { counts: { sources: visible, entities: 2 * visible, claims: visible, links: visible } }],
-    ['/queue', { stats: { queued: visible, done: visible } }],
-    ['/reviews', { reviews: expect.any(Array) }],
+    ['/search?q=Survey&limit=1', { totalMatched: 8, hits: [expect.anything()] }],
+    ['/sources', { sources: [expect.anything(), expect.anything()] }],
+    ['/overview', { counts: { sources: 2, entities: 4, claims: 2, links: 2 } }],
+    ['/queue', { stats: { queued: 2, done: 2 } }],
     ['/audit', { entries: expect.any(Array) }],
   ] as const) {
-    const response = await lab.request(actor, base + path);
+    const response = await lab.request('otherAgent', base + path);
     expect(response.status, path).toBe(200);
     const data = await response.json();
     expect(data).toMatchObject(counts);
-    const text = JSON.stringify(data);
-    if (path !== '/overview') expect(text).toMatch(/Maple|Willow/);
-    expect(text).not.toContain('Orchid');
-    if (actor === 'shareable') expect(text).not.toContain('Willow');
-  }
-  for (const path of ['/sources/' + hidden.sourceId, '/entities/' + hidden.entityId]) {
-    expect((await lab.request(actor, base + path)).status).toBe(404);
+    expect(JSON.stringify(data)).not.toContain('Orchid');
+    expect(data).not.toHaveProperty('withheldCount');
   }
 });

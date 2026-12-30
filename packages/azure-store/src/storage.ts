@@ -2,8 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { TableTransaction, type TableClient } from '@azure/data-tables';
 import {
-  hasScope, isSensitivityLabel as validLabel, newUlid, payloadSha256 as hashInput,
-  restrictiveness as rank, sanitizeWorkItem, sourceSummary,
+  currentAuditOutcome, hasScope, newUlid, payloadSha256 as hashInput, sanitizeWorkItem, sourceSummary,
+  withoutLegacyLabels,
 } from '@vellum/core';
 import type { ContainerClient } from '@azure/storage-blob';
 import type {
@@ -15,7 +15,6 @@ import type {
   LinkRecord,
   PrincipalContext,
   ReviewRecord,
-  SensitivityLabel,
   SourceRecord,
   SpaceRecord,
   WorkItem,
@@ -31,7 +30,7 @@ export const id = randomUUID;
 export function digest(data: string | Buffer) {
   return createHash('sha256').update(data).digest('hex');
 }
-export { hashInput, rank, validLabel };
+export { hashInput };
 export function check(test: unknown, reason: string): asserts test {
   if (!test) throw new Error(reason);
 }
@@ -44,9 +43,6 @@ export function segment(s: string) {
   return s;
 }
 export const partition = (t: string, s: string) => segment(t) + '__' + segment(s);
-export function highest(...labels: SensitivityLabel[]) {
-  return labels.reduce((a, b) => (rank(b) > rank(a) || b === 'embargoed' ? b : a), 'shareable');
-}
 export function status(e: unknown) {
   return (e as { statusCode?: number })?.statusCode;
 }
@@ -118,7 +114,6 @@ type Kind = keyof Records;
 export type Stored = {
   data: string;
   sequence: number;
-  sensitivity: SensitivityLabel;
   etag: string;
   rowKey: string;
   textHash?: string;
@@ -127,10 +122,16 @@ export type Stored = {
 export type Actor = { principalId: string; connectionId: string };
 export const system = { principalId: 'system', connectionId: 'maintenance' };
 export function decode<K extends Kind>(row: Stored): Records[K] {
-  const value = JSON.parse(row.data);
+  // Rows written before sensitivity labels were removed keep the retired fields (and a column) until rewritten.
+  const value = withoutLegacyLabels(JSON.parse(row.data));
+  if (row.rowKey.startsWith('receipt!') && value.result?.source)
+    value.result.source = withoutLegacyLabels(value.result.source);
   // Older audit JSON used a separate counter (or a wall clock for denials).
   // The table column has always held the partition's actual head sequence.
-  if (row.rowKey.startsWith('audit!')) value.sequence = row.sequence;
+  if (row.rowKey.startsWith('audit!')) {
+    value.sequence = row.sequence;
+    value.outcome = currentAuditOutcome(value.outcome);
+  }
   if (row.rowKey.startsWith('work!')) return sanitizeWorkItem(value) as Records[K];
   return value;
 }
@@ -150,13 +151,7 @@ export function members(p: PrincipalContext, space: SpaceRecord) {
   )
     return;
   const member = space.members.find((m) => m.principalId === p.principalId);
-  if (
-    member &&
-    (!p.allowedSpaces.includes('*') || member.role === 'owner') &&
-    validLabel(member.maxSensitivity) &&
-    validLabel(p.maxSensitivity)
-  )
-    return member;
+  if (member && (!p.allowedSpaces.includes('*') || member.role === 'owner')) return member;
 }
 export function publicSpace(h: Records['head']): SpaceRecord {
   const { auditSequence, indexHash, ...space } = h;
@@ -180,8 +175,6 @@ export class Tx {
   readonly now: string;
   readonly clock: () => number;
   head!: Records['head'];
-  ceiling = 3;
-  level: SensitivityLabel = 'shareable';
   outcome: AuditEntry['outcome'] = 'ok';
   subjects: AuditEntry['subjectIds'] = {};
   seen: Record<string, unknown> = {};
@@ -224,7 +217,6 @@ export class Tx {
       Object.hasOwn(grants, m.role) && (m.role === 'owner' || grants[m.role]?.includes(scope)),
       'Access denied',
     );
-    this.ceiling = Math.min(rank(m.maxSensitivity), rank(p.maxSensitivity));
   }
   async load(...kinds: Kind[]) {
     return this.loadSince(undefined, ...kinds);
@@ -243,7 +235,7 @@ export class Tx {
     this.subjects.sourceId = sourceId;
     await this.loadPoint('source', sourceId);
     const source = this.visibleSource(sourceId);
-    if (!source && this.row('source', sourceId)) this.outcome = 'withheld_by_sensitivity';
+    if (!source && this.row('source', sourceId)) this.outcome = 'rejected';
     return source;
   }
   visibleSource(sourceId: string) {
@@ -252,9 +244,7 @@ export class Tx {
       source &&
       source.id === sourceId &&
       source.tenantId === this.tenantId &&
-      source.spaceId === this.spaceId &&
-      validLabel(source.sensitivity) &&
-      source.sensitivity === this.row('source', sourceId)?.sensitivity
+      source.spaceId === this.spaceId
     )
       return source;
   }
@@ -272,12 +262,11 @@ export class Tx {
     return this.rows.get(key(k, i));
   }
   visible(k: Kind, i: string) {
-    const r = this.row(k, i);
-    return !!r && rank(r.sensitivity) <= this.ceiling;
+    return !!this.row(k, i);
   }
   get<K extends Kind>(k: K, i: string): Records[K] | undefined {
     const r = this.row(k, i);
-    if (!r || rank(r.sensitivity) > this.ceiling) return;
+    if (!r) return;
     if (k !== 'source' && k !== 'entity' && k !== 'claim') return decode<K>(r);
     let value = this.decoded.get(r);
     if (!value) {
@@ -286,30 +275,27 @@ export class Tx {
     }
     return value as Records[K];
   }
-  count(k: Kind, unfiltered = false) {
+  count(k: Kind) {
     const prefix = k + '!';
     let count = 0;
     for (const row of this.rows.values())
-      if (row.rowKey.startsWith(prefix) && (unfiltered || rank(row.sensitivity) <= this.ceiling)) count++;
+      if (row.rowKey.startsWith(prefix)) count++;
     return count;
   }
-  all<K extends Kind>(k: K, unfiltered = false): Records[K][] {
+  all<K extends Kind>(k: K): Records[K][] {
     const result: Records[K][] = [];
     const prefix = k + '!';
     for (const r of this.rows.values())
-      if (r.rowKey.startsWith(prefix) && (unfiltered || rank(r.sensitivity) <= this.ceiling))
-        result.push(decode<K>(r));
+      if (r.rowKey.startsWith(prefix)) result.push(decode<K>(r));
     return result;
   }
   require(k: Kind, i: string) {
-    check(this.visible(k, i), 'Missing or restricted ' + k);
-    this.level = highest(this.level, this.row(k, i)!.sensitivity);
+    check(this.visible(k, i), 'Missing ' + k);
   }
   put<K extends Kind>(
     k: K,
     i: string,
     value: Records[K],
-    sensitivity = this.level,
     text?: { textHash: string; textStage?: string },
   ) {
     const rowKey = key(k, i),
@@ -321,7 +307,6 @@ export class Tx {
       rowKey,
       data,
       sequence: this.head.headSequence,
-      sensitivity,
       ...(k === 'source' && old?.textHash ? { textHash: old.textHash, textStage: old.textStage } : text),
     };
     if (old) {
@@ -329,7 +314,6 @@ export class Tx {
       this.tx.updateEntity(row, 'Replace', { etag: old.etag });
     } else this.tx.createEntity(row);
     this.rows.set(rowKey, { ...row, etag: old?.etag ?? '' });
-    this.level = highest(this.level, sensitivity);
   }
   async raw(s: SourceRecord) {
     this.require('source', s.id);
@@ -433,11 +417,9 @@ export class Tx {
     }
     const hash = hashInput(input);
     if (r) {
-      check(rank(r.sensitivity) <= this.ceiling, 'Access denied');
       const saved = decode<'receipt'>(r);
       check(saved.hash === hash, 'Idempotency payload hash conflict');
       this.outcome = 'idempotent_replay';
-      this.level = r.sensitivity;
       return { ...(saved.result as T), idempotentReplay: true };
     }
     const result = await fn();
@@ -471,12 +453,11 @@ export class Tx {
         rowKey: key('audit', audit.id),
         data: JSON.stringify(audit),
         sequence: audit.sequence,
-        sensitivity: this.level,
       });
       return audit;
     }
     this.put('audit', audit.id, audit);
-    this.put('head', '', this.head, 'shareable');
+    this.put('head', '', this.head);
     const actions = this.tx.actions;
     // Reserve MIME headers per subrequest. Never split an atomic mutation.
     check(actions.length <= 100, 'EGT exceeds 100 entities. Reduce the batch.');

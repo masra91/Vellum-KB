@@ -3,7 +3,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage } from 'node:http';
 import { once } from 'node:events';
 import { generateKeyPair, exportJWK, exportPKCS8, jwtVerify, SignJWT } from 'jose';
-import { InMemorySpaceStore, type McpConnectionRecord, type PrincipalContext, type SpacePermission, type SpaceStore } from '@vellum/core';
+import { InMemorySpaceStore, allowedSpacesFromPermissions, unionScopesFromPermissions, type McpConnectionRecord, type PrincipalContext, type SpacePermission, type SpaceStore } from '@vellum/core';
 import { createVellumHttpHandler } from '../../mcp-server/src/index.js';
 import { clientLabel, consentPage } from '../src/auth/consentPage.js';
 import { connectionStore } from '../src/auth/connectionStore.js';
@@ -207,7 +207,6 @@ test('Azurite stores only a PAT digest, enforces policy, daily quota and revocat
     label: 'Connector',
     scopes: ['read'],
     dailyItemQuota: 1,
-    maxSensitivity: 'internal',
     enabled: true,
     trustedDirectAdd: false,
   });
@@ -790,7 +789,7 @@ async function managed(context: TestContext) {
   const tenantId = randomUUID();
   const owner: PrincipalContext = {
     tenantId, principalId, connectionId: 'viewer', displayName: 'Owner', authMethod: 'microsoft',
-    scopes: ['admin'], allowedSpaces: ['*'], maxSensitivity: 'embargoed', trustedDirectAdd: true,
+    scopes: ['admin'], allowedSpaces: ['*'], trustedDirectAdd: true,
   };
   const store = new AzureSpaceStore(clients);
   const names = { alpha: 'Alpha', beta: 'Beta', gamma: 'Gamma', delta: 'Delta' };
@@ -940,7 +939,7 @@ test('permissions isolate spaces, and a space created later stays closed', async
 test('the storage layer applies one space\'s permission even when another space grants admin', async () => {
   const owner: PrincipalContext = {
     tenantId: randomUUID(), principalId, connectionId: 'viewer', displayName: 'Owner', authMethod: 'microsoft',
-    scopes: ['admin'], allowedSpaces: ['*'], maxSensitivity: 'embargoed', trustedDirectAdd: true,
+    scopes: ['admin'], allowedSpaces: ['*'], trustedDirectAdd: true,
   };
   const memory = new InMemorySpaceStore();
   try {
@@ -964,6 +963,81 @@ test('the storage layer applies one space\'s permission even when another space 
     }
   } finally {
     memory.close();
+  }
+});
+
+test.each(['memory', 'Azure'])('the %s audit trail opens to admin connections and refuses every lower grant', async storage => {
+  const owner: PrincipalContext = {
+    tenantId: randomUUID(), principalId, connectionId: 'viewer', displayName: 'Owner', authMethod: 'microsoft',
+    scopes: ['admin'], allowedSpaces: ['*'], trustedDirectAdd: true,
+  };
+  const memory = new InMemorySpaceStore();
+  const store: SpaceStore = storage === 'memory' ? memory : new AzureSpaceStore(clients);
+  try {
+    for (const id of ['alpha', 'beta']) await store.upsertSpace(privateSpace(owner, id, id));
+    const { source, auditEntryId } = await store.addSource(owner, { spaceId: 'alpha', title: 'Survey', content: 'Survey', why: 'Owner reason' });
+    const connect = (tier: 'read' | 'write' | 'admin'): PrincipalContext => ({
+      tenantId: owner.tenantId, principalId, connectionId: 'conn_' + tier, displayName: tier, authMethod: 'api_token',
+      spacePermissions: { alpha: tier }, scopes: unionScopesFromPermissions({ alpha: tier }), allowedSpaces: allowedSpacesFromPermissions({ alpha: tier }), trustedDirectAdd: false,
+    });
+    const query = { spaceId: 'alpha', subjectId: source.id };
+    const admin = connect('admin');
+    expect(await store.queryAudit(admin, query)).toMatchObject({
+      totalMatched: 1, entries: [{ id: auditEntryId, action: 'kb.source.add', why: 'Owner reason' }],
+    });
+    expect((await store.queryAudit(admin, query)).entries).toEqual((await store.queryAudit(owner, query)).entries);
+    expect((await store.getOverview(admin, 'alpha')).recentAudit.length).toBeGreaterThan(0);
+    expect((await store.listChanges(admin, 'alpha', '2000-01-01', { kinds: ['audit'] })).auditEntries.map(a => a.id)).toContain(auditEntryId);
+    await expect(store.queryAudit(admin, { spaceId: 'beta' })).rejects.toThrow(/denied/);
+    for (const caller of [connect('read'), connect('write'), { ...admin, principalId: 'stranger' }])
+      await expect(store.queryAudit(caller, query)).rejects.toThrow(/denied/);
+    for (const caller of [connect('read'), connect('write')]) {
+      expect((await store.getOverview(caller, 'alpha')).recentAudit).toEqual([]);
+      expect((await store.listChanges(caller, 'alpha', '2000-01-01')).auditEntries).toEqual([]);
+    }
+  } finally {
+    memory.close();
+  }
+});
+
+test('an OAuth admin connection reads the audit trail over MCP and read or write connections cannot', async (context) => {
+  const w = await managed(context);
+  await w.store.addSource(w.owner, { spaceId: 'alpha', title: 'Survey', content: 'Survey', why: 'Owner reason' });
+  for (const tier of ['admin', 'write', 'read']) {
+    const { access_token, connection: record } = await w.connect({ alpha: tier });
+    // Connections saved before labels were removed still carry a ceiling.
+    const row = await clients.tokens.getEntity<{ data: string }>('conn', record.connectionId);
+    await clients.tokens.updateEntity({
+      partitionKey: 'conn', rowKey: record.connectionId,
+      data: JSON.stringify({ ...JSON.parse(row.data), maxSensitivity: 'internal', sensitivityCeiling: 'internal' }),
+    }, 'Merge');
+    if (tier !== 'admin') {
+      expect(await w.call(access_token, 'audit_query', { spaceId: 'alpha' }), tier).toBe('FORBIDDEN_SCOPE');
+      continue;
+    }
+    const response = await (await w.mcp(access_token, 'audit_query', { spaceId: 'alpha', action: 'kb.source.add' }))
+      .json() as { result: { content: { text: string }[] } };
+    expect(JSON.parse(response.result.content[0]!.text).entries).toEqual([
+      expect.objectContaining({ action: 'kb.source.add', why: 'Owner reason', outcome: 'ok' }),
+    ]);
+    expect(await w.call(access_token, 'audit_query', { spaceId: 'beta' })).toBe('FORBIDDEN_SPACE');
+  }
+}, 15000);
+
+test('a token issued before labels were removed still authenticates, without its ceiling', async () => {
+  const { token, record } = await mintBearerToken(clients.tokens, {
+    tenantId: randomUUID(), principalId, connectionId: 'worker', label: 'Worker', allowedSpaces: ['alpha'],
+    scopes: ['read'], dailyItemQuota: 5, enabled: true, trustedDirectAdd: false,
+  });
+  const row = await clients.tokens.getEntity<{ data: string }>('pat', record.tokenHash);
+  for (const maxSensitivity of ['internal', 'a-label-that-never-existed']) {
+    await clients.tokens.updateEntity({
+      partitionKey: 'pat', rowKey: record.tokenHash,
+      data: JSON.stringify({ ...JSON.parse(row.data), maxSensitivity, sensitivityCeiling: maxSensitivity }),
+    }, 'Merge');
+    const verified = await verifyBearerToken(clients.tokens, token, () => true);
+    expect(verified).toMatchObject({ principalId, connectionId: 'worker', allowedSpaces: ['alpha'], scopes: ['read'] });
+    expect(JSON.stringify(verified)).not.toMatch(/sensitivity/i);
   }
 });
 
@@ -1205,7 +1279,7 @@ test('connection management needs the owner browser session with its CSRF proof'
   const { access_token, connection: record } = await w.connect({ alpha: 'admin' });
   const { token } = await mintBearerToken(clients.tokens, {
     tenantId: w.tenantId, principalId, connectionId: 'pat', label: 'Token', allowedSpaces: [], scopes: [],
-    spacePermissions: { alpha: 'admin' }, dailyItemQuota: 5, maxSensitivity: 'internal', enabled: true, trustedDirectAdd: false,
+    spacePermissions: { alpha: 'admin' }, dailyItemQuota: 5, enabled: true, trustedDirectAdd: false,
   });
   const path = '/' + record.connectionId;
   const calls = (headers: Record<string, string>) => Promise.all([
@@ -1236,7 +1310,7 @@ test('connection management needs the owner browser session with its CSRF proof'
 test('bearer tokens may carry per-space permissions without changing existing tokens', async () => {
   const grant = {
     tenantId: 'tenant', principalId, connectionId: 'pat', label: 'Token', allowedSpaces: ['ignored'], scopes: ['admin' as const],
-    dailyItemQuota: 5, maxSensitivity: 'internal' as const, enabled: true, trustedDirectAdd: false,
+    dailyItemQuota: 5, enabled: true, trustedDirectAdd: false,
   };
   const { token, record } = await mintBearerToken(clients.tokens, { ...grant, spacePermissions: { alpha: 'read', beta: 'write', gamma: 'none' } });
   expect(await verifyBearerToken(clients.tokens, token, allowed)).toMatchObject({

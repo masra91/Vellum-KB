@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import type { CreateSpaceInput, SensitivityLabel, SpaceRecord } from '@vellum/core';
-import { canPrincipalReadSensitivity } from '../../../core/src/sensitivity.js';
+import type { CreateSpaceInput, SpaceRecord } from '@vellum/core';
 import { suggestSpaceSlug, SPACE_SLUG_PATTERN } from '../../../core/src/spaceCreation.js';
 import { ApiHttpError, vellumClient } from '../api/client';
 import { errorMessage } from '../lib/errors';
@@ -8,25 +7,14 @@ import { useEscape, useFocusTrap } from '../lib/useFocusTrap';
 import { IconClose } from './Icons';
 
 interface CreateSpaceModalProps {
-  maxSensitivity: SensitivityLabel;
   onClose: () => void;
   onSuccess: (space: SpaceRecord) => void;
 }
 
-const labels: { value: SensitivityLabel; label: string }[] = [
-  { value: 'shareable', label: 'Public' },
-  { value: 'internal', label: 'Internal' },
-  { value: 'confidential', label: 'Confidential' },
-  { value: 'embargoed', label: 'Embargoed' },
-];
-
-export function CreateSpaceModal({ maxSensitivity, onClose, onSuccess }: CreateSpaceModalProps) {
+export function CreateSpaceModal({ onClose, onSuccess }: CreateSpaceModalProps) {
   const [name, setName] = useState('');
   const [customSlug, setCustomSlug] = useState<string>();
   const [description, setDescription] = useState('');
-  const [sensitivity, setSensitivity] = useState<SensitivityLabel>(
-    canPrincipalReadSensitivity(maxSensitivity, 'internal') ? 'internal' : 'shareable',
-  );
   const [visibility, setVisibility] = useState<CreateSpaceInput['visibility']>('private');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -58,7 +46,7 @@ export function CreateSpaceModal({ maxSensitivity, onClose, onSuccess }: CreateS
     try {
       const space = await vellumClient.createSpace({
         name, spaceId: customSlug || undefined, description: description || undefined,
-        defaultSensitivity: sensitivity, visibility,
+        visibility,
       });
       if (mounted.current) onSuccess(space);
     } catch (err) {
@@ -98,14 +86,6 @@ export function CreateSpaceModal({ maxSensitivity, onClose, onSuccess }: CreateS
               <span className="field__label">Description (optional)</span>
               <textarea className="textarea" rows={3} value={description} maxLength={500}
                 onChange={(event) => setDescription(event.target.value)} />
-            </label>
-            <label className="field">
-              <span className="field__label">Default sensitivity</span>
-              <select className="select" value={sensitivity}
-                onChange={(event) => setSensitivity(event.target.value as SensitivityLabel)}>
-                {labels.filter(({ value }) => canPrincipalReadSensitivity(maxSensitivity, value))
-                  .map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
-              </select>
             </label>
             <label className="field">
               <span className="field__label">Visibility</span>

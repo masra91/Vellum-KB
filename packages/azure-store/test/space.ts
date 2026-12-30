@@ -5,8 +5,8 @@ export function privateSpace(
   spaceId: string, name: string, now = new Date().toISOString(),
 ): SpaceRecord {
   return {
-    tenantId, spaceId, name, ownerId, visibility: 'private', defaultSensitivity: 'internal',
-    members: [{ principalId: ownerId, role: 'owner', maxSensitivity: 'embargoed', addedAt: now, addedBy: ownerId }],
+    tenantId, spaceId, name, ownerId, visibility: 'private',
+    members: [{ principalId: ownerId, role: 'owner', addedAt: now, addedBy: ownerId }],
     headSequence: 0, indexSequence: 0, createdAt: now, updatedAt: now,
   };
 }

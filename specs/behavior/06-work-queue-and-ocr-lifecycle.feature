@@ -116,12 +116,12 @@ Feature: Work queue and OCR lifecycle
       | memory  |
       | Azure   |
 
-  Scenario Outline: Queue access respects permissions and source clearance
+  Scenario Outline: Queue access respects permissions and library membership
     Given a private library backed by <storage>
-    And the owner queues work for a confidential source
-    Then workers with lower clearance see no work to list or claim
+    And the owner queues work for a source
+    Then a worker outside the library cannot list or claim the work
     And a read-only collaborator cannot claim work
-    When a cleared worker claims the confidential work
+    When a worker in the library claims the work
     Then the source text is preserved inside an untrusted quotation
     And a read-only collaborator cannot submit results for the lease
 

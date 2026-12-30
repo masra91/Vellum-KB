@@ -11,7 +11,7 @@ const why = 'Verify duplicate handling';
 const owner: PrincipalContext = {
   tenantId: 'tenant', principalId: 'owner', connectionId: 'agent-one', displayName: 'Owner', authMethod: 'api_token',
   scopes: ['read', 'read_sources', 'add_source', 'queue_work', 'queue_admin', 'review_decide', 'audit_read'],
-  maxSensitivity: 'embargoed', allowedSpaces: ['*'], trustedDirectAdd: true,
+  allowedSpaces: ['*'], trustedDirectAdd: true,
 };
 const other: PrincipalContext = { ...owner, principalId: 'worker', connectionId: 'agent-two', allowedSpaces: [] };
 
@@ -21,13 +21,13 @@ describe.each(['memory', 'Azure'])('%s work deduplication', storage => {
     const spaceId = randomUUID();
     const space = privateSpace(owner, spaceId, 'Duplicates');
     space.members.push({
-      principalId: other.principalId, role: 'worker', maxSensitivity: 'internal',
+      principalId: other.principalId, role: 'worker',
       addedAt: space.createdAt, addedBy: owner.principalId,
     });
     await store.upsertSpace(space);
     const worker = { ...other, allowedSpaces: [spaceId] };
-    const add = async (content: string, sensitivity?: 'confidential', autoEnqueueExtract = false) =>
-      store.addSource(owner, { spaceId, title: 'Record', content, why, sensitivity, autoEnqueueExtract });
+    const add = async (content: string, autoEnqueueExtract = false) =>
+      store.addSource(owner, { spaceId, title: 'Record', content, why, autoEnqueueExtract });
     const first = (await add('First record.')).source.id;
     const second = (await add('Second record.')).source.id;
     const job: EnqueueWorkInput = {
@@ -99,7 +99,7 @@ describe.each(['memory', 'Azure'])('%s work deduplication', storage => {
   test('matches jobs created by the server when a source is added or approved', async () => {
     const f = await fixture();
     const extract = (id: string) => f.enqueue(f.worker, { type: 'extract_source', inputRefs: [id], payload: undefined });
-    const added = await f.add('Third record.', undefined, true);
+    const added = await f.add('Third record.', true);
     expect(await extract(added.source.id)).toMatchObject({ alreadyOpen: true, workItem: { id: added.workItemId } });
 
     const pending = await f.store.addSource({ ...owner, trustedDirectAdd: false }, {
@@ -163,55 +163,28 @@ describe.each(['memory', 'Azure'])('%s work deduplication', storage => {
     expect(await f.list()).toHaveLength(2);
   });
 
-  async function ocrFixture() {
+  test('saves OCR text together with records citing other sources and an already open follow-up', async () => {
     const f = await fixture();
-    const secret = (await f.add('Restricted record.', 'confidential')).source.id;
-    // The job inherits its parent's label, although its own inputs are not restricted.
-    await f.enqueue(owner, { inputRefs: [secret], payload: { parent: true } });
-    const parent = await f.claim();
     const followUp = { type: 'verify_claims' as const, inputRefs: [f.first], why };
-    const { enqueuedWorkIds: [hidden] } = await f.commit(parent, { followUpWork: [followUp] });
-    const { source } = await f.store.addFileSource(owner, {
+    const open = await f.store.enqueueWork(owner, { ...followUp, spaceId: f.spaceId });
+    const { source } = await f.store.addFileSource!(owner, {
       spaceId: f.spaceId, filename: 'scan.png', mimeType: 'image/png', why,
       bytes: Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'),
     });
-    expect(source.sensitivity).toBe('internal');
-    const cleared: PrincipalContext = { ...owner, maxSensitivity: 'confidential' };
-    const { workItem } = (await f.store.claimWork(cleared, { spaceId: f.spaceId, capabilities: ['extract_text'] }))!;
-    const extractedText = { sourceId: source.id, text: 'Scanned words.' };
-    const commitOcr = (result: CommitWorkInput['result'] = {}) => f.store.commitWork(cleared, {
-      ...f.proof(workItem), why, idempotencyKey: randomUUID(), result: { extractedText, ...result },
+    const { workItem } = (await f.store.claimWork(owner, { spaceId: f.spaceId, capabilities: ['extract_text'] }))!;
+    const result = await f.commit(workItem, {
+      extractedText: { sourceId: source.id, text: 'Scanned words.' }, followUpWork: [followUp],
+      entities: [{ id: 'orchard', name: 'Orchard', kind: 'farm', confidence: 1, derivedFrom: [f.first] }],
+      claims: [{
+        statement: 'Recorded twice', subjectEntityId: 'orchard', confidence: 1, status: 'fact',
+        quotes: [{ sourceId: f.second, quote: 'Second record.' }],
+      }],
+      reviews: [review(f.second)],
     });
-    const saved = () => f.store.getSource(owner, f.spaceId, source.id);
-    return { ...f, secret, hidden: hidden!, followUp, commitOcr, saved };
-  }
-
-  test('saves OCR text when a follow-up matches an open job with a higher label', async () => {
-    const f = await ocrFixture();
-    const result = await f.commitOcr({ followUpWork: [f.followUp] });
-    expect(result.enqueuedWorkIds).toEqual([f.hidden]);
-    expect(result.alreadyOpenWorkIds).toEqual([f.hidden]);
-    expect(await f.saved()).toMatchObject({
-      rawContent: 'Scanned words.', source: { extractionStatus: 'ready', sensitivity: 'internal' },
+    expect(result.alreadyOpenWorkIds).toEqual([open.workItem.id]);
+    expect(await f.store.getSource(owner, f.spaceId, source.id)).toMatchObject({
+      rawContent: 'Scanned words.', source: { extractionStatus: 'ready' },
     });
-  });
-
-  // The in-memory store checks only the job's own label here, so it accepts these commits.
-  test.skipIf(storage === 'memory').each(['entity', 'claim', 'review'])('rejects OCR with a confidential %s input', async kind => {
-    const f = await ocrFixture();
-    const mixed: CommitWorkInput['result'] = kind === 'entity'
-      ? { entities: [{ name: 'Orchard', kind: 'farm', confidence: 1, derivedFrom: [f.secret] }] }
-      : kind === 'review'
-        ? { reviews: [review(f.secret)] }
-        : {
-            entities: [{ id: 'orchard', name: 'Orchard', kind: 'farm', confidence: 1, derivedFrom: [f.first] }],
-            claims: [{
-              statement: 'Restricted', subjectEntityId: 'orchard', confidence: 1,
-              quotes: [{ sourceId: f.secret, quote: 'Restricted record.' }],
-            }],
-          };
-    await expect(f.commitOcr({ ...mixed, followUpWork: [f.followUp] })).rejects.toThrow('Access denied');
-    expect((await f.saved())!.source.extractionStatus).toBe('needs_ocr');
   });
 
   // Neither store can cancel a job yet. The status exists only in the contract.
@@ -229,19 +202,5 @@ describe.each(['memory', 'Azure'])('%s work deduplication', storage => {
     expect(await f.enqueue(owner, { idempotencyKey: 'original' })).toEqual({ ...original, idempotentReplay: true });
     await expect(f.enqueue(owner, { idempotencyKey: 'original', payload: { a: 2 } })).rejects.toThrow(/conflict/i);
     expect(await f.list()).toHaveLength(2);
-  });
-
-  test('does not reveal an identical job above the caller\'s clearance', async () => {
-    const f = await fixture();
-    const secret = (await f.add('Restricted record.', 'confidential')).source.id;
-    await f.enqueue(owner, { inputRefs: [secret], payload: { parent: true } });
-    const parent = await f.claim();
-    // The follow-up inherits its parent's label, although its own inputs are not restricted.
-    const { spaceId, ...followUp } = f.job;
-    const { enqueuedWorkIds: [hidden] } = await f.commit(parent, { followUpWork: [followUp] });
-    const visible = await f.enqueue(f.worker);
-    expect(visible.alreadyOpen).toBeUndefined();
-    expect(visible.workItem.id).not.toBe(hidden);
-    expect(await f.enqueue(f.worker)).toMatchObject({ alreadyOpen: true, workItem: { id: visible.workItem.id } });
   });
 });

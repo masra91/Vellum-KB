@@ -15,14 +15,14 @@ const tenant = 'eval-tenant';
 const token = () => randomBytes(32).toString('hex');
 const evaluator: PrincipalContext = {
   tenantId: tenant, principalId: 'worker', displayName: 'Recall worker', connectionId: 'eval-client',
-  allowedSpaces: [MAIN], maxSensitivity: 'internal', authMethod: 'api_token',
+  allowedSpaces: [MAIN], authMethod: 'api_token',
   scopes: ['read', 'read_sources', 'queue_read', 'queue_work', 'audit_read'],
 };
 function owner(tenantId: string, spaceId: string): PrincipalContext {
   return {
     ...evaluator, tenantId, allowedSpaces: [spaceId],
     principalId: 'owner', connectionId: 'fixture-loader', displayName: 'Fixture owner',
-    maxSensitivity: 'embargoed', scopes: ['add_source', 'queue_work', 'review_decide', 'suggest'],
+    scopes: ['add_source', 'queue_work', 'review_decide', 'suggest'],
     trustedDirectAdd: true,
   };
 }
@@ -57,7 +57,7 @@ async function openSession(store: InMemorySpaceStore, principal: PrincipalContex
 }
 
 // Privileged setup is write-only. No original documents, owner credentials or store handles
-// cross the evaluation boundary. Each job inherits the sensitivity of its own inputs.
+// cross the evaluation boundary.
 async function seed(store: InMemorySpaceStore, corpus: EvalCorpus) {
   const start = performance.now();
   const createdAt = '2022-01-01T00:00:00.000Z';
@@ -67,10 +67,10 @@ async function seed(store: InMemorySpaceStore, corpus: EvalCorpus) {
     const member = { addedAt: createdAt, addedBy: 'owner' };
     await store.upsertSpace({
       tenantId: p.tenantId, spaceId, name: spaceId, ownerId: 'owner', visibility: 'private',
-      defaultSensitivity: 'internal', headSequence: 0, indexSequence: 0, createdAt, updatedAt: createdAt,
+      headSequence: 0, indexSequence: 0, createdAt, updatedAt: createdAt,
       members: [
-        { ...member, principalId: 'owner', role: 'owner', maxSensitivity: 'embargoed' },
-        { ...member, principalId: 'worker', role: 'worker', maxSensitivity: 'internal' },
+        { ...member, principalId: 'owner', role: 'owner' },
+        { ...member, principalId: 'worker', role: 'worker' },
       ],
     });
   }
@@ -93,7 +93,7 @@ async function seed(store: InMemorySpaceStore, corpus: EvalCorpus) {
       const p = owners[doc.partition ?? 'main'];
       const input = {
         spaceId: p.allowedSpaces[0]!, why: 'Plant reproducible recall fixture',
-        sensitivity: doc.sensitivity, title: doc.title, kind: doc.kind,
+        title: doc.title, kind: doc.kind,
       };
       const scan = doc.file?.startsWith('scan');
       const { source } = doc.file

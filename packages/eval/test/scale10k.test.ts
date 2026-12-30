@@ -19,15 +19,15 @@ describe('10k corpus', () => {
 
   it('pins all four logical digests and repeats the 110 questions with 9,871 distractors', () => {
     const digest = (scale: Scale) => createHash('sha256').update(JSON.stringify(generateCorpus(scale, 42017))).digest('hex');
-    expect(digest('small')).toBe('a677eb9d859e394a76f5dd0db9de051fe4ca6a647b818ca1b05fa59e8330f4c0');
-    expect(digest('medium')).toBe('73a275977f7732c4023f5e3d3477ee8ea757c1f2e25e6102cce9951c95be8b08');
-    expect(digest('large')).toBe('7c04464b17b383359b0db51e35dfd71a3c1b66402baf4b9336e75fddd01bfbdd');
+    expect(digest('small')).toBe('68db48fad56461e44918f105a1e68da160b0cad304ebcc75e736521b5cc53051');
+    expect(digest('medium')).toBe('e0dcdb38173dcc396d60f1bec1b91e6e4b4321d968bbb0ac587fc942588772f4');
+    expect(digest('large')).toBe('4c00b91d9de696a3a364b68636d10de0e49550b28f592e7f10879bd3809203de');
     const corpus = generateCorpus('xlarge', 42017);
     expect(corpus.documents.filter(d => d.id.startsWith('archive-'))).toHaveLength(9871);
     expect(corpus.questions).toHaveLength(110);
     expect(new Set(corpus.questions.map(q => q.class))).toEqual(new Set(classes));
     const sha = createHash('sha256').update(JSON.stringify(corpus)).digest('hex');
-    expect(sha).toBe('ed350ce017823d0b676b5b055b39910f0c4f828f5e25ad758d573fb49fda0388');
+    expect(sha).toBe('352fe7b9dab3770da35a2da9e6db38b25433124097533c74ea6a022d6d111251');
     expect(digest(resolveScale('10k'))).toBe(sha);
   });
 });
@@ -91,7 +91,7 @@ const text = 'café 🌱';
 function note(i: number): SourceRecord {
   return {
     id: String(i), tenantId: 'tenant', spaceId: 'main', kind: 'note', title: 'A', origin: 'direct',
-    sensitivity: 'internal', status: 'accepted', authoredByAgent: true, addedBy: 'owner', connectionId: 'fixture',
+    status: 'accepted', authoredByAgent: true, addedBy: 'owner', connectionId: 'fixture',
     contentHash: '0'.repeat(64), byteLength: Buffer.byteLength(text), blobRef: 'raw', preview: text,
     createdAt: '2022-01-01T00:00:00.000Z',
   };

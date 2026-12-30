@@ -7,7 +7,6 @@ import { Partition } from './partition.js';
 
 const spaceId = 'readings', why = 'Check station history', since = '2000-01-01';
 const owner = { ...DEFAULT_DEV_PRINCIPAL, allowedSpaces: [spaceId] };
-const internal = { ...owner, maxSensitivity: 'internal' as const };
 let store: InMemorySpaceStore;
 const add = async (title: string, content: string, opts: Partial<AddSourceInput> = {}) =>
   (await store.addSource(owner, { spaceId, why, title, content, autoEnqueueExtract: false, ...opts })).source;
@@ -16,8 +15,8 @@ beforeEach(async () => {
   store = new InMemorySpaceStore();
   await store.upsertSpace({
     tenantId: owner.tenantId, spaceId, name: spaceId, ownerId: owner.principalId, visibility: 'private',
-    defaultSensitivity: 'internal', headSequence: 0, indexSequence: 0, createdAt: since, updatedAt: since,
-    members: [{ principalId: owner.principalId, role: 'owner', maxSensitivity: 'embargoed', addedAt: since, addedBy: owner.principalId }],
+    headSequence: 0, indexSequence: 0, createdAt: since, updatedAt: since,
+    members: [{ principalId: owner.principalId, role: 'owner', addedAt: since, addedBy: owner.principalId }],
   });
 });
 afterEach(() => store.close());
@@ -30,16 +29,15 @@ async function graph() {
   partition.saveSource({ source, rawContent: source.preview });
   const entity: EntityRecord = {
     tenantId, spaceId, id: 'engine', name: 'North Distribution Station', kind: 'machine', aliases: ['Fog', 'Nora'],
-    summary: '', tags: ['compressor'], sensitivity: 'internal', confidence: 1, reviewState: 'reviewed',
+    summary: '', tags: ['compressor'], confidence: 1, reviewState: 'reviewed',
     derivedFrom: [source.id], createdAt: since, updatedAt: since, version: 1,
   };
   partition.saveEntity(entity);
   partition.saveEntity({ ...entity, id: 'fog', name: 'Fog', aliases: [] });
-  partition.saveEntity({ ...entity, id: 'hidden', sensitivity: 'confidential', aliases: ['Veiled', 'Fog'] });
   for (const reviewState of ['reviewed', 'superseded'] as const) {
     partition.saveClaim({
       tenantId, spaceId, id: reviewState, subjectEntityId: entity.id, statement: 'Piston seal', status: 'fact',
-      confidence: 1, sensitivity: 'internal', reviewState, derivedFrom: [source.id], relatedEntityIds: [],
+      confidence: 1, reviewState, derivedFrom: [source.id], relatedEntityIds: [],
       quotes: [{ sourceId: source.id, quote: source.preview }], createdByConnection: 'a', createdAt: since, updatedAt: since,
     });
   }
@@ -66,25 +64,24 @@ it('frames source and claim snippets even when removing highlight brackets recon
 it('resolves visible names, tags and initials through provenance without dropping attribute constraints', async () => {
   const source = await graph();
   for (const q of ['NDS', 'Nora seal', 'North Distribution Station brass', 'compressor piston']) {
-    const result = await store.search(internal, spaceId, q, { kinds: ['source'] });
+    const result = await store.search(owner, spaceId, q, { kinds: ['source'] });
     expect(result.hits).toMatchObject([{ id: source.id, matchType: 'alias', termCoverage: 1 }]);
     expect(result.hits[0]!.score).toBeGreaterThan(0);
   }
   await add('An unrelated note', 'North Distribution Station actuator');
-  expect((await store.search(internal, spaceId, 'Nora actuator')).hits[0]).toMatchObject({ matchType: 'alias' });
+  expect((await store.search(owner, spaceId, 'Nora actuator')).hits[0]).toMatchObject({ matchType: 'alias' });
   for (const query of ['Nora missing tariff', 'Veiled brass']) {
-    expect(await store.search(internal, spaceId, query, { kinds: ['source'] }))
+    expect(await store.search(owner, spaceId, query, { kinds: ['source'] }))
       .toMatchObject({ hits: [], confidence: 'none', hasStrongEvidence: false, abstentionRecommended: true });
   }
-  expect((await store.search(owner, spaceId, 'Veiled brass', { kinds: ['source'] })).totalMatched).toBe(1);
-  expect(await store.getEntity(internal, spaceId, 'Fog')).toMatchObject({
+  expect(await store.getEntity(owner, spaceId, 'Fog')).toMatchObject({
     ambiguous: true, entity: { id: 'fog' }, candidates: [
       { matchType: 'exact_name', entity: { id: 'fog' } }, { matchType: 'alias', entity: { id: 'engine' } },
     ],
   });
-  expect((await store.getEntity(internal, spaceId, 'engine'))?.candidates?.[0]?.matchType).toBe('id');
-  expect((await store.getEntity(internal, spaceId, 'Distribution'))?.candidates?.[0]?.matchType).toBe('partial');
-  expect(await store.getEntity(internal, spaceId, 'Veiled')).toBeNull();
+  expect((await store.getEntity(owner, spaceId, 'engine'))?.candidates?.[0]?.matchType).toBe('id');
+  expect((await store.getEntity(owner, spaceId, 'Distribution'))?.candidates?.[0]?.matchType).toBe('partial');
+  expect(await store.getEntity(owner, spaceId, 'Veiled')).toBeNull();
 });
 
 it('keeps partial coverage honest for terms deep in the document, and abstains on missing attributes', async () => {
@@ -117,12 +114,12 @@ it('ranks a dated revision above repeated titles and supports historical and cur
   await expect(store.search(owner, spaceId, 'Valve', { since: '2024-01-01', until: '2023-12-31' })).rejects.toThrow(/range/);
 });
 
-it('does not use hidden replacements or expose higher sensitivity IDs through lower-classified links', async () => {
-  const prior = await add('Pilot', 'Gauge is 17');
-  const secret = await add('Pilot', 'Gauge is 29', { sensitivity: 'confidential', supersedesSourceId: prior.id });
-  expect(await store.search(internal, spaceId, 'Gauge', { currentOnly: true }))
-    .toMatchObject({ totalMatched: 1, hits: [{ id: prior.id, superseded: false }] });
-  await expect(add('Publication', 'Secret', { supersedesSourceId: secret.id })).rejects.toThrow(/restricted/);
+it('accepts only an accepted source of the same space as a replacement reference', async () => {
+  const pending = (await store.addSource({ ...owner, trustedDirectAdd: false }, {
+    spaceId, why, title: 'Draft', content: 'Gauge is 17',
+  })).source;
+  for (const supersedesSourceId of [pending.id, 'missing'])
+    await expect(add('Publication', 'Gauge is 29', { supersedesSourceId })).rejects.toThrow('Invalid source reference');
 });
 
 it('paginates visible rows across tied dates, freezes audits, omits page text and rejects cursor reuse', async () => {

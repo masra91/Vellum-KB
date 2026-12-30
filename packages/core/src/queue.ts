@@ -13,11 +13,9 @@ import type {
   SourceRecord,
   WorkItem,
   WorkItemStatus,
-  SensitivityLabel,
 } from './contracts.js';
 import { sanitizeWorkError, sanitizeWorkItem } from './workErrors.js';
 import { now, Operation } from './partition.js';
-import { isAtMostAsRestrictiveAs, mostRestrictive } from './sensitivity.js';
 import { newUlid } from './ulid.js';
 import { fenceUntrustedSource, UNTRUSTED_SOURCE_SKILL } from './untrustedSource.js';
 import { assertText, validateCommitResult } from './validators.js';
@@ -31,13 +29,12 @@ export function transition(item: WorkItem, status: WorkItemStatus): WorkItem {
   return releaseLease(sanitizeWorkItem(item), status, now(), newUlid());
 }
 
-/** Returns the identical open job instead, if the caller can see one. */
+/** Returns the identical open job instead, if there is one. */
 export function enqueue(op: Operation, input: EnqueueWorkInput): { workItem: WorkItem; alreadyOpen?: true } {
   const d = op.data;
   assertText(input.why, 'Enqueue why');
   const parent = input.parentWorkItemId ? d.work.get(input.parentWorkItemId) : undefined;
   if (input.parentWorkItemId && !parent) throw new Error('Missing parent work item');
-  if (parent) op.requireVisible(parent.id);
   const depth = parent ? parent.depth + 1 : 0;
   if (depth > 2) throw new Error('Maximum work depth is 2');
   const maxAttempts = input.maxAttempts ?? 3;
@@ -45,20 +42,18 @@ export function enqueue(op: Operation, input: EnqueueWorkInput): { workItem: Wor
     throw new Error('Invalid maxAttempts');
   if (!Number.isFinite(input.priority ?? 0)) throw new Error('Invalid priority');
   for (const id of input.inputRefs) {
-    op.requireVisible(id);
+    op.requireRecord(id);
     const row = d.sources.get(id);
     if (row ? row.source.status !== 'accepted' : !d.entities.has(id))
       throw new Error('Invalid or unaccepted work input');
   }
   for (const id of input.dependsOn ?? []) {
     if (!d.work.has(id)) throw new Error('Missing dependency');
-    op.requireVisible(id);
   }
-  const existing = findOpenWork(input, op.readable(d.work.values()));
+  const existing = findOpenWork(input, d.work.values());
   if (existing) return { workItem: sanitizeWorkItem(existing), alreadyOpen: true };
   const work = queuedWork(input, d.space, op.principal.principalId, depth, maxAttempts, now(), newUlid);
-  d.saveWork(work, parent && d.label(parent.id));
-  op.requireVisible(work.id);
+  d.saveWork(work);
   return { workItem: work };
 }
 
@@ -105,7 +100,6 @@ function requireLease(op: Operation, input: { workItemId: string; leaseToken: st
   const item = op.data.work.get(input.workItemId);
   if (
     !item ||
-    !op.visible(item.id) ||
     item.status !== 'leased' ||
     !item.leaseToken ||
     item.leaseToken !== input.leaseToken ||
@@ -123,7 +117,6 @@ export function claim(op: Operation, input: ClaimWorkInput): ClaimWorkResult | n
   const time = Date.now();
   const ready = [...d.work.values()].filter(
     (item) =>
-      op.visible(item.id) &&
       (!input.capabilities || input.capabilities.includes(item.type)) &&
       item.dependsOn.every((id) => d.work.get(id)?.status === 'done') &&
       ((item.status === 'queued' && Date.parse(item.availableAt) <= time) ||
@@ -163,7 +156,7 @@ export function claim(op: Operation, input: ClaimWorkInput): ClaimWorkResult | n
       leaseExpiresAt: after(input.leaseSeconds ?? 300),
     };
     const sources = item.inputRefs.flatMap((id) => {
-      op.requireVisible(id);
+      op.requireRecord(id);
       const row = d.sources.get(id);
       if (!row) return [];
       if (row.source.status !== 'accepted') throw new Error('Unaccepted source');
@@ -171,7 +164,6 @@ export function claim(op: Operation, input: ClaimWorkInput): ClaimWorkResult | n
         {
           id,
           title: row.source.title,
-          sensitivity: row.source.sensitivity,
           fencedContent: fenceUntrustedSource(row.rawContent, id),
         },
       ];
@@ -241,7 +233,7 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   const extracted = result.extractedText;
   if (item.type === 'extract_text' && !extracted) throw new Error('An extractedText result is required');
   if (extracted && !item.inputRefs.includes(extracted.sourceId)) throw new Error('Invalid extraction input reference');
-  validateCommitResult(result, d.sources, op.max, item.depth);
+  validateCommitResult(result, d.sources, item.depth);
   const entityIds = new Set<string>();
   const conflictingIds: string[] = [];
   const entityWrites = (result.entities ?? []).map((entity) => {
@@ -250,9 +242,8 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
     if (entityIds.has(id)) throw new Error('Duplicate entity id');
     entityIds.add(id);
     const prior = d.entities.get(id);
-    if (d.label(id) && !prior) throw new Error('Duplicate record id');
+    if (d.has(id) && !prior) throw new Error('Duplicate record id');
     if (prior) {
-      op.requireVisible(id);
       if (prior.name !== entity.name || prior.kind !== entity.kind) throw new Error('Entity merge requires review');
       if (d.entitySequence(id) > baseline) conflictingIds.push(id);
     }
@@ -261,7 +252,6 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   rejectEntityConflicts(conflictingIds, headSequence);
   const ts = now();
   const connection = op.principal.connectionId;
-  const floor = d.label(item.id)!;
   if (extracted) {
     if (item.type !== 'extract_text') throw new Error('Invalid extraction work item type');
     const { sourceId, text, pages, method = 'agent_ocr', confidence } = extracted;
@@ -269,10 +259,9 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
     if (
       source.tenantId !== item.tenantId ||
       source.spaceId !== item.spaceId ||
-      !d.originals.has(sourceId) ||
-      !isAtMostAsRestrictiveAs(floor, source.sensitivity)
+      !d.originals.has(sourceId)
     )
-      throw new Error('Invalid extraction source or sensitivity');
+      throw new Error('Invalid extraction source');
     if (source.extractionStatus === 'ready') throw new Error('Source already has verified text');
     const pageCount = source.pageCount ?? pages?.at(-1)?.page;
     d.saveSource({
@@ -304,38 +293,29 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
       },
     );
   }
-  function classification(refs: string[]): SensitivityLabel {
-    refs.forEach((id) => op.requireVisible(id));
-    return mostRestrictive([floor, d.classify(refs, floor)]);
-  }
   function requireEntity(id: string) {
     if (!d.entities.has(id)) throw new Error('Missing entity reference');
-    op.requireVisible(id);
   }
   const commitSequence = d.advance();
   const savedEntityIds = entityWrites.map(({ entity, id, prior }) => {
-    const sensitivity = classification([...(prior?.derivedFrom ?? []), ...entity.derivedFrom]);
-    d.saveEntity(committedEntity(entity, prior, { ...d.key, id, sensitivity, updatedAt: ts }));
+    d.saveEntity(committedEntity(entity, prior, { ...d.key, id, updatedAt: ts }));
     return id;
   });
   const savedClaimIds = (result.claims ?? []).map((claim) => {
     const id = newUlid();
-    const derivedFrom = claim.quotes.map(q => q.sourceId);
     const relatedEntityIds = claim.relatedEntityIds ?? [];
     const entities = [claim.subjectEntityId, ...relatedEntityIds];
     entities.forEach(requireEntity);
     const conflicts = claim.contradictsClaimIds ?? [];
     if (conflicts.some((cid) => !d.claims.has(cid))) throw new Error('Missing conflicting claim');
-    const sensitivity = classification([...derivedFrom, ...entities, ...conflicts]);
-    d.saveClaim(committedClaim(claim, { ...d.key, id, sensitivity, updatedAt: ts }, item.id, connection));
+    d.saveClaim(committedClaim(claim, { ...d.key, id, updatedAt: ts }, item.id, connection));
     return id;
   });
   const savedLinkIds = (result.links ?? []).map((link) => {
     requireEntity(link.fromEntityId);
     requireEntity(link.toEntityId);
     const id = newUlid();
-    const sensitivity = classification([link.fromEntityId, link.toEntityId, ...link.sourceIds]);
-    d.saveLink({ ...link, ...d.key, id, reviewState: 'unreviewed', createdAt: ts }, sensitivity);
+    d.saveLink({ ...link, ...d.key, id, reviewState: 'unreviewed', createdAt: ts });
     return id;
   });
   const reviews = [...(result.reviews ?? [])];
@@ -356,7 +336,7 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   }
   const raisedReviewIds = reviews.map((review) => {
     const id = newUlid();
-    const sensitivity = classification([...review.sourceIds, ...review.subjectIds]);
+    review.subjectIds.forEach((ref) => op.requireRecord(ref));
     d.saveReview({
       ...review,
       ...d.key,
@@ -365,26 +345,18 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
       raisedByConnection: connection,
       workItemId: item.id,
       createdAt: ts,
-    }, sensitivity);
+    });
     return id;
   });
-  // A result may cite additional, more restricted sources than the original lease.
-  // Protect its receipt, audit metadata and descendants at the resulting ceiling.
-  const outputIds = [...savedEntityIds, ...savedClaimIds, ...savedLinkIds, ...raisedReviewIds];
-  const resultLabel = classification(outputIds);
-  d.saveWork(
-    { ...transition(item, raisedReviewIds.length ? 'needs_review' : 'done'), commitSequence },
-    resultLabel,
-  );
+  d.saveWork({ ...transition(item, raisedReviewIds.length ? 'needs_review' : 'done'), commitSequence });
   const followUps = (result.followUpWork ?? []).map((work) =>
     enqueueChild(op, { ...work, spaceId: d.space.spaceId, parentWorkItemId: item.id }),
   );
   const enqueuedWorkIds = followUps.map(({ id }) => id);
   const alreadyOpenWorkIds = followUps.filter(({ alreadyOpen }) => alreadyOpen).map(({ id }) => id);
-  if (enqueuedWorkIds.length) d.labels.set(item.id, classification([...outputIds, ...enqueuedWorkIds]));
   // Only record a spent token. Live lease credentials never enter the audit stream.
   op.seen.leaseToken = item.leaseToken;
-  op.seen.checksPassed = ['lease', 'baseSequence', 'sensitivity', 'quotes', 'references', 'depth'];
+  op.seen.checksPassed = ['lease', 'baseSequence', 'quotes', 'references', 'depth'];
   op.seen.commitSequence = commitSequence;
   return {
     workItemId: item.id,

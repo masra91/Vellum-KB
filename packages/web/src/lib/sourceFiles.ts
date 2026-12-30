@@ -1,10 +1,9 @@
-import type { ExtractionStatus, SensitivityLabel, SourceRecord } from '@vellum/core';
+import type { ExtractionStatus, SourceRecord } from '@vellum/core';
 
 export interface UploadFileInput {
   spaceId: string;
   file: File;
   title?: string;
-  sensitivity: SensitivityLabel;
   why: string;
   autoEnqueue?: boolean;
 }

@@ -19,12 +19,12 @@ Feature: Directives, reviews and contradictions
       | memory  | rejects  |
       | Azure   | rejects  |
 
-  Scenario Outline: Guidance on a confidential source has restricted visibility
+  Scenario Outline: Guidance is visible only inside its library
     Given a private library backed by <storage>
-    And the owner proposes guidance for a confidential source
+    And the owner proposes guidance for a source
     Then the owner can list the proposed guidance among pending reviews
-    And a lower-clearance collaborator cannot see the guidance in pending reviews
-    When the collaborator proposes guidance for the confidential source
+    And someone outside the library cannot see the guidance
+    When someone outside the library proposes guidance for the source
     Then the proposal is refused and no extra review is created
     And a read-only collaborator cannot propose guidance even for a shared source
 
@@ -50,13 +50,13 @@ Feature: Directives, reviews and contradictions
       | memory  |
       | Azure   |
 
-  Scenario Outline: Invalid and restricted review decisions leave the queue intact
+  Scenario Outline: Invalid and unauthorized review decisions leave the queue intact
     Given a private library backed by <storage>
-    And the owner proposes guidance for a confidential source
+    And the owner proposes guidance for a source
     When a reviewer tries to decide a missing review
     Then the review appears unavailable without exposing its contents
-    When a reviewer with lower clearance tries to decide the confidential review
-    Then the review appears unavailable without exposing its contents
+    When a reviewer outside the library tries to decide the review
+    Then the decision is refused without exposing the review
     When the owner submits a decision outside the offered options
     Then the decision is refused and the review remains open
     And a collaborator without review permission cannot decide the review

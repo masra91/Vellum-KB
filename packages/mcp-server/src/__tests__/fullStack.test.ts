@@ -84,7 +84,6 @@ describe('Full-stack integration (@vellum/core + @vellum/mcp-server)', () => {
           content: 'Inspection confirmed Ramp 4 supports 42-ton battery swap trailers without shoring.',
           origin: 'field-notes://ramp-4',
           kind: 'note',
-          sensitivity: 'internal',
           idempotencyKey: 'fullstack-ramp4-src',
           why: 'Recording full-stack integration test field observation',
           autoEnqueueExtract: true,

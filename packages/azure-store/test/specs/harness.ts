@@ -71,7 +71,7 @@ export function bearerApi(store: SpaceStore, tokens: Parameters<typeof mintBeare
     if (!credentials.has(p.connectionId)) {
       const grant = mintBearerToken(tokens, {
         tenantId, connectionId: p.connectionId, principalId: p.principalId, allowedSpaces: [spaceId],
-        label: p.displayName, scopes: p.scopes, dailyItemQuota, maxSensitivity: p.maxSensitivity,
+        label: p.displayName, scopes: p.scopes, dailyItemQuota,
         enabled: true, trustedDirectAdd: p.trustedDirectAdd === true,
       });
       credentials.set(p.connectionId, grant.then(({ token }) => 'Bearer ' + token));

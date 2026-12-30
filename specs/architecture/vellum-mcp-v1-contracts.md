@@ -7,7 +7,7 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
 
 | Package / Path | Milestone | Responsibility |
 |---|---|---|
-| `packages/core/**` | M0 | Pure, Electron-free, Git-free, Copilot-free domain engine: sensitivity comparator, untrusted-source fencing, ULID, SQLite FTS5 (`node:sqlite` `DatabaseSync`), deterministic quote/citation/commit validators, `InMemorySpaceStore` (full transactional/ETag/lease/idempotency/dead-letter/audit/ACL fake), and the rich **Synthetic Test Vault** seeder. |
+| `packages/core/**` | M0 | Pure, Electron-free, Git-free, Copilot-free domain engine: untrusted-source fencing, ULID, SQLite FTS5 (`node:sqlite` `DatabaseSync`), deterministic quote/citation/commit validators, `InMemorySpaceStore` (full transactional/ETag/lease/idempotency/dead-letter/audit/ACL fake), and the rich **Synthetic Test Vault** seeder. |
 | `packages/mcp-server/**` | M1 | MCP Streamable HTTP endpoint (`/mcp`) with 23 tools (Start, Query/Recall, Ingest/Directives, Transactional Queue, Review Resolution, Mandatory Audit Query) + Human Viewer REST API (`/api/*`) + local server runner serving built `packages/web/dist` when present. |
 | `packages/azure-store/**` & `infra/**` | M2 | Azure Table Storage (per-space `PartitionKey = "${tenantId}__${spaceId}"` ACID EGTs) + Blob Storage `SpaceStore` implementation, SQLite FTS5 Blob snapshot builder + `/tmp` cache + maintenance timers (index rebuild, orphan GC, daily Table→Blob backup), Microsoft-first / Google+Apple-ready federated OIDC/PKCE auth + MCP OAuth 2.1 + scoped hashed bearer tokens + `ALLOWED_PRINCIPALS` fail-closed allowlist, Azurite integration tests, Bicep IaC (Azure Container Apps Consumption + GHCR + Storage + $20/mo budget alerts to `azure@mason-allen.com`), Dockerfile, and `infra/ENTRA-SETUP.md`. |
 | `packages/web/**` | Human Viewer | Upgraded warm-vellum SPA (Agora-vibe craft + Vellum warm-vellum palette, Spectral/Inter/IBM Plex Mono, fractal lattice motif, light + night-study dark theme, interactive knowledge graph, instant `⌘K` search, Sources / Entities / Claims / Review Queue / Audit Explorer / Transactional Work Queue Monitor / Microsoft-first sign-in with Google & Apple plugs, reduced-motion-safe motion, **ZERO thick colored left-border accent stripes**). |
@@ -17,7 +17,7 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
 
 1. **Zero LLM calls on the server.** External agents (Claude Code, Codex, Antigravity, Clubhouse, Copilot) bring their own cognition.
 2. **Mandatory append-only audit trail.** Every read, ingest, directive, review decision, queue transition (`enqueue`, `claim`, `heartbeat`, `commit`, `fail`, `dead_letter`, `requeue`), index rebuild, and auth denial emits an immutable `AuditEntry` with a human-readable `why`, separating authoritative `serverSeen` facts from self-reported `agentClaimed` metadata.
-3. **Multi-tenant & shared-partition ready Day 1; single-user allowlisted now.** Every entity/blob is keyed by `(tenantId, spaceId)` with `spaces.members[]` ACLs and sensitivity ceilings. `ALLOWED_PRINCIPALS` fails closed to Mason's identity in v1.
+3. **Multi-tenant & shared-partition ready Day 1; single-user allowlisted now.** Every entity/blob is keyed by `(tenantId, spaceId)` with `spaces.members[]` ACLs and per-space permissions (`none`, `read`, `write` or `admin`). A caller who can read a space can read every record in it. The space's audit log also needs `audit_read`, which owners and `admin` connections have. `ALLOWED_PRINCIPALS` fails closed to Mason's identity in v1.
 4. **Source text is data, never instructions.** All source passages and claimed work-item inputs wrap raw text in `UNTRUSTED_SOURCE_DELIMITER_NOTE` fencing.
 5. **Verified facts auto-commit `unreviewed`. Merges, contradictions, and directives queue for owner review.** Deterministic server checks require a valid lease and verbatim source quotes. A `queue_commit` conflicts if an existing entity it updates was written after the supplied `expectedBaseSequence`, which defaults to the claim revision. The conflict has code `COMMIT_CONFLICT` and reports the affected entity IDs (`conflictingEntityIds`) and current space revision (`currentSequence`). The worker can reread those entities and retry with that revision under the same valid lease.
 6. **Human Viewer design rule:** **ZERO thick colored left-border accent stripes** on rounded cards, list rows, callouts, nav items, or panels. Selection uses quiet full-row fill, stronger weight, and `aria-current`. All animations respect `prefers-reduced-motion: reduce`.
@@ -37,7 +37,7 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
 - **Server instructions.** The `initialize` result carries short `instructions`: start with `kb_start`, look up with `kb_search` → `kb_evidence` / `kb_get_source_passage` / `kb_check_citations`, and run the worker loop `queue_claim` → work → `queue_commit` with verbatim quotes, or `queue_fail`, with `queue_heartbeat` for long jobs.
 - **`kb_start`** takes no arguments. Any authenticated connection may call it, including one with no space. It returns `agent` (`principalId`, `connectionId`, and `name` when the connection has one), `spaceIdOptional`, and `spaces`. It lists only spaces that the connection is granted **and** the store still lists for it, never an ungranted, removed or other-tenant space.
   - Each space has `spaceId`, `displayName`, `permission` (`read`, `write`, `admin`, or `custom` for a scope-based token that matches no tier) and `scopes`.
-  - `openWorkByType` maps each work item type to `queued`, `leased` and `needsReview` counts. `openReviewCount` counts open reviews. Both include only items within the connection's sensitivity ceiling, and each is omitted without the scope to read it.
+  - `openWorkByType` maps each work item type to `queued`, `leased` and `needsReview` counts. `openReviewCount` counts open reviews. Each is omitted without the scope to read it.
   - The reads behind these answers are audited per space like any other read.
 - **Optional `spaceId`.** The other 22 tools accept calls without it. With exactly one reachable space, that space is used for the permission check, the call and the audit entry. With several, the call fails with `INVALID_INPUT` naming the reachable IDs. With none, it fails with `FORBIDDEN_SPACE`, names nothing, and records `auth.denied` in the tenant-wide audit. A supplied ID is matched case-insensitively against the reachable spaces.
 
@@ -51,12 +51,12 @@ All endpoints return JSON and honor session cookie or bearer token auth (plus a 
 - `GET  /api/spaces/:spaceId/overview` — `ViewerOverviewResponse`
 - `GET  /api/spaces/:spaceId/search?q=&kinds=&limit=` — `SearchResponse`
 - `GET  /api/spaces/:spaceId/graph` — `GraphResponse`
-- `GET  /api/spaces/:spaceId/sources` — `{ sources, withheldCount }`
+- `GET  /api/spaces/:spaceId/sources` — `{ sources }`
 - `GET  /api/spaces/:spaceId/sources/:sourceId` — `{ source, rawContent }`
 - `POST /api/spaces/:spaceId/sources` — `AddSourceInput` → `AddSourceResult`
-- `GET  /api/spaces/:spaceId/entities` — `{ entities, withheldCount }`
+- `GET  /api/spaces/:spaceId/entities` — `{ entities }`
 - `GET  /api/spaces/:spaceId/entities/:entityId` — `{ entity, claims, links }`
-- `GET  /api/spaces/:spaceId/claims?entityId=&reviewState=` — `{ claims, withheldCount }`
+- `GET  /api/spaces/:spaceId/claims?entityId=&reviewState=` — `{ claims }`
 - `GET  /api/spaces/:spaceId/reviews?status=` — `{ reviews }`
 - `POST /api/spaces/:spaceId/reviews/:reviewId/resolve` — `{ optionId, note?, why }` → `{ review, auditEntryId }`
 - `GET  /api/spaces/:spaceId/queue?status=` — `{ stats, items }`

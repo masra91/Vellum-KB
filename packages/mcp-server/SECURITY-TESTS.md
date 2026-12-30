@@ -22,7 +22,7 @@ distinguish the first suite that caught the change. A dash indicates no cases.
 
 | Core checks | Existing tests | Added tests |
 | --- | --- | --- |
-| Sensitivity | C01 lower default rank, C02 exclude equality, C03 choose later tied label, C04 allow unknown grant, C05 default empty list to shareable | — |
+| Sensitivity labels (since removed, with these probes) | C01 lower default rank, C02 exclude equality, C03 choose later tied label, C04 allow unknown grant, C05 default empty list to shareable | — |
 | Source fencing | — | C06 resolve just one delimiter collision, C07 omit ID quoting, C08 trim content |
 | Quote matching | C10 omit prior whitespace correction, C44 accept blank text | C09 skip literal-first match, C11 ignore acceptance, C12 ignore source ID mismatch, C13 allow trailing offset slack, C14 allow leading slack, C43 accept no quotes |
 | Work depth | C15 allow children at depth two, C17 permit enqueue at depth three | C16 allow fractional parent depth |
@@ -72,7 +72,7 @@ side effects, so a later store rejection cannot stand in for input validation.
 - Change feeds honor the same preview permission as source lists. Audit writes derive identity from the server record, and failed access to a missing partition advances a tenant-specific global denial sequence.
 - Worker failures and audit error projections redact diagnostic text, including legacy rows, without rewriting history. Audit text matching uses the sanitized view. The synthetic failure reason no longer contains stack frames.
 - Auth resolvers return independent grants. JSON validation checks reserved keys before SDK normalization, and shared timestamp validation rejects impossible days. All MCP POSTs validate JSON media type and any supplied Origin. Viewer queue reads stop on the first denial, and unavailable dead letters return 404.
-- The tests use local synthetic principals, an in-memory store, SQLite and loopback HTTP. They exercise the 19 MCP tools and all Viewer routes with equal tenant-local space IDs. Counts are verified where the shared DTO exposes `withheldCount`. Single-item responses keep their existing unavailable shape.
+- The tests use local synthetic principals, an in-memory store, SQLite and loopback HTTP. They exercise the 19 MCP tools and all Viewer routes with equal tenant-local space IDs. Totals count only records in the caller's space. Single-item responses keep their existing unavailable shape.
 
 Run the checks sequentially from the repository root.
 

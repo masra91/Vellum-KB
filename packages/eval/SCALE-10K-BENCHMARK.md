@@ -1,5 +1,7 @@
 # Vellum at 10,000 documents
 
+> Measured before sensitivity labels were removed. Five isolation cases have since moved from the main space to a sibling space or another tenant, so current corpus hashes differ.
+
 **Recall@10 held at 93.1% across all four sizes.** Doubling from 5k to 10k roughly doubled the SQLite footprint and search p95. Ingest took 3.35× as long. The largest observed process high-water mark plus one snapshot buffer left **407 MiB** against 1 GiB. The offline model puts first-month Table and Blob storage and requests at **$0.27**. Production CPU, memory and total spend remain unverified.
 
 ## Live scoped MCP

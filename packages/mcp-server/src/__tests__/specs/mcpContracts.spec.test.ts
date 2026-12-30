@@ -103,9 +103,9 @@ it.each(['permission map', 'wildcard'] as const)('resolves MCP space IDs through
   for (const [id, principalId] of [[spaceId, owner.principalId], [otherSpace, 'another-owner']] as const) {
     await store.upsertSpace({
       tenantId: owner.tenantId, spaceId: id, name: id, ownerId: principalId, visibility: 'private',
-      defaultSensitivity: 'shareable', headSequence: 0, indexSequence: 0,
+      headSequence: 0, indexSequence: 0,
       createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
-      members: [{ principalId, role: 'owner', maxSensitivity: 'embargoed', addedAt: '2026-01-01T00:00:00Z', addedBy: principalId }],
+      members: [{ principalId, role: 'owner', addedAt: '2026-01-01T00:00:00Z', addedBy: principalId }],
     });
   }
   const principal = grant === 'permission map'

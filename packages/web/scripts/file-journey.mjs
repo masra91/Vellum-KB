@@ -23,7 +23,6 @@ export async function fileJourney(page, liveUploadUrl) {
   const picker = dialog.locator('input[type=file]');
   const titleField = dialog.locator('#src-title');
   const rationale = dialog.getByLabel(/Audit rationale/);
-  const select = dialog.getByLabel('Sensitivity ceiling');
   const queue = dialog.getByRole('checkbox', { name: 'Queue extraction / OCR automatically' });
   const imageTitle = 'December survey · loop 04';
   const pdfTitle = 'Commissioning procedure · berth 04';
@@ -71,7 +70,6 @@ export async function fileJourney(page, liveUploadUrl) {
   await dropFile(page, scan, true);
   await expect(titleField).toHaveValue(scan.name);
   await titleField.fill(imageTitle);
-  await select.selectOption('internal');
   await expect(queue).toBeChecked();
   await upload.click();
   await expect(rationale).toBeFocused();
@@ -99,7 +97,6 @@ export async function fileJourney(page, liveUploadUrl) {
   await expect(card(imageTitle)).toHaveCount(0);
   await expect(dialog.locator('.selected-file')).toContainText(scan.name);
   await expect(titleField).toHaveValue(imageTitle);
-  await expect(select).toHaveValue('internal');
   await expect(rationale).toHaveValue(why);
   await assertViewerLayout(page, 'upload retry');
   if (!liveUploadUrl) await dropFile(page, scan);

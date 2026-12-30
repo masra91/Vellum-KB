@@ -7,18 +7,18 @@ import { createStaticBearerAuthResolver, startVellumServer } from '../index.js';
 const since = '2026-01-01T00:00:00Z';
 const reader: PrincipalContext = {
   ...DEFAULT_DEV_PRINCIPAL, principalId: 'guest', connectionId: 'guest', allowedSpaces: ['kept-lab', 'removed-lab'],
-  scopes: ['read'], maxSensitivity: 'embargoed',
+  scopes: ['read'],
 };
 
 async function start(principal: PrincipalContext) {
   const store = new InMemorySpaceStore();
   onTestFinished(() => store.close());
   const member = (principalId: string, role: 'owner' | 'editor') =>
-    ({ principalId, role, maxSensitivity: 'embargoed' as const, addedAt: since, addedBy: 'owner' });
+    ({ principalId, role, addedAt: since, addedBy: 'owner' });
   const space = (spaceId: string, withGuest = true): SpaceRecord => ({
     tenantId: principal.tenantId, spaceId, name: spaceId, ownerId: 'owner', visibility: 'shared',
     members: [member('owner', 'owner'), ...(withGuest ? [member('guest', 'editor')] : [])],
-    defaultSensitivity: 'shareable', headSequence: 0, indexSequence: 0, createdAt: since, updatedAt: since,
+    headSequence: 0, indexSequence: 0, createdAt: since, updatedAt: since,
   });
   await store.upsertSpace(space('kept-lab'));
   await store.upsertSpace(space('removed-lab'));

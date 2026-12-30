@@ -3,7 +3,6 @@ import {
   DEFAULT_DEV_PRINCIPAL,
   InMemorySpaceStore,
   type PrincipalContext,
-  type SensitivityLabel,
   type WorkItem,
 } from '@vellum/core';
 import { expect, onTestFinished } from 'vitest';
@@ -35,8 +34,7 @@ export const principals = {
   annex: { ...alpha, allowedSpaces: [otherSpace] },
   reader: { ...alpha, scopes: ['read'] },
   writer: { ...alpha, scopes: ['add_source'] },
-  internal: { ...alpha, maxSensitivity: 'internal' },
-  shareable: { ...alpha, maxSensitivity: 'shareable' },
+  otherAgent: { ...alpha, connectionId: 'other-lab' },
   outsider: { ...alpha, principalId: 'not-a-member' },
 } satisfies Record<string, PrincipalContext>;
 type Actor = keyof typeof principals;
@@ -53,9 +51,8 @@ export async function createLabStore() {
       ownerId: p.principalId,
       visibility: 'shared',
       members: [{
-        principalId: p.principalId, role: 'owner', maxSensitivity: 'embargoed', addedAt: since, addedBy: p.principalId,
+        principalId: p.principalId, role: 'owner', addedAt: since, addedBy: p.principalId,
       }],
-      defaultSensitivity: 'shareable',
       headSequence: 0,
       indexSequence: 0,
       createdAt: since,
@@ -127,12 +124,11 @@ export async function seedSurvey(
   store: InMemorySpaceStore,
   principal: PrincipalContext,
   marker: string,
-  sensitivity: SensitivityLabel = 'shareable',
 ) {
   const spaceId = principal.allowedSpaces[0]!;
   const text = 'Survey ' + marker;
   const { source } = await store.addSource(principal, {
-    spaceId, title: text, content: text + '\nData only.', why: 'Record ' + marker, sensitivity, idempotencyKey: marker,
+    spaceId, title: text, content: text + '\nData only.', why: 'Record ' + marker, idempotencyKey: marker,
   });
   const { workItem } = (await store.claimWork(principal, { spaceId, capabilities: ['extract_source'] }))!;
   const entityId = 'site-' + marker;

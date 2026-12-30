@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, test } from 'vitest';
 import { searchMetadata } from '@vellum/core';
-import type { CommitWorkInput, PrincipalContext, SearchOptions, SensitivityLabel } from '@vellum/core/contracts';
+import type { CommitWorkInput, PrincipalContext, SearchOptions } from '@vellum/core/contracts';
 import { AzureSpaceStore } from '../src/azureSpaceStore.js';
 import { rebuildSpaceIndex } from '../src/maintenance.js';
 import { indexPath } from '../src/sqliteSnapshot.js';
@@ -26,15 +26,15 @@ const edge = (fromEntityId: string, toEntityId: string, source: string) => ({
 async function fixture(tenantId = 'harbors', spaceId: string = randomUUID()) {
   const owner: PrincipalContext = {
     tenantId, principalId: 'owner', connectionId: 'local', displayName: 'Owner', authMethod: 'api_token',
-    scopes: ['admin'], maxSensitivity: 'embargoed', allowedSpaces: [spaceId], trustedDirectAdd: true,
+    scopes: ['admin'], allowedSpaces: [spaceId], trustedDirectAdd: true,
   };
-  const reader: PrincipalContext = { ...owner, scopes: ['read', 'read_sources'], maxSensitivity: 'internal' };
+  const reader: PrincipalContext = { ...owner, scopes: ['read', 'read_sources'] };
   const now = '2025-06-01T00:00:00Z';
   const store = new AzureSpaceStore(clients);
   await store.upsertSpace(privateSpace(owner, spaceId, 'Harbor', now));
-  async function add(title: string, content: string, sensitivity: SensitivityLabel = 'internal') {
+  async function add(title: string, content: string) {
     const { source } = await store.addSource(owner, {
-      spaceId, title, content, sensitivity, autoEnqueueExtract: false, why,
+      spaceId, title, content, autoEnqueueExtract: false, why,
     });
     return source.id;
   }
@@ -87,36 +87,6 @@ test('combines authorized graph routes across delta, snapshot and mixed indexes 
   }
 }, 30000);
 
-test('filters independently classified links, bridge entities and restricted provenance before ranking', async () => {
-  const { start, commit, add, rebuild, search, owner } = await fixture();
-  const target = await add('Radio', 'Traffic log.');
-  const viaBridge = await add('Dock', 'Schedule.');
-  const lexical = await add('Inventory', 'A fern sent a signal to the station.');
-  await commit(target, { entities: [node('office', 'Control', target), node('dock', 'Boatyard', viaBridge),
-    node('inventory', 'Store', lexical)] });
-  const secret = await add('Sealed', 'Command decisions.', 'confidential');
-  await commit(secret, { entities: [{ ...node('bridge', 'Restricted', secret), aliases: ['Redacted'] }] });
-  const query = 'Fern Signal Station';
-  const before = await search(query);
-  expect(before.hits.map(h => h.id)).toContain(lexical);
-  await rebuild();
-  // The secret job makes both links confidential even though all their
-  // endpoints AND cited sources are readable by the internal principal.
-  await commit(secret, { links: [edge('root', 'office', start), edge('root', 'inventory', start)] });
-  await commit(secret, { links: [edge('root', 'bridge', secret), edge('bridge', 'dock', secret)] });
-  for (const mixed of [true, false]) {
-    if (!mixed) await rebuild();
-    const limited = await search(query);
-    expect(limited.hits.map(h => h.id)).toEqual(before.hits.map(h => h.id));
-    expect(limited.totalMatched).toBe(before.totalMatched);
-    expect((await search('Redacted')).hits).toEqual([]);
-    expect((await search('FSS', { kinds: ['entity'] })).hits.map(h => h.id)).toEqual(['root']);
-    const full = await search('FSS', {}, owner);
-    expect(full.hits.map(h => h.id)).toEqual(expect.arrayContaining([start, target, viaBridge, lexical, secret]));
-    expect((await search('FSS')).hits.map(h => h.id)).toEqual([start]);
-  }
-}, 30000);
-
 test('keeps identical graph IDs partitioned across tenants and sibling spaces, including cached snapshots', async () => {
   const local = await fixture();
   for (const other of [await fixture('other', local.spaceId), await fixture()]) {
@@ -150,14 +120,11 @@ test('uses local similarity with weak confidence and honors currentOnly across a
   expect((await search(q, { currentOnly: true })).hits.map(h => h.id)).toEqual([source.id]);
 }, 15000);
 
-test('backfills link and source visibility when an existing snapshot predates edge routing', async () => {
+test('backfills links and sources when an existing snapshot predates edge routing', async () => {
   const { spaceId, commit, add, search, start, owner } = await fixture();
   const target = await add('Dispatch', 'Watch details.');
-  const hidden = await add('Office', 'Parts list.');
-  const secret = await add('Private', 'Restricted job.', 'confidential');
-  await commit(target, { entities: [node('team', 'Team', target), node('office', 'Staff', hidden)],
+  await commit(target, { entities: [node('team', 'Team', target)],
     links: [edge('root', 'team', start)] });
-  await commit(secret, { links: [edge('root', 'office', start)] });
 
   // Build the previous routing format in an isolated Azurite partition.
   const tx = new Tx(clients, owner.tenantId, spaceId, owner);
@@ -173,9 +140,9 @@ test('backfills link and source visibility when an existing snapshot predates ed
     const doc = db.prepare('INSERT INTO docs VALUES (?,?,?,?,?)');
     for (const s of tx.all('source')) doc.run('source', s.id, s.title, s.preview, JSON.stringify(searchMetadata(s)));
     for (const e of tx.all('entity')) {
-      const { name, aliases, tags, derivedFrom, sensitivity } = e;
+      const { name, aliases, tags, derivedFrom } = e;
       db.prepare('INSERT INTO routing VALUES (?,?,?)')
-        .run('entity', e.id, JSON.stringify({ name, aliases, tags, derivedFrom, sensitivity }));
+        .run('entity', e.id, JSON.stringify({ name, aliases, tags, derivedFrom }));
       doc.run('entity', e.id, name, [...aliases, ...tags].join(' '), JSON.stringify(searchMetadata(e)));
     }
     const bytes = await readFile(path);
@@ -188,5 +155,4 @@ test('backfills link and source visibility when an existing snapshot predates ed
     await rm(dir, { recursive: true, force: true });
   }
   expect((await search('FSS')).hits.map(h => h.id)).toEqual([start, target]);
-  expect((await search('FSS', {}, owner)).hits.map(h => h.id)).toContain(hidden);
 }, 15000);

@@ -8,7 +8,6 @@ import type { FederatedProviderStatus, SessionInfo } from '../data/syntheticFall
 import { formatRelativeTime } from '../lib/format';
 import { IconApple, IconGoogle, IconMicrosoft, IconShield } from '../components/Icons';
 import { LatticeMark } from '../components/LatticeMark';
-import { SensitivityPill } from '../components/Pills';
 
 interface SignInViewProps {
   session: SessionInfo;
@@ -175,7 +174,6 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
             >
               <div className="split-row">
                 <span style={{ fontSize: '0.78rem', fontWeight: 600 }}>Active Principal Context</span>
-                <SensitivityPill value={principal.maxSensitivity} />
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px 12px', fontSize: '0.76rem' }}>
                 {[
@@ -246,7 +244,6 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
                       </div>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <SensitivityPill value={tok.maxSensitivity} />
                       <span className={`pill ${tok.trustedDirectAdd ? 'pill--sprout' : 'pill--stone'}`}>
                         {tok.trustedDirectAdd ? 'Direct-add' : 'Review-gated'}
                       </span>

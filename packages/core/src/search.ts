@@ -9,12 +9,12 @@ import { fenceUntrustedSource } from './untrustedSource.js';
 
 type Kind = SearchHitItem['kind'];
 type Match = NonNullable<SearchHitItem['matchType']>;
-type Metadata = Pick<SearchHitItem, 'sensitivity' | 'entityKind' | 'reviewState' | 'sourceIds'> & SourceTiming;
+type Metadata = Pick<SearchHitItem, 'entityKind' | 'reviewState' | 'sourceIds'> & SourceTiming;
 type SearchEntity = Pick<EntityRecord, 'name' | 'aliases' | 'tags' | 'derivedFrom'> & { id?: string };
 
 export function searchMetadata(r: SourceRecord | EntityRecord | ClaimRecord): Metadata {
   if ('derivedFrom' in r) return {
-    sensitivity: r.sensitivity, sourceIds: r.derivedFrom, reviewState: r.reviewState, effectiveAt: r.updatedAt,
+    sourceIds: r.derivedFrom, reviewState: r.reviewState, effectiveAt: r.updatedAt,
     entityKind: 'aliases' in r ? r.kind : undefined,
   };
   function leadingDate(value: string) {
@@ -24,7 +24,7 @@ export function searchMetadata(r: SourceRecord | EntityRecord | ClaimRecord): Me
     if (Number.isFinite(parsed.getTime()) && parsed.toISOString().startsWith(date)) return date;
   }
   return {
-    sensitivity: r.sensitivity, effectiveAt: r.effectiveAt ?? leadingDate(r.preview) ?? leadingDate(r.title) ?? r.createdAt,
+    effectiveAt: r.effectiveAt ?? leadingDate(r.preview) ?? leadingDate(r.title) ?? r.createdAt,
     supersedesSourceId: r.supersedesSourceId, supersededBySourceId: r.supersededBySourceId,
   };
 }
@@ -112,10 +112,10 @@ export function* readFts(
     const id = String(row.id), kind = row.kind as Kind;
     const meta: Metadata = metadata ? metadata(kind, id) :
       table === 'docs' ? JSON.parse(String(row.data)) : searchMetadata(JSON.parse(String(row.data)));
-    const { sensitivity, entityKind, reviewState, effectiveAt } = meta;
+    const { entityKind, reviewState, effectiveAt } = meta;
     const sourceIds = kind === 'source' ? [id] : meta.sourceIds;
     const hit: SearchHitItem = {
-      kind, id, title: String(row.title), rank: Number(row.score), snippet: '', sensitivity, entityKind,
+      kind, id, title: String(row.title), rank: Number(row.score), snippet: '', entityKind,
       reviewState, sourceIds, effectiveAt, superseded: !!meta.supersededBySourceId || reviewState === 'superseded',
     };
     if (!defer) hit.snippet = formatSnippet(hit, String(row.snippet));
@@ -358,18 +358,15 @@ export function searchKnowledge(context: SearchContext, query: string, opts: Sea
   const tokens = words(query);
   if (tokens.length > 64) throw new Error('Invalid search query length');
   const terms = significantTerms(tokens);
-  const results = new Map<string, Result>(), withheld = new Set<string>();
+  const results = new Map<string, Result>();
   let matchedSource = false;
   const graph = hybrid ? context.graph : undefined;
   const bridge = expansion(tokens, context.visibleEntities, query, graph);
-  function* eligible(request: FtsRequest, exact = false) {
+  function* eligible(request: FtsRequest) {
     for (const item of context.read(request)) {
       const { hit } = item;
       if (!context.visible(hit) ||
-          (graph && hit.kind !== 'source' && hit.sourceIds?.some(id => !graph.visibleSource(id)))) {
-        if (exact) withheld.add(keyOf(item));
-        continue;
-      }
+          (graph && hit.kind !== 'source' && hit.sourceIds?.some(id => !graph.visibleSource(id)))) continue;
       if (since !== undefined || until !== undefined) {
         const date = timestamp(hit);
         if (date < from || date > to) continue;
@@ -380,7 +377,7 @@ export function searchKnowledge(context: SearchContext, query: string, opts: Sea
     }
   }
   function collect(request: FtsRequest, type: Match) {
-    for (const item of eligible(request, type === 'exact')) {
+    for (const item of eligible(request)) {
       const { hit } = item, key = keyOf(item);
       if (results.has(key)) continue;
       const linked = hit.kind === 'source' && !!bridge?.links.has(hit.id);
@@ -428,7 +425,7 @@ export function searchKnowledge(context: SearchContext, query: string, opts: Sea
     if (hit.kind === 'entity') hit.snippet = fenceUntrustedSource(hit.snippet, hit.sourceIds?.[0] ?? hit.id);
   }
   return {
-    hits, totalMatched: ranked.length, withheldCount: withheld.size, ...position.next(end, ranked.length),
+    hits, totalMatched: ranked.length, ...position.next(end, ranked.length),
     ...confidence(ranked[0], terms, !!bridge?.ambiguous),
   };
 }

@@ -455,7 +455,7 @@ export class VellumApiClient {
   async listSources(
     spaceId: string,
     signal?: AbortSignal,
-  ): Promise<{ sources: SourceRecord[]; withheldCount: number }> {
+  ): Promise<{ sources: SourceRecord[] }> {
     if (this.mode === 'live') return this.fetchJson(spaceUrl(spaceId, 'sources'), signal);
     return this.synthetic.listSources(spaceId);
   }
@@ -481,14 +481,13 @@ export class VellumApiClient {
     if (this.mode === 'synthetic') {
       return this.synthetic.uploadFileSource(input);
     }
-    const { spaceId, file, title, sensitivity, why, autoEnqueue = true } = input;
+    const { spaceId, file, title, why, autoEnqueue = true } = input;
     const problem = fileProblem(file);
     if (problem) throw new Error(problem);
     const body = new FormData();
     const mime = fileMime(file);
     body.append('file', mime === file.type ? file : new File([file], file.name, { type: mime }));
     body.append('title', title?.trim() || file.name);
-    body.append('sensitivity', sensitivity);
     body.append('why', why.trim());
     body.append('autoEnqueue', String(autoEnqueue));
     return this.post(spaceUrl(spaceId, 'files'), body, 120_000);
@@ -502,7 +501,7 @@ export class VellumApiClient {
   async listEntities(
     spaceId: string,
     signal?: AbortSignal,
-  ): Promise<{ entities: EntityRecord[]; withheldCount: number }> {
+  ): Promise<{ entities: EntityRecord[] }> {
     if (this.mode === 'live') return this.fetchJson(spaceUrl(spaceId, 'entities'), signal);
     return this.synthetic.listEntities(spaceId);
   }
@@ -519,7 +518,7 @@ export class VellumApiClient {
   async listClaims(
     spaceId: string,
     opts?: { entityId?: string; reviewState?: ClaimRecord['reviewState']; signal?: AbortSignal },
-  ): Promise<{ claims: ClaimRecord[]; withheldCount: number }> {
+  ): Promise<{ claims: ClaimRecord[] }> {
     if (this.mode === 'live') {
       const params = new URLSearchParams();
       if (opts?.entityId) params.set('entityId', opts.entityId);

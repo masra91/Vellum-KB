@@ -287,16 +287,12 @@ describe('immutable originals and transactional OCR', () => {
     expect((await store.addFileSource(p, { ...pdf(), autoEnqueue: false })).workItemId).toBeUndefined();
   });
 
-  it('hides originals and page text at ACL, sensitivity, tenant and scope boundaries', async () => {
-    const limited: PrincipalContext = { ...p, maxSensitivity: 'shareable' };
+  it('hides originals and page text at ACL, tenant and scope boundaries', async () => {
     const reader: PrincipalContext = { ...p, scopes: ['read'] };
-    await expect(store.addFileSource(limited, png())).rejects.toThrow(/sensitivity/);
     await expect(store.addFileSource(reader, png())).rejects.toThrow(/denied/);
-    await expect(store.addFileSource(p, { ...png(), sensitivity: 'unknown' as never })).rejects.toThrow(/sensitivity/);
     await expect(store.getSourceFile(reader, spaceId, 'src-file-pdf')).rejects.toThrow(/denied/);
     await expect(store.getSourceFile({ ...p, tenantId: 'other' }, spaceId, 'src-file-pdf')).rejects.toThrow(/denied/);
-    for (const id of ['src-file-pdf', 'no-such-source'])
-      expect(await store.getSourceFile(limited, spaceId, id)).toBeNull();
+    expect(await store.getSourceFile(p, spaceId, 'no-such-source')).toBeNull();
     expect(await store.getSourceFile(p, 'harbor-research', 'src-file-pdf')).toBeNull();
     expect(await store.getSourceFile(p, spaceId, 'run-17')).toBeNull();
     for (const list of [
@@ -345,7 +341,7 @@ describe('immutable originals and transactional OCR', () => {
         ],
       },
     };
-    await expect(store.commitWork({ ...p, maxSensitivity: 'shareable' }, request)).rejects.toThrow();
+    await expect(store.commitWork({ ...p, connectionId: 'other' }, request)).rejects.toThrow(/lease/);
     for (const patch of [
       { sourceId: 'src-file-pdf' },
       { text: ' ' },

@@ -8,7 +8,7 @@ import {
 
 const owner: PrincipalContext = {
   tenantId: 'tenant', principalId: 'owner', displayName: 'Owner', authMethod: 'microsoft', connectionId: 'viewer',
-  allowedSpaces: ['*'], scopes: ['admin'], maxSensitivity: 'embargoed',
+  allowedSpaces: ['*'], scopes: ['admin'],
 };
 const read = ['read', 'read_sources', 'queue_read'];
 const write = [...read, 'add_source', 'suggest', 'queue_work'];

@@ -1,5 +1,4 @@
 import type { EntityLookup, EntityRecord, PassageOptions, SourceRecord, SourceTiming } from './contracts.js';
-import { isAtMostAsRestrictiveAs } from './sensitivity.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
 import { verifyQuoteInSource as matchQuoteInSource } from './validators.js';
 
@@ -15,15 +14,13 @@ export function isoTime(value: string) {
 }
 
 export function sourceTiming(
-  input: SourceTiming, sensitivity: string, reference: (id: string) => SourceRecord | undefined,
+  input: SourceTiming, reference: (id: string) => SourceRecord | undefined,
 ): SourceTiming {
   const { effectiveAt, supersedesSourceId, supersededBySourceId } = input;
   if (effectiveAt !== undefined) isoTime(effectiveAt);
   for (const id of [supersedesSourceId, supersededBySourceId]) {
     if (id === undefined) continue;
-    const other = reference(id);
-    if (!other || other.status !== 'accepted' || !isAtMostAsRestrictiveAs(other.sensitivity, sensitivity))
-      throw new Error('Invalid or restricted source reference');
+    if (reference(id)?.status !== 'accepted') throw new Error('Invalid source reference');
   }
   return { effectiveAt, supersedesSourceId, supersededBySourceId };
 }

@@ -132,7 +132,7 @@ export function prepareFileUpload({ bytes, filename, mimeType }: Omit<Upload, 'm
 export function uploadedSource(
   principal: PrincipalContext, input: Omit<AddFileSourceInput, 'bytes'>,
   file: ReturnType<typeof validateFileUpload>, extracted: FileExtraction,
-  fields: Pick<SourceRecord, 'tenantId' | 'spaceId' | 'id' | 'title' | 'sensitivity' | 'authoredByAgent'
+  fields: Pick<SourceRecord, 'tenantId' | 'spaceId' | 'id' | 'title' | 'authoredByAgent'
     | 'blobRef' | 'textBlobRef' | 'preview' | 'createdAt'>,
 ): SourceRecord {
   return {

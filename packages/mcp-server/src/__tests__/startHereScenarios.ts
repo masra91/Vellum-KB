@@ -54,13 +54,13 @@ export function startHereScenarios(createStore: () => SpaceStore) {
     const tenantId = 'start-' + randomUUID();
     const owner: PrincipalContext = {
       tenantId, principalId: 'owner', connectionId: 'owner-session', displayName: 'Owner', authMethod: 'api_token',
-      allowedSpaces: ['*'], scopes: unionScopesFromPermissions({ any: 'admin' }), maxSensitivity: 'embargoed',
+      allowedSpaces: ['*'], scopes: unionScopesFromPermissions({ any: 'admin' }),
       trustedDirectAdd: true,
     };
     const member = (principalId: string, role: 'owner' | 'editor') =>
-      ({ principalId, role, maxSensitivity: 'embargoed' as const, addedAt: at, addedBy: 'owner' });
+      ({ principalId, role, addedAt: at, addedBy: 'owner' });
     const space = (spaceId: string, name: string, ownerId = 'owner', tenant = tenantId, editor = false): SpaceRecord => ({
-      tenantId: tenant, spaceId, name, ownerId, visibility: 'private', defaultSensitivity: 'shareable',
+      tenantId: tenant, spaceId, name, ownerId, visibility: 'private',
       members: [member(ownerId, 'owner'), ...(editor ? [member('helper', 'editor')] : [])],
       headSequence: 0, indexSequence: 0, createdAt: at, updatedAt: at,
     });
@@ -76,7 +76,7 @@ export function startHereScenarios(createStore: () => SpaceStore) {
       tenantId, principalId: 'owner', connectionId: 'conn_research', connectionName: 'Research helper',
       displayName: 'Research helper', authMethod: 'api_token' as const, spacePermissions,
       allowedSpaces: allowedSpacesFromPermissions(spacePermissions), scopes: unionScopesFromPermissions(spacePermissions),
-      maxSensitivity: 'internal' as const, trustedDirectAdd: false, ...extra,
+      trustedDirectAdd: false, ...extra,
     });
 
     async function connect(principal: PrincipalContext) {
@@ -110,7 +110,6 @@ export function startHereScenarios(createStore: () => SpaceStore) {
     const spaceId = 'field-notes';
     const text = 'Herons nest beside the north pond.';
     const { source } = await store.addSource(owner, { spaceId, title: 'Heron survey', content: text, why });
-    await store.addSource(owner, { spaceId, title: 'Sealed', content: 'Sealed notes', sensitivity: 'confidential', why });
     for (const step of ['first', 'second']) {
       await store.enqueueWork(owner, { spaceId, type: 'custom', inputRefs: [source.id], payload: { step }, why });
     }
@@ -133,7 +132,6 @@ export function startHereScenarios(createStore: () => SpaceStore) {
       spaces: [{
         spaceId, displayName: 'Field Notes', permission: 'write',
         scopes: unionScopesFromPermissions({ [spaceId]: 'write' }),
-        // The confidential source's job is above this connection's ceiling and is not counted.
         openWorkByType: {
           custom: { queued: 1, leased: 1, needsReview: 0 },
           extract_source: { queued: 1, leased: 0, needsReview: 0 },

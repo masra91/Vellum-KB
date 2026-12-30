@@ -4,10 +4,10 @@
     "seed": 42017,
     "scale": "large",
     "documents": 5000,
-    "corpusSha256": "7c04464b17b383359b0db51e35dfd71a3c1b66402baf4b9336e75fddd01bfbdd",
-    "commit": "5b824ca7abf7ccbf2b0bbc2cc3fdb5e11c2c2465",
+    "corpusSha256": "4c00b91d9de696a3a364b68636d10de0e49550b28f592e7f10879bd3809203de",
+    "commit": "f466b26f96dbb88d99beb3e4bfdc63a3ce244b88",
     "node": "v24.22.1",
-    "at": "2026-12-26T13:53:50.461Z",
+    "at": "2026-12-30T21:45:58.398Z",
     "advertised": [
       "audit_query",
       "kb_add_directive",
@@ -24,6 +24,7 @@
       "kb_request_upload",
       "kb_resolve_review",
       "kb_search",
+      "kb_start",
       "queue_claim",
       "queue_commit",
       "queue_enqueue",
@@ -171,7 +172,7 @@
     "latestInChanges": 1,
     "conflict": 1,
     "directive": 1,
-    "abstentionAuc": 0.7383333333333335,
+    "abstentionAuc": 0.7372222222222224,
     "emptyTraps": 0.5,
     "unsupportedTraps": 1,
     "citation": 1,
@@ -188,7 +189,7 @@
     "expandedPassage": 1
   },
   "capabilities": {
-    "calibratedAuc": 0.9261111111111112,
+    "calibratedAuc": 0.925,
     "trapAbstention": 1,
     "answerStrong": 0.8222222222222222,
     "trapEvidenceAbstention": 1,
@@ -200,17 +201,13 @@
   },
   "payload": {
     "calls": 482,
-    "tokens": 804.0871369294606,
+    "tokens": 743.2199170124481,
     "original": {
       "total": 448,
-      "tokens": 809.8415178571429,
-      "bytes": 3238.1428571428573,
-      "changeCalls": 20,
-      "changeTokens": 6063.1,
-      "changeByteShare": 0.3343572153350686
+      "tokens": 746.5267857142857
     },
-    "maxChangeBytes": 28504,
-    "changeTokens": 5130.5
+    "maxChangeBytes": 27066,
+    "changeTokens": 4312.583333333333
   },
   "rows": [
     {

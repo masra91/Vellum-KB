@@ -36,7 +36,6 @@ export const DEFAULT_DEV_PRINCIPAL: PrincipalContext = {
     'audit_read',
     'admin',
   ],
-  maxSensitivity: 'embargoed',
 };
 
 const { tenantId, principalId } = DEFAULT_DEV_PRINCIPAL;
@@ -92,8 +91,8 @@ const journal: Source[] = [
     'A second round trip is deferred until the January load survey.',
     'Neris Vale will chair the winter readiness review.',
   ],
-  ['bid', 'Restricted cost note · shore transformer bids', 'document',
-    'Confidential working estimate for Marrow Bay. Figures are fictional planning units. Keep the supplier shorthand out of the public minutes.',
+  ['bid', 'Cost note · shore transformer bids', 'document',
+    'Working estimate for Marrow Bay. Figures are fictional planning units.',
     'The Juniper bid includes a spare 900 kVA transformer.',
     'The Juniper estimate carries a contingency of 17 percent.',
     'The transformer delivery window opens in week 34.',
@@ -116,7 +115,7 @@ function addEntities(d: Partition, shared: boolean, ago: Ago) {
     const uncertain = id === 'lantern';
     d.saveEntity({
       ...d.key, id, kind, name, aliases: [alias], summary, tags: ['topic/' + tag, 'type/' + kind],
-      derivedFrom, confidence: uncertain ? 0.68 : 0.96, sensitivity: d.classify(derivedFrom),
+      derivedFrom, confidence: uncertain ? 0.68 : 0.96,
       reviewState: uncertain ? 'unreviewed' : 'reviewed', createdAt: ago(860), updatedAt: ago(320), version: 1,
     });
   }
@@ -160,7 +159,7 @@ function addEntities(d: Partition, shared: boolean, ago: Ago) {
   entity('trial', 'decision', 'East berth pilot', 'First live trial',
     'A supervised daylight trial under the terms of circular 14.', 'permits', 'pier-minutes', 'harbor-code');
   entity('juniper', 'project', 'Juniper transformer proposal', 'Juniper bid',
-    'Restricted comparison of transformer capacity, lead time and cost risk.', 'procurement', 'bid');
+    'Comparison of transformer capacity, lead time and cost risk.', 'procurement', 'bid');
 }
 
 const findings: Claim[] = [
@@ -308,7 +307,6 @@ function addReviews(d: Partition, ts: string) {
     connectionId: worker,
     createdAt: ts,
   });
-  d.labels.set('clock-rule', 'internal');
   review(
     'clock-review',
     'directive',
@@ -431,7 +429,6 @@ function addKnowledge(d: Partition, shared: boolean, ago: Ago) {
       rawContent,
       source: {
         ...d.key, id, title, kind, origin: 'notebook://' + space.spaceId + '/' + id,
-        sensitivity: id === 'bid' ? 'confidential' : 'internal',
         status: agent ? 'pending_review' : 'accepted', authoredByAgent: agent, addedBy: principalId,
         connectionId, contentHash, byteLength: Buffer.byteLength(rawContent),
         blobRef: [tenantId, space.spaceId, id].join('/'), preview: rawContent.slice(0, 200),
@@ -453,7 +450,6 @@ function addKnowledge(d: Partition, shared: boolean, ago: Ago) {
       ...d.key, id: 'claim-' + (i + 1), subjectEntityId, statement,
       quotes: [{ sourceId, quote, startOffset, endOffset }], derivedFrom: [sourceId], relatedEntityIds: [],
       createdByConnection: worker, status: 'fact', confidence: conflict ? 0.61 : 0.98,
-      sensitivity: d.classify([subjectEntityId, sourceId]),
       reviewState: conflict ? 'disputed' : i % 3 ? 'reviewed' : 'unreviewed',
       contradictsClaimIds: conflict ? ['claim-' + conflict] : undefined,
       createdAt: ago(420),
@@ -527,7 +523,7 @@ function addTasks(d: Partition, items: Task[], ago: Ago) {
           ...serverSeen,
           attempt,
           commitSequence: item.commitSequence,
-          checksPassed: ['quotes', 'lease', 'sensitivity'],
+          checksPassed: ['quotes', 'lease'],
         },
       });
   });
@@ -542,7 +538,6 @@ function installFixture(store: InMemorySpaceStore, shared: boolean) {
     role: 'owner' as const,
     addedBy: principalId,
     addedAt: createdAt,
-    maxSensitivity: 'embargoed' as const,
   };
   const sequence = shared ? 2 : 15;
   const space: SpaceRecord = {
@@ -554,10 +549,9 @@ function installFixture(store: InMemorySpaceStore, shared: boolean) {
       ? 'Reed Sound tide survey and calibration log'
       : 'Marrow Bay Ferry Electrification & Distributed Telemetry Study',
     members: shared
-      ? [owner, { ...owner, principalId: 'u_tide_reader', role: 'reader', maxSensitivity: 'internal' }]
+      ? [owner, { ...owner, principalId: 'u_tide_reader', role: 'reader' }]
       : [owner],
     ownerId: principalId,
-    defaultSensitivity: 'internal',
     createdAt,
     updatedAt: ago(15),
     headSequence: sequence,

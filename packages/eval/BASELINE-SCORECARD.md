@@ -1,5 +1,7 @@
 # Vellum recall scorecard
 
+> These figures predate the removal of sensitivity labels. The five isolation cases that used labels inside the main space now use a sibling space or another tenant, so the corpus hashes below differ from current runs. The current hashes are in `baselines/`.
+
 **At 5,000 documents, Recall@10 rose from 69.7% to 93.1%.** All ten current settings ranked first. All ten attack canaries appeared inside intact search snippet fences. The largest change-feed reply fell from 441,114 to 28,504 bytes. No protected data surfaced.
 
 The confidence rule recommended abstention on all ten unanswerable searches and **16 of 90 answerable searches**. A shared name still requires disambiguation. A partial match still needs verification.
@@ -68,7 +70,7 @@ The feed now defaults to 50 items across all kinds and caps requests at 200. It 
 
 ## Reproduction and limits
 
-The [medium](baselines/medium.json) and [large](baselines/large.json) files store the new comparison metrics at the top level, with the base rerun in `before`. The old baselines were recorded on `34267db` and reproduced at `692528f`. The [suite guide](README.md) describes setup. After building the workspaces and eval, run these commands from the repository root.
+The [medium](baselines/medium.json) and [large](baselines/large.json) files store the new comparison metrics at the top level, with the base rerun in `before`. The top-level metrics were recorded again after sensitivity labels were removed. Recall and MRR did not change. `before` keeps the original rerun on the older corpus. The old baselines were recorded on `34267db` and reproduced at `692528f`. The [suite guide](README.md) describes setup. After building the workspaces and eval, run these commands from the repository root.
 
 ```sh
 node packages/eval/dist/cli.js --scale medium --baseline packages/eval/baselines/medium.json

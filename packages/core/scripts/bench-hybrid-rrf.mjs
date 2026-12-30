@@ -15,30 +15,30 @@ const passes = 6;
 const why = 'Local paired retrieval benchmark';
 const reader = {
   tenantId: 'eval-tenant', principalId: 'worker', displayName: 'Recall worker', connectionId: 'eval-client',
-  allowedSpaces: [MAIN], maxSensitivity: 'internal', authMethod: 'api_token',
+  allowedSpaces: [MAIN], authMethod: 'api_token',
   scopes: ['read', 'read_sources', 'queue_read', 'queue_work', 'audit_read'],
 };
 function owner(partition = 'main') {
   return {
     ...reader, tenantId: partition === 'otherTenant' ? 'eval-other' : reader.tenantId,
     principalId: 'owner', connectionId: 'fixture-loader', allowedSpaces: [partition === 'sibling' ? RESTRICTED : MAIN],
-    maxSensitivity: 'embargoed', trustedDirectAdd: true, scopes: ['admin'],
+    trustedDirectAdd: true, scopes: ['admin'],
   };
 }
 const search = (store, mode, query) => store.search(reader, MAIN, query, { mode, kinds: ['source'], limit: 10 });
 const unhighlight = text => text.replaceAll('[', '').replaceAll(']', '');
 
 // Eval's MCP harness keeps its store private. Mirror the write sequence through
-// the public API, including separate jobs so classifications cannot mix.
+// the public API, including separate jobs per source.
 async function seed(store, { documents, questions }) {
   const createdAt = '2022-01-01T00:00:00.000Z';
   for (const partition of ['main', 'sibling', 'otherTenant']) {
     const p = owner(partition), [spaceId] = p.allowedSpaces;
     await store.upsertSpace({
       tenantId: p.tenantId, spaceId, name: spaceId, ownerId: 'owner', visibility: 'private',
-      defaultSensitivity: 'internal', headSequence: 0, indexSequence: 0, createdAt, updatedAt: createdAt,
-      members: [p, reader].map(({ principalId, maxSensitivity }) =>
-        ({ principalId, role: principalId, maxSensitivity, addedAt: createdAt, addedBy: 'owner' })),
+      headSequence: 0, indexSequence: 0, createdAt, updatedAt: createdAt,
+      members: [p, reader].map(({ principalId }) =>
+        ({ principalId, role: principalId, addedAt: createdAt, addedBy: 'owner' })),
     });
   }
   const sources = new Map(), claims = new Map(), visible = new Set();
@@ -46,14 +46,14 @@ async function seed(store, { documents, questions }) {
   for (const recent of [false, true]) for (const d of documents) {
     if (!!d.recent !== recent) continue;
     const p = owner(d.partition);
-    const input = { spaceId: p.allowedSpaces[0], why, sensitivity: d.sensitivity, title: d.title, kind: d.kind };
+    const input = { spaceId: p.allowedSpaces[0], why, title: d.title, kind: d.kind };
     const scan = d.file?.startsWith('scan');
     const { source } = d.file
       ? await store.addFileSource(p, { ...input, ...binary(d), autoEnqueue: scan })
       : await store.addSource(p, { ...input, content: d.text, autoEnqueueExtract: false });
     if (d.file) assert.equal(source.extractionStatus, scan ? 'needs_ocr' : 'ready');
     sources.set(d.id, source);
-    if (source.tenantId === reader.tenantId && source.spaceId === MAIN && source.sensitivity === 'internal')
+    if (source.tenantId === reader.tenantId && source.spaceId === MAIN)
       visible.add(source.id);
   }
   async function commit(d, result) {
@@ -138,7 +138,6 @@ async function run(scale, store) {
         await assert.rejects(store.search(reader, RESTRICTED, query, { mode }), /denied/);
       const check = await store.search(reader, MAIN, query, { mode });
       assert.equal(check.totalMatched, 0, 'Isolation query returned data');
-      if (probe.partition === 'main') assert(check.withheldCount > 0);
     }
   }
   // One unmeasured warmup, then alternate which mode goes first. Keep

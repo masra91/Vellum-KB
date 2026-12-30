@@ -2,7 +2,7 @@ import {
   ConnectionError, connectionReason, isGlobalAudit, normalizeSpacePermissions, principalForSpace, requireConnectionManager,
   newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError,
   changesPage, cursorScope, entityCandidates, evidenceContext, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming,
-  citationResult, entityConnections, graphView, hasScope as can, proposedDirective, uploadedSource,
+  citationResult, entityConnections, graphView, hasScope as can, proposedDirective, uploadedSource, withoutLegacyLabels,
 } from '@vellum/core';
 import type {
   SpaceStore,
@@ -45,13 +45,11 @@ import {
   immutable,
   members,
   publicSpace,
-  rank,
   retry,
   segment,
   status,
   system,
   Tx,
-  validLabel,
   type Storage,
 } from './storage.js';
 import { buildSafeContentDisposition, prepareFileUpload } from './fileExtraction.js';
@@ -78,15 +76,7 @@ const why = (v: string) => {
   check(typeof v === 'string' && v.trim() && v.length <= 2048, 'A reason is required');
   return v;
 };
-function filtered<K extends 'source' | 'entity' | 'claim'>(tx: Tx, k: K) {
-  const rows = tx.all(k);
-  const withheldCount = tx.count(k, true) - rows.length;
-  if (withheldCount) tx.seen.withheldCount = withheldCount;
-  return { rows, withheldCount };
-}
 function auditRows(tx: Tx) {
-  // Free text reasons and self reports may mention any record in the space.
-  if (tx.ceiling !== 3) return [];
   return tx
     .all('audit')
     .sort((a, b) => b.sequence - a.sequence || b.ts.localeCompare(a.ts) || b.id.localeCompare(a.id));
@@ -153,16 +143,15 @@ export class AzureSpaceStore implements SpaceStore {
   async createSpaceIfMissing(space: SpaceRecord) {
     return this.upsertSpace(space, true);
   }
-  async upsertSpace(space: SpaceRecord, onlyCreate = false) {
+  async upsertSpace(input: SpaceRecord, onlyCreate = false) {
+    const space = withoutLegacyLabels(input);
     await retry(async () => {
       const t = new Tx(this.db, space.tenantId, space.spaceId, system);
       const exists = await t.open();
       if (onlyCreate && exists) return;
       check(
         space.members.some((m) => m.principalId === space.ownerId && m.role === 'owner') &&
-          new Set(space.members.map((m) => m.principalId)).size === space.members.length &&
-          space.members.every((m) => validLabel(m.maxSensitivity)) &&
-          validLabel(space.defaultSensitivity),
+          new Set(space.members.map((m) => m.principalId)).size === space.members.length,
         'Invalid membership',
       );
       t.head = {
@@ -256,12 +245,9 @@ export class AzureSpaceStore implements SpaceStore {
           rowKey: 'audit!' + audit.id,
           data: JSON.stringify(audit),
           sequence: 0,
-          sensitivity: 'embargoed',
         });
         return audit;
       }
-      // Unknown actor and denial details are visible only to a fully cleared owner.
-      t.level = 'embargoed';
       return t.finish(entry.action, why(entry.why), { explicit: entry });
     });
   }
@@ -331,8 +317,6 @@ export class AzureSpaceStore implements SpaceStore {
     const reserve = this.budget(p);
     return this.run(p, x.spaceId, 'kb.source.add', x.why, 'add_source', [], async (t) =>
       t.replay('kb.source.add', x.idempotencyKey, x, async () => {
-        const sensitivity = x.sensitivity ?? t.head.defaultSensitivity;
-        check(validLabel(sensitivity) && rank(sensitivity) <= t.ceiling, 'Access denied');
         const byteLength = Buffer.byteLength(x.content);
         check(x.content.trim() && byteLength <= 8 * 1024 * 1024, 'Invalid source length');
         const i = id(),
@@ -340,14 +324,13 @@ export class AzureSpaceStore implements SpaceStore {
         for (const ref of [x.supersedesSourceId, x.supersededBySourceId])
           if (ref) await t.loadSource(ref);
         const source: SourceRecord = {
-          ...sourceTiming(x, sensitivity, ref => t.visibleSource(ref)),
+          ...sourceTiming(x, ref => t.visibleSource(ref)),
           tenantId: p.tenantId,
           spaceId: x.spaceId,
           id: i,
           title: x.title,
           origin: x.origin ?? 'direct',
           kind: x.kind ?? 'note',
-          sensitivity,
           status: p.trustedDirectAdd ? 'accepted' : 'pending_review',
           authoredByAgent: x.authoredByAgent ?? p.authMethod === 'api_token',
           addedBy: p.principalId,
@@ -360,7 +343,7 @@ export class AzureSpaceStore implements SpaceStore {
           idempotencyKey: x.idempotencyKey,
         };
         t.bump();
-        t.put('source', i, source, sensitivity);
+        t.put('source', i, source);
         const workItemId = submitSource(t, source, x.why, x.autoEnqueueExtract)?.id;
         await reserve();
         await immutable(t.db.container, blobRef, Buffer.from(x.content));
@@ -383,20 +366,18 @@ export class AzureSpaceStore implements SpaceStore {
         x.idempotencyKey,
         { ...x, sha256 },
         async () => {
-          const sensitivity = x.sensitivity ?? t.head.defaultSensitivity;
-          check(validLabel(sensitivity) && rank(sensitivity) <= t.ceiling, 'Access denied');
           const extracted = extract();
           const i = id(),
             base = t.prefix + 'sources/' + i + '/';
           text = extracted.text;
           const source = compactPages(uploadedSource(p, x, file, extracted, {
-            tenantId: t.tenantId, spaceId: t.spaceId, id: i, createdAt: t.now, sensitivity,
+            tenantId: t.tenantId, spaceId: t.spaceId, id: i, createdAt: t.now,
             title: x.title?.trim() || filename, authoredByAgent: x.authoredByAgent ?? p.authMethod === 'api_token',
             blobRef: base + 'original', textBlobRef: extracted.status === 'ready' ? base + 'text.txt' : undefined,
             preview: text.slice(0, 400),
           }), text);
           t.bump();
-          t.put('source', i, source, sensitivity, source.textBlobRef ? { textHash: digest(text) } : undefined);
+          t.put('source', i, source, source.textBlobRef ? { textHash: digest(text) } : undefined);
           const item = submitSource(t, source, x.why, x.autoEnqueue);
           await reserve();
           await immutable(t.db.container, source.blobRef, bytes, mimeType);
@@ -428,7 +409,6 @@ export class AzureSpaceStore implements SpaceStore {
     return this.run(p, s, 'kb.source.download_file', reason, 'read_sources', [], async (t) => {
       const source = await t.loadSource(i);
       if (!source || source.status === 'blocked' || source.status === 'deleted') {
-        t.level = 'embargoed';
         t.outcome = 'rejected';
         return null;
       }
@@ -450,9 +430,7 @@ export class AzureSpaceStore implements SpaceStore {
   }
   listSources(p: Principal, s: string) {
     return this.run(p, s, 'kb.source.read_passage', 'List sources', 'read', ['source'], async (t, p) => {
-      const { rows, withheldCount } = filtered(t, 'source');
-      const sources = await t.sourceViews(rows, can(p, 'read_sources'));
-      return { sources, withheldCount };
+      return { sources: await t.sourceViews(t.all('source'), can(p, 'read_sources')) };
     });
   }
   getSource(p: Principal, s: string, i: string) {
@@ -469,7 +447,7 @@ export class AzureSpaceStore implements SpaceStore {
       if (!source) return null;
       const { start, length, ...passage } = sourcePassage(await t.raw(source), i, q);
       t.seen = { start, length };
-      return { sourceId: i, title: source.title, sensitivity: source.sensitivity, ...passage };
+      return { sourceId: i, title: source.title, ...passage };
     });
   }
   search(p: Principal, s: string, q: string, o: SearchOptions = {}) {
@@ -478,15 +456,13 @@ export class AzureSpaceStore implements SpaceStore {
       const sources = can(p, 'read_sources');
       if (o.mode === 'hybrid_rrf' && sources) kinds.push('link');
       await t.loadSince(t.head.indexHash ? t.head.indexSequence : undefined, ...kinds);
-      const result = await searchIndex(t, q, o, sources);
-      t.seen.withheldCount = result.withheldCount;
-      return result;
+      return searchIndex(t, q, o, sources);
     });
   }
   evidence(p: Principal, s: string, q: string, o: { limit?: number; why?: string } = {}) {
     return this.run(p, s, 'kb.evidence', o.why ?? 'Retrieve evidence', 'read', knowledge, async (t, p) => {
       const canReadSources = can(p, 'read_sources');
-      const { hits, withheldCount, hasStrongEvidence, abstentionRecommended, abstentionReason } =
+      const { hits, hasStrongEvidence, abstentionRecommended, abstentionReason } =
         await searchIndex(t, q, { limit: o.limit, kinds: ['claim'] });
       const claims: EvidenceBundle['claims'] = [];
       for (const h of hits) {
@@ -508,31 +484,24 @@ export class AzureSpaceStore implements SpaceStore {
           quotes,
         });
       }
-      return { spaceId: s, query: q, claims, withheldCount, hasStrongEvidence, abstentionRecommended, abstentionReason };
+      return { spaceId: s, query: q, claims, hasStrongEvidence, abstentionRecommended, abstentionReason };
     });
   }
   listEntities(p: Principal, s: string) {
-    return this.run(p, s, 'kb.entity.read', 'List entities', 'read', ['entity'], async (t) => {
-      const { rows, withheldCount } = filtered(t, 'entity');
-      return { entities: rows, withheldCount };
-    });
+    return this.run(p, s, 'kb.entity.read', 'List entities', 'read', ['entity'], async (t) => ({ entities: t.all('entity') }));
   }
   listClaims(
     p: Principal,
     s: string,
     o: { entityId?: string; reviewState?: ClaimRecord['reviewState'] } = {},
   ) {
-    return this.run(p, s, 'kb.entity.read', 'List claims', 'read', ['claim'], async (t) => {
-      const { rows, withheldCount } = filtered(t, 'claim');
-      return {
-        claims: rows.filter(
-          (c) =>
-            (!o.entityId || c.subjectEntityId === o.entityId) &&
-            (!o.reviewState || o.reviewState === c.reviewState),
-        ),
-        withheldCount,
-      };
-    });
+    return this.run(p, s, 'kb.entity.read', 'List claims', 'read', ['claim'], async (t) => ({
+      claims: t.all('claim').filter(
+        (c) =>
+          (!o.entityId || c.subjectEntityId === o.entityId) &&
+          (!o.reviewState || o.reviewState === c.reviewState),
+      ),
+    }));
   }
   getEntity(p: Principal, s: string, i: string, reason = 'Read entity') {
     return this.run(p, s, 'kb.entity.read', reason, 'read', ['entity', 'claim', 'link'], async (t) => {
@@ -554,19 +523,16 @@ export class AzureSpaceStore implements SpaceStore {
     });
   }
   getGraph(p: Principal, s: string) {
-    return this.run(p, s, 'kb.connections.read', 'View graph', 'read', ['entity', 'claim', 'link'], async t => {
-      const { rows, withheldCount } = filtered(t, 'entity');
-      const links = t.all('link');
-      return graphView(s, rows, t.all('claim'), links, withheldCount + t.count('link', true) - links.length);
-    });
+    return this.run(p, s, 'kb.connections.read', 'View graph', 'read', ['entity', 'claim', 'link'], async t =>
+      graphView(s, t.all('entity'), t.all('claim'), t.all('link')));
   }
   listChanges(p: Principal, s: string, since: string, options: string | ChangesOptions = {}) {
     const opts = typeof options === 'string' ? { why: options } : options;
     return this.run(p, s, 'kb.changes.read', opts.why ?? 'List changes', 'read', [], async (t, p) => {
       const kinds = new Set(opts.kinds ?? [...knowledge, 'audit'] as const);
-      if (!canAudit(t, p) || t.ceiling !== 3) kinds.delete('audit');
+      if (!canAudit(t, p)) kinds.delete('audit');
       await t.load(...kinds);
-      return changesPage(cursorScope(p, s, t.head.headSequence, t.ceiling), since, opts, {
+      return changesPage(cursorScope(p, s, t.head.headSequence), since, opts, {
         sources: t.all('source'), entities: t.all('entity'), claims: t.all('claim'), auditEntries: t.all('audit'),
       }, can(p, 'read_sources'));
     });
@@ -671,11 +637,11 @@ export class AzureSpaceStore implements SpaceStore {
         } else if (r.kind === 'contradiction' && optionId === 'dispute') {
           const c = t.get('claim', i);
           if (c && c.workItemId === r.workItemId)
-            t.put('claim', i, { ...c, updatedAt: t.now, reviewState: 'disputed' }, c.sensitivity);
+            t.put('claim', i, { ...c, updatedAt: t.now, reviewState: 'disputed' });
         }
         if (
           r.workItemId &&
-          !t.all('review', true).some((other) => other.workItemId === r.workItemId && other.status === 'open')
+          !t.all('review').some((other) => other.workItemId === r.workItemId && other.status === 'open')
         ) {
           const w = t.get('work', r.workItemId);
           if (w?.status === 'needs_review') {
@@ -824,7 +790,7 @@ export class AzureSpaceStore implements SpaceStore {
     return this.run(p, s, 'kb.changes.read', 'View space overview', 'read', [], async (t, p) => {
       const kinds: Kinds = [...knowledge, 'link', 'review'];
       if (can(p, 'queue_read') || can(p, 'queue_work')) kinds.push('work');
-      const includeAudit = canAudit(t, p) && t.ceiling === 3;
+      const includeAudit = canAudit(t, p);
       if (includeAudit) kinds.push('audit');
       await t.load(...kinds);
       const audit = includeAudit ? auditRows(t) : [];

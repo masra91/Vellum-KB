@@ -136,7 +136,6 @@ export function createAzureAuthResolver(options: AuthOptions) {
       displayName: String(claims.displayName),
       scopes: [...sessionScopes],
       allowedSpaces: ['*'],
-      maxSensitivity: 'embargoed',
       trustedDirectAdd: true,
     };
     return { principal, csrf: claims.csrf, revocationKey, expires: claims.exp! * 1000 };
@@ -186,7 +185,6 @@ export function createAzureAuthResolver(options: AuthOptions) {
                 spacePermissions,
                 scopes: unionScopesFromPermissions(spacePermissions),
                 allowedSpaces: allowedSpacesFromPermissions(spacePermissions),
-                maxSensitivity: 'internal',
                 trustedDirectAdd: false,
               },
             };

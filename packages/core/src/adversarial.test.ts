@@ -37,7 +37,7 @@ it('prefers a later literal quote over an earlier whitespace-normalized match', 
 });
 
 it.each([-1, 0.5, 3, NaN, Infinity])('rejects invalid parent depth %s even with no children', (depth) => {
-  expect(() => validateCommitResult({}, new Map(), 'internal', depth)).toThrow(/depth/i);
+  expect(() => validateCommitResult({}, new Map(), depth)).toThrow(/depth/i);
 });
 
 describe('partition custody', () => {
@@ -56,10 +56,10 @@ describe('partition custody', () => {
     for (const tenantId of ['t_alpha', 't_beta']) {
       await store.upsertSpace({
         tenantId, spaceId, name: 'Field lab', ownerId: owner.principalId, visibility: 'shared',
-        defaultSensitivity: 'internal', headSequence: 0, indexSequence: 0, createdAt: instant, updatedAt: instant,
+        headSequence: 0, indexSequence: 0, createdAt: instant, updatedAt: instant,
         members: [owner, worker].map(({ principalId }) => ({
           principalId, role: principalId === owner.principalId ? 'owner' : 'worker',
-          maxSensitivity: 'embargoed', addedAt: instant, addedBy: owner.principalId,
+          addedAt: instant, addedBy: owner.principalId,
         })),
       });
     }
@@ -93,18 +93,15 @@ describe('partition custody', () => {
     expect(await store.addSource(owner, input)).toMatchObject({ ...retry, idempotentReplay: true });
   });
 
-  it('renders only the matching visible source on each page even when a hidden row matches first', async () => {
-    const reader: PrincipalContext = { ...owner, maxSensitivity: 'internal' };
-    await store.addSource(owner, { ...sourceInput, content: 'Tide secret', sensitivity: 'confidential' });
+  it('renders only the matching source on each page', async () => {
     const expected = new Map<string, string>();
     for (const word of ['morning', 'evening']) {
       const { source } = await store.addSource(owner, { ...sourceInput, content: 'Tide ' + word });
       expected.set(source.id, word);
     }
-    const first = await store.search(reader, spaceId, 'tide', { limit: 1 });
-    const second = await store.search(reader, spaceId, 'tide', { limit: 1, cursor: first.nextCursor });
+    const first = await store.search(owner, spaceId, 'tide', { limit: 1 });
+    const second = await store.search(owner, spaceId, 'tide', { limit: 1, cursor: first.nextCursor });
     for (const page of [first, second]) {
-      expect(page.withheldCount).toBe(1);
       const [hit] = page.hits;
       expect(hit!.snippet).toBe(fenceUntrustedSource('[Tide] ' + expected.get(hit!.id), hit!.id));
       expected.delete(hit!.id);
@@ -120,7 +117,7 @@ describe('partition custody', () => {
         claims: [{ subjectEntityId: 'e', statement: 'Tide', confidence: 1, status: 'fact', quotes }],
       };
       const rows = new Map([[source.id, { source: record, rawContent: sourceInput.content }]]);
-      validateCommitResult(result, rows, 'internal', 0);
+      validateCommitResult(result, rows, 0);
     }
     expect(() => validate([citation])).not.toThrow();
     expect(() => validate([])).toThrow(/quote/i);
@@ -191,16 +188,6 @@ describe('partition custody', () => {
     expect((await store.queryAudit(owner, { spaceId, action: 'auth.denied' })).totalMatched).toBe(3);
     expect((await store.resolveReview(owner, resolution)).review.status).toBe('resolved');
     expect((await store.requeueDeadLetter(owner, spaceId, workItem.id, why)).workItem.status).toBe('queued');
-  });
-
-  it('skips higher-priority restricted work without modifying it or exposing fenced inputs', async () => {
-    const { source } = await store.addSource(owner, { ...sourceInput, sensitivity: 'embargoed' });
-    const secret = await store.enqueueWork(owner, { ...task, inputRefs: [source.id], priority: 10 });
-    const visible = await store.enqueueWork(owner, task);
-    const reader = { ...worker, maxSensitivity: 'internal' as const };
-    expect((await store.claimWork(reader, { spaceId }))?.workItem.id).toBe(visible.workItem.id);
-    expect(await store.claimWork(reader, { spaceId })).toBeNull();
-    expect((await store.listWorkItems(owner, spaceId, 'queued'))[0]).toEqual(secret.workItem);
   });
 
   it('keeps server observations independent from the caller and deep-copies every audit view', async () => {

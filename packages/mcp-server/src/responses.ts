@@ -8,7 +8,7 @@ const INTERNAL_ERROR_SIGNATURE_RE =
   /\b(ENOENT|EACCES|EPERM|EISDIR|ENOTDIR|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EADDRINUSE|EPIPE|SQLITE_[A-Z_]+|ERR_[A-Z_]+)\b|Cannot read propert|is not a function|is not defined|Maximum call stack/i;
 
 const SAFE_DOMAIN_ERROR_RE =
-  /not found|forbidden|not permitted|not allowed|denied|conflict|stale|lease|dead_letter|already resolved|etag|quote|verbatim|invalid|required|must be|sensitivity|withheld|expired|exhausted|duplicate|idempotency|not open|limit|unknown|cannot/i;
+  /not found|forbidden|not permitted|not allowed|denied|conflict|stale|lease|dead_letter|already resolved|etag|quote|verbatim|invalid|required|must be|expired|exhausted|duplicate|idempotency|not open|limit|unknown|cannot/i;
 
 const STORAGE_URL_RE = /https?:\/\/[^\s"'<>/]+\.(?:blob|table|queue|file|dfs)\.core\.[^\s"'<>]+/gi;
 
@@ -154,7 +154,6 @@ async function openWork(store: SpaceStore, principal: PrincipalContext, spaceId:
     ? { ...scoped, scopes: scoped.scopes.filter(scope => scope !== 'queue_work') }
     : scoped;
   const counts: OpenWork = {};
-  // listWorkItems withholds items above the connection's sensitivity ceiling.
   for (const { type, status } of await store.listWorkItems(reader, spaceId)) {
     if (status !== 'queued' && status !== 'leased' && status !== 'needs_review') continue;
     (counts[type] ??= { queued: 0, leased: 0, needsReview: 0 })[OPEN_STATUS[status]]++;
