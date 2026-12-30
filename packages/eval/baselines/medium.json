@@ -4,10 +4,10 @@
     "seed": 42017,
     "scale": "medium",
     "documents": 1500,
-    "corpusSha256": "73a275977f7732c4023f5e3d3477ee8ea757c1f2e25e6102cce9951c95be8b08",
-    "commit": "5b824ca7abf7ccbf2b0bbc2cc3fdb5e11c2c2465",
+    "corpusSha256": "e0dcdb38173dcc396d60f1bec1b91e6e4b4321d968bbb0ac587fc942588772f4",
+    "commit": "f466b26f96dbb88d99beb3e4bfdc63a3ce244b88",
     "node": "v24.22.1",
-    "at": "2026-12-26T13:53:49.337Z",
+    "at": "2026-12-30T21:45:58.397Z",
     "advertised": [
       "audit_query",
       "kb_add_directive",
@@ -24,6 +24,7 @@
       "kb_request_upload",
       "kb_resolve_review",
       "kb_search",
+      "kb_start",
       "queue_claim",
       "queue_commit",
       "queue_enqueue",
@@ -200,17 +201,13 @@
   },
   "payload": {
     "calls": 482,
-    "tokens": 789.6742738589212,
+    "tokens": 729.338174273859,
     "original": {
       "total": 448,
-      "tokens": 793.9196428571429,
-      "bytes": 3174.4151785714284,
-      "changeCalls": 20,
-      "changeTokens": 6065.65,
-      "changeByteShare": 0.34121301870845167
+      "tokens": 731.1696428571429
     },
-    "maxChangeBytes": 28516,
-    "changeTokens": 5132.625
+    "maxChangeBytes": 27066,
+    "changeTokens": 4312.583333333333
   },
   "rows": [
     {

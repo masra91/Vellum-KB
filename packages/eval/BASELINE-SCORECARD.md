@@ -70,7 +70,7 @@ The feed now defaults to 50 items across all kinds and caps requests at 200. It 
 
 ## Reproduction and limits
 
-The [medium](baselines/medium.json) and [large](baselines/large.json) files store the new comparison metrics at the top level, with the base rerun in `before`. The old baselines were recorded on `34267db` and reproduced at `692528f`. The [suite guide](README.md) describes setup. After building the workspaces and eval, run these commands from the repository root.
+The [medium](baselines/medium.json) and [large](baselines/large.json) files store the new comparison metrics at the top level, with the base rerun in `before`. The top-level metrics were recorded again after sensitivity labels were removed. Recall and MRR did not change. `before` keeps the original rerun on the older corpus. The old baselines were recorded on `34267db` and reproduced at `692528f`. The [suite guide](README.md) describes setup. After building the workspaces and eval, run these commands from the repository root.
 
 ```sh
 node packages/eval/dist/cli.js --scale medium --baseline packages/eval/baselines/medium.json
