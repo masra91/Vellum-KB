@@ -620,7 +620,9 @@ describe('@vellum/mcp-server live HTTP integration', () => {
 
       const status = await callMcpTool<{ stats: QueueStats }>(WORKER_TOKEN, 'queue_status');
       expect(status.isError).toBe(false);
-      expect(status.data.stats.done).toBeGreaterThanOrEqual(1);
+      // The seed source already has a claim the owner reviewed, so reading it again asks about that claim.
+      expect(committed.data.raisedReviewIds).toHaveLength(1);
+      expect(status.data.stats.needsReview).toBeGreaterThanOrEqual(1);
       expect(status.data.stats.queued).toBeGreaterThanOrEqual(1);
 
       // 3. Audit query

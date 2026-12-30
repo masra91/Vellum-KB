@@ -247,7 +247,14 @@ export interface ClaimQuote {
   endOffset?: number;
 }
 
-export interface ClaimRecord {
+/** Set when a later reading of the same source replaced a record. The record itself stays readable by ID. */
+export interface Supersession {
+  supersededAt?: string;
+  /** The job whose results replaced this record. */
+  supersededByWorkItemId?: string;
+}
+
+export interface ClaimRecord extends Supersession {
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -260,13 +267,15 @@ export interface ClaimRecord {
   derivedFrom: string[]; // source IDs
   relatedEntityIds: string[];
   contradictsClaimIds?: string[];
+  /** Claims that now state this fact or cite the same quote. Empty when the new reading has no counterpart. */
+  replacedByClaimIds?: string[];
   createdByConnection: string;
   workItemId?: string;
   createdAt: string;
   updatedAt: string;
 }
 
-export interface LinkRecord {
+export interface LinkRecord extends Supersession {
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -276,7 +285,9 @@ export interface LinkRecord {
   reason: string;
   sourceIds: string[];
   confidence: number;
-  reviewState: 'unreviewed' | 'reviewed';
+  reviewState: 'unreviewed' | 'reviewed' | 'superseded';
+  /** Links that now record this relation. Empty when the new reading has no counterpart. */
+  replacedByLinkIds?: string[];
   createdAt: string;
 }
 
@@ -874,6 +885,12 @@ export interface ResolveReviewInput {
   why: string;
 }
 
+export interface ListClaimsOptions {
+  entityId?: string;
+  reviewState?: ClaimRecord['reviewState'];
+  includeSuperseded?: boolean;
+}
+
 export interface SpaceStore {
   createSpace(principal: PrincipalContext, input: CreateSpaceInput): Promise<SpaceRecord>;
   // Spaces & ACL
@@ -908,7 +925,11 @@ export interface SpaceStore {
   evidence(principal: PrincipalContext, spaceId: SpaceId, query: string, opts?: { limit?: number; why?: string }): Promise<EvidenceBundle>;
   getEntity(principal: PrincipalContext, spaceId: SpaceId, entityIdOrName: string, why?: string): Promise<EntityLookup | null>;
   listEntities(principal: PrincipalContext, spaceId: SpaceId): Promise<{ entities: EntityRecord[] }>;
-  listClaims(principal: PrincipalContext, spaceId: SpaceId, opts?: { entityId?: string; reviewState?: ClaimRecord['reviewState'] }): Promise<{ claims: ClaimRecord[] }>;
+  /** Omits superseded claims unless `includeSuperseded` is set or `reviewState` asks for them. */
+  listClaims(principal: PrincipalContext, spaceId: SpaceId, opts?: ListClaimsOptions): Promise<{ claims: ClaimRecord[] }>;
+  /** Reads one record by ID, including a superseded one and what replaced it. */
+  getClaim?(principal: PrincipalContext, spaceId: SpaceId, claimId: string, why?: string): Promise<ClaimRecord | null>;
+  getLink?(principal: PrincipalContext, spaceId: SpaceId, linkId: string, why?: string): Promise<LinkRecord | null>;
   getConnections(principal: PrincipalContext, spaceId: SpaceId, entityId: string, why?: string): Promise<{ incoming: LinkRecord[]; outgoing: LinkRecord[] }>;
   getGraph(principal: PrincipalContext, spaceId: SpaceId): Promise<GraphResponse>;
   listChanges(principal: PrincipalContext, spaceId: SpaceId, since: string, options?: string | ChangesOptions): Promise<ChangesPage>;

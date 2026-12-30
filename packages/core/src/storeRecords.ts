@@ -1,8 +1,8 @@
 import type {
   AddDirectiveInput, CitationCheckResult, CitationRef, ClaimRecord, ConnectionScope, DirectiveRecord,
   EnqueueWorkInput, EntityRecord, GraphResponse,
-  LinkRecord, PrincipalContext, QueueStats, SpaceRecord, WorkCommitClaimInput,
-  WorkCommitEntityInput, WorkItem, WorkItemStatus,
+  LinkRecord, ListClaimsOptions, PrincipalContext, QueueStats, ReviewRecord, SpaceRecord, Supersession,
+  WorkCommitClaimInput, WorkCommitEntityInput, WorkCommitLinkInput, WorkCommitReviewInput, WorkItem, WorkItemStatus,
 } from './contracts.js';
 import { payloadSha256, verifyQuoteInSource } from './validators.js';
 
@@ -10,17 +10,32 @@ export function hasScope(p: PrincipalContext, scope: ConnectionScope) {
   return p.scopes.includes('admin') || p.scopes.includes(scope);
 }
 
+/** A later review decision may rewrite the state of a replaced claim. It stays replaced. */
+export function isSuperseded(record: Supersession & { reviewState?: string }) {
+  return record.reviewState === 'superseded' || !!record.supersededAt;
+}
+
+export function matchesClaim(claim: ClaimRecord, { entityId, reviewState, includeSuperseded }: ListClaimsOptions) {
+  const superseded = isSuperseded(claim);
+  return (!entityId || claim.subjectEntityId === entityId) &&
+    (!reviewState || (superseded ? 'superseded' : claim.reviewState) === reviewState) &&
+    (!superseded || !!includeSuperseded || reviewState === 'superseded');
+}
+
 /** Both adapters supply only the rows their own partition and membership checks allow. */
 export function graphView(
   spaceId: string, entities: EntityRecord[], claims: Iterable<ClaimRecord>, links: Iterable<LinkRecord>,
 ): GraphResponse {
   const counts = new Map<string, number>();
-  for (const { subjectEntityId: id } of claims) counts.set(id, (counts.get(id) ?? 0) + 1);
+  for (const claim of claims) {
+    const id = claim.subjectEntityId;
+    if (!isSuperseded(claim)) counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
   const nodes = entities.map(({ id, kind, name, summary, tags, confidence, reviewState, derivedFrom }) => ({
     id, kind, name, summary, tags, confidence, reviewState,
     claimCount: counts.get(id) ?? 0, sourceCount: derivedFrom.length,
   }));
-  const edges = Array.from(links, ({ id, fromEntityId: from, toEntityId: to, relation, reason, confidence }) =>
+  const edges = [...links].filter(link => !isSuperseded(link)).map(({ id, fromEntityId: from, toEntityId: to, relation, reason, confidence }) =>
     ({ id, from, to, relation, reason, confidence }));
   return { spaceId, nodes, edges };
 }
@@ -28,6 +43,7 @@ export function graphView(
 export function entityConnections(entityId: string, visible: Iterable<LinkRecord>) {
   const incoming: LinkRecord[] = [], outgoing: LinkRecord[] = [];
   for (const link of visible) {
+    if (isSuperseded(link)) continue;
     if (link.toEntityId === entityId) incoming.push(link);
     if (link.fromEntityId === entityId) outgoing.push(link);
   }
@@ -159,4 +175,128 @@ export function committedClaim(
     workItemId, createdByConnection, createdAt: stamp.updatedAt, reviewState: 'unreviewed',
     derivedFrom: [...new Set(quotes.map(q => q.sourceId))],
   };
+}
+
+// ---------------------------------------------------------------------------
+// Repeated readings of one source. Both stores apply exactly these rules.
+// ---------------------------------------------------------------------------
+
+type Fact = ClaimRecord | LinkRecord;
+const recordSources = (record: Fact) => new Set('quotes' in record
+  ? [...(record.derivedFrom ?? []), ...record.quotes.map(q => q.sourceId)] : record.sourceIds);
+
+/**
+ * The sources a commit reads again: the job's own inputs that its new claims or links cite.
+ * A result without facts about a source is not a new reading of it, so it retires nothing.
+ */
+export function rereadSources(
+  { type, inputRefs }: Pick<WorkItem, 'type' | 'inputRefs'>,
+  claims: readonly WorkCommitClaimInput[], links: readonly WorkCommitLinkInput[],
+): string[] {
+  if (type !== 'extract_source' && type !== 'reprocess_source') return [];
+  const cited = new Set([
+    ...claims.flatMap(c => c.quotes.map(q => q.sourceId)), ...links.flatMap(l => l.sourceIds),
+  ]);
+  return [...new Set(inputRefs)].filter(id => cited.has(id));
+}
+
+/** Only unreviewed records that rest on a reread source alone are retired. The owner decides on the rest. */
+export function earlierReading<T extends Fact>(records: Iterable<T>, reread: readonly string[]) {
+  const retired: T[] = [], kept: T[] = [];
+  for (const record of records) {
+    if (isSuperseded(record)) continue;
+    const sources = recordSources(record);
+    if (!reread.some(id => sources.has(id))) continue;
+    // Links written before review states existed have none.
+    const reviewed = (record.reviewState ?? 'unreviewed') !== 'unreviewed';
+    (reviewed || sources.size > 1 ? kept : retired).push(record);
+  }
+  return { retired, kept };
+}
+
+const spaced = (text: string) => text.trim().replace(/\s+/g, ' ');
+const claimFact = (c: Pick<ClaimRecord, 'subjectEntityId' | 'statement' | 'status'>) =>
+  JSON.stringify([c.subjectEntityId, c.status, spaced(c.statement)]);
+const linkFact = (l: Pick<LinkRecord, 'fromEntityId' | 'toEntityId' | 'relation'>) =>
+  JSON.stringify([l.fromEntityId, l.toEntityId, spaced(l.relation)]);
+const within = (values: readonly string[] = [], known: ReadonlySet<string>) => values.every(v => known.has(v));
+
+/** A kept claim that already says everything a new one would. Saving the new one would only duplicate it. */
+export function restatedClaim(input: WorkCommitClaimInput, kept: readonly ClaimRecord[]) {
+  return kept.find(c => claimFact(c) === claimFact(input) &&
+    within(input.quotes.map(q => q.sourceId), recordSources(c)) &&
+    within(input.contradictsClaimIds, new Set(c.contradictsClaimIds)));
+}
+export function restatedLink(input: WorkCommitLinkInput, kept: readonly LinkRecord[]) {
+  return kept.find(l => linkFact(l) === linkFact(input) && within(input.sourceIds, recordSources(l)));
+}
+
+export interface ReadingStamp { at: string; workItemId: string }
+
+// Bound the pointers so that a retired record always still fits its storage row.
+const maxReplacements = 5;
+function counterparts<T extends Fact>(current: readonly T[], keys: (record: T) => string[]) {
+  const byKey = new Map<string, Set<string>>();
+  for (const record of current) for (const key of keys(record)) {
+    const ids = byKey.get(key) ?? new Set();
+    byKey.set(key, ids.add(record.id));
+  }
+  // Keys are in order of preference: the same fact first, then the same evidence.
+  return (record: T) => {
+    const ids = keys(record).map(key => byKey.get(key)).find(Boolean);
+    return [...ids ?? []].slice(0, maxReplacements);
+  };
+}
+
+/** `current` holds the new claims and the kept ones. */
+export function supersedeClaims(
+  retired: readonly ClaimRecord[], current: readonly ClaimRecord[], { at, workItemId }: ReadingStamp,
+): ClaimRecord[] {
+  const find = counterparts(current, c =>
+    [claimFact(c), ...c.quotes.map(q => JSON.stringify([q.sourceId, spaced(q.quote)]))]);
+  return retired.map(claim => ({
+    ...claim, reviewState: 'superseded', updatedAt: at, supersededAt: at, supersededByWorkItemId: workItemId,
+    replacedByClaimIds: find(claim),
+  }));
+}
+export function supersedeLinks(
+  retired: readonly LinkRecord[], current: readonly LinkRecord[], { at, workItemId }: ReadingStamp,
+): LinkRecord[] {
+  const find = counterparts(current, link => [linkFact(link)]);
+  return retired.map(link => ({
+    ...link, reviewState: 'superseded', supersededAt: at, supersededByWorkItemId: workItemId,
+    replacedByLinkIds: find(link),
+  }));
+}
+
+const rereadQuestion = 'A source was read again. Do these earlier records still stand?';
+
+/** Ask about kept records once. A question that is still open already covers its records. */
+export function rereadReviews(
+  claims: readonly ClaimRecord[], links: readonly LinkRecord[], reread: readonly string[],
+  reviews: Iterable<ReviewRecord>,
+): WorkCommitReviewInput[] {
+  const asked = new Set<string>();
+  for (const { status, question, subjectIds } of reviews)
+    if (status === 'open' && question === rereadQuestion) subjectIds.forEach(id => asked.add(id));
+  const pending = [
+    ...claims.map(({ id, statement }) => ({ id, text: statement })),
+    ...links.map(({ id, relation, reason }) => ({ id, text: relation + ': ' + reason })),
+  ].filter(({ id }) => !asked.has(id));
+  const result: WorkCommitReviewInput[] = [];
+  for (let i = 0; i < pending.length; i += 200) {
+    const part = pending.slice(i, i + 200);
+    const examples = part.slice(0, 10).map(({ text }) => '- ' + spaced(text).slice(0, 300));
+    if (part.length > examples.length) examples.push(`- and ${part.length - examples.length} more`);
+    result.push({
+      kind: 'disambiguation', question: rereadQuestion, subjectIds: part.map(({ id }) => id), sourceIds: [...reread],
+      detail: ['These records were reviewed or also cite another source, so the new reading left them unchanged.',
+        ...examples].join('\n'),
+      options: [
+        { id: 'keep', label: 'Keep the earlier records' },
+        { id: 'verify', label: 'Request verification' },
+      ],
+    });
+  }
+  return result;
 }

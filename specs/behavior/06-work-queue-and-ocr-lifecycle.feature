@@ -156,6 +156,30 @@ Feature: Work queue and OCR lifecycle
       | memory  |
       | Azure   |
 
+  Scenario Outline: Reading a source again replaces its earlier facts
+    Given a private library backed by <storage>
+    And a worker has recorded a claim and a connection from a source
+    When the same source is read two more times
+    Then readers find one copy of the claim and the connection
+    And the earlier claims are marked as replaced
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
+  Scenario Outline: Reading a source again leaves facts with other support to the owner
+    Given a private library backed by <storage>
+    And a worker has recorded a claim that quotes two sources
+    When one of those sources is read again with different results
+    Then readers still find the claim that quotes two sources
+    And the owner is asked whether that claim still stands
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
   Scenario: Broad sign-in permissions do not change what a role may do with the queue
     Given a private library backed by Azure
     And the owner queues a task
