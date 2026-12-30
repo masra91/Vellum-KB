@@ -111,7 +111,9 @@ export function startHereScenarios(createStore: () => SpaceStore) {
     const text = 'Herons nest beside the north pond.';
     const { source } = await store.addSource(owner, { spaceId, title: 'Heron survey', content: text, why });
     await store.addSource(owner, { spaceId, title: 'Sealed', content: 'Sealed notes', sensitivity: 'confidential', why });
-    for (let i = 0; i < 2; i++) await store.enqueueWork(owner, { spaceId, type: 'custom', inputRefs: [source.id], why });
+    for (const step of ['first', 'second']) {
+      await store.enqueueWork(owner, { spaceId, type: 'custom', inputRefs: [source.id], payload: { step }, why });
+    }
     await store.claimWork(owner, { spaceId, capabilities: ['custom'] });
     await store.addDirective(owner, { spaceId, targetId: source.id, kind: 'guidance', summary: 'Keep it', payload: {}, why });
     const settled = await store.addDirective(owner,

@@ -834,6 +834,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
         type: 'custom',
         inputRefs: [],
         maxAttempts: 1,
+        payload: { step: 'rest-requeue' },
         why: 'test rest requeue',
       });
       const dlqClaim = await store.claimWork(ownerPrincipal, {
