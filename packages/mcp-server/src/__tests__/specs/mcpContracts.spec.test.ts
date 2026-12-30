@@ -1,12 +1,13 @@
 import type { CallToolResult, ListToolsResult } from '@modelcontextprotocol/sdk/types.js';
 import { randomBytes } from 'node:crypto';
-import { afterEach, expect, onTestFinished, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { bindFeature } from '../../../../../specs/behavior/gherkin.js';
 import { createAzureAuthResolver } from '../../../../azure-store/src/auth/authResolver.js';
 import { principalIdFor } from '../../../../azure-store/src/auth/allowlist.js';
 import { issueSession, providers, signer } from '../../../../azure-store/src/auth/federatedAuth.js';
 import { emulator } from '../../../../azure-store/test/emulator.js';
-import { startVellumServer, VELLUM_MCP_TOOL_NAMES, type StartedVellumServer } from '../../index.js';
+import { AzureSpaceStore } from '../../../../azure-store/src/azureSpaceStore.js';
+import { createStaticBearerAuthResolver, startVellumServer, VELLUM_MCP_TOOL_NAMES, type StartedVellumServer } from '../../index.js';
 import { base, otherSpace, principals, seedSurvey, spaceId, startLab, why,
   type Lab } from '../securityFixture.js';
 
@@ -69,6 +70,52 @@ const errors = async (response: Response) => {
   return body.error;
 };
 
+it.each(['permission map', 'wildcard'] as const)('resolves MCP space IDs through Azure with a %s grant', async (grant) => {
+  const store = new AzureSpaceStore(clients);
+  const owner = { ...principals.alpha, allowedSpaces: ['*'] };
+  for (const [id, principalId] of [[spaceId, owner.principalId], [otherSpace, 'another-owner']] as const) {
+    await store.upsertSpace({
+      tenantId: owner.tenantId, spaceId: id, name: id, ownerId: principalId, visibility: 'private',
+      defaultSensitivity: 'shareable', headSequence: 0, indexSequence: 0,
+      createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+      members: [{ principalId, role: 'owner', maxSensitivity: 'embargoed', addedAt: '2026-01-01T00:00:00Z', addedBy: principalId }],
+    });
+  }
+  const principal = grant === 'permission map'
+    ? { ...owner, spacePermissions: { [spaceId]: 'read' as const, [otherSpace]: 'none' as const } }
+    : owner;
+  const token = randomBytes(32).toString('base64url');
+  const server = await startVellumServer({ store, auth: createStaticBearerAuthResolver({ [token]: principal }) });
+  onTestFinished(server.close);
+  const search = (id: string) => fetch(server.url + '/mcp', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'kb_search', arguments: { spaceId: id, query: 'survey' } },
+    }),
+  });
+  const backendSearch = vi.spyOn(store, 'search');
+  const appendAudit = vi.spyOn(store, 'appendAudit');
+  for (const id of [spaceId, spaceId.toUpperCase()]) {
+    const response = await search(id);
+    expect(response.status).toBe(200);
+    const { result } = await response.json() as { result: CallToolResult };
+    expect(result.isError).toBeFalsy();
+    expect(backendSearch).toHaveBeenLastCalledWith(expect.anything(), spaceId, 'survey', expect.anything());
+  }
+  for (const id of [otherSpace.toUpperCase(), 'missing-library']) {
+    const failure = JSON.parse(await errors(await search(id)));
+    expect(failure).toEqual({
+      code: 'FORBIDDEN_SPACE', error: `Forbidden: retry with one of these granted spaces: ${spaceId}.`,
+    });
+    expect(appendAudit).toHaveBeenLastCalledWith(expect.objectContaining({
+      action: 'auth.denied', spaceId: id, serverSeen: expect.objectContaining({ spaceId: id }),
+    }));
+  }
+  expect(backendSearch).toHaveBeenCalledTimes(2);
+});
+
 bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../../specs/behavior/08-mcp-and-http-contracts.feature', import.meta.url),
   bind => {
     bind('the service hosts a private library', async w => {
@@ -87,6 +134,35 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../../specs/behavi
       expect(result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual([...VELLUM_MCP_TOOL_NAMES].sort());
       expect(result.tools).toHaveLength(22);
       for (const tool of result.tools) expect(tool.inputSchema.additionalProperties, tool.name).toBe(false);
+    });
+    bind('the agent searches the granted space using its stored ID and again using uppercase', async w => {
+      await seedSurvey(w.lab.store, principals.alpha, 'case-study');
+      w.responses = await Promise.all([spaceId, spaceId.toUpperCase()].map(id =>
+        w.lab.rpc('alpha', 'kb_search', { spaceId: id, query: 'survey' })));
+    });
+    bind('both searches return the same results', async w => {
+      const results = await Promise.all(w.responses.map(async response => {
+        expect(response.status).toBe(200);
+        const { result } = await response.json() as { result: CallToolResult };
+        expect(result.isError).toBeFalsy();
+        const [content] = result.content;
+        if (content?.type !== 'text') throw new Error('Missing MCP search results');
+        const data = JSON.parse(content.text);
+        expect(data.hits.length).toBeGreaterThan(0);
+        return data.hits;
+      }));
+      expect(results[0]).toEqual(results[1]);
+    });
+    bind('the agent searches a private space outside its grant and a nonexistent space', async w => {
+      w.responses = await Promise.all([otherSpace.toUpperCase(), 'missing-library'].map(id =>
+        w.lab.rpc('alpha', 'kb_search', { spaceId: id, query: 'survey' })));
+    });
+    bind('both refusals tell the agent to retry using only the granted space', async w => {
+      for (const response of w.responses) {
+        expect(JSON.parse(await errors(response))).toEqual({
+          code: 'FORBIDDEN_SPACE', error: `Forbidden: retry with one of these granted spaces: ${spaceId}.`,
+        });
+      }
     });
     bind('the owner submits a search with {input} over {interface}', async (w, _, input, transport) => {
       const query = input === 'a blank query' ? '   ' : input === 'an oversized query' ? 'x'.repeat(4097) : 'survey';

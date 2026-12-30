@@ -252,6 +252,68 @@ export async function enforceAccess(
   };
 }
 
+/** Explicit grants outlive removal from a space, so only advertise grants the store still lists. */
+async function reachableSpaces(store: SpaceStore, principal: PrincipalContext): Promise<string[]> {
+  // Listing needs `read`. A write-only token must still discover the spaces it belongs to.
+  const discovery: PrincipalContext = principal.spacePermissions === undefined
+    ? { ...principal, scopes: [...principal.scopes, 'read'] } : principal;
+  return (await store.listSpaces(discovery))
+    .map(space => space.spaceId)
+    .filter(spaceId => isSpaceAllowed(principal, spaceId))
+    .sort();
+}
+
+/** Resolve MCP space arguments from the connection's grants before checking tool scopes. */
+export async function enforceMcpAccess(
+  store: SpaceStore,
+  principal: PrincipalContext,
+  opts: AccessCheckOptions & { spaceId: string },
+) {
+  // An exact granted ID needs no listing: the store checks membership when the tool runs.
+  const exactGrant = principal.spacePermissions !== undefined
+    ? effectiveSpacePermission(principal, opts.spaceId) !== 'none'
+    : !principal.allowedSpaces.includes('*') && principal.allowedSpaces.includes(opts.spaceId);
+  let spaceId: string | undefined = exactGrant ? opts.spaceId : undefined;
+  let reachable: string[] = [];
+  if (!exactGrant) {
+    reachable = await reachableSpaces(store, principal);
+    const requested = opts.spaceId.toLowerCase();
+    spaceId = reachable.includes(opts.spaceId)
+      ? opts.spaceId
+      : reachable.find(id => id.toLowerCase() === requested);
+  }
+
+  if (spaceId === undefined) {
+    // Preserve space-local denial auditing with the supplied ID, independent of the refusal text.
+    await recordDeniedAudit(store, {
+      tenantId: principal.tenantId,
+      spaceId: opts.spaceId,
+      action: 'auth.denied',
+      principalId: principal.principalId,
+      connectionId: principal.connectionId,
+      why: `Denied ${opts.actionLabel}: requested space is outside the connection grants`,
+      subjectIds: opts.subjectIds ?? {},
+      outcome: 'rejected',
+      serverSeen: { reason: 'space_not_allowed', action: opts.actionLabel, spaceId: opts.spaceId },
+    });
+    const error = reachable.length
+      ? `Forbidden: retry with one of these granted spaces: ${reachable.join(', ')}.`
+      : 'Forbidden: this connection currently has access to no spaces. Ask the owner to grant access in Connect MCP.';
+    return { ok: false, code: 'FORBIDDEN_SPACE', error } as const;
+  }
+
+  const access = await enforceAccess(store, principal, { ...opts, spaceId });
+  if (access.ok) return { ok: true, spaceId } as const;
+  if (access.reason === 'missing_scope') {
+    return {
+      ok: false,
+      code: 'FORBIDDEN_SCOPE',
+      error: `${access.error}. Ask the owner to update this space’s access in Connect MCP or use a connection with the required scope.`,
+    } as const;
+  }
+  return { ok: false, code: 'FORBIDDEN_SPACE', error: access.error } as const;
+}
+
 /** Only a tenant-wide owner session may see or change connections. Denials are always audited. */
 export async function enforceConnectionManager(store: SpaceStore, principal: PrincipalContext, actionLabel: string) {
   if (canManageConnections(principal)) return true;

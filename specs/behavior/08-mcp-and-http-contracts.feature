@@ -8,6 +8,14 @@ Feature: MCP and HTTP contracts
     When the agent requests the MCP tool catalog
     Then exactly the 22 advertised library capabilities are available
 
+  Scenario: A connected agent uses a granted space ID in uppercase
+    When the agent searches the granted space using its stored ID and again using uppercase
+    Then both searches return the same results
+
+  Scenario: A connected agent asks for spaces outside its grant
+    When the agent searches a private space outside its grant and a nonexistent space
+    Then both refusals tell the agent to retry using only the granted space
+
   Scenario Outline: Search refuses <input> over <interface>
     When the owner submits a search with <input> over <interface>
     Then the client receives a validation error without search results
