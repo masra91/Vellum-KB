@@ -9,13 +9,15 @@ const INTERNAL_ERROR_SIGNATURE_RE =
 const SAFE_DOMAIN_ERROR_RE =
   /not found|forbidden|not permitted|not allowed|denied|conflict|stale|lease|dead_letter|already resolved|etag|quote|verbatim|invalid|required|must be|sensitivity|withheld|expired|exhausted|duplicate|idempotency|not open|limit|unknown|cannot/i;
 
+const STORAGE_URL_RE = /https?:\/\/[^\s"'<>/]+\.(?:blob|table|queue|file|dfs)\.core\.[^\s"'<>]+/gi;
+
 /**
  * Redacts credentials, bearer/basic tokens, JWTs, signed query parameters,
  * local filesystem paths, and stack traces from arbitrary error text.
  */
 export function redactSensitiveText(raw: string, maxLen = 300): string {
   const firstLine = raw.split(/\r?\n/, 1)[0] ?? '';
-  const redacted = sanitizeWorkError(firstLine, maxLen + 32);
+  const redacted = sanitizeWorkError(firstLine.replace(STORAGE_URL_RE, '[storage URL]'), maxLen + 32);
   if (!redacted) return '';
   return redacted.length > maxLen ? `${redacted.slice(0, Math.max(0, maxLen - 3))}...` : redacted;
 }
@@ -38,7 +40,7 @@ export function sanitizeWorkItem<T extends WorkItem>(item: T): T {
  * Strips stack frames, local paths, and secret-like tokens, falling back
  * to a safe generic message for unexpected internal errors.
  */
-export function sanitizeErrorMessage(err: unknown): string {
+export function sanitizeErrorMessage(err: unknown, maxLen = 300): string {
   if (
     err instanceof TypeError ||
     err instanceof ReferenceError ||
@@ -61,7 +63,7 @@ export function sanitizeErrorMessage(err: unknown): string {
     return 'Internal server error';
   }
 
-  const redacted = redactSensitiveText(raw);
+  const redacted = redactSensitiveText(raw, maxLen);
   if (!redacted) return 'Operation failed';
 
   const hadRedactionOrMultiline = redacted !== raw.trim() || /[\r\n]/.test(raw);
@@ -70,6 +72,30 @@ export function sanitizeErrorMessage(err: unknown): string {
   }
 
   return redacted;
+}
+
+/** Add recovery instructions to known store failures after redacting their details. */
+export function mcpErrorMessage(err: unknown): string {
+  const message = sanitizeErrorMessage(err);
+  if (/^stale baseSequence\b/i.test(message)) {
+    return 'Stale baseSequence. Check the sequence from your claim. If the space changed, report a retryable failure with queue_fail, then claim again and rebuild from the fresh inputs.';
+  }
+  if (/^lease expired\b|^invalid lease token or holder\b/i.test(message)) {
+    return `${message}. Claim available work again and use the lease token from that claim.`;
+  }
+  if (/^invalid (?:page )?cursor\b/i.test(message)) {
+    return 'Invalid cursor for this query or space revision. Repeat the request without a cursor and use the new continuation with the same filters.';
+  }
+  if (/^idempotency\b.*\bconflict\b/i.test(message)) {
+    return `${message}. Reuse the original payload for a retry or use a new idempotency key for different work.`;
+  }
+  if (/^duplicate\b/i.test(message)) {
+    return `${message}. Remove duplicate entries and use a unique ID for each new record before retrying.`;
+  }
+  if (/^invalid\b|\bmust be\b|\bis required\b/i.test(message)) {
+    return `${message}. Check the tool’s parameter descriptions and correct the input before retrying.`;
+  }
+  return message;
 }
 
 export function withSafeWorkItem<T extends { workItem: WorkItem }>(result: T): T {

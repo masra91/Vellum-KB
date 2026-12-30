@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
-  canManageConnections, effectiveSpacePermission, GLOBAL_AUDIT_SPACE, scopesForSpacePermission,
+  allowedSpacesFromPermissions, canManageConnections, effectiveSpacePermission, GLOBAL_AUDIT_SPACE, scopesForSpacePermission,
 } from '@vellum/core';
 import type {
   AuditEntry,
@@ -250,6 +250,53 @@ export async function enforceAccess(
     reason,
     error: hasScope ? `Forbidden: access to space '${spaceId}' is not permitted` : 'Forbidden: ' + missing,
   };
+}
+
+/** Resolve MCP space arguments from the connection's grants before checking tool scopes. */
+export async function enforceMcpAccess(
+  store: SpaceStore,
+  principal: PrincipalContext,
+  opts: AccessCheckOptions & { spaceId: string },
+) {
+  const reachable = principal.spacePermissions !== undefined
+    ? allowedSpacesFromPermissions(principal.spacePermissions)
+    : principal.allowedSpaces.includes('*')
+      ? (await store.listSpaces(principal)).map(space => space.spaceId).sort()
+      : [...principal.allowedSpaces].sort();
+  const requested = opts.spaceId.toLowerCase();
+  const spaceId = reachable.includes(opts.spaceId)
+    ? opts.spaceId
+    : reachable.find(id => id.toLowerCase() === requested);
+
+  if (spaceId === undefined) {
+    // Preserve space-local denial auditing with the supplied ID, independent of the refusal text.
+    await recordDeniedAudit(store, {
+      tenantId: principal.tenantId,
+      spaceId: opts.spaceId,
+      action: 'auth.denied',
+      principalId: principal.principalId,
+      connectionId: principal.connectionId,
+      why: `Denied ${opts.actionLabel}: requested space is outside the connection grants`,
+      subjectIds: opts.subjectIds ?? {},
+      outcome: 'rejected',
+      serverSeen: { reason: 'space_not_allowed', action: opts.actionLabel, spaceId: opts.spaceId },
+    });
+    const error = reachable.length
+      ? `Forbidden: retry with one of these granted spaces: ${reachable.join(', ')}.`
+      : 'Forbidden: this connection currently has access to no spaces. Ask the owner to grant access in Connect MCP.';
+    return { ok: false, code: 'FORBIDDEN_SPACE', error } as const;
+  }
+
+  const access = await enforceAccess(store, principal, { ...opts, spaceId });
+  if (access.ok) return { ok: true, spaceId } as const;
+  if (access.reason === 'missing_scope') {
+    return {
+      ok: false,
+      code: 'FORBIDDEN_SCOPE',
+      error: `${access.error}. Ask the owner to update this space’s access in Connect MCP or use a connection with the required scope.`,
+    } as const;
+  }
+  return { ok: false, code: 'FORBIDDEN_SPACE', error: access.error } as const;
 }
 
 /** Only a tenant-wide owner session may see or change connections. Denials are always audited. */

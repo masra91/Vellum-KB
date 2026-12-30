@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import type { ListToolsResult } from '@modelcontextprotocol/sdk/types.js';
 import type {
   AddDirectiveResult, AddSourceResult, AuditQueryResult, ChangesPage, ClaimWorkResult, CommitWorkResult,
   EntityLookup, EvidenceBundle, LinkRecord, McpConnectionRecord, PrincipalContext, QueueStats, ReviewRecord, SearchResponse,
@@ -39,6 +40,7 @@ const PINNED_ADMIN_TOKEN = 'test-pinned-admin';
 const OWNER_TOKEN = 'test-owner-001';
 const READER_TOKEN = 'test-reader-002';
 const WORKER_TOKEN = 'test-worker-003';
+const NO_SPACES_TOKEN = 'test-no-spaces';
 
 const ownerPrincipal: PrincipalContext = {
   tenantId: TENANT_ID,
@@ -70,6 +72,19 @@ interface JsonRpcResponse<T = unknown> {
 }
 
 type ToolError = { error: string; code: string };
+
+function expectDescribedSchema(schema: unknown, location: string) {
+  if (!schema || typeof schema !== 'object') return;
+  for (const [key, value] of Object.entries(schema)) {
+    expect(key, location).not.toBe('$ref');
+    if (key === 'properties') {
+      for (const [property, definition] of Object.entries(value)) {
+        expect(definition.description?.trim(), location + '.' + property).toBeTruthy();
+      }
+    }
+    expectDescribedSchema(value, location + '.' + key);
+  }
+}
 
 interface McpToolCallResult {
   content: Array<{ type: string; text?: string }>;
@@ -206,6 +221,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
         [PINNED_ADMIN_TOKEN]: { ...ownerPrincipal, allowedSpaces: [SPACE_MAIN] },
         [READER_TOKEN]: readerPrincipal,
         [WORKER_TOKEN]: workerPrincipal,
+        [NO_SPACES_TOKEN]: { ...readerPrincipal, allowedSpaces: ['*'], spacePermissions: { [SPACE_MAIN]: 'none' } },
       },
       ['microsoft', 'google'],
     );
@@ -357,11 +373,73 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       expect(init.headers.get('x-content-type-options')).toBe('nosniff');
       expect(init.body.result?.serverInfo.name).toBe('vellum-mcp');
 
-      const list = await mcpRequest<{ tools: Array<{ name: string }> }>(OWNER_TOKEN, 'tools/list', {}, 2);
+      const list = await mcpRequest<ListToolsResult>(OWNER_TOKEN, 'tools/list', {}, 2);
       expect(list.status).toBe(200);
       const toolNames = list.body.result?.tools.map((t) => t.name) ?? [];
       expect(toolNames).toHaveLength(22);
       expect(new Set(toolNames)).toEqual(new Set(VELLUM_MCP_TOOL_NAMES));
+      for (const tool of list.body.result!.tools) expectDescribedSchema(tool.inputSchema, tool.name);
+    });
+
+    it.each([READER_TOKEN, OWNER_TOKEN])('resolves a case variant to the stored ID for grant %s', async token => {
+      const canonical = await callMcpTool<SearchResponse>(token, 'kb_search', { query: 'Vellum' });
+      const variant = await callMcpTool<SearchResponse>(token, 'kb_search', { query: 'Vellum', spaceId: SPACE_MAIN.toUpperCase() });
+      expect(variant.isError).toBe(false);
+      expect(variant.data.hits).toEqual(canonical.data.hits);
+    });
+
+    it('directs connections with no granted spaces to Connect MCP', async () => {
+      const refusal = await callMcpTool<ToolError>(NO_SPACES_TOKEN, 'kb_search', { query: 'Vellum' });
+      expect(refusal.isError).toBe(true);
+      expect(refusal.data).toEqual({
+        code: 'FORBIDDEN_SPACE',
+        error: 'Forbidden: this connection currently has access to no spaces. Ask the owner to grant access in Connect MCP.',
+      });
+    });
+
+    it('explains how to recover from a stale commit, expired lease, or invalid cursor', async () => {
+      const why = 'Exercise MCP recovery instructions';
+      await callMcpTool(WORKER_TOKEN, 'queue_enqueue', { type: 'custom', inputRefs: [], why });
+      const claim = await callMcpTool<ClaimWorkResult>(WORKER_TOKEN, 'queue_claim', {
+        capabilities: ['custom'], leaseSeconds: 60,
+      });
+      const item = claim.data.workItem;
+      const lease = { workItemId: item.id, leaseToken: item.leaseToken };
+      const stale = await callMcpTool<ToolError>(WORKER_TOKEN, 'queue_commit', {
+        ...lease, idempotencyKey: 'recovery-example', expectedBaseSequence: item.baseSequence + 1, why, result: {},
+      });
+      expect(stale.data).toMatchObject({ code: 'TOOL_ERROR', error: expect.stringContaining('Check the sequence from your claim') });
+      expect(stale.data.error).toContain('then claim again');
+
+      const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(item.leaseExpiresAt!) + 1);
+      try {
+        const expired = await callMcpTool<ToolError>(WORKER_TOKEN, 'queue_heartbeat', lease);
+        expect(expired.data).toMatchObject({
+          code: 'TOOL_ERROR', error: expect.stringContaining('Lease expired. Claim available work again'),
+        });
+      } finally {
+        now.mockRestore();
+      }
+
+      const cursor = await callMcpTool<ToolError>(READER_TOKEN, 'kb_search', { query: 'Vellum', cursor: 'bad-cursor' });
+      expect(cursor.data).toMatchObject({
+        code: 'TOOL_ERROR', error: expect.stringContaining('Repeat the request without a cursor'),
+      });
+    });
+
+    it('gives duplicate and invalid input guidance without exposing storage diagnostics', async () => {
+      const backend = vi.spyOn(store, 'search')
+        .mockRejectedValueOnce(new Error('Duplicate identifier https://account.blob.core.windows.net/private/container?sig=preview\n    at secretFn (/local/trace.ts:1:2)'))
+        .mockRejectedValueOnce(new Error('Invalid priority'));
+      try {
+        const duplicate = await callMcpTool<ToolError>(READER_TOKEN, 'kb_search', { query: 'Vellum' });
+        expect(duplicate.data.error).toContain('Remove duplicate entries');
+        expect(duplicate.data.error).not.toMatch(/account|private\/container|preview|secretFn|trace\.ts/);
+        const invalid = await callMcpTool<ToolError>(READER_TOKEN, 'kb_search', { query: 'Vellum' });
+        expect(invalid.data.error).toContain('correct the input before retrying');
+      } finally {
+        backend.mockRestore();
+      }
     });
 
     it('executes all 7 Query & Recall tools', async () => {
@@ -563,6 +641,8 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       });
       expect(noSourcePassage.isError).toBe(true);
       expect(noSourcePassage.data.code).toBe('FORBIDDEN_SCOPE');
+      expect(noSourcePassage.data.error).toContain('read_sources');
+      expect(noSourcePassage.data.error).toContain('Connect MCP');
 
       const noClaim = await callMcpTool<ToolError>(READER_TOKEN, 'queue_claim');
       expect(noClaim.isError).toBe(true);
@@ -587,16 +667,21 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       expect(afterMainDenied.length).toBe(beforeDenied + 4);
 
       // Disallowed space access (reader can only access SPACE_MAIN, not SPACE_PRIVATE)
-      const disallowedSpace = await callMcpTool<ToolError>(READER_TOKEN, 'kb_search', {
-        spaceId: SPACE_PRIVATE, query: 'secret',
-      });
-      expect(disallowedSpace.isError).toBe(true);
-      expect(disallowedSpace.data.code).toBe('FORBIDDEN_SPACE');
-
-      const privateDenied = store
-        .getAllAuditEntries()
-        .filter((e) => e.action === 'auth.denied' && e.spaceId === SPACE_PRIVATE);
-      expect(privateDenied.length).toBeGreaterThanOrEqual(1);
+      const appendAudit = vi.spyOn(store, 'appendAudit');
+      try {
+        for (const spaceId of [SPACE_PRIVATE, SPACE_PRIVATE.toUpperCase(), 'missing-space']) {
+          const refusal = await callMcpTool<ToolError>(READER_TOKEN, 'kb_search', { spaceId, query: 'secret' });
+          expect(refusal.isError).toBe(true);
+          expect(refusal.data).toEqual({
+            code: 'FORBIDDEN_SPACE', error: `Forbidden: retry with one of these granted spaces: ${SPACE_MAIN}.`,
+          });
+          expect(appendAudit).toHaveBeenLastCalledWith(expect.objectContaining({
+            spaceId, action: 'auth.denied', serverSeen: expect.objectContaining({ spaceId }),
+          }));
+        }
+      } finally {
+        appendAudit.mockRestore();
+      }
     });
   });
 

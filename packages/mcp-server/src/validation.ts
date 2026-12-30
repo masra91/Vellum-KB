@@ -1,8 +1,6 @@
 import { isoTime, MAX_CONNECTION_NAME, SPACE_PERMISSIONS, SENSITIVITY_LABELS, SPACE_SLUG_PATTERN, type AuditAction } from '@vellum/core';
 import { z } from 'zod';
 
-export const passageQuerySchema = z.string().trim().min(1).max(4096).optional();
-
 export function isIsoTimestamp(val: string): boolean {
   try {
     isoTime(val);
@@ -80,31 +78,37 @@ const AuditActionValues = [
 ] as const satisfies readonly AuditAction[];
 export const AuditActionSchema = z.enum(AuditActionValues);
 
-export const NonBlankStringSchema = z.string().trim().min(1);
-export const NonBlankWhySchema = z.string().trim().min(1, 'why must be a non-empty string');
-export const IsoTimestampSchema = z
-  .string()
-  .trim()
-  .refine(isIsoTimestamp, {
-    message: 'Expected a valid ISO-8601 timestamp',
-  });
+export const nonBlank = (description: string) => z.string().trim()
+  .min(1, 'Provide a non-blank string.')
+  .describe(description);
+export const passageQuerySchema = nonBlank('Find a passage around these search terms.').max(4096).optional();
+export const whySchema = () => z.string().trim()
+  .min(1, 'why must be a non-empty string')
+  .describe('Explain why you are making this request for the audit trail.');
+export const timestamp = (description: string) => z.string().trim()
+  .refine(isIsoTimestamp, { message: 'Supply an ISO-8601 timestamp such as 2026-01-15T09:30:00Z' })
+  .describe(description);
+export const sourceTitle = () => nonBlank('Give the source a title of up to 500 characters.').max(500);
+export const idempotencyKey = () => nonBlank('Use a key such as import-notes-001 and reuse it only when retrying the same request.');
 
+export const NonBlankStringSchema = z.string().trim().min(1);
+export const NonBlankWhySchema = whySchema();
 export const SearchKindSchema = z.enum(['entity', 'claim', 'source']);
 export const ChangeKindSchema = z.enum(['source', 'entity', 'claim', 'audit']);
-export const SourceTitleSchema = NonBlankStringSchema.max(500);
+export const SourceTitleSchema = sourceTitle();
 export const sourceFields = {
-  title: SourceTitleSchema,
-  content: z.string().min(1),
-  origin: z.string().optional(),
-  kind: SourceKindSchema.optional(),
-  sensitivity: SensitivitySchema.optional(),
-  authoredByAgent: z.boolean().optional(),
-  idempotencyKey: NonBlankStringSchema.optional(),
-  why: NonBlankWhySchema,
-  effectiveAt: IsoTimestampSchema.optional(),
-  supersedesSourceId: NonBlankStringSchema.optional(),
-  supersededBySourceId: NonBlankStringSchema.optional(),
-  autoEnqueueExtract: z.boolean().optional(),
+  title: sourceTitle(),
+  content: z.string().min(1).describe('Provide the full text to save as an immutable source.'),
+  origin: z.string().optional().describe('Say where the source came from, such as its original URL.'),
+  kind: SourceKindSchema.optional().describe('Choose the category that best describes the source.'),
+  sensitivity: SensitivitySchema.optional().describe('Choose the sensitivity label for the source.'),
+  authoredByAgent: z.boolean().optional().describe('Set this to true if an agent authored the source.'),
+  idempotencyKey: idempotencyKey().optional(),
+  why: whySchema(),
+  effectiveAt: timestamp('Give the effective time in ISO-8601 format, such as 2026-01-15T09:30:00Z.').optional(),
+  supersedesSourceId: nonBlank('Give the ID of the older source this one supersedes.').optional(),
+  supersededBySourceId: nonBlank('Give the ID of the newer source that supersedes this one.').optional(),
+  autoEnqueueExtract: z.boolean().optional().describe('Set this to true to queue extraction after ingest.'),
 };
 const ConnectionReasonSchema = NonBlankWhySchema.max(2048).optional();
 export const UpdateConnectionBodySchema = z.object({
@@ -114,7 +118,7 @@ export const UpdateConnectionBodySchema = z.object({
 }).strict();
 export const RevokeConnectionBodySchema = z.object({ why: ConnectionReasonSchema }).strict();
 export const reviewFields = {
-  optionId: NonBlankStringSchema,
-  note: z.string().optional(),
-  why: NonBlankWhySchema,
+  optionId: nonBlank('Use the ID of the selected option from the review item.'),
+  note: z.string().optional().describe('Add a note explaining the decision.'),
+  why: whySchema(),
 };
