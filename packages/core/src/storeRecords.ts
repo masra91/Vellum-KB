@@ -147,14 +147,12 @@ export function violatedCorrection(
   claim: ClaimRecord, accepted: readonly DirectiveRecord[], claims: Iterable<ClaimRecord>, records: DirectiveTargets,
 ) {
   const subject = records.entity(claim.subjectEntityId);
-  const name = subject && normalized(subject.name);
   const statement = statementKey(claim.statement);
   const quotes = claim.quotes.map(q => ({ sourceId: q.sourceId, text: normalized(q.quote) }));
   for (const directive of accepted) {
-    const { kind, summary, targetStatement, targetEntity, targetIds = [], targetSourceIds = [], targetQuotes = [] } = directive;
+    const { kind, summary, targetStatement, targetIds = [], targetSourceIds = [], targetQuotes = [] } = directive;
     if (kind !== 'correction' || targetStatement === undefined) continue;
-    // Entities can be duplicated by a rebuild. A namesake costs one question, a miss brings the error back.
-    const sameSubject = !!targetEntity && (targetEntity.id === subject?.id || targetEntity.name === name);
+    const sameSubject = !!subject && targetsEntity(directive, subject, records);
     const repeated = statementKey(targetStatement) === statement &&
       (sameSubject || claim.derivedFrom.some(id => targetSourceIds.includes(id)));
     const sameQuote = !repeated && sameSubject && statement !== statementKey(summary) &&

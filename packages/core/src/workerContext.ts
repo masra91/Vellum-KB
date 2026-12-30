@@ -166,10 +166,9 @@ function relevantReviews(item: WorkItem, claimIds: ReadonlySet<string>, reviews:
   const found: Array<{ review: ReviewRecord & { resolution: object }; linked: boolean }> = [];
   for (const review of reviews) {
     const { resolution } = review;
-    if (review.status === 'open' || !resolution) continue;
-    const linked = named.has(review.id) || (!!review.workItemId && raisers.has(review.workItemId));
     // Accepted directives are listed on their own, and a rejected one must not reach a worker as advice.
-    if (review.kind === 'directive' && !linked) continue;
+    if (review.kind === 'directive' || review.status === 'open' || !resolution) continue;
+    const linked = named.has(review.id) || (!!review.workItemId && raisers.has(review.workItemId));
     if (linked || review.subjectIds.some(id => inputs.has(id) || claimIds.has(id)) ||
         review.sourceIds.some(id => inputs.has(id)))
       found.push({ review: review as ReviewRecord & { resolution: object }, linked });

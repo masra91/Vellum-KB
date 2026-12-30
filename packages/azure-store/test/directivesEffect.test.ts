@@ -210,13 +210,10 @@ describe.each(['memory', 'Azure'])('%s accepted directives', storage => {
     expect(items.find(w => w.id === claimed.workItem.id)!.status).toBe('done');
   });
 
-  test('a rebuilt entity, a reworded claim and a contradicting claim are all caught', async () => {
+  test('a renamed entity, a reworded claim and a contradicting claim are all caught', async () => {
     const f = await fixture(storage);
     const { id } = await f.direct(f.wrongId, 'accept');
-    const second = await f.add('Copied: ' + wrong);
     const cases: Array<[string, Result]> = [
-      // New IDs for the entity and the claim, and another source.
-      [second, { entities: [f.entity('rebuilt', second)], claims: [f.fact(wrong, second, wrong, 'rebuilt')] }],
       // Another name for the subject, but the same statement from the same source.
       [f.sourceId, {
         entities: [f.entity('renamed', f.sourceId, 'The Juniper')], claims: [f.fact(wrong, f.sourceId, wrong, 'renamed')],
@@ -324,6 +321,73 @@ describe.each(['memory', 'Azure'])('%s accepted directives', storage => {
     await f.resolve(pending.reviewId, 'accept');
     expect(await f.claim(f.otherId)).toMatchObject({ reviewState: 'superseded', supersededByDirectiveId: pending.id });
     expect((await f.lookup()).directives!.find(d => d.id === pending.id)).toMatchObject({ targetStatement: other });
+  });
+
+  async function removeEntity(f: Awaited<ReturnType<typeof fixture>>, id: string) {
+    if (f.store instanceof InMemorySpaceStore) {
+      const { partitions } = f.store as unknown as { partitions: Map<string, { entities: Map<string, unknown> }> };
+      expect(partitions.get(JSON.stringify([owner.tenantId, f.spaceId]))!.entities.delete(id)).toBe(true);
+    } else await clients.table.deleteEntity(owner.tenantId + '__' + f.spaceId, 'entity!' + id);
+  }
+
+  test('a namesake is not held while the original entity exists, but a rebuilt one is once it is gone', async () => {
+    const f = await fixture(storage);
+    const { id } = await f.direct(f.wrongId, 'accept');
+    for (const [entityId, kind] of [['namesake', 'place'], ['song', 'song']] as const) {
+      const source = await f.add(kind + ' notes: ' + wrong);
+      const { savedClaimIds, raisedReviewIds } = await f.reprocess(source, {
+        entities: [f.entity(entityId, source, 'Juniper bridge', kind)], claims: [f.fact(wrong, source, wrong, entityId)],
+      });
+      expect(raisedReviewIds).toEqual([]);
+      expect(await f.claim(savedClaimIds[0]!)).toMatchObject({ reviewState: 'unreviewed' });
+    }
+
+    await removeEntity(f, bridge);
+    const rebuilt = await f.add('Rebuilt: ' + wrong);
+    const { savedClaimIds, raisedReviewIds } = await f.reprocess(rebuilt, {
+      entities: [f.entity('rebuilt', rebuilt)], claims: [f.fact(wrong, rebuilt, wrong, 'rebuilt')],
+    });
+    expect(raisedReviewIds).toHaveLength(1);
+    expect(await f.claim(savedClaimIds[0]!)).toMatchObject({ reviewState: 'superseded', supersededByDirectiveId: id });
+  });
+
+  test('a later contradiction decision does not revive a superseded claim', async () => {
+    const f = await fixture(storage);
+    const june = 'Juniper bridge opened in June.';
+    const source = await f.add(june);
+    const { savedClaimIds: [claimId], raisedReviewIds: [reviewId] } = await f.reprocess(source, {
+      claims: [{ ...f.fact(june, source), contradictsClaimIds: [f.otherId] }],
+    });
+    const review = (await f.open()).find(r => r.id === reviewId)!;
+    expect(review.kind).toBe('contradiction');
+    const { id } = await f.direct(claimId!, 'accept');
+    // The second option disputes the new claim on Azure ('dispute') and requests verification in memory ('verify').
+    await f.resolve(review.id, review.options[1]!.id);
+    expect(await f.claim(claimId!)).toMatchObject({ reviewState: 'superseded', supersededByDirectiveId: id });
+    expect(await f.visible()).toEqual([f.wrongId, f.otherId].sort());
+    const { nodes } = await f.store.getGraph(owner, f.spaceId);
+    expect(nodes.find(n => n.id === bridge)!.claimCount).toBe(2);
+    if (f.store instanceof AzureSpaceStore) {
+      await rebuildSpaceIndex(f.store, owner.tenantId, f.spaceId);
+      expect(await f.visible()).toEqual([f.wrongId, f.otherId].sort());
+    }
+  });
+
+  test('a job that names a rejected directive review never receives it', async () => {
+    const f = await fixture(storage);
+    const { reviewId } = await f.store.addDirective(owner, {
+      spaceId: f.spaceId, kind: 'correction', targetId: f.wrongId, summary, payload: {}, why,
+    });
+    await f.resolve(reviewId!, 'reject');
+    for (const payload of [{ reviewId }, { reviewIds: [reviewId] }]) {
+      await f.store.enqueueWork(owner, {
+        spaceId: f.spaceId, type: 'reprocess_source', inputRefs: [f.sourceId], why, payload,
+      });
+      const claimed = (await f.store.claimWork(owner, { spaceId: f.spaceId, capabilities: ['reprocess_source'] }))!;
+      expect(claimed.workItem.payload).toEqual(payload);
+      expect(claimed.answeredQuestions).toEqual([]);
+      expect(JSON.stringify(claimed)).not.toContain(summary);
+    }
   });
 
   test('a worker cannot raise a review that decides a directive', async () => {

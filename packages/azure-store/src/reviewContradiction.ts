@@ -3,6 +3,7 @@ import type { ReviewDecision } from './reviewResolve.js';
 export function resolveContradiction({ tx: t, input: { optionId }, review: r, subjectId: i }: ReviewDecision) {
   if (optionId !== 'dispute') return;
   const c = t.get('claim', i);
-  if (c && c.workItemId === r.workItemId)
+  // An accepted correction outranks an older question about the same claim.
+  if (c && c.workItemId === r.workItemId && c.reviewState !== 'superseded')
     t.put('claim', i, { ...c, updatedAt: t.now, reviewState: 'disputed' });
 }
