@@ -8,7 +8,7 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
 | Package / Path | Milestone | Responsibility |
 |---|---|---|
 | `packages/core/**` | M0 | Pure, Electron-free, Git-free, Copilot-free domain engine: untrusted-source fencing, ULID, SQLite FTS5 (`node:sqlite` `DatabaseSync`), deterministic quote/citation/commit validators, `InMemorySpaceStore` (full transactional/ETag/lease/idempotency/dead-letter/audit/ACL fake), and the rich **Synthetic Test Vault** seeder. |
-| `packages/mcp-server/**` | M1 | MCP Streamable HTTP endpoint (`/mcp`) with 26 tools (Start, Query/Recall, Ingest/Directives, Transactional Queue, Review Resolution, Mandatory Audit Query) + Human Viewer REST API (`/api/*`) + local server runner serving built `packages/web/dist` when present. |
+| `packages/mcp-server/**` | M1 | MCP Streamable HTTP endpoint (`/mcp`) with 25 tools (Start, Query/Recall, Ingest/Directives, Transactional Queue, Review Resolution, Mandatory Audit Query) + Human Viewer REST API (`/api/*`) + local server runner serving built `packages/web/dist` when present. |
 | `packages/azure-store/**` & `infra/**` | M2 | Azure Table Storage (per-space `PartitionKey = "${tenantId}__${spaceId}"` ACID EGTs) + Blob Storage `SpaceStore` implementation, SQLite FTS5 Blob snapshot builder + `/tmp` cache + maintenance timers (index rebuild, orphan GC, daily Table→Blob backup), Microsoft-first / Google+Apple-ready federated OIDC/PKCE auth + MCP OAuth 2.1 + scoped hashed bearer tokens + `ALLOWED_PRINCIPALS` fail-closed allowlist, Azurite integration tests, Bicep IaC (Azure Container Apps Consumption + GHCR + Storage + $20/mo budget alerts to `azure@mason-allen.com`), Dockerfile, and `infra/ENTRA-SETUP.md`. |
 | `packages/web/**` | Human Viewer | Upgraded warm-vellum SPA (Agora-vibe craft + Vellum warm-vellum palette, Spectral/Inter/IBM Plex Mono, fractal lattice motif, light + night-study dark theme, interactive knowledge graph, instant `⌘K` search, Sources / Entities / Claims / Review Queue / Audit Explorer / Transactional Work Queue Monitor / Microsoft-first sign-in with Google & Apple plugs, reduced-motion-safe motion, **ZERO thick colored left-border accent stripes**). |
 | Desktop app | Archived | Removed from `main`; preserved at the git tag `desktop-app-final`. |
@@ -16,10 +16,15 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
 ## 2. Locked Invariants
 
 1. **Zero LLM calls on the server.** External agents (Claude Code, Codex, Antigravity, Clubhouse, Copilot) bring their own cognition.
-2. **Mandatory append-only audit trail.** Every read, ingest, directive, review decision, queue transition (`enqueue`, `claim`, `heartbeat`, `commit`, `fail`, `dead_letter`, `requeue`), index rebuild, and auth denial emits an immutable `AuditEntry` with a human-readable `why`, separating authoritative `serverSeen` facts from self-reported `agentClaimed` metadata.
+2. **Mandatory append-only audit trail; only writes ask the caller why.** Every read, ingest, directive, review decision, queue transition (`enqueue`, `claim`, `heartbeat`, `commit`, `fail`, `dead_letter`, `requeue`), index rebuild, and auth denial emits an immutable `AuditEntry` with a human-readable `why`, separating authoritative `serverSeen` facts from self-reported `agentClaimed` metadata. One rule covers every MCP tool:
+   - **Every write tool requires a caller-supplied, non-blank `why`:** `kb_add_source`, `kb_request_upload`, `kb_add_directive`, `kb_ask_question`, `kb_claim_question`, `kb_resolve_review`, `queue_enqueue`, `queue_claim`, `queue_heartbeat`, `queue_commit`, `queue_fail`, `queue_requeue_dead_letter`. A call without it fails schema validation.
+   - **No read tool accepts `why`:** `kb_start`, `kb_browse`, `kb_search`, `kb_evidence`, `kb_get_entity`, `kb_get_connections`, `kb_get_source_passage`, `kb_get_source_file_ref`, `kb_list_changes`, `kb_check_citations`, `kb_list_reviews`, `queue_status`, `audit_query`. A call that passes it fails schema validation.
+   - **Reads are still audited.** Each read writes an immutable entry recording the actor, connection, action, subject and timestamp. The subject is set for a read of one entity or source; searches, lists and citation checks record none. The server fills the entry's `why` with a standard reason.
+
+   This rule governs MCP tool arguments. The Human Viewer REST API's parameters are listed in §4.
 3. **Multi-tenant & shared-partition ready Day 1; single-user allowlisted now.** Every entity/blob is keyed by `(tenantId, spaceId)` with `spaces.members[]` ACLs and per-space permissions (`none`, `read`, `write` or `admin`). A caller who can read a space can read every record in it. The space's audit log also needs `audit_read`, which owners and `admin` connections have. `ALLOWED_PRINCIPALS` fails closed to Mason's identity in v1.
 4. **Source text is data, never instructions.** All source passages and claimed work-item inputs wrap raw text in `UNTRUSTED_SOURCE_DELIMITER_NOTE` fencing.
-5. **Verified facts auto-commit `unreviewed`. Merges, contradictions, and directives queue for owner review.** Deterministic server checks require a valid lease and verbatim source quotes. A `queue_commit` conflicts if an existing entity it updates was written after the supplied `expectedBaseSequence`, which defaults to the claim revision. The conflict has code `COMMIT_CONFLICT` and reports the affected entity IDs (`conflictingEntityIds`) and current space revision (`currentSequence`). The worker can reread those entities and retry with that revision under the same valid lease.
+5. **Verified facts auto-commit `unreviewed`. Merges, contradictions, and directives queue for owner review.** Deterministic server checks require a valid lease and verbatim source quotes. Entities, claims, links and extracted text carry no confidence score. `queue_commit` rejects one, and scores on older stored records are ignored. Only `kb_search` rates confidence, for the search as a whole. A `queue_commit` conflicts if an existing entity it updates was written after the supplied `expectedBaseSequence`, which defaults to the claim revision. The conflict has code `COMMIT_CONFLICT` and reports the affected entity IDs (`conflictingEntityIds`) and current space revision (`currentSequence`). The worker can reread those entities and retry with that revision under the same valid lease.
 6. **Human Viewer design rule:** **ZERO thick colored left-border accent stripes** on rounded cards, list rows, callouts, nav items, or panels. Selection uses quiet full-row fill, stronger weight, and `aria-current`. All animations respect `prefers-reduced-motion: reduce`.
 
 ## 3. MCP Tool Surface (`/mcp`, Streamable HTTP)
@@ -28,13 +33,21 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
 |---|---|
 | **Start here (1)** | `kb_start` |
 | **Query & Recall (8)** | `kb_browse`, `kb_search`, `kb_evidence`, `kb_get_entity`, `kb_get_connections`, `kb_get_source_passage`, `kb_list_changes`, `kb_check_citations` |
-| **Ingest & Decisions (9)** | `kb_add_source`, `kb_request_upload`, `kb_get_source_file_ref`, `kb_add_file_source`, `kb_add_directive`, `kb_list_reviews`, `kb_ask_question`, `kb_claim_question`, `kb_resolve_review` |
+| **Ingest & Decisions (8)** | `kb_add_source`, `kb_request_upload`, `kb_get_source_file_ref`, `kb_add_directive`, `kb_list_reviews`, `kb_ask_question`, `kb_claim_question`, `kb_resolve_review` |
 | **Transactional Queue (7)** | `queue_enqueue`, `queue_claim`, `queue_heartbeat`, `queue_commit`, `queue_fail`, `queue_status`, `queue_requeue_dead_letter` |
 | **Mandatory Audit (1)** | `audit_query` |
 
+### Adding a source (`kb_add_source`)
+
+- **One tool for text and files.** Send `content` (with `title`), or a file as `contentBase64`, `mimeType` and `originalFilename`. Both or neither is rejected.
+- **Shared metadata.** `title`, `kind`, `origin`, `tags`, `authoredByAgent`, `effectiveAt`, `effectiveUntil`, `supersedesSourceId`, `supersededBySourceId`, `autoEnqueueExtract`, `idempotencyKey`, `why` and `spaceId` mean the same for both. `effectiveUntil` and `tags` are stored and returned. Search ranking does not use them.
+- **Result.** `{ source, workItemId?, workItemType?, idempotentReplay, auditEntryId }`.
+- **Files over 512 KiB.** The result is instead `{ uploadRequired: true, uploadUrl, method, uploadToken, expiresAt, maxBytes, allowedMimeTypes, inlineLimitBytes, headers, contentType, fileField, filename, mimeType, fields, instructions }`. Nothing is stored until the caller POSTs `headers`, `fields` and the file to `uploadUrl`. It is the same signed grant that `kb_request_upload` issues. Request bodies to `/mcp` are capped at 2 MiB by default, so send `byteLength` in place of `contentBase64` for large files.
+- **Rejected.** A file above the upload limit, a disallowed MIME type or filename, a false file signature, malformed base64, or a `byteLength` that contradicts the bytes.
+
 ### Browsing without search words
 
-`kb_browse` (read permission) takes `target` (`sources` or `entities`) and optional `kind`, `status`, `limit` (default 25, maximum 50), `cursor` and `why`. It returns `{ target, items, totalCount, hasMore, nextCursor? }`.
+`kb_browse` (read permission) takes `target` (`sources` or `entities`) and optional `kind`, `status`, `limit` (default 25, maximum 50), and `cursor`. It returns `{ target, items, totalCount, hasMore, nextCursor? }`.
 
 - Source items: `id`, `title`, `kind`, `status`, `origin`, `ingestedAt`, `extractionStatus`, `factCount`. `status` filters by `accepted`, `pending_review`, `blocked` or `deleted`. A rejected source is `blocked`.
 - Entity items: `id`, `name`, `kind`, `aliases` (at most 10), `updatedAt`, `reviewState`, `factCount`. `status` filters by `reviewState`.
@@ -50,7 +63,7 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
   - Each space has `spaceId`, `displayName`, `permission` (`read`, `write`, `admin`, or `custom` for a scope-based token that matches no tier) and `scopes`.
   - `openWorkByType` maps each work item type to `queued`, `leased` and `needsReview` counts. `openReviewCount` counts open reviews. Each is omitted without the scope to read it.
   - The reads behind these answers are audited per space like any other read.
-- **Optional `spaceId`.** The other 25 tools accept calls without it. With exactly one reachable space, that space is used for the permission check, the call and the audit entry. With several, the call fails with `INVALID_INPUT` naming the reachable IDs. With none, it fails with `FORBIDDEN_SPACE`, names nothing, and records `auth.denied` in the tenant-wide audit. A supplied ID is matched case-insensitively against the reachable spaces.
+- **Optional `spaceId`.** The other 24 tools accept calls without it. With exactly one reachable space, that space is used for the permission check, the call and the audit entry. With several, the call fails with `INVALID_INPUT` naming the reachable IDs. With none, it fails with `FORBIDDEN_SPACE`, names nothing, and records `auth.denied` in the tenant-wide audit. A supplied ID is matched case-insensitively against the reachable spaces.
 
 ## 4. Human Viewer REST API (`/api/*`)
 

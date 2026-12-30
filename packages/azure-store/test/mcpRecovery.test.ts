@@ -57,10 +57,10 @@ test('tells a worker to claim again when a real Azure lease has expired', async 
   const owner = { ...principal, principalId: 'owner', connectionId: 'owner', scopes: ['queue_admin' as const, 'queue_work' as const] };
   const store = new AzureSpaceStore({ ...clients, now: () => clock.time });
   await store.enqueueWork(owner, { spaceId, type: 'custom', inputRefs: [], why: 'Queue a recovery check' });
-  const claim = await call('queue_claim', { spaceId, capabilities: ['custom'], leaseSeconds: 10 });
+  const claim = await call('queue_claim', { spaceId, capabilities: ['custom'], leaseSeconds: 10, why: 'Take the check' });
   clock.time += 11_000;
   const { id: workItemId, leaseToken } = claim.data.workItem;
-  expect(await call('queue_heartbeat', { spaceId, workItemId, leaseToken })).toEqual({
+  expect(await call('queue_heartbeat', { spaceId, workItemId, leaseToken, why: 'Keep the check' })).toEqual({
     isError: true,
     data: {
       code: 'TOOL_ERROR',

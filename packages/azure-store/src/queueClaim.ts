@@ -3,7 +3,7 @@ import {
 } from '@vellum/core';
 import type { ClaimWorkInput, WorkItem } from '@vellum/core/contracts';
 import { id, Tx } from './storage.js';
-import { deadline, loadWorkInputs, transition } from './queueShared.js';
+import { deadline, loadKnowledge, loadWorkInputs, transition } from './queueShared.js';
 
 export async function claim(tx: Tx, input: ClaimWorkInput) {
   const ready = tx
@@ -16,12 +16,16 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
         w.dependsOn.every((d) => tx.get('work', d)?.status === 'done'),
     );
   if (!ready.length) return null;
-  // Job input metadata tells us which context rows can be fetched alongside
-  // the reviews. Raw source bytes are only read for the job we can lease.
+  // Reviews decide which jobs are waiting on an owner, so one context read covers every ready job.
+  // Claims matter only for entity inputs, and the other entities only for jobs that scan source text.
+  // Raw source bytes are only read for the job we can lease.
   await loadWorkInputs(tx, ready);
   const hasEntityInput = ready.some(w => w.inputRefs.some(ref => tx.visible('entity', ref)));
   const hasScannedSource = ready.some(w => scansForEntities(w.type) && w.inputRefs.some(ref => tx.visible('source', ref)));
-  await tx.load(
+  // loadKnowledge hides facts that a committed reading replaced but has not rewritten yet.
+  await loadKnowledge(
+    tx,
+    undefined,
     'review',
     ...(hasEntityInput ? (['claim'] as const) : []),
     ...(hasScannedSource ? (['entity'] as const) : []),

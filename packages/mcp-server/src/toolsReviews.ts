@@ -69,7 +69,7 @@ export const reviewTools = [
       reviewId: nonBlank('Give the ID of the open question to claim.'),
       leaseSeconds: z.number().int().min(QUESTION_CLAIM_SECONDS.min).max(QUESTION_CLAIM_SECONDS.max).optional()
         .describe('Set how long to claim the question, from 60 to 900 seconds. Defaults to 300 seconds.'),
-      why: whySchema().optional(),
+      why: whySchema(),
     },
     run: (args, { store, principal }) => store.claimQuestion(principal, args),
     subjects: args => ({ reviewId: args.reviewId }),

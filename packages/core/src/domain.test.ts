@@ -83,7 +83,6 @@ describe('domain primitives', () => {
             subjectEntityId: 'e',
             quotes: [{ quote, sourceId, startOffset }],
             statement,
-            confidence: 1,
             status: 'fact',
           },
         ],

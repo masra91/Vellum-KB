@@ -70,9 +70,9 @@ describe.each(['memory', 'Azure'] as const)('web source metadata (%s store)', st
     await store.commitWork(agent, {
       spaceId, why, workItemId: workItem.id, leaseToken: lease!.workItem.leaseToken!, idempotencyKey: 'claim',
       result: {
-        entities: [{ id: 'tide', name: 'Lantern tide', kind: 'event', confidence: 1, derivedFrom: [source.id] }],
+        entities: [{ id: 'tide', name: 'Lantern tide', kind: 'event', derivedFrom: [source.id] }],
         claims: [{
-          subjectEntityId: 'tide', statement: 'The lantern tide peaks at noon.', status: 'fact', confidence: 1,
+          subjectEntityId: 'tide', statement: 'The lantern tide peaks at noon.', status: 'fact',
           quotes: [{ sourceId: source.id, quote: 'peaks at noon' }],
         }],
       },

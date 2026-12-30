@@ -242,11 +242,12 @@ export interface SourceTextVersion {
   /** Absent when unknown, or when a long history leaves no room for them. */
   pages?: SourcePageAnchor[];
   pageCount?: number;
-  confidence?: number;
 }
 
 export interface SourceTiming {
   effectiveAt?: string;
+  /** Recorded end of validity. Search ranking does not use it. */
+  effectiveUntil?: string;
   supersedesSourceId?: string;
   supersededBySourceId?: string;
 }
@@ -270,6 +271,7 @@ export interface SourceRecord extends SourceTiming, WebSourceMetadata {
   authoredByAgent: boolean;
   addedBy: PrincipalId;
   connectionId: string;
+  tags?: string[];
   contentHash: string;
   byteLength: number;
   /** Storage pointer (e.g. blob path) for the immutable raw payload. */
@@ -292,8 +294,6 @@ export interface SourceRecord extends SourceTiming, WebSourceMetadata {
   extractionStatus?: ExtractionStatus;
   /** How the derived text was obtained. */
   extractionMethod?: ExtractionMethod;
-  /** Confidence (0..1) reported by backend extractor or OCR worker. */
-  extractionConfidence?: number;
   /** Number of pages when known (e.g. PDF or multi-page OCR). */
   pageCount?: number;
   /** Optional page/section anchors for derived text. */
@@ -317,7 +317,6 @@ export interface EntityRecord {
   aliases: string[];
   summary: string;
   tags: string[];
-  confidence: number;
   reviewState: 'unreviewed' | 'reviewed' | 'disputed';
   derivedFrom: string[]; // source IDs
   createdAt: string;
@@ -336,26 +335,34 @@ export interface ClaimQuote {
   textVersion?: number;
 }
 
-export interface ClaimRecord {
+/** Set when a later reading of the same source replaced a record. The record itself stays readable by ID. */
+export interface Supersession {
+  supersededAt?: string;
+  /** The job whose results replaced this record. */
+  supersededByWorkItemId?: string;
+}
+
+export interface ClaimRecord extends Supersession {
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
   subjectEntityId: string;
   statement: string;
   status: ClaimStatus;
-  confidence: number;
   reviewState: 'unreviewed' | 'reviewed' | 'disputed' | 'superseded';
   quotes: ClaimQuote[];
   derivedFrom: string[]; // source IDs
   relatedEntityIds: string[];
   contradictsClaimIds?: string[];
+  /** Claims that now state this fact or cite the same quote. Empty when the new reading has no counterpart. */
+  replacedByClaimIds?: string[];
   createdByConnection: string;
   workItemId?: string;
   createdAt: string;
   updatedAt: string;
 }
 
-export interface LinkRecord {
+export interface LinkRecord extends Supersession {
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -364,8 +371,9 @@ export interface LinkRecord {
   relation: string;
   reason: string;
   sourceIds: string[];
-  confidence: number;
-  reviewState: 'unreviewed' | 'reviewed';
+  reviewState: 'unreviewed' | 'reviewed' | 'superseded';
+  /** Links that now record this relation. Empty when the new reading has no counterpart. */
+  replacedByLinkIds?: string[];
   createdAt: string;
 }
 
@@ -573,7 +581,6 @@ export interface WorkerClaim {
   id: string;
   statement: string;
   status: ClaimStatus;
-  confidence: number;
   reviewState: ClaimRecord['reviewState'];
   /** `fencedQuote` holds the verbatim quote inside untrusted-source delimiters. */
   quotes: Array<{ sourceId: string; fencedQuote: string }>;
@@ -636,7 +643,6 @@ export interface WorkCommitEntityInput {
   aliases?: string[];
   summary?: string;
   tags?: string[];
-  confidence: number;
   derivedFrom: string[];
 }
 
@@ -644,7 +650,6 @@ export interface WorkCommitClaimInput {
   subjectEntityId: string;
   statement: string;
   status: ClaimStatus;
-  confidence: number;
   quotes: ClaimQuote[];
   relatedEntityIds?: string[];
   contradictsClaimIds?: string[];
@@ -656,7 +661,6 @@ export interface WorkCommitLinkInput {
   relation: string;
   reason: string;
   sourceIds: string[];
-  confidence: number;
 }
 
 export interface WorkCommitReviewInput {
@@ -673,7 +677,6 @@ export interface WorkCommitExtractedTextInput {
   text: string;
   pages?: ExtractedPageAnchor[];
   method?: 'agent_ocr' | 'backend_parser';
-  confidence?: number;
 }
 
 export interface CommitWorkInput {
@@ -827,8 +830,6 @@ export interface PassageOptions {
 }
 
 export interface SearchOptions {
-  /** Defaults to lexical. Hybrid adds local graph and similarity leads. */
-  mode?: 'lexical' | 'hybrid_rrf';
   kinds?: SearchHitItem['kind'][];
   limit?: number;
   cursor?: string;
@@ -974,7 +975,6 @@ export interface GraphNodeDTO {
   name: string;
   summary: string;
   tags: string[];
-  confidence: number;
   reviewState: EntityRecord['reviewState'];
   claimCount: number;
   sourceCount: number;
@@ -986,7 +986,6 @@ export interface GraphEdgeDTO {
   to: string;
   relation: string;
   reason: string;
-  confidence: number;
 }
 
 export interface GraphResponse {
@@ -1019,6 +1018,7 @@ export interface AddSourceInput extends SourceTiming, WebSourceMetadata {
   content: string;
   origin?: string;
   kind?: SourceKind;
+  tags?: string[];
   authoredByAgent?: boolean;
   idempotencyKey?: string;
   why: string;
@@ -1032,7 +1032,7 @@ export interface AddSourceResult {
   auditEntryId: string;
 }
 
-export interface AddFileSourceInput extends WebSourceMetadata {
+export interface AddFileSourceInput extends SourceTiming, WebSourceMetadata {
   spaceId: SpaceId;
   filename: string;
   mimeType: string;
@@ -1040,6 +1040,7 @@ export interface AddFileSourceInput extends WebSourceMetadata {
   title?: string;
   origin?: string;
   kind?: SourceKind;
+  tags?: string[];
   authoredByAgent?: boolean;
   idempotencyKey?: string;
   why: string;
@@ -1103,7 +1104,7 @@ export interface ClaimQuestionInput {
   spaceId: SpaceId;
   reviewId: string;
   leaseSeconds?: number;
-  why?: string;
+  why: string;
 }
 
 export interface ClaimQuestionResult {
@@ -1121,6 +1122,12 @@ export interface ResolveReviewInput {
   /** A comment on the decision. It is not saved as a source. */
   note?: string;
   why: string;
+}
+
+export interface ListClaimsOptions {
+  entityId?: string;
+  reviewState?: ClaimRecord['reviewState'];
+  includeSuperseded?: boolean;
 }
 
 export interface ResolveReviewResult {
@@ -1164,7 +1171,11 @@ export interface SpaceStore {
   evidence(principal: PrincipalContext, spaceId: SpaceId, query: string, opts?: { limit?: number; why?: string }): Promise<EvidenceBundle>;
   getEntity(principal: PrincipalContext, spaceId: SpaceId, entityIdOrName: string, why?: string): Promise<EntityLookup | null>;
   listEntities(principal: PrincipalContext, spaceId: SpaceId): Promise<{ entities: EntityRecord[] }>;
-  listClaims(principal: PrincipalContext, spaceId: SpaceId, opts?: { entityId?: string; reviewState?: ClaimRecord['reviewState'] }): Promise<{ claims: ClaimRecord[] }>;
+  /** Omits superseded claims unless `includeSuperseded` is set or `reviewState` asks for them. */
+  listClaims(principal: PrincipalContext, spaceId: SpaceId, opts?: ListClaimsOptions): Promise<{ claims: ClaimRecord[] }>;
+  /** Reads one record by ID, including a superseded one and what replaced it. */
+  getClaim?(principal: PrincipalContext, spaceId: SpaceId, claimId: string, why?: string): Promise<ClaimRecord | null>;
+  getLink?(principal: PrincipalContext, spaceId: SpaceId, linkId: string, why?: string): Promise<LinkRecord | null>;
   getConnections(principal: PrincipalContext, spaceId: SpaceId, entityId: string, why?: string): Promise<{ incoming: LinkRecord[]; outgoing: LinkRecord[] }>;
   getGraph(principal: PrincipalContext, spaceId: SpaceId): Promise<GraphResponse>;
   /** Oldest first by creation time then ID, so a walk neither repeats nor skips records. */

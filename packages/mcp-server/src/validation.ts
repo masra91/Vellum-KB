@@ -118,6 +118,9 @@ export const sourceFields = {
   effectiveAt: timestamp('Give the effective time in ISO-8601 format, such as 2026-01-15T09:30:00Z.').optional(),
   supersedesSourceId: nonBlank('Give the ID of the older source this one supersedes.').optional(),
   supersededBySourceId: nonBlank('Give the ID of the newer source that supersedes this one.').optional(),
+  effectiveUntil: timestamp('Give the time the source stops applying, such as 2026-06-30T00:00:00Z.').optional(),
+  tags: z.array(z.string().trim().min(1).max(64)).max(32).optional()
+    .describe('Label the source with up to 32 short tags, such as ["harbor", "survey"].'),
   autoEnqueueExtract: z.boolean().optional().describe('Set this to true to queue extraction after ingest.'),
 };
 const ConnectionReasonSchema = NonBlankWhySchema.max(2048).optional();

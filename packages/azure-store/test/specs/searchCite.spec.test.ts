@@ -62,7 +62,7 @@ async function createWorld(storage: 'memory' | 'Azure') {
   } = {}) {
     const token = options.readOnly ? readOnlyBearer : options.otherConnection ? otherBearer : bearer;
     const client = await session(token);
-    const result = await client.callTool({ name, arguments: { spaceId, why, ...args } });
+    const result = await client.callTool({ name, arguments: { spaceId, ...args } });
     const [item] = result.content as Array<{ type: string; text: string }>;
     expect(item?.type).toBe('text');
     const body = JSON.parse(item!.text) as T;
@@ -125,10 +125,10 @@ async function createWorld(storage: 'memory' | 'Azure') {
 
 type World = Awaited<ReturnType<typeof createWorld>>;
 const node = (id: string, name: string, source: string, aliases: string[] = []): WorkCommitEntityInput => ({
-  id, name, aliases, kind: 'location', confidence: 1, derivedFrom: [source],
+  id, name, aliases, kind: 'location', derivedFrom: [source],
 });
 const link = (fromEntityId: string, relation: string, toEntityId: string, source: string): WorkCommitLinkInput => ({
-  fromEntityId, toEntityId, relation, reason: 'Recorded route', sourceIds: [source], confidence: 1,
+  fromEntityId, toEntityId, relation, reason: 'Recorded route', sourceIds: [source],
 });
 
 function untrustedBody(fenced: string) {
@@ -188,7 +188,7 @@ describe.each(['memory', 'Azure'] as const)('%s', storage => {
       await w.commit(source, {
         entities: [node('orchard', 'Orchard', source)],
         claims: [{ subjectEntityId: 'orchard', statement: survey + '\n' + w.forged + '\n' + instruction,
-          confidence: 1, status: 'fact', quotes: [{ sourceId: source, quote: 'green shoots' }] }],
+          status: 'fact', quotes: [{ sourceId: source, quote: 'green shoots' }] }],
       });
     });
     bind('the reader searches for {query}', async (w, _, query) => { w.response = await w.search(query); });
@@ -279,27 +279,11 @@ describe.each(['memory', 'Azure'] as const)('%s', storage => {
       expect(JSON.stringify(w.entity)).not.toContain('cedar-private');
     });
     bind('the station has a two-link route to a remote log and routes to three logs in the other library', addRoutes);
-    bind('the reader searches for the station\'s linked sources with ordinary search', async w => {
+    bind('the reader searches for the station\'s sources by its initials', async w => {
       w.response = await w.search('FSC', { kinds: ['source'] });
     });
     bind('only the station log is returned', w => {
       expect(w.response!.hits.map(hit => hit.id)).toEqual([w.id('Station log')]);
-    });
-    bind('the reader opts into local hybrid search for the same sources', async w => {
-      w.response = await w.store.search(w.reader, w.spaceId, 'FSC', { kinds: ['source'], mode: 'hybrid_rrf' });
-    });
-    bind('the station log and the remote log are returned', w => {
-      expect(w.response!.hits.map(hit => hit.id)).toEqual([w.id('Station log'), w.id('Relay log'), w.id('Remote log')]);
-    });
-    bind('the logs in the other library are absent', async w => {
-      const options = { kinds: ['source'], mode: 'hybrid_rrf' } satisfies SearchOptions;
-      const other = await w.store.search(w.owner, w.otherSpaceId, 'FSC', options);
-      for (const title of ['Bridge log', 'Bypass log', 'Spur log']) {
-        expect(w.response!.hits.map(hit => hit.id)).not.toContain(w.id(title));
-      }
-      for (const title of ['Bridge log', 'Bypass log', 'Spur log']) {
-        expect(other.hits.map(hit => hit.id)).toContain(w.id(title));
-      }
     });
     bind('three notes match {query}', async (w, _, query) => {
       for (const title of ['North', 'South', 'West']) await w.add(title, 'The ' + query + ' is complete.');
@@ -390,7 +374,7 @@ describe.each(['memory', 'Azure'] as const)('%s', storage => {
       await w.commit(source, {
         entities: [node('pump', 'Pump', source)],
         claims: [{ subjectEntityId: 'pump', statement: 'Pump reading was 24 liters.', status: 'fact',
-          confidence: 1, quotes: [{ sourceId: source, quote }] }],
+          quotes: [{ sourceId: source, quote }] }],
       });
     });
     bind('the reader requests evidence for {query}', async (w, _, query) => {
@@ -413,7 +397,7 @@ describe.each(['memory', 'Azure'] as const)('%s', storage => {
       await w.commit(source, {
         entities: [node('pump', 'Pump', source)],
         claims: [{ subjectEntityId: 'pump', statement: 'Pump reading was 24 liters.', status: 'fact',
-          confidence: 1, quotes: [{ sourceId: source, quote, startOffset, endOffset: startOffset + quote.length }] }],
+          quotes: [{ sourceId: source, quote, startOffset, endOffset: startOffset + quote.length }] }],
       });
     });
     bind('the reader with source access requests evidence for {query}', async (w, _, query) => {
@@ -445,11 +429,11 @@ describe.each(['memory', 'Azure'] as const)('%s', storage => {
       const second = await w.add('Second log', secondQuote);
       const { savedClaimIds } = await w.commit(first, {
         entities: [node('pump', 'Pump', first)],
-        claims: [{ subjectEntityId: 'pump', statement: 'Pump reading was 24 liters.', status: 'fact', confidence: 1,
+        claims: [{ subjectEntityId: 'pump', statement: 'Pump reading was 24 liters.', status: 'fact',
           quotes: [{ sourceId: first, quote }] }],
       });
       await w.commit(second, {
-        claims: [{ subjectEntityId: 'pump', statement: 'Pump reading was 30 liters.', status: 'fact', confidence: 1,
+        claims: [{ subjectEntityId: 'pump', statement: 'Pump reading was 30 liters.', status: 'fact',
           quotes: [{ sourceId: second, quote: secondQuote }], contradictsClaimIds: savedClaimIds }],
       });
     });

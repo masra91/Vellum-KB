@@ -23,6 +23,7 @@ import type {
   EnqueueWorkInput,
   FailWorkInput,
   HeartbeatWorkInput,
+  ListClaimsOptions,
   PrincipalContext,
   ResolveReviewInput,
   ReviewRecord,
@@ -63,7 +64,8 @@ import { checkedWebMetadata } from './webSource.js';
 import { searchKnowledge, searchMetadata } from './search.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
 import {
-  citationResult, entityConnections, graphView, hasScope, proposedDirective, withoutTextHistory,
+  citationResult, entityConnections, graphView, hasScope, isSuperseded, matchesClaim, proposedDirective,
+  withoutTextHistory,
 } from './storeRecords.js';
 import { assertText } from './validators.js';
 
@@ -147,7 +149,7 @@ export function browsePage(
 
   const facts = new Map<string, number>();
   for (const claim of rows.claims) {
-    if (claim.reviewState === 'superseded') continue;
+    if (isSuperseded(claim)) continue;
     const cited = target === 'sources'
       ? [...claim.derivedFrom, ...claim.quotes.map(quote => quote.sourceId)]
       : [claim.subjectEntityId, ...claim.relatedEntityIds];
@@ -350,12 +352,13 @@ export class InMemorySpaceStore implements SpaceStore {
     ]) {
       if (partitionKey(row.tenantId, row.spaceId) !== key) throw new Error('Invalid fixture partition');
     }
-    // Fixtures can hold records saved before labels were removed.
+    // Fixtures can hold records saved before labels and confidence scores were removed.
     d.space = withoutLegacyLabels(d.space);
     for (const [id, row] of d.sources) d.sources.set(id, { ...row, source: withoutLegacyLabels(row.source) });
     for (const [id, source] of d.replacements) d.replacements.set(id, withoutLegacyLabels(source));
     for (const [id, entity] of d.entities) d.entities.set(id, withoutLegacyLabels(entity));
     for (const [id, claim] of d.claims) d.claims.set(id, withoutLegacyLabels(claim));
+    for (const [id, link] of d.links) d.links.set(id, withoutLegacyLabels(link));
     d.audit = d.audit.map(entry => ({ ...entry, outcome: currentAuditOutcome(entry.outcome) }));
     d.index.setMeta('indexSequence', d.space.indexSequence);
     this.partitions.set(key, d);
@@ -474,6 +477,7 @@ export class InMemorySpaceStore implements SpaceStore {
             title: i.title,
             kind: i.kind ?? 'note',
             origin: i.origin ?? 'manual',
+            tags: i.tags,
             status: accepted ? 'accepted' : 'pending_review',
             authoredByAgent: i.authoredByAgent ?? i.kind === 'agent-note',
             addedBy: p.principalId,
@@ -597,20 +601,9 @@ export class InMemorySpaceStore implements SpaceStore {
     const { spaceId, indexSequence, headSequence } = d.space;
     const superseded = new Set(Array.from(d.replacements.values(), source => source.supersedesSourceId!));
     const sources = hasScope(p, 'read_sources');
-    const hybrid = opts.mode === 'hybrid_rrf';
-    const local = (r: { tenantId: string; spaceId: string }) => r.tenantId === p.tenantId && r.spaceId === spaceId;
     const result = searchKnowledge({
       scope: cursorScope(p, spaceId, headSequence),
-      visibleEntities: [...d.entities.values()].filter(e => !hybrid || local(e)),
-      graph: hybrid && sources ? {
-        *visibleLinks() {
-          for (const link of d.links.values()) if (local(link)) yield link;
-        },
-        visibleSource: id => {
-          const s = d.sources.get(id)?.source;
-          return !!s && local(s) && s.status === 'accepted' && (!s.extractionStatus || s.extractionStatus === 'ready');
-        },
-      } : undefined,
+      visibleEntities: [...d.entities.values()],
       superseded,
       visible: hit => sources || hit.kind !== 'source',
       // Do not deserialize full JSON records (including page arrays) for every hit.
@@ -666,7 +659,7 @@ export class InMemorySpaceStore implements SpaceStore {
   async listClaims(
     p: PrincipalContext,
     spaceId: string,
-    opts: { entityId?: string; reviewState?: ClaimRecord['reviewState'] } = {},
+    opts: ListClaimsOptions = {},
   ) {
     return this.run(
       p,
@@ -674,14 +667,23 @@ export class InMemorySpaceStore implements SpaceStore {
       'kb.evidence',
       'List recorded claims',
       (op) => ({
-        claims: [...op.data.claims.values()].filter(
-          (c) =>
-            (!opts.entityId || opts.entityId === c.subjectEntityId) &&
-            (!opts.reviewState || opts.reviewState === c.reviewState),
-        ),
+        claims: [...op.data.claims.values()].filter((c) => matchesClaim(c, opts)),
       }),
       { subjects: opts.entityId ? { entityId: opts.entityId } : {} },
     );
+  }
+
+  async getClaim(p: PrincipalContext, spaceId: string, claimId: string, why = 'Read claim') {
+    return this.run(p, spaceId, 'kb.evidence', why, (op) => op.data.claims.get(claimId) ?? null, {
+      subjects: { claimId },
+    });
+  }
+
+  async getLink(p: PrincipalContext, spaceId: string, linkId: string, why = 'Read link') {
+    return this.run(p, spaceId, 'kb.connections.read', why, (op) => {
+      op.seen = { linkId };
+      return op.data.links.get(linkId) ?? null;
+    });
   }
 
   async getEntity(p: PrincipalContext, spaceId: string, name: string, why = 'Inspect entity and related claims') {
@@ -691,9 +693,9 @@ export class InMemorySpaceStore implements SpaceStore {
       const entity = candidates[0]?.entity;
       if (!entity) return null;
       op.subjects = { entityId: entity.id };
-      const claims = [...d.claims.values()].filter((c) => c.subjectEntityId === entity.id);
+      const claims = [...d.claims.values()].filter((c) => matchesClaim(c, { entityId: entity.id }));
       const links = [...d.links.values()].filter(
-        (l) => [l.fromEntityId, l.toEntityId].includes(entity.id),
+        (l) => !isSuperseded(l) && [l.fromEntityId, l.toEntityId].includes(entity.id),
       );
       return { entity, claims, links, candidates, ambiguous: candidates.length > 1 };
     });
@@ -826,7 +828,7 @@ export class InMemorySpaceStore implements SpaceStore {
   }
 
   async claimQuestion(p: PrincipalContext, input: ClaimQuestionInput) {
-    return this.run(p, input.spaceId, 'review.claim', input.why ?? 'Claim a question to pass on its answer', op => {
+    return this.run(p, input.spaceId, 'review.claim', input.why, op => {
       const review = leaseQuestion(op.data.reviews.get(input.reviewId), op.principal,
         new Date(Date.now()).toISOString(), input.leaseSeconds);
       op.data.reviews.set(review.id, review);
@@ -983,8 +985,8 @@ export class InMemorySpaceStore implements SpaceStore {
         counts: {
           sources: d.sources.size,
           entities: d.entities.size,
-          claims: d.claims.size,
-          links: d.links.size,
+          claims: [...d.claims.values()].filter((c) => !isSuperseded(c)).length,
+          links: [...d.links.values()].filter((l) => !isSuperseded(l)).length,
           openReviews: [...d.reviews.values()].filter((r) => r.status === 'open').length,
           auditEntries: audit.length,
         },

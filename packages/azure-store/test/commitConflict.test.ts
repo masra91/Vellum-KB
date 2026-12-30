@@ -24,7 +24,7 @@ async function fixture(storage: string, entityIds: string[]) {
     spaceId, title: 'Record', content: 'A record.', why, autoEnqueueExtract: false,
   });
   const entities = entityIds.map((id, i) =>
-    ({ id, name: 'Entity ' + i, kind: 'thing', confidence: 1, derivedFrom: [source.id] }));
+    ({ id, name: 'Entity ' + i, kind: 'thing', derivedFrom: [source.id] }));
 
   async function call(name: string, args: object) {
     const result = await client.callTool({ name, arguments: { spaceId, ...args } });
@@ -35,7 +35,7 @@ async function fixture(storage: string, entityIds: string[]) {
     await store.enqueueWork(owner, { spaceId, type: 'custom', inputRefs: [source.id], payload: { pass }, why });
   }
   async function claim() {
-    const { isError, body } = await call('queue_claim', {});
+    const { isError, body } = await call('queue_claim', { why });
     expect(isError, JSON.stringify(body)).toBe(false);
     return (body as { workItem: WorkItem }).workItem;
   }

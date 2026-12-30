@@ -35,11 +35,6 @@ export function assertText(value: string, field: string) {
   if (!value?.trim()) throw new Error(field + ' must not be empty');
 }
 
-export function validateConfidence(n: number) {
-  if (!Number.isFinite(n) || n < 0 || n > 1) throw new Error('Invalid confidence');
-  return n;
-}
-
 export function validateCommitResult(
   result: CommitWorkInput['result'],
   sourcesById: ReadonlyMap<string, SourceContent>,
@@ -69,7 +64,6 @@ export function validateCommitResult(
     assertText(extracted.text, 'Extracted text');
     if (extracted.text.includes('\0') || Buffer.byteLength(extracted.text, 'utf8') > MAX_FILE_UPLOAD_BYTES)
       throw new Error('Invalid extracted text');
-    if (extracted.confidence !== undefined) validateConfidence(extracted.confidence);
     if (extracted.method !== undefined && !['agent_ocr', 'backend_parser'].includes(extracted.method))
       throw new Error('Invalid extraction method');
     if (extracted.pages !== undefined) {
@@ -95,12 +89,10 @@ export function validateCommitResult(
   for (const entity of result.entities ?? []) {
     assertText(entity.name, 'Entity name');
     assertText(entity.kind, 'Entity kind');
-    validateConfidence(entity.confidence);
     entity.derivedFrom.forEach(source);
   }
   for (const claim of result.claims ?? []) {
     assertText(claim.statement, 'Claim statement');
-    validateConfidence(claim.confidence);
     if (!claim.quotes.length) throw new Error('Claim requires a source quote');
     for (const citation of claim.quotes) {
       const raw = source(citation.sourceId);
@@ -126,7 +118,6 @@ export function validateCommitResult(
     }
   }
   for (const link of result.links ?? []) {
-    validateConfidence(link.confidence);
     link.sourceIds.forEach(source);
   }
   for (const review of result.reviews ?? []) {

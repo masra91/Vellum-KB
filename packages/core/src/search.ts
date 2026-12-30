@@ -3,18 +3,18 @@ import type {
   ClaimRecord, EntityRecord, SearchHitItem, SearchOptions, SearchResponse, SourceRecord, SourceTiming,
 } from './contracts.js';
 import { pagePosition, pageSize } from './pagination.js';
-import { fuzzyWord, neighborhood, reciprocalRankFuse, similar, type SearchGraph } from './hybridRrf.js';
 import { isoTime, significantTerms, words, sourceWebFields } from './recall.js';
+import { isSuperseded } from './storeRecords.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
 
 type Kind = SearchHitItem['kind'];
 type Match = NonNullable<SearchHitItem['matchType']>;
 type Metadata = Pick<SearchHitItem, 'entityKind' | 'reviewState' | 'sourceIds' | 'url' | 'capturedAt'> & SourceTiming;
-type SearchEntity = Pick<EntityRecord, 'name' | 'aliases' | 'tags' | 'derivedFrom'> & { id?: string };
+type SearchEntity = Pick<EntityRecord, 'name' | 'aliases' | 'tags' | 'derivedFrom'>;
 
 export function searchMetadata(r: SourceRecord | EntityRecord | ClaimRecord): Metadata {
   if ('derivedFrom' in r) return {
-    sourceIds: r.derivedFrom, reviewState: r.reviewState, effectiveAt: r.updatedAt,
+    sourceIds: r.derivedFrom, reviewState: isSuperseded(r) ? 'superseded' : r.reviewState, effectiveAt: r.updatedAt,
     entityKind: 'aliases' in r ? r.kind : undefined,
   };
   function leadingDate(value: string) {
@@ -83,6 +83,12 @@ export function* readFts(
     WHEN 'entity' THEN (SELECT data FROM entities WHERE entities.id = fts_bodies.id)
     WHEN 'claim' THEN (SELECT data FROM claims WHERE claims.id = fts_bodies.id)
     WHEN 'source' THEN (SELECT data FROM sources WHERE sources.id = fts_bodies.id) END`;
+  // Superseded claims are dropped after reading. Drop them here too when a limit applies, or
+  // copies left by repeated readings could crowd current claims out of the shortlist.
+  const current = request.limit === undefined || !kinds.includes('claim') || metadata && table === 'docs' ? ''
+    : table === 'docs' ? "AND NOT (kind = 'claim' AND json_extract(metadata, '$.reviewState') = 'superseded')"
+      : `AND NOT (kind = 'claim' AND EXISTS (SELECT 1 FROM claims WHERE claims.id = fts_bodies.id AND
+          (json_extract(data, '$.reviewState') = 'superseded' OR json_extract(data, '$.supersededAt') IS NOT NULL)))`;
   const excerpt = expression ? `snippet(${table},3,'[',']',' … ',24)` : 'body';
   const defer = request.deferSnippets && expression && kinds.includes('source') && !sourceIds && !checkTerms.length;
   const snippet = `substr(${excerpt},1,1600) AS snippet`;
@@ -92,6 +98,7 @@ export function* readFts(
     ${expression ? 'AND ' + table + ' MATCH ?' : ''}
     ${sourceIds ? 'AND id IN (SELECT value FROM json_each(?))' : ''}
     ${rowIds ? 'AND rowid IN (SELECT value FROM json_each(?))' : ''}
+    ${current}
     ${request.limit === undefined ? '' : 'ORDER BY score, id, kind'} LIMIT ?`;
   const rows = queryRows(db, sql, [...checkTerms.map(literal), ...kinds, ...(expression ? [expression] : []),
     ...(sourceIds ? [JSON.stringify(sourceIds)] : []), ...(rowIds ? [JSON.stringify(rowIds)] : []), limit]);
@@ -138,26 +145,16 @@ const and = (terms: string[]) => terms.map(literal).join(' AND ');
 const phrase = (terms: string[]) => ' ' + terms.join(' ') + ' ';
 const genericAttribute = /^(?:number|no|id|code|date|time|name|value|status|type)$/;
 
-// Bound the shortlist by two anchors, one literal and the other at
-// least a prefix. Never relax a code or a generic attribute's qualifier.
-function similarityQuery(terms: string[]) {
-  const first = terms[0]!, last = terms.at(-1)!;
-  if (genericAttribute.test(last)) return and([first, ...terms.slice(-2)]);
-  const prefix = (t: string) => fuzzyWord(t) ? literal([...t].slice(0, 3).join('')) + '*' : literal(t);
-  return '(' + literal(first) + ' AND ' + prefix(last) + ') OR (' + prefix(first) + ' AND ' + literal(last) + ')';
-}
-
 export interface SearchContext {
   scope: unknown[];
   visibleEntities: SearchEntity[];
-  graph?: SearchGraph;
   superseded: Set<string>;
   visible: (hit: SearchHitItem) => boolean;
   read: (request: FtsRequest) => Iterable<SearchCandidate>;
 }
 
-// Reuse only the spelling of an entity's labels. Membership, provenance,
-// graph visibility and two-letter abbreviations are evaluated for each query.
+// Reuse only the spelling of an entity's labels. Membership, provenance
+// and two-letter abbreviations are evaluated for each query.
 function tokenizeLabels({ name, aliases, tags }: SearchEntity) {
   const canonical = words(name);
   const initials = canonical.map(t => t[0]).join('');
@@ -184,8 +181,8 @@ function entityLabels(entity: SearchEntity) {
 
 // Prefer the longest complete entity phrase. Keep all homonyms and require
 // every non-name term even when following an explicit provenance link.
-function expansion(terms: string[], entities: SearchEntity[], query: string, graph?: SearchGraph) {
-  const names = new Set<string>(), links = new Set<string>(), anchors = new Set<string>();
+function expansion(terms: string[], entities: SearchEntity[], query: string) {
+  const names = new Set<string>(), links = new Set<string>();
   const text = phrase(terms);
   const shortCodes = new Set((query.match(/\b[A-Z]{2}\b/g) ?? []).map(code => code.toLowerCase()));
   let width = 0, start = -1, matches = 0;
@@ -203,7 +200,7 @@ function expansion(terms: string[], entities: SearchEntity[], query: string, gra
     for (const label of candidates) {
       if (!label.width || label.width < width) continue;
       const index = text.indexOf(label.text);
-      if (index < 0 || (graph && !entity.derivedFrom.every(graph.visibleSource))) continue;
+      if (index < 0) continue;
       if (label.width > width || (label.width === width && index < start)) {
         width = label.width;
         start = index;
@@ -211,12 +208,10 @@ function expansion(terms: string[], entities: SearchEntity[], query: string, gra
         matched = false;
         names.clear();
         links.clear();
-        anchors.clear();
       }
       if (index !== start || matched) continue;
       matches++;
       matched = true;
-      if (entity.id) anchors.add(entity.id);
       for (const name of parsed.names)
         if (name && name.length <= 200 && names.size < 64) names.add(name);
       if (code && names.size < 64) names.add(code);
@@ -225,7 +220,7 @@ function expansion(terms: string[], entities: SearchEntity[], query: string, gra
   }
   if (!width) return;
   const first = words(text.slice(0, start)).length;
-  return { names, links, anchors, ambiguous: matches > 1, remaining: [...terms.slice(0, first), ...terms.slice(first + width)] };
+  return { names, links, ambiguous: matches > 1, remaining: [...terms.slice(0, first), ...terms.slice(first + width)] };
 }
 
 type Result = SearchCandidate & { type: Match; linked: boolean; date: number };
@@ -280,56 +275,6 @@ function scoreResults(results: Result[], terms: string[], sort: SearchOptions['s
     b.score! - a.score! || a.rank - b.rank || bd - ad || a.id.localeCompare(b.id) || a.kind.localeCompare(b.kind));
 }
 
-function fuseCandidates(
-  context: SearchContext, results: Map<string, Result>, ranked: Result[], bridge: ReturnType<typeof expansion>,
-  terms: string[], kinds: Kind[], eligible: (request: FtsRequest) => Iterable<SearchCandidate>,
-  sortBy: SearchOptions['sortBy'],
-) {
-  // Freeze calibrated lexical evidence before adding weak leads. Never
-  // turn a reciprocal rank (or a path confidence) into answer confidence.
-  // Only a resolved entity or its explicit provenance gets an independent
-  // alias vote. Counting an incidental text match twice buries homonyms.
-  const expanded = bridge ? ranked.filter(({ hit, linked }) => linked ||
-    (hit.kind === 'entity' && bridge.anchors.has(hit.id)) ||
-    (hit.kind === 'claim' && hit.sourceIds?.some(id => bridge.links.has(id)))).map(keyOf) : [];
-  let graph: string[] = [], similarity: string[] = [];
-  function lead(item: SearchCandidate) {
-    const key = keyOf(item);
-    if (!results.has(key)) {
-      const { hit, missing } = item;
-      hit.termCoverage = (terms.length - missing.length) / terms.length;
-      hit.matchType = 'partial';
-      hit.score = (hit.superseded ? 0.15 : 0.5) * hit.termCoverage;
-      results.set(key, { ...item, type: 'partial', linked: false, date: timestamp(hit) });
-    }
-    return key;
-  }
-  if (bridge && context.graph && bridge.anchors.size && kinds.some(k => k !== 'claim')) {
-    const neighbors = neighborhood(context.graph, context.visibleEntities, bridge.anchors);
-    for (const kind of ['source', 'entity'] as const) {
-      if (!kinds.includes(kind)) continue;
-      const ids = neighbors.filter(key => key.startsWith(kind + ':')).map(key => key.slice(kind.length + 1));
-      if (ids.length) for (const item of eligible({
-        expression: and(bridge.remaining), kinds: [kind], sourceIds: ids, checkTerms: terms,
-      })) lead(item);
-    }
-    graph = neighbors.filter(key => results.has(key));
-  }
-  if (!bridge && terms.length >= 2 && terms.length <= 8 && !ranked.some(r => r.type !== 'partial')) {
-    const pool = [...eligible({ expression: similarityQuery(terms), kinds, checkTerms: terms, limit: 64 })];
-    similarity = similar(pool, terms).map(lead);
-  }
-  // A first graph-only lead sits between lexical ranks one and two.
-  // Multiple signals can independently corroborate the same document.
-  const ordered = !expanded.length && !graph.length && !similarity.length ? ranked : reciprocalRankFuse([
-    { ids: ranked.map(keyOf) }, { ids: expanded },
-    { ids: graph, weight: 0.99 }, { ids: similarity, weight: 0.75 },
-  ]).map(({ id }) => results.get(id)!);
-  // Stable sort preserves the fused order inside each tier.
-  return ordered.sort(({ hit: a, date: ad }, { hit: b, date: bd }) =>
-    (sortBy === 'recency' ? bd - ad : 0) || Number(a.superseded) - Number(b.superseded));
-}
-
 function confidence(top: Result | undefined, terms: string[], ambiguous: boolean) {
   const hit = top?.hit;
   const reason = !hit ? 'No matching visible evidence' : hit.superseded ? 'Evidence has been superseded' :
@@ -340,17 +285,11 @@ function confidence(top: Result | undefined, terms: string[], ambiguous: boolean
     missingQueryTerms: top?.missing ?? terms } as const;
 }
 
-/** Search a store-provided, caller-scoped context with local rank fusion. */
-export function hybridSearchRrf(context: SearchContext, query: string, opts: SearchOptions = {}) {
-  return searchKnowledge(context, query, { ...opts, mode: 'hybrid_rrf' });
-}
-
 export function searchKnowledge(context: SearchContext, query: string, opts: SearchOptions = {}):
   Omit<SearchResponse, 'spaceId' | 'query' | 'indexSequence' | 'headSequence' | 'elapsedMs'> {
   const { kinds = ['entity', 'claim', 'source'], sortBy = 'relevance', since, until, currentOnly = false } = opts;
-  const hybrid = opts.mode === 'hybrid_rrf';
   const position = pagePosition([
-    hybrid ? 'hybrid_rrf' : 'search', context.scope, query, [...kinds].sort(), sortBy, since, until, currentOnly,
+    'search', context.scope, query, [...kinds].sort(), sortBy, since, until, currentOnly,
   ], opts.cursor);
   const limit = pageSize(opts.limit, 25);
   const from = since === undefined ? -Infinity : isoTime(since);
@@ -362,13 +301,12 @@ export function searchKnowledge(context: SearchContext, query: string, opts: Sea
   const terms = significantTerms(tokens);
   const results = new Map<string, Result>();
   let matchedSource = false;
-  const graph = hybrid ? context.graph : undefined;
-  const bridge = expansion(tokens, context.visibleEntities, query, graph);
+  const bridge = expansion(tokens, context.visibleEntities, query);
   function* eligible(request: FtsRequest) {
     for (const item of context.read(request)) {
       const { hit } = item;
-      if (!context.visible(hit) ||
-          (graph && hit.kind !== 'source' && hit.sourceIds?.some(id => !graph.visibleSource(id)))) continue;
+      // Replaced claims stay readable by ID, but are no longer findable knowledge.
+      if (!context.visible(hit) || (hit.kind === 'claim' && hit.superseded)) continue;
       if (since !== undefined || until !== undefined) {
         const date = timestamp(hit);
         if (date < from || date > to) continue;
@@ -389,14 +327,12 @@ export function searchKnowledge(context: SearchContext, query: string, opts: Sea
     }
   }
   if (tokens.length) collect({ expression: and(tokens), kinds }, 'exact');
-  if (bridge && (hybrid || kinds.some(k => k !== 'entity'))) {
+  if (bridge && kinds.some(k => k !== 'entity')) {
     const rest = and(bridge.remaining);
     const names = [...bridge.names].map(literal).join(' OR ');
     if (names) collect({ expression: ['(' + names + ')', rest].filter(Boolean).join(' AND '),
       kinds: kinds.filter(k => k !== 'entity') }, 'alias');
     if (kinds.includes('source') && bridge.links.size) collect({ expression: rest, kinds: ['source'], sourceIds: [...bridge.links] }, 'alias');
-    if (hybrid && kinds.includes('entity') && bridge.anchors.size)
-      collect({ expression: rest, kinds: ['entity'], sourceIds: [...bridge.anchors] }, 'alias');
   }
   // A narrow last resort: a named title anchor AND the final attribute.
   // Never relax a resolved name's constraints or issue an unbounded OR query.
@@ -411,11 +347,8 @@ export function searchKnowledge(context: SearchContext, query: string, opts: Sea
       checkTerms: terms.slice(1, -tail), limit: 64,
     }, 'partial');
   }
-  let ranked = [...results.values()];
+  const ranked = [...results.values()];
   scoreResults(ranked, terms, sortBy);
-  if (hybrid && terms.length) {
-    ranked = fuseCandidates(context, results, ranked, bridge, terms, kinds, eligible, sortBy);
-  }
   // A correct lexical match cannot resolve which homonym a caller meant.
   if (bridge?.ambiguous) for (const { hit } of ranked) hit.score = hit.score! * 0.65;
   const end = position.offset + limit;
@@ -423,9 +356,6 @@ export function searchKnowledge(context: SearchContext, query: string, opts: Sea
   for (const render of new Set(page.map(r => r.renderPage)))
     if (render) render(page.filter(r => r.renderPage === render));
   const hits = page.map(r => r.hit);
-  if (hybrid) for (const hit of hits) {
-    if (hit.kind === 'entity') hit.snippet = fenceUntrustedSource(hit.snippet, hit.sourceIds?.[0] ?? hit.id);
-  }
   return {
     hits, totalMatched: ranked.length, ...position.next(end, ranked.length),
     ...confidence(ranked[0], terms, !!bridge?.ambiguous),

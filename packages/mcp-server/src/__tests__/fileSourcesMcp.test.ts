@@ -30,7 +30,7 @@ const it = test.extend<{ lab: Lab }>({
 });
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const file = {
-  filename: 'log.txt',
+  originalFilename: 'log.txt',
   mimeType: 'text/plain',
   contentBase64: Buffer.from('Ferry log').toString('base64'),
   why,
@@ -135,7 +135,7 @@ describe('transfer and agent OCR through real HTTP, MCP, FTS and store', () => {
         type: 'extract_text',
         payload: { sourceId, mimeType, sha256: hash(bytes), byteSize: bytes.length, originalFilename: filename },
       });
-      const download = await lab.invoke<DownloadRef>('alpha', 'kb_get_source_file_ref', { sourceId, why });
+      const download = await lab.invoke<DownloadRef>('alpha', 'kb_get_source_file_ref', { sourceId });
       expect(download).toMatchObject({
         sourceId,
         sha256: hash(bytes),
@@ -168,14 +168,13 @@ describe('transfer and agent OCR through real HTTP, MCP, FTS and store', () => {
         why,
         idempotencyKey: 'ocr',
         result: {
-          extractedText: { sourceId, text, pages, method: 'agent_ocr', confidence: 0.91 },
-          entities: [{ id: 'b1', kind: 'circuit', name: 'B1', confidence: 1, derivedFrom: [sourceId] }],
+          extractedText: { sourceId, text, pages, method: 'agent_ocr' },
+          entities: [{ id: 'b1', kind: 'circuit', name: 'B1', derivedFrom: [sourceId] }],
           claims: [
             {
               subjectEntityId: 'b1',
               statement: text,
               status: 'fact',
-              confidence: 1,
               quotes: [{ sourceId, quote: text }],
             },
           ],
@@ -183,7 +182,7 @@ describe('transfer and agent OCR through real HTTP, MCP, FTS and store', () => {
       };
       for (const patch of [
         { method: 'invented' },
-        { confidence: 1.5 },
+        { confidence: 0.9 },
         { pages: [{ page: 0, text }] },
         { pages: [{ page: 1, text, role: 'owner' }] },
         { serverSeen: {} },
@@ -191,11 +190,16 @@ describe('transfer and agent OCR through real HTTP, MCP, FTS and store', () => {
         const extractedText = { ...commit.result.extractedText, ...patch };
         await lab.invoke('alpha', 'queue_commit', { ...commit, result: { extractedText } }, 'invalid');
       }
+      // Per-record scores were removed, so they are rejected like any other unknown field.
+      for (const kind of ['entities', 'claims'] as const) {
+        const result = { ...commit.result, [kind]: [{ ...commit.result[kind][0], confidence: 0.9 }] };
+        await lab.invoke('alpha', 'queue_commit', { ...commit, result }, 'invalid');
+      }
       expect(await lab.invoke('alpha', 'queue_commit', commit)).toMatchObject({ idempotentReplay: false });
       expect(await lab.invoke('alpha', 'queue_commit', commit)).toMatchObject({ idempotentReplay: true });
       const found = await lab.invoke<SearchResponse>('alpha', 'kb_search', { query: 'circuit 48' });
       expect(found.hits.map((h) => h.kind).sort()).toEqual(['claim', 'source']);
-      expect(await lab.invoke('alpha', 'kb_get_source_passage', { sourceId, quote: text, why })).toMatchObject({
+      expect(await lab.invoke('alpha', 'kb_get_source_passage', { sourceId, quote: text })).toMatchObject({
         passage: expect.stringContaining(text),
         matched: true,
       });
@@ -213,7 +217,6 @@ describe('transfer and agent OCR through real HTTP, MCP, FTS and store', () => {
         extractionMethod: 'agent_ocr',
         pages,
         pageCount: 1,
-        extractionConfidence: 0.91,
         preview: text,
         contentHash: hash(bytes),
       });
@@ -275,9 +278,9 @@ describe('transfer and agent OCR through real HTTP, MCP, FTS and store', () => {
 
   it('keeps active HTML an attachment and indexes only derived text', async ({ lab }) => {
     const html = '<p>Signal &amp; tower</p><script>restricted()</script>';
-    const added = await lab.invoke<AddFileSourceResult>('writer', 'kb_add_file_source', {
+    const added = await lab.invoke<AddFileSourceResult>('writer', 'kb_add_source', {
       ...file,
-      filename: 'port.html',
+      originalFilename: 'port.html',
       mimeType: 'text/html',
       contentBase64: Buffer.from(html).toString('base64'),
     });
@@ -291,23 +294,24 @@ describe('transfer and agent OCR through real HTTP, MCP, FTS and store', () => {
 });
 
 describe('file transport boundaries', () => {
-  it('lists the 26 tools and limits inline base64 on decoded bytes, including padding', async ({ lab }) => {
-    expect(new Set(VELLUM_MCP_TOOL_NAMES).size).toBe(26);
+  it('lists the 25 additive tools and limits inline base64 on decoded bytes, including padding', async ({ lab }) => {
+    expect(new Set(VELLUM_MCP_TOOL_NAMES).size).toBe(25);
     const encoded = (size: number) => Buffer.alloc(size, 65).toString('base64');
-    const atCap = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', {
+    const atCap = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_source', {
       ...file,
       contentBase64: encoded(MAX_MCP_INLINE_FILE_BYTES),
-      autoEnqueue: false,
+      autoEnqueueExtract: false,
     });
     expect(atCap.source.byteLength).toBe(MAX_MCP_INLINE_FILE_BYTES);
     expect(atCap.workItemId).toBeUndefined();
     for (const size of [MAX_MCP_INLINE_FILE_BYTES + 1, MAX_MCP_INLINE_FILE_BYTES + 10]) {
       const input = { ...file, contentBase64: encoded(size) };
-      const failure = await lab.invoke<{ error: string }>('alpha', 'kb_add_file_source', input, 'denied');
-      expect(failure.error).toContain('kb_request_upload');
+      expect(await lab.invoke('alpha', 'kb_add_source', input)).toMatchObject({
+        uploadRequired: true, uploadUrl: lab.url + upload, inlineLimitBytes: MAX_MCP_INLINE_FILE_BYTES,
+      });
     }
     for (const contentBase64 of ['%%%', 'abcd!!', 'Zg===', 'AB=='])
-      expect(await lab.invoke('alpha', 'kb_add_file_source', { ...file, contentBase64 }, 'denied')).toMatchObject({
+      expect(await lab.invoke('alpha', 'kb_add_source', { ...file, contentBase64 }, 'denied')).toMatchObject({
         error: expect.stringMatching(/base64/i),
       });
   });
@@ -423,7 +427,7 @@ describe('file transport boundaries', () => {
 
 describe('scoped capabilities and live authorization', () => {
   it('fails closed on unauthenticated, missing scope, membership, space or tenant access', async ({ lab }) => {
-    const added = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', {
+    const added = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_source', {
       ...file,
     });
     const sourceId = added.source.id;
@@ -439,7 +443,7 @@ describe('scoped capabilities and live authorization', () => {
         const unavailable = await lab.request(actor, path(id));
         expect(unavailable.status).toBe(404);
         expect(await unavailable.json()).toEqual({ error: 'Source file not found' });
-        expect(await lab.invoke(actor, 'kb_get_source_file_ref', { sourceId: id, why }, 'denied')).toEqual({
+        expect(await lab.invoke(actor, 'kb_get_source_file_ref', { sourceId: id }, 'denied')).toEqual({
           code: 'TOOL_ERROR',
           error: 'Source file not found',
         });
@@ -460,7 +464,7 @@ describe('scoped capabilities and live authorization', () => {
     const first = await send(ref.uploadToken);
     expect(first.status).toBe(201);
     const sourceId = ((await first.json()) as AddFileSourceResult).source.id;
-    const download = await lab.invoke<DownloadRef>('alpha', 'kb_get_source_file_ref', { sourceId, why });
+    const download = await lab.invoke<DownloadRef>('alpha', 'kb_get_source_file_ref', { sourceId });
     expect((await send(download.fileToken)).status).toBe(401);
     expect((await send(ref.uploadToken, ref.uploadUrl.replace(spaceId, 'annex'))).status).toBe(401);
     const get = (token: string, url = download.downloadUrl, extra = {}) =>
@@ -523,13 +527,13 @@ describe('scoped capabilities and live authorization', () => {
 
   it('checks live membership again when a grant is redeemed', async ({ lab }) => {
     const sourceId = (
-      await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', file)
+      await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_source', file)
     ).source.id;
     const ref = await lab.invoke<DownloadRef>('alpha', 'kb_get_source_file_ref', { sourceId });
     const space = (await lab.store.getSpace(principals.alpha.tenantId, spaceId))!;
     const get = () => fetch(ref.downloadUrl + '?fileToken=' + ref.fileToken);
     expect((await get()).status).toBe(200);
-    const grant = await lab.invoke<UploadRef>('alpha', 'kb_request_upload');
+    const grant = await lab.invoke<UploadRef>('alpha', 'kb_request_upload', { why });
     const send = () => fetch(grant.uploadUrl, {
       method: 'POST', body: 'new',
       headers: { ...headers, 'X-Vellum-Upload-Token': grant.uploadToken },
@@ -543,7 +547,7 @@ describe('scoped capabilities and live authorization', () => {
   });
 
   it('refuses transfers handed out before the agent reconnected', async ({ lab }) => {
-    const { source } = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', file);
+    const { source } = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_source', file);
     const { tenantId, principalId, connectionId } = principals.alpha;
     const at = new Date().toISOString();
     let record: McpConnectionRecord = {
@@ -603,7 +607,7 @@ describe('scoped capabilities and live authorization', () => {
 
 describe('file transport contracts', () => {
   it.for(['blocked', 'deleted'] as const)('withholds %s originals even if a store returns their bytes', async (status, { lab }) => {
-    const { source } = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', file);
+    const { source } = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_source', file);
     const original = await lab.store.getSourceFile(principals.alpha, spaceId, source.id, why);
     const record = await lab.store.getSource(principals.alpha, spaceId, source.id);
     expect(original).toBeTruthy();
@@ -611,7 +615,7 @@ describe('file transport contracts', () => {
     const unavailable = { ...source, status };
     vi.spyOn(lab.store, 'getSourceFile').mockResolvedValue({ ...original!, source: unavailable });
     vi.spyOn(lab.store, 'getSource').mockResolvedValue({ ...record!, source: unavailable });
-    expect(await lab.invoke('alpha', 'kb_get_source_file_ref', { sourceId: source.id, why }, 'denied'))
+    expect(await lab.invoke('alpha', 'kb_get_source_file_ref', { sourceId: source.id }, 'denied'))
       .toEqual({ code: 'TOOL_ERROR', error: 'Source file not found' });
     const response = await lab.request('alpha', path(source.id) + '?disposition=inline');
     expect(response.status).toBe(404);
@@ -649,9 +653,9 @@ describe('file transport contracts', () => {
   });
 
   it('requires exactly one transfer credential and keeps attachments outside the inline policy', async ({ lab }) => {
-    const { source } = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', file);
+    const { source } = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_source', file);
     const { downloadUrl, fileToken } = await lab.invoke<DownloadRef>('alpha', 'kb_get_source_file_ref', {
-      sourceId: source.id, why,
+      sourceId: source.id,
     });
     const headers = { 'X-Vellum-File-Token': fileToken };
     const duplicate = await fetch(downloadUrl + '?fileToken=' + fileToken, { headers });

@@ -3,8 +3,8 @@ import { STANDALONE_QUESTION_KINDS } from '@vellum/core';
 import { WorkItemStatusSchema, idempotencyKey, nonBlank, whySchema } from './validation.js';
 import { queueStatus, redactSensitiveText, sanitizeWorkItem, withSafeWorkItem } from './responses.js';
 import {
-  HEARTBEAT, PayloadSchema, READ, WRITE, confidence, defineTool, leaseFields, maxAttempts, nonEmpty, optionalCount,
-  optionalWhy, references, strict, workItemId, workSubject,
+  HEARTBEAT, PayloadSchema, READ, WRITE, defineTool, leaseFields, maxAttempts, nonEmpty, optionalCount,
+  references, strict, workItemId, workSubject,
 } from './toolShared.js';
 
 const ClaimStatusSchema = z.enum(['fact', 'interpretation', 'hypothesis']);
@@ -48,7 +48,6 @@ const ExtractedTextSchema = strict({
     section: nonBlank('Give the section heading associated with this page.').optional(),
   })).min(1).optional().describe('Break the extracted text down by page when page boundaries are known.'),
   method: z.enum(['agent_ocr', 'backend_parser']).optional().describe('Identify the method used to extract the text.'),
-  confidence: confidence().optional(),
 });
 const WorkCommitEntitySchema = strict({
   id: nonEmpty('Supply an entity ID when updating an existing entity.').optional(),
@@ -57,14 +56,12 @@ const WorkCommitEntitySchema = strict({
   aliases: z.array(z.string()).optional().describe('List other names for the same entity.'),
   summary: z.string().optional().describe('Summarize what the sources say about the entity.'),
   tags: z.array(z.string()).optional().describe('List tags that help categorize the entity.'),
-  confidence: confidence(),
   derivedFrom: references('List the IDs of sources that support the entity.'),
 });
 const WorkCommitClaimSchema = strict({
   subjectEntityId: nonEmpty('Give the ID of the entity the claim is about.'),
   statement: nonEmpty('State the claim supported by the quoted evidence.'),
   status: ClaimStatusSchema.describe('Classify the claim as a fact, interpretation, or hypothesis.'),
-  confidence: confidence(),
   quotes: z.array(ClaimQuoteSchema).min(1).describe('Supply at least one verbatim quote supporting the claim.'),
   relatedEntityIds: references('List the IDs of other entities connected to the claim.').optional(),
   contradictsClaimIds: references('List the IDs of existing claims this claim contradicts.').optional(),
@@ -75,7 +72,6 @@ const WorkCommitLinkSchema = strict({
   relation: nonEmpty('Name the relationship from the first entity to the second.'),
   reason: nonEmpty('Explain how the sources support the relationship.'),
   sourceIds: references('List the IDs of sources that support the link.'),
-  confidence: confidence(),
 });
 const WorkCommitReviewSchema = strict({
   kind: ReviewKindSchema.describe('Choose the category of decision the reviewer needs to make.'),
@@ -131,7 +127,7 @@ export const queueTools = [
     fields: {
       capabilities: z.array(WorkItemTypeSchema).optional().describe('List the work item types this worker can handle.'),
       leaseSeconds: z.number().int().min(5).max(3600).optional().describe('Request a lease duration in seconds, from 5 to 3600.'),
-      why: optionalWhy(),
+      why: whySchema(),
     },
     run: async (args, { store, principal }) => {
       const claimed = await store.claimWork(principal, args);
@@ -147,7 +143,7 @@ export const queueTools = [
     fields: {
       ...leaseFields(),
       extendSeconds: z.number().int().min(5).max(3600).optional().describe('Set the renewed lease duration in seconds, from 5 to 3600.'),
-      why: optionalWhy(),
+      why: whySchema(),
     },
     run: async (args, { store, principal }) => sanitizeWorkItem(await store.heartbeatWork(principal, args)),
     subjects: workSubject,
@@ -183,11 +179,11 @@ export const queueTools = [
       ...leaseFields(),
       error: nonBlank('Explain why the worker could not finish the work item.'),
       retryable: z.boolean().describe('Set this to true if a later attempt could succeed.'),
-      why: optionalWhy(),
+      why: whySchema(),
     },
     run: async (args, { store, principal }) => {
       const safeError = redactSensitiveText(args.error) || 'Worker reported failure';
-      const why = args.why && (redactSensitiveText(args.why) || 'Worker reported failure');
+      const why = redactSensitiveText(args.why) || 'Worker reported failure';
       const failed = await store.failWork(principal, { ...args, why, error: safeError });
       return withSafeWorkItem(failed);
     },

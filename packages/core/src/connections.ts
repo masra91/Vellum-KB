@@ -33,7 +33,6 @@ export const MCP_TOOL_PERMISSIONS = {
   queue_status: 'read',
   kb_add_source: 'companion',
   kb_request_upload: 'companion',
-  kb_add_file_source: 'companion',
   kb_add_directive: 'companion',
   queue_enqueue: 'worker',
   queue_claim: 'worker',

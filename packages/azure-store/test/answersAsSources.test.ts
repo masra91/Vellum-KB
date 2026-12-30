@@ -47,7 +47,7 @@ async function fixture(storage: string) {
     await store.enqueueWork(owner, { spaceId, type: 'custom', inputRefs: [sourceId], why });
     const job = (await claim('custom'))!;
     const { raisedReviewIds, enqueuedWorkIds } = await commit(job, {
-      entities: [{ id: 'trust', name: 'Harbor Trust', kind: 'organization', confidence: 1, derivedFrom: [sourceId] }],
+      entities: [{ id: 'trust', name: 'Harbor Trust', kind: 'organization', derivedFrom: [sourceId] }],
       reviews: [{
         kind, question, detail: 'The log is ambiguous.', subjectIds: ['trust'], sourceIds: [sourceId],
         options: [{ id: 'harbor', label: 'The harbor office' }, { id: 'depot', label: 'The depot' }],
@@ -124,7 +124,7 @@ describe.each(['memory', 'Azure'])('%s answers as sources', storage => {
     expect(job.sources[0]!.fencedContent).toContain(answerText);
     expect(job.answeredQuestions).toEqual([expect.objectContaining({ reviewId, question, answerText, answerSourceId: sourceId })]);
     const { savedClaimIds } = await f.commit(job, {
-      claims: [{ subjectEntityId: 'trust', statement: quote, status: 'fact', confidence: 1, quotes: [{ sourceId, quote }] }],
+      claims: [{ subjectEntityId: 'trust', statement: quote, status: 'fact', quotes: [{ sourceId, quote }] }],
     });
     expect(savedClaimIds).toHaveLength(1);
 

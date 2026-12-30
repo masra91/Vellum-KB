@@ -12,21 +12,20 @@ import {
 
 const at = '2026-01-01T00:00:00Z';
 const why = 'Exercise the start-here flow';
-const lease = { workItemId: 'missing', leaseToken: 'missing' };
+const lease = { workItemId: 'missing', leaseToken: 'missing', why };
 // Valid arguments for every space tool, with spaceId left out.
 const spaceToolArgs: Record<Exclude<VellumMcpToolName, 'kb_start'>, Record<string, unknown>> = {
   kb_search: { query: 'x' }, kb_evidence: { query: 'x' }, kb_get_entity: { entityIdOrName: 'x' },
-  kb_get_connections: { entityId: 'x' }, kb_get_source_passage: { sourceId: 'x', why },
+  kb_get_connections: { entityId: 'x' }, kb_get_source_passage: { sourceId: 'x' },
   kb_get_source_file_ref: { sourceId: 'x' }, kb_list_changes: { since: at },
   kb_browse: { target: 'sources' }, kb_check_citations: { citations: [{ sourceId: 'x', quote: 'x' }] }, kb_list_reviews: {}, queue_status: {},
-  kb_add_source: { title: 'x', content: 'x', why }, kb_request_upload: {},
-  kb_add_file_source: { filename: 'x.txt', mimeType: 'text/plain', contentBase64: 'eA==', why },
+  kb_add_source: { title: 'x', content: 'x', why }, kb_request_upload: { why },
   kb_add_directive: { kind: 'guidance', targetId: 'x', summary: 'x', why },
-  queue_enqueue: { type: 'custom', inputRefs: [], why }, queue_claim: {}, queue_heartbeat: lease,
+  queue_enqueue: { type: 'custom', inputRefs: [], why }, queue_claim: { why }, queue_heartbeat: lease,
   queue_commit: { ...lease, idempotencyKey: 'x', why, result: {} },
   queue_fail: { ...lease, error: 'x', retryable: true },
   kb_ask_question: { kind: 'clarification', question: 'What should the revised date be?', why },
-  kb_claim_question: { reviewId: 'x' },
+  kb_claim_question: { reviewId: 'x', why },
   kb_resolve_review: { reviewId: 'x', optionId: 'x', why },
   queue_requeue_dead_letter: { workItemId: 'x', why }, audit_query: {},
 };
@@ -148,10 +147,10 @@ export function startHereScenarios(createStore: () => SpaceStore) {
     expect(found.data.spaceId).toBe(spaceId);
     expect(found.data.hits.length).toBeGreaterThan(0);
 
-    const claim = await call('queue_claim', { capabilities: ['extract_source'] });
+    const claim = await call('queue_claim', { capabilities: ['extract_source'], why });
     expect(claim.data.claimed).toBe(true);
     const held = { workItemId: claim.data.workItem.id, leaseToken: claim.data.workItem.leaseToken };
-    expect((await call('queue_heartbeat', held)).isError).toBe(false);
+    expect((await call('queue_heartbeat', { ...held, why })).isError).toBe(false);
     const committed = await call('queue_commit', { ...held, why, idempotencyKey: 'herons', result: {} });
     expect(committed.isError, committed.text).toBe(false);
 
@@ -237,7 +236,7 @@ export function startHereScenarios(createStore: () => SpaceStore) {
   });
 
   const abilities: Partial<Record<VellumMcpToolName, readonly string[]>> = {
-    kb_add_source: ['companion'], kb_request_upload: ['companion'], kb_add_file_source: ['companion'],
+    kb_add_source: ['companion'], kb_request_upload: ['companion'],
     kb_add_directive: ['companion'], kb_resolve_review: ['companion'],
     kb_ask_question: ['companion'], kb_claim_question: ['companion'],
     queue_enqueue: ['worker'], queue_claim: ['worker'], queue_heartbeat: ['worker'],
@@ -249,7 +248,7 @@ export function startHereScenarios(createStore: () => SpaceStore) {
       abilities[name].some(required => role === required || role === 'worker+companion')));
 
   test.each([
-    ['none', 1], ['read', 12], ['worker', 17], ['companion', 19], ['worker+companion', 24], ['admin', 26],
+    ['none', 1], ['read', 12], ['worker', 17], ['companion', 18], ['worker+companion', 23], ['admin', 25],
   ] as const)('lists and authorizes the %s catalog with %i tools', async (permission, count) => {
     const { agent, connect } = await world();
     const spaceId = 'field-notes';
@@ -283,9 +282,9 @@ export function startHereScenarios(createStore: () => SpaceStore) {
     ]);
 
     const job = await store.enqueueWork(owner, { spaceId: workerSpace, type: 'custom', inputRefs: [], why });
-    const claim = await call('queue_claim', { spaceId: workerSpace, capabilities: ['custom'] });
+    const claim = await call('queue_claim', { spaceId: workerSpace, capabilities: ['custom'], why });
     expect(claim.data).toMatchObject({ claimed: true, workItem: { id: job.workItem.id } });
-    expect((await call('queue_claim', { spaceId: companionSpace })).data.code).toBe('FORBIDDEN_SCOPE');
+    expect((await call('queue_claim', { spaceId: companionSpace, why })).data.code).toBe('FORBIDDEN_SCOPE');
 
     const sourceArgs = { title: 'Field notebook', content: 'Notes about the north pond.', why };
     expect((await call('kb_add_source', { spaceId: workerSpace, ...sourceArgs })).data.code).toBe('FORBIDDEN_SCOPE');
@@ -353,7 +352,7 @@ export function startHereScenarios(createStore: () => SpaceStore) {
     const { client } = await connect(agent({ 'field-notes': 'admin' }));
     const { tools } = await client.listTools();
     expect(tools.map(tool => tool.name)).toEqual([...VELLUM_MCP_TOOL_NAMES]);
-    expect(tools).toHaveLength(26);
+    expect(tools).toHaveLength(25);
     for (const tool of tools) {
       expectDescribedSchema(tool.inputSchema, tool.name);
       expect(tool.inputSchema.additionalProperties, tool.name).toBe(false);

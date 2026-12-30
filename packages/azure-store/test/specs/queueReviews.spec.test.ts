@@ -3,6 +3,7 @@ import { afterEach, expect, vi } from 'vitest';
 import {
   type AddDirectiveResult,
   type AddSourceResult,
+  type ClaimRecord,
   type AskQuestionResult,
   type ClaimQuestionResult,
   type ClaimWorkResult,
@@ -124,7 +125,7 @@ async function library(storage: string) {
   }
   async function claim(actor = 'worker-one') {
     const result = await tool<({ claimed: true } & ClaimWorkResult) | { claimed: false; workItem: null }>(
-      actor, 'queue_claim', { leaseSeconds: 5 },
+      actor, 'queue_claim', { leaseSeconds: 5, why },
     );
     if (result.claimed) return result;
     expect(result.workItem).toBeNull();
@@ -172,11 +173,12 @@ type QueueWorld = {
   entity: WorkCommitEntityInput;
   revision: number;
   requests: EnqueueWorkResult[];
+  readings: CommitWorkResult[];
 };
 
 bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-ocr-lifecycle.feature', import.meta.url), bind => {
   function surveyEntity(sourceId: string, site = 'juniper'): WorkCommitEntityInput {
-    return { id: 'bridge-' + site, name: 'Bridge at ' + site, kind: 'place', confidence: 1, derivedFrom: [sourceId] };
+    return { id: 'bridge-' + site, name: 'Bridge at ' + site, kind: 'place', derivedFrom: [sourceId] };
   }
   async function seedEntities(w: QueueWorld, entities: WorkCommitEntityInput[]) {
     await w.library.enqueue(entities.flatMap(entity => entity.derivedFrom));
@@ -199,7 +201,7 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
     return submission(w.current, {
       entities: [w.entity],
       claims: [{
-        subjectEntityId, statement: accounts[0], status: 'fact', confidence: 1,
+        subjectEntityId, statement: accounts[0], status: 'fact',
         quotes: [{ sourceId: w.source.source.id, quote }],
       }],
     });
@@ -368,7 +370,7 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
   });
   bind('the lease holder renews the lease', async w => {
     vi.setSystemTime(Date.parse(w.first.leaseExpiresAt!) - 1000);
-    w.renewed = await w.library.tool(w.holder, 'queue_heartbeat', { ...lease(w.first), extendSeconds: 10 });
+    w.renewed = await w.library.tool(w.holder, 'queue_heartbeat', { ...lease(w.first), extendSeconds: 10, why });
     expect(w.renewed).toMatchObject({ id: w.workId, leaseToken: w.first.leaseToken, leasedByPrincipal: w.holder });
     expect(Date.parse(w.renewed.leaseExpiresAt!)).toBeGreaterThan(Date.parse(w.first.leaseExpiresAt!));
   });
@@ -504,7 +506,7 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
   bind('readers can still read the earlier transcription and verify its citation', async w => {
     const sourceId = w.source.source.id;
     const read = (textVersion?: number) => w.library.tool<{ passage: string }>(
-      'reader', 'kb_get_source_passage', { sourceId, textVersion, why });
+      'reader', 'kb_get_source_passage', { sourceId, textVersion });
     expect((await read(1)).passage).toContain(transcription);
     expect((await read()).passage).toContain(betterTranscription);
     const { claims: [claim] } = await readEntity(w, 'reader', w.entity.id!);
@@ -524,11 +526,11 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
     const listed = await w.library.request('/queue', {}, 'outsider');
     expect(listed.status).toBe(403);
     expect(await listed.text()).not.toContain(w.workId);
-    expect(await w.library.denied('outsider', 'queue_claim')).not.toContain(w.workId);
+    expect(await w.library.denied('outsider', 'queue_claim', { why })).not.toContain(w.workId);
     expect(await w.library.queue()).toMatchObject({ stats: { queued: 1, leased: 0 } });
   });
   bind('a read-only collaborator cannot claim work', async w => {
-    expect(await w.library.denied('reader', 'queue_claim')).toMatch(/scope|denied|forbidden/i);
+    expect(await w.library.denied('reader', 'queue_claim', { why })).toMatch(/scope|denied|forbidden/i);
   });
   bind('a worker in the library claims the work', async w => {
     w.taken = await w.library.take();
@@ -591,6 +593,82 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
     ]));
   });
 
+  async function readSource(w: QueueWorld, type: WorkItem['type'], result: CommitWorkInput['result']) {
+    await w.library.tool('owner', 'queue_enqueue', {
+      type, inputRefs: [w.source.source.id], payload: { reading: w.readings.length }, why,
+    });
+    const { workItem } = await w.library.take();
+    const saved = await w.library.tool<CommitWorkResult>('worker-one', 'queue_commit', submission(workItem, result));
+    w.readings.push(saved);
+    return saved;
+  }
+  // The bridge's one account, supported by every source given.
+  const account = (sourceIds: string[], statement: string = accounts[0]) => ({
+    subjectEntityId: 'bridge-juniper', statement, status: 'fact' as const,
+    quotes: sourceIds.map(sourceId => ({ sourceId, quote: accounts[0] })),
+  });
+  function bridgeReading(w: QueueWorld): CommitWorkInput['result'] {
+    const sourceId = w.source.source.id;
+    const river = { id: 'river', name: 'Juniper river', kind: 'place', derivedFrom: [sourceId] };
+    return {
+      entities: [surveyEntity(sourceId), river], claims: [account([sourceId])],
+      links: [{
+        fromEntityId: 'bridge-juniper', toEntityId: 'river', relation: 'crosses', reason: accounts[0],
+        sourceIds: [sourceId],
+      }],
+    };
+  }
+  const evidence = (w: QueueWorld) =>
+    w.library.tool<EvidenceBundle>('reader', 'kb_evidence', { query: 'Juniper bridge April' });
+  bind('a worker has recorded a claim and a connection from a source', async w => {
+    w.readings = [];
+    w.source = await w.library.addSource(accounts[0]);
+    await readSource(w, 'extract_source', bridgeReading(w));
+  });
+  bind('the same source is read two more times', async w => {
+    await readSource(w, 'reprocess_source', bridgeReading(w));
+    await readSource(w, 'extract_source', bridgeReading(w));
+  });
+  bind('readers find one copy of the claim and the connection', async w => {
+    const { savedClaimIds, savedLinkIds } = w.readings.at(-1)!;
+    const entity = await readEntity(w, 'reader', 'bridge-juniper');
+    expect(entity.claims.map(({ id }) => id)).toEqual(savedClaimIds);
+    expect(entity.links.map(({ id }) => id)).toEqual(savedLinkIds);
+    expect((await evidence(w)).claims.map(({ claim }) => claim.id)).toEqual(savedClaimIds);
+    const { hits } = await json<SearchResponse>(
+      await w.library.request('/search?kinds=claim&q=Juniper%20bridge', {}, 'reader'));
+    expect(hits.map(({ id }) => id)).toEqual(savedClaimIds);
+  });
+  bind('the earlier claims are marked as replaced', async w => {
+    const { claims } = await json<{ claims: ClaimRecord[] }>(
+      await w.library.request('/claims?reviewState=superseded', {}, 'reader'));
+    expect(claims).toHaveLength(2);
+    for (const n of [0, 1]) {
+      expect(claims.find(({ id }) => id === w.readings[n]!.savedClaimIds[0])).toMatchObject({
+        replacedByClaimIds: w.readings[n + 1]!.savedClaimIds, supersededByWorkItemId: w.readings[n + 1]!.workItemId,
+      });
+    }
+  });
+  bind('a worker has recorded a claim that quotes two sources', async w => {
+    w.readings = [];
+    w.source = await w.library.addSource(accounts[0]);
+    const { source } = await w.library.addSource('Second log. ' + accounts[0]);
+    await readSource(w, 'extract_source', {
+      entities: [surveyEntity(w.source.source.id)], claims: [account([w.source.source.id, source.id])],
+    });
+  });
+  bind('one of those sources is read again with different results', async w => {
+    await readSource(w, 'reprocess_source', { claims: [account([w.source.source.id], 'The bridge opened in spring')] });
+  });
+  bind('readers still find the claim that quotes two sources', async w => {
+    expect((await evidence(w)).claims.map(({ claim }) => claim.id)).toContain(w.readings[0]!.savedClaimIds[0]);
+  });
+  bind('the owner is asked whether that claim still stands', async w => {
+    expect(await w.library.reviews('open')).toMatchObject([{
+      kind: 'disambiguation', subjectIds: w.readings[0]!.savedClaimIds, sourceIds: [w.source.source.id],
+    }]);
+  });
+
   const viewers = ['session-reader', 'session-editor', 'oauth-reader', 'oauth-editor'];
   bind('readers, editors and a work-only owner can inspect the queue', async w => {
     const expected = { stats: { queued: 1 }, items: [{ id: w.workId, status: 'queued' }] };
@@ -601,7 +679,7 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
   });
   bind('readers and editors still cannot claim or add work', async w => {
     for (const actor of viewers) {
-      expect(await w.library.denied(actor, 'queue_claim'), actor).toMatch(/denied/i);
+      expect(await w.library.denied(actor, 'queue_claim', { why }), actor).toMatch(/denied/i);
       expect(await w.library.denied(actor, 'queue_enqueue', { type: 'custom', inputRefs: [], why }), actor)
         .toMatch(/denied/i);
     }
@@ -652,7 +730,7 @@ bindFeature<ReviewWorld>(new URL('../../../../specs/behavior/07-directives-revie
     const sourceId = (await w.library.addSource(statement)).source.id;
     const item = await w.library.enqueue([sourceId]);
     const claim = (subjectEntityId: string) => ({
-      subjectEntityId, statement, status: 'fact' as const, confidence: 1,
+      subjectEntityId, statement, status: 'fact' as const,
       quotes: [{ sourceId, quote: statement }],
       ...(conflicting ? { contradictsClaimIds: [w.claimIds[0]!] } : {}),
     });
@@ -660,7 +738,7 @@ bindFeature<ReviewWorld>(new URL('../../../../specs/behavior/07-directives-revie
     if (!conflicting) {
       const seeded = await w.library.tool<CommitWorkResult>('worker-one', 'queue_commit', submission(
         (await w.library.take()).workItem, {
-          entities: [{ kind: 'place', name: 'Juniper bridge', confidence: 1, derivedFrom: [sourceId] }],
+          entities: [{ kind: 'place', name: 'Juniper bridge', derivedFrom: [sourceId] }],
         },
       ));
       expect(seeded.workItemId).toBe(item.id);
@@ -860,13 +938,13 @@ bindFeature<ReviewWorld>(new URL('../../../../specs/behavior/07-directives-revie
     expect(result.status).toBe('created');
     if (result.status !== 'created') throw Error('Expected a new question');
     w.reviewId = result.review.id;
-    const { review } = await w.library.tool<ClaimQuestionResult>('companion-one', 'kb_claim_question', { reviewId: w.reviewId });
+    const { review } = await w.library.tool<ClaimQuestionResult>('companion-one', 'kb_claim_question', { reviewId: w.reviewId, why });
     expect(review).toMatchObject({ claimedByPrincipalId: 'companion-one', claimExpiresAt: expect.any(String) });
   });
   bind('a second companion cannot see or claim that open question', async w => {
     expect(await w.library.tool('companion-two', 'kb_list_reviews', { status: 'open' }))
       .toMatchObject({ reviews: [] });
-    expect(await w.library.denied('companion-two', 'kb_claim_question', { reviewId: w.reviewId }))
+    expect(await w.library.denied('companion-two', 'kb_claim_question', { reviewId: w.reviewId, why }))
       .toMatch(/claimed by another companion/i);
     expect(await w.library.reviews('open')).toMatchObject([{ id: w.reviewId }]);
   });

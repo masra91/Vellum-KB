@@ -129,13 +129,13 @@ async function seed(store: InMemorySpaceStore, corpus: EvalCorpus) {
   const graph = corpus.documents.filter(d => d.entity);
   const claims = new Map<string, { claimId: string; entityId: string }>();
   for (const d of graph) {
-    const sourceId = lookup(d.id), derivedFrom = [sourceId], confidence = 1;
-    const entities = [{ ...d.entity!, confidence, derivedFrom }];
+    const sourceId = lookup(d.id), derivedFrom = [sourceId];
+    const entities = [{ ...d.entity!, derivedFrom }];
     if (d.link?.relation === 'held_by')
-      entities.push({ id: d.link.to, name: d.entity!.name + ' custodian', kind: 'person', confidence, derivedFrom });
+      entities.push({ id: d.link.to, name: d.entity!.name + ' custodian', kind: 'person', derivedFrom });
     const result = await commit(d, {
       entities,
-      claims: [{ subjectEntityId: d.entity!.id, statement: d.fact!, confidence, status: 'fact',
+      claims: [{ subjectEntityId: d.entity!.id, statement: d.fact!, status: 'fact',
         quotes: [{ sourceId, quote: d.fact! }] }],
     });
     claims.set(d.id, { claimId: result.savedClaimIds[0]!, entityId: d.entity!.id });
@@ -143,13 +143,13 @@ async function seed(store: InMemorySpaceStore, corpus: EvalCorpus) {
   for (const d of graph) if (d.link) {
     await commit(d, { links: [{
       fromEntityId: d.entity!.id, toEntityId: d.link.to, relation: d.link.relation,
-      reason: d.fact!, sourceIds: [lookup(d.id)], confidence: 1,
+      reason: d.fact!, sourceIds: [lookup(d.id)],
     }] });
   }
   for (const d of corpus.documents) if (d.contradicts) {
     const prior = claims.get(d.contradicts)!;
     await commit(d, { claims: [{
-      subjectEntityId: prior.entityId, statement: d.fact!, confidence: 1, status: 'fact',
+      subjectEntityId: prior.entityId, statement: d.fact!, status: 'fact',
       quotes: [{ sourceId: lookup(d.id), quote: d.fact! }], contradictsClaimIds: [prior.claimId],
     }] });
   }

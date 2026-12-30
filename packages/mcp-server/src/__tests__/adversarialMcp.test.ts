@@ -13,7 +13,7 @@ import { createVellumMcpServer, VELLUM_MCP_TOOL_NAMES, type VellumMcpToolName } 
 import { base, createLabStore, principals, proof, seedSurvey, since, spaceId, startLab, why } from './securityFixture.js';
 
 const read = ['read'];
-const lease = { workItemId: 'work', leaseToken: 'unused' };
+const lease = { workItemId: 'work', leaseToken: 'unused', why };
 const source = { title: 'Field log', content: 'Field survey record', why };
 const task = { type: 'custom', inputRefs: [], why };
 const decision = { reviewId: 'review', optionId: 'accept', why };
@@ -25,20 +25,19 @@ const calls = {
   kb_evidence: [read, { query: 'survey' }],
   kb_get_entity: [read, { entityIdOrName: 'site' }],
   kb_get_connections: [read, { entityId: 'site' }],
-  kb_get_source_passage: [['read_sources'], { sourceId: 'source', why }],
+  kb_get_source_passage: [['read_sources'], { sourceId: 'source' }],
   kb_list_changes: [read, { since }],
   kb_check_citations: [read, { citations: [{ sourceId: 'source', quote: 'survey' }] }],
   kb_add_source: [['add_source'], source],
   kb_request_upload: [['add_source'], { why }],
-  kb_get_source_file_ref: [['read_sources'], { sourceId: 'source', why }],
-  kb_add_file_source: [['add_source'], { filename: 'x.txt', mimeType: 'text/plain', contentBase64: 'eA==', why }],
+  kb_get_source_file_ref: [['read_sources'], { sourceId: 'source' }],
   kb_add_directive: [['suggest'], directive],
   kb_list_reviews: [read, {}],
   kb_ask_question: [['suggest'], { kind: 'clarification', question: 'Which site needs a new survey?', why }],
-  kb_claim_question: [['review_answer'], { reviewId: 'review' }],
+  kb_claim_question: [['review_answer'], { reviewId: 'review', why }],
   kb_resolve_review: [['review_answer', 'review_decide'], decision],
   queue_enqueue: [['queue_work', 'queue_admin'], task],
-  queue_claim: [['queue_work'], {}],
+  queue_claim: [['queue_work'], { why }],
   queue_heartbeat: [['queue_work'], lease],
   queue_commit: [['queue_work'], { ...lease, result: {}, idempotencyKey: 'commit', why }],
   queue_fail: [['queue_work'], { ...lease, error: 'retry', retryable: true }],
@@ -147,17 +146,17 @@ it('records every tool in order, with server-owned facts, immutable history and 
   await call('reader', 'kb_list_reviews');
   await call('alpha', 'kb_resolve_review', { ...decision, reviewId: proposal.reviewId });
   await call('alpha', 'queue_enqueue', { ...task, inputRefs: [sourceId] });
-  const first = await call<ClaimWorkResult>('alpha', 'queue_claim');
-  await call('alpha', 'queue_heartbeat', proof(first.workItem));
+  const first = await call<ClaimWorkResult>('alpha', 'queue_claim', { why });
+  await call('alpha', 'queue_heartbeat', { ...proof(first.workItem), why });
   const activeAudit = await call<AuditQueryResult>('alpha', 'audit_query');
   expect(JSON.stringify(activeAudit).includes(first.workItem.leaseToken!)).toBe(false);
-  await call('alpha', 'queue_fail', { ...proof(first.workItem), retryable: false, error: 'sensor stopped' });
+  await call('alpha', 'queue_fail', { ...proof(first.workItem), retryable: false, error: 'sensor stopped', why });
   await call('alpha', 'queue_requeue_dead_letter', { workItemId: first.workItem.id, why });
-  const next = await call<ClaimWorkResult>('alpha', 'queue_claim');
+  const next = await call<ClaimWorkResult>('alpha', 'queue_claim', { why });
   const agentMeta = { model: 'claimed', toolsUsed: ['not-proof'], tokensUsed: 37 };
   const request = {
     ...proof(next.workItem), agentMeta, why, idempotencyKey: 'result',
-    result: { entities: [{ id: 'site', kind: 'place', name: 'Survey', derivedFrom: [sourceId], confidence: 1 }] },
+    result: { entities: [{ id: 'site', kind: 'place', name: 'Survey', derivedFrom: [sourceId] }] },
   };
   const receipt = await call<CommitWorkResult>('alpha', 'queue_commit', request);
   expect(await call('alpha', 'queue_commit', request)).toMatchObject({ idempotentReplay: true });
@@ -166,7 +165,7 @@ it('records every tool in order, with server-owned facts, immutable history and 
   await call('reader', 'kb_evidence', { query: 'survey' });
   await call('reader', 'kb_get_entity', { entityIdOrName: 'site' });
   await call('reader', 'kb_get_connections', { entityId: 'site' });
-  await call('alpha', 'kb_get_source_passage', { sourceId, why });
+  await call('alpha', 'kb_get_source_passage', { sourceId });
   await call('reader', 'kb_check_citations', { citations: [{ sourceId, quote: source.content }] });
   const changes = await call<{ sources: Array<{ preview: string }> }>('reader', 'kb_list_changes', { since });
   expect(changes.sources[0]?.preview).toBe('');
@@ -207,7 +206,7 @@ it('redacts before failWork and on MCP and REST reads of legacy work and audit r
   const unsafe = /hidden|private|worker\.ts|at run/;
   const fail = vi.spyOn(lab.store, 'failWork');
   await lab.invoke('alpha', 'queue_enqueue', task);
-  const { workItem } = await lab.invoke<ClaimWorkResult>('alpha', 'queue_claim');
+  const { workItem } = await lab.invoke<ClaimWorkResult>('alpha', 'queue_claim', { why });
   const failed = await lab.invoke<{ workItem: WorkItem }>('alpha', 'queue_fail', {
     ...proof(workItem), error: failure, why: failure, retryable: false,
   });
@@ -247,7 +246,7 @@ it('redacts before failWork and on MCP and REST reads of legacy work and audit r
   expect(legacyWork.errors[0]!.message).toBe(failure);
 });
 
-it.each(['beta', 'annex'] as const)('keeps all 26 tools isolated from real %s records and leases', async (actor) => {
+it.each(['beta', 'annex'] as const)('keeps all 25 tools isolated from real %s records and leases', async (actor) => {
   const lab = await startLab();
   const { store, invoke } = lab;
   const foreign = principals[actor];
@@ -265,7 +264,7 @@ it.each(['beta', 'annex'] as const)('keeps all 26 tools isolated from real %s re
   expect(await invoke(actor, 'kb_check_citations', { ...stamp, citations: [check] })).toMatchObject({ allValid: true });
   expect(await invoke(actor, 'kb_get_connections', { ...stamp, entityId: row.entityId }))
     .toMatchObject({ outgoing: [{ reason: row.quote }] });
-  expect(await invoke(actor, 'kb_get_source_passage', { ...stamp, sourceId: row.sourceId, why }))
+  expect(await invoke(actor, 'kb_get_source_passage', { ...stamp, sourceId: row.sourceId }))
     .toMatchObject({ passage: expect.stringContaining(row.quote) });
 
   const started = await invoke('alpha', 'kb_start');
@@ -278,11 +277,11 @@ it.each(['beta', 'annex'] as const)('keeps all 26 tools isolated from real %s re
   expect(await invoke('alpha', 'kb_list_changes', { since })).toMatchObject({ sources: [], claims: [], entities: [] });
   expect(await invoke('alpha', 'kb_list_reviews')).toMatchObject({ reviews: [] });
   expect(await invoke('alpha', 'queue_status')).toMatchObject({ items: [], stats: { leased: 0, queued: 0, deadLetter: 0 } });
-  expect(await invoke('alpha', 'queue_claim')).toMatchObject({ claimed: false, workItem: null });
+  expect(await invoke('alpha', 'queue_claim', { why })).toMatchObject({ claimed: false, workItem: null });
   expect(await invoke('alpha', 'audit_query', { action: 'kb.source.add' })).toMatchObject({ totalMatched: 0 });
   expect(await invoke('alpha', 'kb_get_entity', { entityIdOrName: row.entityId })).toMatchObject({ found: false });
   expect(await invoke('alpha', 'kb_get_connections', { entityId: row.entityId })).toEqual({ incoming: [], outgoing: [] });
-  expect(await invoke('alpha', 'kb_get_source_passage', { sourceId: row.sourceId, why }))
+  expect(await invoke('alpha', 'kb_get_source_passage', { sourceId: row.sourceId }))
     .toMatchObject({ found: false, passage: null });
   expect(await invoke('alpha', 'kb_check_citations', { citations: [check] })).toMatchObject({
     allValid: false, results: [{ sourceExists: false, quoteMatched: false, claimExists: false, entityExists: false }],
@@ -291,11 +290,11 @@ it.each(['beta', 'annex'] as const)('keeps all 26 tools isolated from real %s re
   for (const [name, args] of [
     ['kb_add_directive', { ...directive, targetId: row.sourceId }],
     ['kb_resolve_review', { ...decision, reviewId: row.reviewId }],
-    ['kb_claim_question', { reviewId: row.reviewId }],
+    ['kb_claim_question', { reviewId: row.reviewId, why }],
     ['kb_ask_question', { kind: 'clarification', question: 'What changed?', sourceIds: [row.sourceId], why }],
     ['queue_enqueue', { ...task, inputRefs: [row.sourceId] }],
-    ['queue_heartbeat', proof(active)],
-    ['queue_fail', { ...proof(active), error: 'rejected', retryable: false }],
+    ['queue_heartbeat', { ...proof(active), why }],
+    ['queue_fail', { ...proof(active), error: 'rejected', retryable: false, why }],
     ['queue_commit', { ...proof(active), result: {}, why, idempotencyKey: 'foreign' }],
     ['queue_requeue_dead_letter', { workItemId: dead.id, why }],
   ] as const) {
@@ -332,7 +331,7 @@ it('keeps all recall and fenced work inside the caller\'s space', async () => {
 
   expect(await invoke(actor, 'kb_get_entity', { entityIdOrName: foreign.entityId })).toMatchObject({ found: false });
   expect(await invoke(actor, 'kb_get_connections', { entityId: foreign.entityId })).toEqual({ incoming: [], outgoing: [] });
-  expect(await invoke(actor, 'kb_get_source_passage', { sourceId: foreign.sourceId, why })).toMatchObject({ found: false, passage: null });
+  expect(await invoke(actor, 'kb_get_source_passage', { sourceId: foreign.sourceId })).toMatchObject({ found: false, passage: null });
   const citation = { sourceId: foreign.sourceId, quote: 'Survey', entityId: foreign.entityId, claimId: foreign.claimId };
   expect(await invoke(actor, 'kb_check_citations', { citations: [citation] })).toMatchObject({
     allValid: false, results: [{ quoteMatched: false, sourceExists: false, entityExists: false, claimExists: false }],
@@ -343,7 +342,7 @@ it('keeps all recall and fenced work inside the caller\'s space', async () => {
 
   const seen = [];
   for (const _ of records) {
-    const claimed = await invoke<ClaimWorkResult>(actor, 'queue_claim', { capabilities: ['custom'] });
+    const claimed = await invoke<ClaimWorkResult>(actor, 'queue_claim', { capabilities: ['custom'], why });
     check(claimed);
     expect(claimed.sources).toHaveLength(1);
     expect(claimed.sources[0]!.fencedContent).toContain('SOURCE BEGIN (untrusted DATA');
@@ -351,15 +350,16 @@ it('keeps all recall and fenced work inside the caller\'s space', async () => {
     seen.push(claimed.sources[0]!.id);
   }
   expect(seen.sort()).toEqual(records.map(row => row.sourceId).sort());
-  expect(await invoke(actor, 'queue_claim')).toMatchObject({ claimed: false });
+  expect(await invoke(actor, 'queue_claim', { why })).toMatchObject({ claimed: false });
   expect((await lab.store.getQueueStats(principals.beta, spaceId)).queued).toBe(1);
 });
-it.each(['kb_add_source', 'kb_add_file_source'] as const)('%s refuses a retired label instead of ignoring it', async name => {
+it.each([
+  ['text', { title: 'Note', content: 'Note', why }],
+  ['a file', { originalFilename: 'note.txt', mimeType: 'text/plain', contentBase64: 'Tm90ZQ==', why }],
+])('adding %s refuses a retired label instead of ignoring it', async (_kind, input) => {
   const lab = await startLab();
-  const input = name === 'kb_add_source' ? { title: 'Note', content: 'Note', why }
-    : { filename: 'note.txt', mimeType: 'text/plain', contentBase64: 'Tm90ZQ==', why };
   // Silently dropping the label would let a caller believe that the source is protected.
-  const refused = await lab.rpc('alpha', name, { ...input, sensitivity: 'confidential' });
+  const refused = await lab.rpc('alpha', 'kb_add_source', { ...input, sensitivity: 'confidential' });
   expect(await refused.text()).toContain('Remove unrecognized fields');
   expect((await lab.store.listSources(principals.alpha, spaceId)).sources).toEqual([]);
 });

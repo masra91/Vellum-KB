@@ -174,9 +174,9 @@ describe.each(['memory', 'Azure'])('%s work deduplication', storage => {
     const { workItem } = (await f.store.claimWork(owner, { spaceId: f.spaceId, capabilities: ['extract_text'] }))!;
     const result = await f.commit(workItem, {
       extractedText: { sourceId: source.id, text: 'Scanned words.' }, followUpWork: [followUp],
-      entities: [{ id: 'orchard', name: 'Orchard', kind: 'farm', confidence: 1, derivedFrom: [f.first] }],
+      entities: [{ id: 'orchard', name: 'Orchard', kind: 'farm', derivedFrom: [f.first] }],
       claims: [{
-        statement: 'Recorded twice', subjectEntityId: 'orchard', confidence: 1, status: 'fact',
+        statement: 'Recorded twice', subjectEntityId: 'orchard', status: 'fact',
         quotes: [{ sourceId: f.second, quote: 'Second record.' }],
       }],
       reviews: [review(f.second)],

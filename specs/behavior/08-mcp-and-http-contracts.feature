@@ -6,7 +6,27 @@ Feature: MCP and HTTP contracts
 
   Scenario: A legacy admin agent discovers the complete capability catalog
     When the agent requests the MCP tool catalog
-    Then exactly the 26 advertised library capabilities are available
+    Then exactly the 25 advertised library capabilities are available
+
+  Scenario Outline: Only changes ask an agent for a reason on the <backend> library store
+    Given an agent can use every capability on the <backend> library store
+    When the agent requests the MCP tool catalog
+    Then no read capability accepts a reason and every write capability requires one
+    And every read succeeds without a reason and is recorded in the audit trail
+    And every read that is given a reason is refused
+    And every write without a reason is refused before it reaches the library
+
+    Examples:
+      | backend   |
+      | in-memory |
+      | Azure     |
+
+  Scenario: An oversized file added by an agent comes back with a ready upload link
+    When the agent adds a file too large to send inline
+    Then it receives an upload link and nothing is stored yet
+    When the agent posts the file to that link
+    Then the file is stored as a source
+
 
   Scenario: A read-only agent takes stock of a library without search words
     Given the library holds several sources

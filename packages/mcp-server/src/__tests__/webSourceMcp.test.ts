@@ -7,7 +7,7 @@ import { base, createLabStore, principals, spaceId, startLab, why, type Lab } fr
 const url = 'https://example.com/tides';
 const capturedAt = '2026-01-15T09:30:00Z';
 const web = { url, capturedAt };
-const inline = { filename: 'tides.txt', mimeType: 'text/plain', contentBase64: Buffer.from('Tides').toString('base64') };
+const inline = { originalFilename: 'tides.txt', mimeType: 'text/plain', contentBase64: Buffer.from('Tides').toString('base64') };
 const note = { title: 'Tides', content: 'High water at noon.', why };
 const required = /url and capturedAt are required/;
 
@@ -27,13 +27,13 @@ test('publishes every tool with described properties and no references', async (
   const { result } = await response.json() as {
     result: { tools: { name: string; inputSchema: { properties: Record<string, { description?: string }> } }[] };
   };
-  expect(result.tools).toHaveLength(26);
-  expect(VELLUM_MCP_TOOL_NAMES).toHaveLength(26);
+  expect(result.tools).toHaveLength(25);
+  expect(VELLUM_MCP_TOOL_NAMES).toHaveLength(25);
   expect(JSON.stringify(result)).not.toContain('$ref');
   for (const tool of result.tools)
     for (const [name, property] of Object.entries(tool.inputSchema.properties))
       expect(property.description, tool.name + '.' + name).toBeTruthy();
-  for (const name of ['kb_add_source', 'kb_add_file_source', 'kb_request_upload']) {
+  for (const name of ['kb_add_source', 'kb_request_upload']) {
     const { properties } = result.tools.find(tool => tool.name === name)!.inputSchema;
     expect(Object.keys(properties)).toEqual(expect.arrayContaining(['url', 'capturedAt', 'kind']));
   }
@@ -42,7 +42,7 @@ test('publishes every tool with described properties and no references', async (
 test.each(['article', 'clip'])('requires provenance for an agent %s on every MCP ingest tool', async kind => {
   const lab = await startLab();
   for (const [name, args] of [
-    ['kb_add_source', note], ['kb_add_file_source', { ...inline, why }], ['kb_request_upload', { why }],
+    ['kb_add_source', note], ['kb_add_source', { ...inline, why }], ['kb_request_upload', { why }],
   ] as const) {
     for (const partial of [{}, { url }, { capturedAt }]) {
       const refused = await call(lab, name, { ...args, kind, ...partial });
@@ -54,13 +54,35 @@ test.each(['article', 'clip'])('requires provenance for an agent %s on every MCP
   expect(await listed(lab)).toEqual([]);
   const added = await call(lab, 'kb_add_source', { ...note, kind, ...web });
   expect((JSON.parse(added.text) as AddSourceResult).source).toMatchObject(web);
-  const file = await call(lab, 'kb_add_file_source', { ...inline, why, kind, ...web });
+  const file = await call(lab, 'kb_add_source', { ...inline, why, kind, ...web });
   expect((JSON.parse(file.text) as AddFileSourceResult).source).toMatchObject(web);
   for (const name of ['kb_search', 'kb_get_source_passage']) {
     const sourceId = (JSON.parse(added.text) as AddSourceResult).source.id;
-    const args = name === 'kb_search' ? { query: 'water', why } : { sourceId, why };
+    const args = name === 'kb_search' ? { query: 'water' } : { sourceId };
     expect((await call(lab, name, args)).text).toContain(capturedAt);
   }
+});
+
+// An oversized file gets its upload link from kb_add_source itself, with the same provenance rules.
+const large = { originalFilename: 'tides.txt', mimeType: 'text/plain', byteLength: 512 * 1024 + 1, why };
+
+test.each(['article', 'clip'])('requires and signs provenance for an agent %s upload link from kb_add_source', async kind => {
+  const lab = await startLab();
+  for (const partial of [{}, { url }, { capturedAt }])
+    expect(await call(lab, 'kb_add_source', { ...large, kind, ...partial }))
+      .toMatchObject({ isError: true, text: expect.stringMatching(required) });
+  const granted = await call(lab, 'kb_add_source', { ...large, kind, ...web });
+  expect(granted.isError, granted.text).toBe(false);
+  const { uploadToken } = JSON.parse(granted.text) as { uploadToken: string };
+  for (const change of [{ kind: 'note' }, { url: 'https://example.com/other' }, { capturedAt: '2026-02-01' }]) {
+    const refused = await post(lab, uploadToken, change);
+    expect(refused.status, await refused.text()).toBe(400);
+  }
+  expect(await listed(lab)).toEqual([]);
+  // The signed values apply even when the POST leaves them out.
+  const saved = await post(lab, uploadToken);
+  expect(saved.status).toBe(201);
+  expect((await saved.json() as AddFileSourceResult).source).toMatchObject({ kind, ...web });
 });
 
 async function ticket(lab: Lab, args: object = {}) {
@@ -117,7 +139,7 @@ test('judges the raw address on every ingest route, before any trimming', async 
   for (const bad of ['\t' + url, url + '\n', padded]) {
     const extra = { url: bad, capturedAt };
     for (const [name, args] of [
-      ['kb_add_source', note], ['kb_add_file_source', { ...inline, why }], ['kb_request_upload', { why }],
+      ['kb_add_source', note], ['kb_add_source', { ...inline, why }], ['kb_request_upload', { why }],
     ] as const) expect((await call(lab, name, { ...args, ...extra })).isError, name + JSON.stringify(bad)).toBe(true);
     expect((await lab.request('alpha', base + '/sources', { ...note, ...extra })).status).toBe(400);
     const posted = await post(lab, await ticket(lab), extra);
@@ -138,7 +160,8 @@ test.each([DEFAULT_DEV_PRINCIPAL.connectionId, 'conn_local_dev'])(
   });
   expect((await send(base + '/sources', { ...note, kind: 'article' })).status).toBe(201);
   for (const [name, args] of [
-    ['kb_add_source', note], ['kb_add_file_source', { ...inline, why }], ['kb_request_upload', { why }],
+    ['kb_add_source', note], ['kb_add_source', { ...inline, why }], ['kb_add_source', large],
+    ['kb_request_upload', { why }],
   ] as const) {
     const response = await send('/mcp', {
       jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { spaceId, ...args, kind: 'clip' } },

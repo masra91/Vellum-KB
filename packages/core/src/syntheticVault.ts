@@ -116,8 +116,7 @@ function addEntities(d: Partition, shared: boolean, ago: Ago) {
     const uncertain = id === 'lantern';
     d.saveEntity({
       ...d.key, id, kind, name, aliases: [alias], summary, tags: ['topic/' + tag, 'type/' + kind],
-      derivedFrom, confidence: uncertain ? 0.68 : 0.96,
-      reviewState: uncertain ? 'unreviewed' : 'reviewed', createdAt: ago(860), updatedAt: ago(320), version: 1,
+      derivedFrom, reviewState: uncertain ? 'unreviewed' : 'reviewed', createdAt: ago(860), updatedAt: ago(320), version: 1,
     });
   }
   if (shared) {
@@ -450,7 +449,7 @@ function addKnowledge(d: Partition, shared: boolean, ago: Ago) {
     d.saveClaim({
       ...d.key, id: 'claim-' + (i + 1), subjectEntityId, statement,
       quotes: [{ sourceId, quote, startOffset, endOffset }], derivedFrom: [sourceId], relatedEntityIds: [],
-      createdByConnection: worker, status: 'fact', confidence: conflict ? 0.61 : 0.98,
+      createdByConnection: worker, status: 'fact',
       reviewState: conflict ? 'disputed' : i % 3 ? 'reviewed' : 'unreviewed',
       contradictsClaimIds: conflict ? ['claim-' + conflict] : undefined,
       createdAt: ago(420),
@@ -460,7 +459,6 @@ function addKnowledge(d: Partition, shared: boolean, ago: Ago) {
   (shared ? sharedLinks : relationships).forEach(([fromEntityId, relation, toEntityId, source, reason], i) => {
     d.saveLink({
       ...d.key, id: 'link-' + (i + 1), fromEntityId, relation, toEntityId, reason, sourceIds: [source],
-      confidence: relation === 'possible_alias_of' ? 0.68 : 0.94,
       reviewState: 'unreviewed',
       createdAt: ago(300),
     });

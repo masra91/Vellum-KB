@@ -8,7 +8,7 @@ import { vellumClient } from '../api/client';
 import { ENTITY_KINDS, getKindStyle } from '../lib/format';
 import { computeFitViewport, graphLayout, type PositionedNode } from '../lib/graphLayout';
 import { IconClose } from '../components/Icons';
-import { ClaimPills, ConfidenceMeter, EntityPills, EntityTags } from '../components/Pills';
+import { ClaimPills, EntityPills, EntityTags } from '../components/Pills';
 
 interface GraphViewProps {
   spaceId: string;
@@ -577,7 +577,6 @@ export const GraphView = React.memo(function GraphView({
               {entity.summary}
             </p>
             <div className="chip-group" style={{ gap: 8 }}>
-              <ConfidenceMeter value={entity.confidence} />
               <EntityTags entity={entity} />
             </div>
           </div>
@@ -597,7 +596,6 @@ export const GraphView = React.memo(function GraphView({
                   <div key={claim.id} className="stack inspector-claim">
                     <div className="chip-group" style={{ gap: 5 }}>
                       <ClaimPills claim={claim} />
-                      <ConfidenceMeter value={claim.confidence} />
                     </div>
                     <p style={{ fontSize: '0.84rem', fontWeight: 500, lineHeight: 1.45 }}>
                       {claim.statement}

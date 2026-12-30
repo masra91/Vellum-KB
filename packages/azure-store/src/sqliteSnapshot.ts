@@ -1,7 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { readFts, searchKnowledge, searchMetadata, type FtsRequest, type SearchContext, type SearchGraph } from '@vellum/core';
+import { isSuperseded, readFts, searchKnowledge, searchMetadata, type FtsRequest, type SearchContext } from '@vellum/core';
 import type { SearchOptions, SearchResponse } from '@vellum/core/contracts';
+import { applyPendingReadings, loadKnowledge } from './queueShared.js';
 import { Tx, check, digest, id, immutable } from './storage.js';
 
 const root = '/tmp/vellum-index';
@@ -13,50 +14,9 @@ const schema =
   "CREATE VIRTUAL TABLE docs USING fts5(kind UNINDEXED, id UNINDEXED, title, body, metadata UNINDEXED, tokenize='porter unicode61')";
 export const indexPath = (tx: Tx, sequence: number) => tx.prefix + 'index/library-' + sequence + '.db';
 
-// Snapshots are immutable and stay in use until the next rebuild. Those built before labels were
-// removed have an extra sensitivity column in both tables. Select by name and never read it.
-function graphSnapshot(db: DatabaseSync, tx: Tx) {
-  db.exec('CREATE TABLE edges(id TEXT, data TEXT)');
-  const edge = db.prepare('INSERT INTO edges VALUES (?,?)');
-  for (const l of tx.all('link')) {
-    const { id, tenantId, spaceId, fromEntityId, toEntityId, sourceIds, confidence } = l;
-    check(tenantId === tx.tenantId && spaceId === tx.spaceId, 'Invalid link partition');
-    edge.run(id, JSON.stringify({ fromEntityId, toEntityId, sourceIds, confidence }));
-  }
-  // Only accepted, ready sources occur in docs. Keep one indexed lookup
-  // per ID, also for links written after this snapshot.
-  db.exec(`CREATE TABLE graphSources(id TEXT PRIMARY KEY) WITHOUT ROWID;
-    INSERT INTO graphSources SELECT id FROM docs WHERE kind='source';`);
-}
-
-async function searchGraph(tx: Tx, snapshot?: DatabaseSync): Promise<SearchGraph> {
-  const indexed = snapshot?.prepare("SELECT 1 FROM sqlite_master WHERE name='edges'").get();
-  const lookup = indexed && snapshot?.prepare('SELECT 1 FROM graphSources WHERE id=?');
-  // The oldest snapshots have no graph. Use authoritative rows
-  // from this partition until a new snapshot is built.
-  if (snapshot && !indexed) await tx.load('source', 'link');
-  function* visibleLinks() {
-    if (snapshot && indexed) {
-      for (const row of snapshot.prepare('SELECT id, data FROM edges').iterate()) {
-        if (!tx.row('link', String(row.id))) yield JSON.parse(String(row.data));
-      }
-    }
-    for (const link of tx.all('link')) {
-      if (link.tenantId === tx.tenantId && link.spaceId === tx.spaceId) yield link;
-    }
-  }
-  function visibleSource(id: string) {
-    // A newer row masks the snapshot even when the new row is not searchable.
-    if (tx.row('source', id)) {
-      const s = tx.visibleSource(id);
-      return !!s && s.status === 'accepted' && (!s.extractionStatus || s.extractionStatus === 'ready');
-    }
-    return !!lookup?.get(id);
-  }
-  return { visibleLinks, visibleSource };
-}
-
-async function populate(db: DatabaseSync, tx: Tx, since: number, includeGraph = false) {
+// Snapshots are immutable and stay in use until the next rebuild. Older ones can also have link tables
+// and retired metadata fields. Select by name and never read those.
+async function populate(db: DatabaseSync, tx: Tx, since: number) {
   // Both snapshot and delta databases are private to this build. Closing
   // on failure rolls back the whole transaction before it can be published.
   db.exec('BEGIN; ' + schema);
@@ -73,7 +33,7 @@ async function populate(db: DatabaseSync, tx: Tx, since: number, includeGraph = 
     if (!s.originalBlobRef || s.textBlobRef)
       add.run('source', s.id, s.title, await tx.indexContent(s), JSON.stringify(searchMetadata(s)));
   }
-  const claims = tx.all('claim').filter(c => tx.row('claim', c.id)!.sequence > since);
+  const claims = tx.all('claim').filter(c => tx.row('claim', c.id)!.sequence > since && !isSuperseded(c));
   if (claims.some(c => !tx.row('entity', c.subjectEntityId))) await tx.load('entity');
   const entities = new Map(tx.all('entity').map(e => [e.id, e]));
   for (const e of entities.values()) {
@@ -89,18 +49,18 @@ async function populate(db: DatabaseSync, tx: Tx, since: number, includeGraph = 
     add.run('claim', c.id, title, [c.statement, ...c.quotes.map(q => q.quote)].join(' '),
       JSON.stringify(searchMetadata(c)));
   }
-  if (includeGraph) graphSnapshot(db, tx);
   db.exec('COMMIT');
 }
 export async function buildSnapshot(tx: Tx) {
   const seq = tx.head.headSequence;
   if (tx.head.indexHash && tx.head.indexSequence === seq) return seq;
+  applyPendingReadings(tx);
   const dir = await mkdtemp((await cacheDir()) + '/build-');
   try {
     const path = dir + '/library.db';
     const db = new DatabaseSync(path);
     try {
-      await populate(db, tx, -1, true);
+      await populate(db, tx, -1);
     } finally {
       db.close();
     }
@@ -162,7 +122,7 @@ export async function searchIndex(
     for (const row of db.prepare('SELECT * FROM routing').iterate()) {
       if (db === snapshot && replaced(row.kind as 'entity' | 'source', String(row.id))) continue;
       const record = JSON.parse(String(row.data));
-      if (row.kind === 'entity') visibleEntities.push({ ...record, id: String(row.id) });
+      if (row.kind === 'entity') visibleEntities.push(record);
       else superseded.add(record.supersedesSourceId);
     }
   }
@@ -174,7 +134,7 @@ export async function searchIndex(
       else {
         // The oldest immutable snapshots have no search metadata. Backfill
         // metadata from this partition until the next index rebuild.
-        await tx.load('source', 'entity', 'claim');
+        await loadKnowledge(tx, undefined, 'source', 'entity', 'claim');
         legacy = new Map();
         for (const kind of ['source', 'entity', 'claim'] as const) {
           for (const row of tx.all(kind)) {
@@ -206,7 +166,6 @@ export async function searchIndex(
     const result = searchKnowledge({
       scope: [tx.pk, headSequence, indexSequence, tx.actor.principalId, tx.actor.connectionId, sources],
       visibleEntities, superseded, read,
-      graph: opts.mode === 'hybrid_rrf' && sources ? await searchGraph(tx, snapshot) : undefined,
       visible: hit => sources || hit.kind !== 'source',
     }, query, opts);
     return { spaceId, query, ...result, indexSequence, headSequence, elapsedMs: Date.now() - start };
