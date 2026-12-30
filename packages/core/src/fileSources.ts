@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { AddFileSourceInput, ExtractedPageAnchor, PrincipalContext, SourceRecord } from './contracts.js';
 import { extractPdf } from './pdfText.js';
+import { checkedWebMetadata } from './webSource.js';
 
 export const MAX_FILE_UPLOAD_BYTES = 10 * 1024 * 1024;
 export const MAX_MCP_INLINE_FILE_BYTES = 512 * 1024;
@@ -135,8 +136,9 @@ export function uploadedSource(
   fields: Pick<SourceRecord, 'tenantId' | 'spaceId' | 'id' | 'title' | 'authoredByAgent'
     | 'blobRef' | 'textBlobRef' | 'preview' | 'createdAt'>,
 ): SourceRecord {
+  const kind = input.kind ?? 'document';
   return {
-    ...fields, kind: input.kind ?? 'document', origin: input.origin ?? 'upload',
+    ...fields, ...checkedWebMetadata(principal, kind, input), kind, origin: input.origin ?? 'upload',
     status: principal.trustedDirectAdd === true ? 'accepted' : 'pending_review',
     addedBy: principal.principalId, connectionId: principal.connectionId, idempotencyKey: input.idempotencyKey,
     contentHash: file.sha256, byteLength: file.byteLength, mimeType: file.mimeType, originalFilename: file.filename,
