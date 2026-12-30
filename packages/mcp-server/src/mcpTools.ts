@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import {
   ALLOWED_FILE_MIMES,
+  CommitConflictError,
   MAX_MCP_INLINE_FILE_BYTES,
   type AuditEntry,
   type ConnectionScope,
@@ -17,7 +18,8 @@ import {
 import { rejectedUpload, validatedUpload } from './fileUpload.js';
 import { FileTokens, canReadFile, filePrincipal, uploadLimit } from './fileTokens.js';
 import {
-  listChanges, queryAudit, queueStatus, redactSensitiveText, sanitizeErrorMessage, sanitizeWorkItem, withSafeWorkItem,
+  commitConflictPayload, listChanges, queryAudit, queueStatus, redactSensitiveText, sanitizeErrorMessage,
+  sanitizeWorkItem, withSafeWorkItem,
 } from './responses.js';
 import { enforceAccess } from './authTypes.js';
 
@@ -202,6 +204,7 @@ function defineTool<Shape extends z.ZodRawShape>(
         }
         return toolResult(await run(args, context));
       } catch (err) {
+        if (err instanceof CommitConflictError) return toolResult(commitConflictPayload(err), true);
         return toolResult({ error: sanitizeErrorMessage(err), code: 'TOOL_ERROR' }, true);
       }
     });

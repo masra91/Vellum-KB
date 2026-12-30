@@ -1,5 +1,5 @@
 import {
-  sanitizeAuditEntry, sanitizeWorkError,
+  CommitConflictError, sanitizeAuditEntry, sanitizeWorkError,
   type AuditQueryFilter, type ChangesOptions, type PrincipalContext, type SpaceStore, type WorkItem, type WorkItemStatus,
 } from '@vellum/core';
 
@@ -70,6 +70,16 @@ export function sanitizeErrorMessage(err: unknown): string {
   }
 
   return redacted;
+}
+
+/**
+ * Builds the client payload for a commit conflict. It bypasses the signature and length checks in
+ * `sanitizeErrorMessage`: the IDs come from the caller's own request and must stay whole for a retry.
+ */
+export function commitConflictPayload({ currentSequence, conflictingEntityIds }: CommitConflictError) {
+  const ids = conflictingEntityIds.map((id) => id.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, ''));
+  const { message } = new CommitConflictError(currentSequence, ids);
+  return { error: message, code: 'COMMIT_CONFLICT', currentSequence, conflictingEntityIds: ids };
 }
 
 export function withSafeWorkItem<T extends { workItem: WorkItem }>(result: T): T {

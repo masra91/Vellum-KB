@@ -1,4 +1,6 @@
-import { committedClaim, committedEntity, queuedWork, releaseLease, workOrder } from './storeRecords.js';
+import {
+  committedClaim, committedEntity, queuedWork, rejectEntityConflicts, releaseLease, validateCommitBaseline, workOrder,
+} from './storeRecords.js';
 import { randomUUID } from 'node:crypto';
 import type {
   ClaimWorkInput,
@@ -230,16 +232,30 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   const { result } = input;
   const d = op.data;
   const item = requireLease(op, input);
-  if (
-    item.baseSequence !== d.space.headSequence ||
-    (input.expectedBaseSequence !== undefined && input.expectedBaseSequence !== item.baseSequence)
-  ) {
-    throw new Error('Stale baseSequence');
-  }
+  const { headSequence } = d.space;
+  const baseline = input.expectedBaseSequence ?? item.baseSequence;
+  validateCommitBaseline(baseline, headSequence);
   const extracted = result.extractedText;
   if (item.type === 'extract_text' && !extracted) throw new Error('An extractedText result is required');
   if (extracted && !item.inputRefs.includes(extracted.sourceId)) throw new Error('Invalid extraction input reference');
   validateCommitResult(result, d.sources, op.max, item.depth);
+  const entityIds = new Set<string>();
+  const conflictingIds: string[] = [];
+  const entityWrites = (result.entities ?? []).map((entity) => {
+    const id = entity.id ?? newUlid();
+    assertText(id, 'Entity id');
+    if (entityIds.has(id)) throw new Error('Duplicate entity id');
+    entityIds.add(id);
+    const prior = d.entities.get(id);
+    if (d.label(id) && !prior) throw new Error('Duplicate record id');
+    if (prior) {
+      op.requireVisible(id);
+      if (prior.name !== entity.name || prior.kind !== entity.kind) throw new Error('Entity merge requires review');
+      if (d.entitySequence(id) > baseline) conflictingIds.push(id);
+    }
+    return { entity, id, prior };
+  });
+  rejectEntityConflicts(conflictingIds, headSequence);
   const ts = now();
   const connection = op.principal.connectionId;
   const floor = d.label(item.id)!;
@@ -293,20 +309,12 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
     if (!d.entities.has(id)) throw new Error('Missing entity reference');
     op.requireVisible(id);
   }
-  const savedEntityIds = (result.entities ?? []).map((entity) => {
-    const id = entity.id ?? newUlid();
-    assertText(id, 'Entity id');
-    const prior = d.entities.get(id);
-    if (d.label(id) && !prior) throw new Error('Duplicate record id');
-    if (prior) {
-      op.requireVisible(id);
-      if (prior.name !== entity.name || prior.kind !== entity.kind) throw new Error('Entity merge requires review');
-    }
+  const commitSequence = d.advance();
+  const savedEntityIds = entityWrites.map(({ entity, id, prior }) => {
     const sensitivity = classification([...(prior?.derivedFrom ?? []), ...entity.derivedFrom]);
     d.saveEntity(committedEntity(entity, prior, { ...d.key, id, sensitivity, updatedAt: ts }));
     return id;
   });
-  if (new Set(savedEntityIds).size !== savedEntityIds.length) throw new Error('Duplicate entity id');
   const savedClaimIds = (result.claims ?? []).map((claim) => {
     const id = newUlid();
     const derivedFrom = claim.quotes.map(q => q.sourceId);
@@ -362,10 +370,9 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   const outputIds = [...savedEntityIds, ...savedClaimIds, ...savedLinkIds, ...raisedReviewIds];
   const resultLabel = classification(outputIds);
   d.saveWork(
-    { ...transition(item, raisedReviewIds.length ? 'needs_review' : 'done'), commitSequence: d.advance() },
+    { ...transition(item, raisedReviewIds.length ? 'needs_review' : 'done'), commitSequence },
     resultLabel,
   );
-  const commitSequence = d.space.headSequence;
   const enqueuedWorkIds = (result.followUpWork ?? []).map((work) =>
     enqueueChild(op, { ...work, spaceId: d.space.spaceId, parentWorkItemId: item.id }),
   );

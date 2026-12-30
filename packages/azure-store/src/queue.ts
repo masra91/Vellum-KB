@@ -1,6 +1,6 @@
 import {
   committedClaim, committedEntity, fenceUntrustedSource, newUlid, queuedWork, queueStats,
-  releaseLease, validateConfidence as confidence, workOrder,
+  rejectEntityConflicts, releaseLease, validateCommitBaseline, validateConfidence as confidence, workOrder,
 } from '@vellum/core';
 import type {
   ClaimWorkInput,
@@ -266,11 +266,9 @@ function extraction(tx: Tx, w: WorkItem, result: WorkCommitExtractedTextInput) {
 export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWorkResult> {
   const w = leased(tx, input);
   const { tenantId, spaceId, now } = tx;
-  check(
-    (input.expectedBaseSequence ?? w.baseSequence) === w.baseSequence &&
-      w.baseSequence === tx.head.headSequence,
-    'Stale baseSequence',
-  );
+  const { headSequence } = tx.head;
+  const baseline = input.expectedBaseSequence ?? w.baseSequence;
+  validateCommitBaseline(baseline, headSequence);
   const {
     entities = [],
     claims = [],
@@ -313,17 +311,23 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   for (const v of [...links, ...reviews]) v.sourceIds.forEach(source);
   // Propagate the strictest input classification to every generated record.
   const fresh = new Set<string>();
+  const conflictingIds: string[] = [];
   const ids = entities.map((e) => {
     const i = segment(e.id ?? id());
     check(!fresh.has(i) && !tx.row('source', i) && !tx.row('claim', i), 'Duplicate identifier');
-    if (tx.row('entity', i)) {
+    const row = tx.row('entity', i);
+    if (row) {
+      // The entity scan can see a commit that landed after the head was read.
+      if (row.sequence > headSequence) throw Object.assign(new Error('Space changed'), { statusCode: 412 });
       tx.require('entity', i);
       const previous = tx.get('entity', i)!;
       check(previous.name === e.name && previous.kind === e.kind, 'Entity merge requires review');
+      if (row.sequence > baseline) conflictingIds.push(i);
     }
     fresh.add(i);
     return i;
   });
+  rejectEntityConflicts(conflictingIds, headSequence);
   for (const i of [
     ...claims.flatMap((c) => [c.subjectEntityId, ...(c.relatedEntityIds ?? [])]),
     ...links.flatMap((l) => [l.fromEntityId, l.toEntityId]),
