@@ -1,4 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
+import type { SpaceRecord } from '@vellum/core';
+import { MCP_TOOL_PERMISSIONS } from '../../../core/src/connections.js';
+import { ConnectionsManager } from '../components/ConnectionsManager';
 import { PageHeader } from '../components/PageHeader';
 import { TabList } from '../components/TabList';
 import { copyText } from '../lib/clipboard';
@@ -24,12 +27,16 @@ const CLIENT_TABS: { value: McpClientId; label: string; id: string }[] = [
   { value: 'clubhouse', label: 'Clubhouse', id: 'connect-tab-clubhouse' },
 ];
 
-const TOOL_GROUPS = [
-  { name: 'Read & Recall', count: 7, detail: 'Search, evidence, entities, connections, source passages, changes and citation checks.' },
-  { name: 'Ingest & Review', count: 7, detail: 'Add sources and files, suggest directives, and list or resolve reviews.' },
-  { name: 'Work Queue', count: 7, detail: 'Enqueue, claim, heartbeat, commit, fail, check and requeue work.' },
-  { name: 'Audit', count: 1, detail: 'Query the audit trail.' },
-];
+const TOOLS = Object.entries(MCP_TOOL_PERMISSIONS);
+const TOOL_TIERS = [
+  { tier: 'read', name: 'Read', detail: '' },
+  { tier: 'write', name: 'Write', detail: 'Includes Read' },
+  { tier: 'admin', name: 'Admin', detail: 'Includes Read and Write' },
+  { tier: 'none', name: 'None', detail: 'Fail-closed default for unlisted and newly created spaces' },
+].map((group) => ({
+  ...group,
+  tools: TOOLS.filter(([, tier]) => tier === group.tier).map(([tool]) => tool),
+}));
 
 type CopyHandler = (key: string, text: string, label: string) => void;
 
@@ -83,7 +90,8 @@ function ClientSteps({ client, endpoint, copied, onCopy }: {
 }) {
   const address = <>Paste the endpoint above, with <strong>no trailing slash</strong>.</>;
   const oauth = <>Choose <strong>OAuth</strong> with automatic registration (DCR). {BLANK_CLIENT}</>;
-  const consent = <>Sign in with Microsoft and approve the Vellum consent screen.</>;
+  const consent = <>Sign in with Microsoft, pick <strong>None / Read / Write / Admin</strong> for each space on the
+    consent screen, and approve the connection.</>;
   const renewal = <>Rotating refresh tokens renew access automatically for up to 30 days; after that, sign in again.</>;
 
   if (client === 'chatgpt' || client === 'claude') {
@@ -116,7 +124,7 @@ function ClientSteps({ client, endpoint, copied, onCopy }: {
             Choose <strong>OAuth 2.1</strong> automatic registration. {BLANK_CLIENT} If the agent runs headless,
             set a scoped <code>Authorization: Bearer &lt;token&gt;</code> header instead.
           </li>
-          <li>For OAuth, sign in with Microsoft and approve the Vellum consent screen.</li>
+          <li>{consent}</li>
         </ol>
       </>
     );
@@ -134,11 +142,12 @@ function ClientSteps({ client, endpoint, copied, onCopy }: {
         <Snippet title="Cursor / .mcp.json" code={config} copyKey="mcp-json" copied={copied} onCopy={onCopy} />
       </div>
       <p>
-        <strong>OAuth 2.1:</strong> the client registers itself (DCR), opens your browser for Microsoft sign-in and
-        consent, and receives the result on a loopback callback protected by PKCE <code>S256</code>. {BLANK_CLIENT}{' '}
+        <strong>OAuth 2.1:</strong> the client registers itself (DCR), opens your browser for Microsoft sign-in and consent,
+        then receives the result on a loopback callback protected by PKCE <code>S256</code>. {BLANK_CLIENT}{' '}
         The server accepts loopback callbacks ending in <code>/callback</code> or <code>/oauth/callback</code>; if your
         client is refused at registration, use a Bearer token.
       </p>
+      <p>{consent}</p>
       <p>
         <strong>Bearer token:</strong> for headless scripts or clients without OAuth, send{' '}
         <code>Authorization: Bearer &lt;token&gt;</code> with a scoped token issued by your server operator. Keep it in
@@ -148,15 +157,19 @@ function ClientSteps({ client, endpoint, copied, onCopy }: {
   );
 }
 
-export const ConnectView = React.memo(function ConnectView({ onNotify, activeSpace, initialClient = 'chatgpt' }: {
+export const ConnectView = React.memo(function ConnectView({
+  onNotify, activeSpace, spaces = [], canManageConnections = false, sessionGen, initialClient = 'chatgpt',
+}: {
   onNotify: (message: string) => void;
   /** Supply only for a signed-in session: space IDs are private. */
   activeSpace?: { spaceId: string; name: string } | null;
+  spaces?: readonly SpaceRecord[];
+  canManageConnections?: boolean;
+  sessionGen?: number;
   initialClient?: McpClientId;
 }) {
   const [client, setClient] = useState<McpClientId>(initialClient);
   const [copied, setCopied] = useState<string | null>(null);
-  const [status, setStatus] = useState('');
   const resetTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const endpoint = resolveMcpEndpoint(typeof window === 'undefined' ? undefined : window.location);
 
@@ -167,11 +180,9 @@ export const ConnectView = React.memo(function ConnectView({ onNotify, activeSpa
     const message = ok ? `Copied ${label}.` : `Could not copy ${label}. Select the text and copy it manually.`;
     clearTimeout(resetTimer.current);
     setCopied(ok ? key : null);
-    setStatus(message);
     onNotify(message);
     resetTimer.current = setTimeout(() => {
       setCopied(null);
-      setStatus('');
     }, 2500);
   };
 
@@ -183,8 +194,6 @@ export const ConnectView = React.memo(function ConnectView({ onNotify, activeSpa
         subtitle="Bring your Vellum knowledge base into an assistant, coding agent or script."
       />
 
-      <p className="sr-only" role="status" aria-live="polite">{status}</p>
-
       <section className="vellum-card connect-card stack" aria-labelledby="connect-endpoint-heading">
         <h2 id="connect-endpoint-heading" className="connect-panel__title">MCP endpoint</h2>
         <div className="connect-endpoint-row">
@@ -195,7 +204,7 @@ export const ConnectView = React.memo(function ConnectView({ onNotify, activeSpa
         </div>
         <p className="muted-note">Use the address exactly as shown, with <strong>no trailing slash</strong>.</p>
         <p className="muted-note">
-          The server scales to zero when idle. If auto-detect briefly times out on the first wake, select{' '}
+          The Azure server scales to zero when idle. If auto-detect briefly times out on the first wake, select{' '}
           <strong>OAuth → Automatic registration (DCR)</strong>.
         </p>
         {activeSpace && (
@@ -208,12 +217,17 @@ export const ConnectView = React.memo(function ConnectView({ onNotify, activeSpa
                 Copy ID
               </CopyButton>
             </div>
-            <p className="muted-note">MCP tools ask for this as <code>spaceId</code>. It names {activeSpace.name}.</p>
+            <p className="muted-note">MCP tools ask for <code>spaceId</code>. This ID names {activeSpace.name}. You choose per-space permissions
+              during OAuth consent{canManageConnections ? ' or in Connections Manager below' : ''}.</p>
           </div>
         )}
       </section>
 
-      <section className="connect-clients stack" aria-label="Client setup">
+      {canManageConnections && <ConnectionsManager key={sessionGen} spaces={spaces} onNotify={onNotify} />}
+
+      <section className="connect-clients stack" aria-labelledby="connect-guide-heading">
+        <h2 id="connect-guide-heading" className="connect-panel__title">Connect MCP Setup Guide</h2>
+        <p className="muted-note">After setup, owners can change permissions or revoke access immediately in Connections Manager.</p>
         <div className="connect-tabs">
           <TabList label="Choose your client" value={client} onChange={setClient} tabs={CLIENT_TABS}
             controls="connect-panel" />
@@ -236,22 +250,26 @@ export const ConnectView = React.memo(function ConnectView({ onNotify, activeSpa
         </section>
 
         <section className="vellum-card connect-card stack" aria-labelledby="connect-tools-heading">
-          <h2 id="connect-tools-heading" className="connect-panel__title">22 MCP tools</h2>
-          <p>Every connection is limited to the spaces it is granted; OAuth sign-in grants your <strong>default space</strong>.</p>
-          <ul className="connect-tools">
-            {TOOL_GROUPS.map((group) => (
-              <li key={group.name}>
-                <span className="connect-tools__name">{group.name} ({group.count})</span>
-                <span className="muted-note">{group.detail}</span>
-              </li>
-            ))}
-          </ul>
+          <h2 id="connect-tools-heading" className="connect-panel__title">{TOOLS.length} MCP tools</h2>
+          <table className="connect-tools">
+            <caption>Minimum permission required in the space</caption>
+            <thead><tr><th scope="col">Permission</th><th scope="col">Tools</th></tr></thead>
+            <tbody>
+              {TOOL_TIERS.map(({ tier, name, detail, tools }) => (
+                <tr key={tier}>
+                  <th scope="row">{name} ({tools.length})</th>
+                  <td>
+                    {detail && <p className="muted-note">{detail}</p>}
+                    {tools.length > 0 && <ul>{tools.map((tool) => <li key={tool}><code>{tool}</code></li>)}</ul>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
           <p className="notice-banner">
             <IconShield size={15} />
-            <span>
-              OAuth sign-in can use 19 of them. Resolving reviews, requeuing dead-letter work and querying the audit
-              trail need a Bearer token with those permissions. Additions made over OAuth wait for review.
-            </span>
+            <span>OAuth additions wait for review. OAuth connections stay capped at <code>internal</code> sensitivity.
+              Sensitive audit records are available only to the owner in the Viewer.</span>
           </p>
         </section>
       </div>

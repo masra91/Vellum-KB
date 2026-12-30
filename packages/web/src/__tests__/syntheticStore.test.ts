@@ -5,6 +5,28 @@ import { splitHighlight } from '../lib/format';
 import { computeFitViewport, computeGraphLayout, graphLayout } from '../lib/graphLayout';
 
 describe('Synthetic Study Store & Mutations', () => {
+  it('replaces grants, rejects nonexistent spaces and locks a connection after revoke', () => {
+    const store = createSyntheticStore();
+    const [claude, chatgpt] = store.listConnections();
+    expect(claude.spacePermissions).toEqual({ 'personal-lab': 'write', 'harbor-research': 'read' });
+    expect(chatgpt.spacePermissions).toEqual({ 'personal-lab': 'read' });
+    const id = claude.connectionId;
+    expect(() => store.updateConnectionGrants(id, { spacePermissions: { missing: 'read' } })).toThrow(
+      expect.objectContaining({ status: 400 }),
+    );
+    const updated = store.updateConnectionGrants(id, { spacePermissions: { 'personal-lab': 'admin' } });
+    expect(updated.spacePermissions).toEqual({ 'personal-lab': 'admin' });
+    expect(updated.updatedAt).not.toBe(claude.updatedAt);
+    const revoked = store.revokeConnection(id);
+    expect(revoked).toMatchObject({ status: 'revoked', revokedAt: revoked.updatedAt });
+    expect(store.revokeConnection(id)).toEqual(revoked);
+    expect(() => store.updateConnectionGrants(id, { spacePermissions: {} })).toThrow(
+      expect.objectContaining({ status: 409 }),
+    );
+    expect(() => store.revokeConnection('conn_unknown')).toThrow(expect.objectContaining({ status: 404 }));
+    expect(store.listConnections()).toEqual([revoked, chatgpt]);
+  });
+
   it('ships a rich two-space Marrow Bay dataset meeting all scale requirements', () => {
     const store = createSyntheticStore();
     const spaces = store.listSpaces();

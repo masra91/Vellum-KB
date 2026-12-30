@@ -658,7 +658,32 @@ button.vellum-card, .palette-item { width: 100%; }
 .connect-snippet__title { font-size: 0.98rem; }
 .connect-code { margin: 0; padding: 11px 13px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
 .connect-summary { align-items: start; font-size: 0.86rem; }
-.connect-tools { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-.connect-tools li { display: flex; flex-direction: column; }
-.connect-tools__name { font-weight: 600; }
-.connect-view .sr-only { position: absolute; max-width: 100%; margin: 0; clip-path: inset(50%); pointer-events: none; }
+.connect-tools { width: 100%; border-collapse: collapse; table-layout: fixed; text-align: start; }
+.connect-tools caption { text-align: start; color: var(--ink-2); padding-bottom: 8px; }
+.connect-tools th, .connect-tools td { padding: 8px 6px; vertical-align: top; text-align: start; border-top: var(--hairline); }
+.connect-tools th:first-child { width: 30%; }
+.connect-tools ul { display: flex; flex-wrap: wrap; gap: 3px 10px; margin: 0; padding: 0; list-style: none; }
+.connect-tools li { min-width: 0; }
+
+.connections-manager { gap: 12px; }
+.connections-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+.connection-card { min-width: 0; overflow-wrap: anywhere; }
+.connection-card__header { gap: 8px; }
+.connection-card__header h3 { font-size: 1.08rem; }
+.connection-card__id { padding: 9px 12px; border: var(--hairline); border-radius: 8px; gap: 8px; }
+.connection-card__id code, .connection-grants__row code { display: block; }
+.connection-card__id code { user-select: all; }
+.connection-card__dates { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; }
+.connection-card__dates dt { color: var(--ink-2); font-size: 0.76rem; }
+.connection-card__dates dd { margin: 0; font-size: 0.85rem; }
+.connection-grants { min-width: 0; margin: 0; padding: 0; border: 0; }
+.connection-grants legend { padding: 0; margin-bottom: 4px; font-weight: 600; }
+.connection-grants__row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  gap: 8px; padding: 8px 0; border-top: var(--hairline); font-size: 0.85rem; }
+.connection-grants__row .select { width: auto; min-width: 80px; }
+.connection-card__actions { align-items: flex-start; gap: 8px; font-size: 0.85rem; }
+.connection-card__actions .btn--danger { color: var(--oxide-ink); }
+
+@media (max-width: 760px) {
+  .connections-grid { grid-template-columns: minmax(0, 1fr); }
+}

@@ -168,6 +168,14 @@ Feature: Human viewer experience and recovery
     When a visitor opens connection setup before signing in
     Then the address to connect to is shown without a trailing slash
     And no secret is shown
+    And private connections and space IDs are hidden
+
+  Scenario: The owner changes a connection's grants and revokes access
+    Given the owner is exploring the demo
+    When the owner grants Read on one space and leaves the other space out
+    Then only that space has a stored grant for the connection
+    When the owner revokes that connection
+    Then the connection remains listed as revoked and its grants cannot be changed
 
   Scenario Outline: Connection setup gives <client> its own steps
     When a visitor chooses <client> on connection setup
