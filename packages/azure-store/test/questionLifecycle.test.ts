@@ -1,5 +1,7 @@
 import { describe, expect, test, vi } from 'vitest';
-import { scopesForSpacePermission, type AskQuestionInput, type PrincipalContext } from '@vellum/core';
+import {
+  scopesForSpacePermission, type AskQuestionInput, type CommitWorkInput, type PrincipalContext,
+} from '@vellum/core';
 import { AzureSpaceStore } from '../src/azureSpaceStore.js';
 import { emulator } from './emulator.js';
 import { privateSpace } from './space.js';
@@ -97,6 +99,48 @@ describe.each([false, true])('question lifecycle (Azurite=%s)', azure => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  test('refuses to lease a review a companion cannot decide, including a held claim', async () => {
+    const f = await fixture(azure);
+    const { spaceId, store } = f;
+    const statement = 'The east office signed the dispatch log.';
+    const sourceId = await f.add(statement);
+    async function reprocess(run: number, reviews: CommitWorkInput['result']['reviews'] = []) {
+      await store.enqueueWork(owner, { spaceId, type: 'reprocess_source', inputRefs: [sourceId], payload: { run }, why });
+      const { workItem } = (await store.claimWork(owner, { spaceId, capabilities: ['reprocess_source'] }))!;
+      return store.commitWork(owner, {
+        spaceId, workItemId: workItem.id, leaseToken: workItem.leaseToken!, idempotencyKey: 'run-' + run, why,
+        result: {
+          entities: [{ id: 'log', kind: 'record', name: 'Dispatch log', derivedFrom: [sourceId] }],
+          claims: [{ subjectEntityId: 'log', statement, status: 'fact', quotes: [{ sourceId, quote: statement }] }],
+          reviews,
+        },
+      });
+    }
+    const [claimId] = (await reprocess(1)).savedClaimIds;
+    const { reviewId: directiveReview } = await store.addDirective(owner, {
+      spaceId, kind: 'correction', targetId: claimId!, summary: 'The west office signed it.', payload: {}, why,
+    });
+    await expect(f.claim(directiveReview!)).rejects.toThrow(/invalid question/i);
+    await store.resolveReview(owner, { spaceId, reviewId: directiveReview!, optionId: 'accept', why });
+    // Recording the corrected fact again holds it and raises a review only the owner can decide.
+    const { raisedReviewIds } = await reprocess(2, [{
+      kind: 'disambiguation', question: 'Which dispatch log is meant?', detail: '', subjectIds: ['log'], sourceIds: [sourceId],
+      options: [{ id: 'first', label: 'The first log' }],
+    }]);
+    const open = await f.list();
+    const held = open.find(review => review.options.some(option => option.id === 'restore_claim'))!;
+    const ordinary = open.find(review => review.options.some(option => option.id === 'first'))!;
+    expect(raisedReviewIds).toEqual(expect.arrayContaining([held.id, ordinary.id]));
+    expect(held.kind).toBe('disambiguation');
+
+    await expect(f.claim(held.id)).rejects.toThrow(/invalid question/i);
+    expect((await f.list()).find(review => review.id === held.id)).toEqual(held);
+    const asked = await f.ask({ question: 'When is the harbor survey due?' });
+    if (asked.status !== 'created') throw Error('Expected a new question');
+    for (const reviewId of [ordinary.id, asked.review.id])
+      expect((await f.claim(reviewId)).review).toMatchObject({ claimedByConnectionId: f.a.connectionId });
   });
 
   test('records owner dismissal and only resurfaces it with confirmed new evidence', async () => {

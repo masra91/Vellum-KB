@@ -1,6 +1,7 @@
 import { STANDALONE_QUESTION_KINDS, type AskQuestionInput, type AskQuestionResult,
   type PrincipalContext, type ReviewRecord, type WorkItem,
 } from './contracts.js';
+import { reviewResolutionScope } from './connections.js';
 import { takesAnswer } from './reviewAnswer.js';
 
 export const QUESTION_MAX_CHARS = 2_000;
@@ -167,7 +168,9 @@ export function leaseQuestion(review: ReviewRecord | undefined, principal: Claim
   now: string, leaseSeconds: number = QUESTION_CLAIM_SECONDS.default): ReviewRecord {
   if (!review) throw new Error('Review not found');
   if (review.status !== 'open') throw new Error('Question already resolved');
-  if (!takesAnswer(review.kind)) throw new Error('Invalid question: only question reviews can be claimed');
+  // The options matter too: a held claim is raised as a question, but only the owner can restore it.
+  if (reviewResolutionScope(review.kind, review.options) === 'review_decide')
+    throw new Error('Invalid question: a review that needs the owner’s decision cannot be claimed');
   if (!Number.isInteger(leaseSeconds) || leaseSeconds < QUESTION_CLAIM_SECONDS.min || leaseSeconds > QUESTION_CLAIM_SECONDS.max)
     throw new Error('Invalid question lease: use 60 to 900 seconds');
   if (claimedByOther(review, principal, now)) throw new Error('Question conflict: claimed by another companion');
