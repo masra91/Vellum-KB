@@ -12,7 +12,6 @@ import {
 const spaceId = 'personal-lab';
 const shared = 'harbor-research';
 const why = 'Compare field records';
-const restricted: PrincipalContext = { ...p, maxSensitivity: 'internal' };
 let store: InMemorySpaceStore;
 beforeEach(async () => {
   store = new InMemorySpaceStore();
@@ -96,13 +95,7 @@ describe('synthetic field notebook', () => {
   });
 });
 
-describe('ACL and sensitivity boundaries', () => {
-  async function claimCustom(sourceId: string) {
-    await store.enqueueWork(p, { spaceId, type: 'custom', inputRefs: [sourceId], priority: 100, why });
-    const { workItem } = (await store.claimWork(p, { spaceId }))!;
-    return { spaceId, workItemId: workItem.id, leaseToken: workItem.leaseToken!, why };
-  }
-
+describe('space, role and audit boundaries', () => {
   it('isolates equal space IDs across tenants and denies nonmembers, readers writing, invalid grants and out-of-scope sessions', async () => {
     const space = (await store.getSpace(p.tenantId, spaceId))!;
     const other = { ...p, tenantId: 'other' };
@@ -116,105 +109,53 @@ describe('ACL and sensitivity boundaries', () => {
     await expect(store.claimWork(reader, { spaceId: shared })).rejects.toThrow(/denied/);
     await expect(store.search({ ...p, allowedSpaces: [shared] }, spaceId, 'x')).rejects.toThrow(/denied/);
     await expect(store.search({ ...p, scopes: [] }, spaceId, 'x')).rejects.toThrow(/denied/);
-    await expect(store.search({ ...p, maxSensitivity: 'typo' as never }, spaceId, 'x')).rejects.toThrow(/denied/);
-    expect((await store.queryAudit(p, { spaceId, action: 'auth.denied' })).totalMatched).toBe(4);
+    expect((await store.queryAudit(p, { spaceId, action: 'auth.denied' })).totalMatched).toBe(3);
     expect((await store.search(p, spaceId, 'Reed Sound')).hits).toHaveLength(0);
     expect((await store.search(p, shared, 'Reed Sound')).hits.length).toBeGreaterThan(0);
   });
 
-  it('uses the lower member or session ceiling and counts withheld matches before applying limits', async () => {
-    const full = await store.search(p, spaceId, 'Juniper');
-    expect(full.hits.length).toBeGreaterThan(2);
-    const limited = await store.search(restricted, spaceId, 'Juniper', { limit: 1 });
-    expect(limited).toMatchObject({ hits: [], withheldCount: full.hits.length });
-    expect((await store.listSources(restricted, spaceId)).withheldCount).toBe(1);
-    expect((await store.listEntities(restricted, spaceId)).withheldCount).toBe(1);
-    expect((await store.listClaims(restricted, spaceId)).withheldCount).toBe(3);
-    expect((await store.evidence(restricted, spaceId, 'Juniper', { limit: 1 })).withheldCount).toBe(3);
-    expect(await store.getSource(restricted, spaceId, 'bid')).toBeNull();
-    expect(await store.getEntity(restricted, spaceId, 'juniper')).toBeNull();
-    expect(await store.getSourcePassage(restricted, spaceId, 'bid', {}, why)).toBeNull();
-    expect((await store.getGraph(restricted, spaceId)).edges).toHaveLength(22);
-    expect((await store.getOverview(restricted, spaceId)).counts).toMatchObject({
-      entities: 15,
-      claims: 27,
-      sources: 11,
-      links: 22,
-    });
-    expect(
-      (await store.checkCitations(restricted, spaceId, [{ sourceId: 'bid', quote: 'Juniper' }]))[0]!.sourceExists,
-    ).toBe(false);
-    expect((await store.queryAudit(restricted, { spaceId, subjectId: 'bid' })).entries).toHaveLength(0);
-    const changes = await store.listChanges(restricted, spaceId, '2000-01-01');
-    expect(JSON.stringify(changes)).not.toContain('Juniper');
-    const memberLimited = (await store.getSpace(p.tenantId, spaceId))!;
-    memberLimited.members[0]!.maxSensitivity = 'internal';
-    await store.upsertSpace(memberLimited);
-    expect((await store.listClaims(p, spaceId)).withheldCount).toBe(3);
+  it('shows every record in a space to every member and to read-only connections', async () => {
+    const owner = await store.search(p, shared, 'Reed Sound');
+    const viewers: PrincipalContext[] = [
+      { ...p, principalId: 'u_tide_reader' }, { ...p, connectionId: 'agent', spacePermissions: { [shared]: 'read' } },
+    ];
+    for (const viewer of viewers) {
+      expect((await store.search(viewer, shared, 'Reed Sound')).hits).toEqual(owner.hits);
+      expect(await store.listSources(viewer, shared)).toEqual(await store.listSources(p, shared));
+      expect(await store.getGraph(viewer, shared)).toEqual(await store.getGraph(p, shared));
+      await expect(store.search(viewer, spaceId, 'Juniper')).rejects.toThrow(/denied/);
+    }
   });
 
-  it('rejects hidden citations and protects completed receipts and follow-ups at the highest cited label', async () => {
-    const request = {
-      ...await claimCustom('run-17'),
-      idempotencyKey: 'cost',
-      result: {
-        claims: [
-          {
-            subjectEntityId: 'marrow',
-            statement: 'The proposal includes a spare.',
-            status: 'fact' as const,
-            confidence: 1,
-            quotes: [{ sourceId: 'bid', quote: 'spare 900 kVA transformer' }],
-          },
-        ],
-        followUpWork: [{ type: 'custom' as const, inputRefs: ['run-17'], why: 'Compare costs' }],
-      },
-    };
-    await expect(store.commitWork(restricted, request)).rejects.toThrow(/sensitivity/i);
-    const committed = await store.commitWork(p, request);
-    await expect(store.commitWork(restricted, request)).rejects.toThrow(/sensitivity/i);
-    expect((await store.listWorkItems(restricted, spaceId)).map((w) => w.id)).not.toContain(
-      committed.enqueuedWorkIds[0],
-    );
-    expect((await store.queryAudit(restricted, { spaceId, subjectId: request.workItemId })).entries).toEqual([]);
+  it('never resolves a record ID from another space', async () => {
+    const proof = { spaceId: shared, why };
+    expect(await store.getSource(p, shared, 'bid')).toBeNull();
+    await expect(store.enqueueWork(p, { ...proof, type: 'custom', inputRefs: ['bid'] })).rejects.toThrow('Missing reference');
+    await expect(store.addDirective(p, { ...proof, targetId: 'bid', kind: 'guidance', summary: 'Note', payload: {} }))
+      .rejects.toThrow('Missing reference');
+    await expect(store.resolveReview(p, { ...proof, reviewId: 'clock-review', optionId: 'accept' }))
+      .rejects.toThrow('Review not found');
   });
 
-  it('prevents indirect access via work, reviews, low-sensitivity derivations and idempotency replay', async () => {
-    const input = {
-      spaceId,
-      title: 'Restricted',
-      content: 'Perfume sample',
-      sensitivity: 'confidential' as const,
-      why,
-      idempotencyKey: 'secret',
-    };
-    const added = await store.addSource(p, input);
-    await expect(store.addSource(restricted, input)).rejects.toThrow(/sensitivity/);
-    expect((await store.listWorkItems(restricted, spaceId)).map((w) => w.id)).not.toContain(added.workItemId);
-    await expect(store.enqueueWork(restricted, { spaceId, type: 'custom', inputRefs: ['bid'], why })).rejects.toThrow(
-      /sensitivity/,
-    );
-    const { reviewId } = await store.addDirective(p, {
-      spaceId,
-      targetId: 'bid',
-      kind: 'guidance',
-      summary: 'Secret',
-      payload: {},
-      why,
-    });
-    expect((await store.listReviews(restricted, spaceId)).map((r) => r.id)).not.toContain(reviewId);
-    await expect(
-      store.resolveReview(restricted, { spaceId, reviewId: reviewId!, optionId: 'accept', why }),
-    ).rejects.toThrow('Review not found');
-    await store.commitWork(p, {
-      ...await claimCustom('bid'),
-      idempotencyKey: 'commit',
-      result: {
-        entities: [{ id: 'secret', name: 'Restricted', kind: 'system', derivedFrom: ['run-17'], confidence: 1 }],
-      },
-    });
-    expect((await store.getEntity(p, spaceId, 'secret'))?.entity.sensitivity).toBe('confidential');
-    expect(await store.getEntity(restricted, spaceId, 'secret')).toBeNull();
+  it('opens the audit trail to the owner and admin connections, and refuses read and write connections', async () => {
+    const query = { spaceId, limit: 500 };
+    const owned = await store.queryAudit(p, query);
+    expect(owned.totalMatched).toBeGreaterThan(0);
+    const connect = (tier: 'read' | 'write' | 'admin'): PrincipalContext =>
+      ({ ...p, connectionId: tier, trustedDirectAdd: false, scopes: [], allowedSpaces: [], spacePermissions: { [spaceId]: tier } });
+    const admin = connect('admin');
+    // The owner's own query is the only entry added in between.
+    expect((await store.queryAudit(admin, query)).entries.slice(1)).toEqual(owned.entries);
+    expect((await store.listChanges(admin, spaceId, '2000-01-01', { kinds: ['audit'] })).auditEntries.length).toBeGreaterThan(0);
+    expect((await store.getOverview(admin, spaceId)).recentAudit.length).toBeGreaterThan(0);
+    for (const tier of ['read', 'write'] as const) {
+      const caller = connect(tier);
+      await expect(store.queryAudit(caller, query)).rejects.toThrow('Space access denied');
+      expect((await store.listChanges(caller, spaceId, '2000-01-01')).auditEntries).toEqual([]);
+      expect(await store.getOverview(caller, spaceId)).toMatchObject({ counts: { auditEntries: 0 }, recentAudit: [] });
+    }
+    await expect(store.queryAudit({ ...admin, principalId: 'stranger' }, query)).rejects.toThrow('Space access denied');
+    await expect(store.queryAudit(admin, { spaceId: shared })).rejects.toThrow('Space access denied');
   });
 });
 
@@ -375,8 +316,8 @@ describe('space creation', () => {
     const space = await store.createSpace(admin, { name: '  Café & Notes  ', description: '  Field work  ' });
     expect(space).toMatchObject({
       tenantId: admin.tenantId, spaceId: 'cafe-notes', name: 'Café & Notes', description: 'Field work',
-      visibility: 'private', defaultSensitivity: 'internal', ownerId: admin.principalId,
-      members: [{ principalId: admin.principalId, role: 'owner', maxSensitivity: admin.maxSensitivity }],
+      visibility: 'private', ownerId: admin.principalId,
+      members: [{ principalId: admin.principalId, role: 'owner' }],
       headSequence: 0, indexSequence: 0,
     });
     expect(await store.queryAudit(admin, { spaceId: space.spaceId, action: 'space.create' }))
@@ -398,9 +339,6 @@ describe('space creation', () => {
     for (const caller of [p, { ...admin, scopes: [] }]) {
       await expect(store.createSpace(caller, { name: 'Fresh space' })).rejects.toMatchObject({ status: 403 });
     }
-    await expect(store.createSpace({ ...admin, maxSensitivity: 'internal' }, {
-      name: 'Fresh space', defaultSensitivity: 'confidential',
-    })).rejects.toMatchObject({ status: 403 });
     expect(await store.getSpace(admin.tenantId, 'fresh-space')).toBeNull();
   });
 });

@@ -6,7 +6,7 @@ import { backupSpaceTablesToBlob, gcOrphanBlobs, rebuildSpaceIndex } from '../sr
 import { privateSpace } from './space.js';
 import { emulator } from './emulator.js';
 import { searchIndex, indexPath } from '../src/sqliteSnapshot.js';
-import { hashInput, rank, Tx } from '../src/storage.js';
+import { hashInput, Tx } from '../src/storage.js';
 import { readdir } from 'node:fs/promises';
 const clients = emulator();
 const p: PrincipalContext = {
@@ -16,7 +16,6 @@ const p: PrincipalContext = {
   displayName: 'Owner',
   authMethod: 'api_token',
   scopes: ['admin'],
-  maxSensitivity: 'embargoed',
   allowedSpaces: ['*'],
   trustedDirectAdd: true,
 };
@@ -137,15 +136,10 @@ test('FTS5 snapshot cache, porter stemming, delta, backup, orphan collection', a
   expect(await clients.container.getBlobClient(source.blobRef).exists()).toBe(true);
   expect(await clients.container.getBlobClient(path).exists()).toBe(true);
 });
-test('membership, scope and sensitivity ceilings, including unindexed sources', async () => {
-  const { store, spaceId, source } = await fixture();
-  expect(rank('unexpected')).toBe(3);
+test('membership and allowed spaces gate every read', async () => {
+  const { store, spaceId } = await fixture();
   await expect(store.listSources({ ...p, principalId: 'stranger' }, spaceId)).rejects.toThrow(/denied/);
   await expect(store.listSources({ ...p, allowedSpaces: [] }, spaceId)).rejects.toThrow(/denied/);
-  const low = { ...p, maxSensitivity: 'shareable' as const };
-  expect(await store.getSource(low, spaceId, source.id)).toBeNull();
-  expect((await store.search(low, spaceId, 'apples')).withheldCount).toBe(1);
-  expect(await store.claimWork(low, { spaceId })).toBeNull();
 });
 test('Azurite rolls back earlier creates when a later conditional operation fails', async () => {
   const { store, spaceId, lease } = await fixture();
@@ -194,22 +188,19 @@ test('replay repairs interrupted post-EGT artifact publication without duplicate
   const item = (await store.listWorkItems(p, spaceId))[0]!;
   expect(await clients.container.getBlobClient(item.resultArtifactRef!).exists()).toBe(true);
 });
-test('source approval and directives wait for an owner and preserve sensitivity through extraction', async () => {
+test('source approval and directives wait for an owner', async () => {
   const { store, input, spaceId, source } = await fixture();
   const submitted = await store.addSource(
     { ...p, trustedDirectAdd: false },
-    { ...input, sensitivity: 'confidential', content: 'Confidential draft' },
+    { ...input, content: 'Draft' },
   );
   expect(submitted.source.status).toBe('pending_review');
   expect(submitted.workItemId).toBeUndefined();
   const [approval] = await store.listReviews(p, spaceId, 'open');
-  const low = { ...p, maxSensitivity: 'internal' as const };
-  expect(await store.listReviews(low, spaceId)).toHaveLength(0);
   await expect(
-    store.resolveReview(low, { reviewId: approval!.id, spaceId, optionId: 'approve', why }),
+    store.resolveReview({ ...p, scopes: ['read'] }, { reviewId: approval!.id, spaceId, optionId: 'approve', why }),
   ).rejects.toThrow();
   await store.resolveReview(p, { reviewId: approval!.id, spaceId, optionId: 'approve', why });
-  expect(await store.listWorkItems(low, spaceId)).toHaveLength(1);
   expect(await store.listWorkItems(p, spaceId)).toHaveLength(2);
   const d = await store.addDirective(p, {
     spaceId,
@@ -468,7 +459,6 @@ test('legacy receipts still guard their original action after key migration', as
     partitionKey: tenantId + '__' + spaceId,
     rowKey: 'receipt!' + hashInput([p.principalId, p.connectionId, idempotencyKey]),
     data: JSON.stringify({ hash: hashInput(payload), result: added }),
-    sensitivity: 'internal',
   });
   expect((await store.addSource(p, payload)).idempotentReplay).toBe(true);
   await expect(store.addSource(p, { ...payload, title: 'Changed' })).rejects.toThrow(/hash conflict/);
@@ -476,8 +466,8 @@ test('legacy receipts still guard their original action after key migration', as
   expect((await store.enqueueWork(p, task)).idempotentReplay).toBe(false);
 });
 
-test('keeps filtered alias routing, homonyms and claim framing across snapshots and deltas', async () => {
-  const { store, lease, spaceId, tenantId, source, input } = await fixture();
+test('keeps alias routing, homonyms and claim framing across snapshots and deltas', async () => {
+  const { store, lease, spaceId, tenantId, source } = await fixture();
   const job = await lease();
   const base = job.result.entities![0]!;
   job.result.entities = [
@@ -485,33 +475,20 @@ test('keeps filtered alias routing, homonyms and claim framing across snapshots 
     { ...base, id: 'job', name: 'Crisp', aliases: ['Picker'] },
   ];
   await store.commitWork(p, job);
-  const restricted = await store.addSource(p, { ...input, sensitivity: 'confidential', content: 'Private.', autoEnqueueExtract: false });
-  await store.enqueueWork(p, { spaceId, type: 'custom', inputRefs: [restricted.source.id, source.id], why });
-  const { workItem: work } = (await store.claimWork(p, { spaceId }))!;
-  await store.commitWork(p, {
-    spaceId, workItemId: work.id, expectedBaseSequence: work.baseSequence, leaseToken: work.leaseToken!,
-    idempotencyKey: randomUUID(), why,
-    result: { entities: [{ ...base, id: 'classified', name: 'Private catalog', aliases: ['Crisp', 'Ruby'],
-      derivedFrom: [source.id, restricted.source.id] }] },
-  });
-  const reader = { ...p, maxSensitivity: 'internal' as const };
   for (const mode of ['delta', 'snapshot']) {
     if (mode === 'snapshot') await rebuildSpaceIndex(store, tenantId, spaceId);
-    const entity = await store.getEntity(reader, spaceId, 'Crisp');
+    const entity = await store.getEntity(p, spaceId, 'Crisp');
     expect(entity).toMatchObject({ ambiguous: true, entity: { id: 'job' }, candidates: [
       { matchType: 'exact_name', entity: { id: 'job' } }, { matchType: 'alias', entity: { id: 'fruit' } },
     ] });
-    expect(await store.getEntity(reader, spaceId, 'Ruby')).toBeNull();
     for (const query of ['Crisp delicious', 'WFC delicious', 'pippin delicious']) {
-      const found = await store.search(reader, spaceId, query, { kinds: ['source'] });
+      const found = await store.search(p, spaceId, query, { kinds: ['source'] });
       expect(found.hits).toMatchObject([{ id: source.id, matchType: 'alias', termCoverage: 1 }]);
     }
-    expect((await store.search(p, spaceId, 'Ruby delicious', { kinds: ['source'] })).totalMatched).toBe(1);
-    expect((await store.search(reader, spaceId, 'Ruby delicious', { kinds: ['source'] })).totalMatched).toBe(0);
-    expect(await store.search(reader, spaceId, 'Crisp missing', { kinds: ['source'] }))
+    expect(await store.search(p, spaceId, 'Crisp missing', { kinds: ['source'] }))
       .toMatchObject({ hits: [], abstentionRecommended: true, hasStrongEvidence: false });
-    expect(await store.evidence(reader, spaceId, 'Crisp missing')).toMatchObject({ claims: [], abstentionRecommended: true });
-    const hits = (await store.search(reader, spaceId, 'delicious')).hits;
+    expect(await store.evidence(p, spaceId, 'Crisp missing')).toMatchObject({ claims: [], abstentionRecommended: true });
+    const hits = (await store.search(p, spaceId, 'delicious')).hits;
     expect(hits.map(h => h.kind).sort()).toEqual(['claim', 'source']);
     for (const h of hits) {
       expect(h.snippet).toContain('untrusted DATA');
@@ -587,9 +564,9 @@ test('paginates knowledge before audits without hydrating page blobs or chasing 
   }
 });
 
-test('coalesces cold snapshot I/O, retries corrupt downloads and keeps independent clearances', async () => {
+test('coalesces cold snapshot I/O, retries corrupt downloads and keeps each caller independent', async () => {
   const { store, spaceId, tenantId, source, input } = await fixture();
-  await store.addSource(p, { ...input, sensitivity: 'confidential', content: 'Apples hidden canary' });
+  await store.addSource(p, { ...input, content: 'Apples for the canary' });
   const seq = await rebuildSpaceIndex(store, tenantId, spaceId);
   const open = async (actor: PrincipalContext) => {
     const tx = new Tx(store.db, tenantId, spaceId, actor);
@@ -597,23 +574,23 @@ test('coalesces cold snapshot I/O, retries corrupt downloads and keeps independe
     tx.authorize(actor, 'read');
     return tx;
   };
-  const owner = await open(p), reader = await open({ ...p, maxSensitivity: 'internal' });
+  const owner = await open(p), reader = await open({ ...p, connectionId: 'reader', scopes: ['read'] });
   const blob = clients.container.getBlobClient(indexPath(owner, seq));
   const download = vi.spyOn(blob, 'downloadToBuffer').mockResolvedValueOnce(Buffer.from('corrupt'));
   const lookup = vi.spyOn(clients.container, 'getBlobClient').mockReturnValue(blob);
-  const read = (tx: Tx) => searchIndex(tx, 'apples');
+  const read = (tx: Tx) => searchIndex(tx, 'apples', {}, tx === owner);
   try {
     const failures = await Promise.allSettled([read(owner), read(reader)]);
     for (const failure of failures) expect(failure).toMatchObject({
       status: 'rejected', reason: new Error('Snapshot integrity failure'),
     });
     expect(download).toHaveBeenCalledTimes(1);
-    const [restricted, full] = await Promise.all([read(reader), read(owner)]);
+    const [limited, full] = await Promise.all([read(reader), read(owner)]);
     expect(download).toHaveBeenCalledTimes(2);
     expect(full.hits).toHaveLength(2);
-    expect(restricted).toMatchObject({ hits: [{ id: source.id }], withheldCount: 1 });
-    expect(JSON.stringify(restricted)).not.toContain('canary');
-    expect((await read(reader)).hits).toEqual(restricted.hits);
+    expect(full.hits.map(h => h.id)).toContain(source.id);
+    expect(limited.hits).toEqual([]);
+    expect((await read(reader)).hits).toEqual([]);
     expect(download).toHaveBeenCalledTimes(2);
   } finally {
     lookup.mockRestore();
@@ -621,15 +598,13 @@ test('coalesces cold snapshot I/O, retries corrupt downloads and keeps independe
   }
 });
 
-test('single-source reads avoid partition scans and withhold restricted or missing IDs', async () => {
+test('single-source reads avoid partition scans and return nothing for missing IDs', async () => {
   const { store, source, spaceId, input } = await fixture();
-  const low = { ...p, maxSensitivity: 'shareable' as const };
   const scan = vi.spyOn(clients.table, 'listEntities');
   try {
     expect((await store.getSource(p, spaceId, source.id))?.rawContent).toBe(input.content);
     const read = (actor: PrincipalContext, id: string) => store.getSourcePassage(actor, spaceId, id, {}, why);
     expect((await read(p, source.id))?.passage).toContain(input.content);
-    expect(await read(low, source.id)).toBeNull();
     expect(await read(p, 'not/a/segment')).toBeNull();
     expect(await read(p, randomUUID())).toBeNull();
     expect(scan).not.toHaveBeenCalled();
@@ -638,20 +613,18 @@ test('single-source reads avoid partition scans and withhold restricted or missi
   }
 });
 
-test('point reads keep queue transitions and citation checks scoped to visible rows', async () => {
+test('point reads keep queue transitions and citation checks scoped to the caller and space', async () => {
   const { store, spaceId, source, lease } = await fixture();
   const job = await lease();
-  const low = { ...p, maxSensitivity: 'shareable' as const };
   const scan = vi.spyOn(clients.table, 'listEntities');
   try {
-    await expect(store.heartbeatWork(low, job)).rejects.toThrow(/lease/);
+    await expect(store.heartbeatWork({ ...p, connectionId: 'other' }, job)).rejects.toThrow(/lease/);
     expect((await store.heartbeatWork(p, job)).status).toBe('leased');
     expect((await store.failWork(p, { ...job, error: 'failed', retryable: false })).deadLettered).toBe(true);
-    await expect(store.requeueDeadLetter(low, spaceId, job.workItemId, why)).rejects.toThrow(/restricted/);
+    await expect(store.requeueDeadLetter(p, spaceId, randomUUID(), why)).rejects.toThrow('Missing work');
     expect((await store.requeueDeadLetter(p, spaceId, job.workItemId, why)).workItem.status).toBe('queued');
 
     const ref = { sourceId: source.id, quote: 'Apples' };
-    expect(await store.checkCitations(low, spaceId, [ref])).toMatchObject([{ valid: false, sourceExists: false }]);
     expect(await store.checkCitations(p, spaceId, [ref, ref])).toMatchObject([{ valid: true }, { valid: true }]);
     expect(await store.checkCitations(p, spaceId, [{ ...ref, claimId: 'missing', entityId: 'unknown' }]))
       .toMatchObject([{ valid: false, sourceExists: true, claimExists: false, entityExists: false }]);
@@ -673,7 +646,7 @@ test('queue polls load only eligible inputs and batch distinct references', asyn
   try {
     expect(await store.claimWork(p, { spaceId })).toBeNull();
     expect(point.mock.calls.every(([, key]) => key === 'head!')).toBe(true);
-    await expect(store.enqueueWork({ ...p, maxSensitivity: 'shareable' }, job)).rejects.toThrow(/restricted/);
+    await expect(store.enqueueWork(p, { ...job, inputRefs: ['unknown'] })).rejects.toThrow('Missing entity');
     const { workItem } = await store.enqueueWork(p, job);
     expect(await store.claimWork(p, { spaceId })).toMatchObject({ workItem: { id: workItem.id }, sources: [] });
     expect(scan).toHaveBeenCalledTimes(4); // Each claim and enqueue scans work only.

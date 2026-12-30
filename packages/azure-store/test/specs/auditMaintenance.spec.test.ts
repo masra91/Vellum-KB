@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { expect } from 'vitest';
-import { DEFAULT_DEV_PRINCIPAL, type AuditEntry, type ChangesPage,
+import { DEFAULT_DEV_PRINCIPAL, unionScopesFromPermissions, type AuditEntry, type ChangesPage,
   type ConnectionScope, type PrincipalContext, type SpaceStore } from '@vellum/core';
 import { bindFeature } from '../../../../specs/behavior/gherkin.js';
 import { createStaticBearerAuthResolver, type StartedVellumServer,
@@ -20,13 +20,13 @@ const image = Buffer.from(
 );
 const since = '2000-01-01T00:00:00.000Z';
 const passage = 'The original observatory notebook contains unpublished measurements.';
-const restricted = 'Private telescope calibration details';
+const calibration = 'Private telescope calibration details';
 const writeReason = 'Record observatory evidence';
 const readReason = 'Verify the observatory notebook';
 const deniedReason = 'Try to verify the observatory notebook';
 const groups = ['sources', 'entities', 'claims', 'auditEntries'] as const;
 
-type Actor = 'owner' | 'reader' | 'auditor';
+type Actor = 'owner' | 'reader' | 'writer' | 'administrator';
 type Token = Awaited<ReturnType<typeof mintBearerToken>>;
 
 function createWorld() {
@@ -38,10 +38,12 @@ function createWorld() {
     scopes: [...new Set<ConnectionScope>([...DEFAULT_DEV_PRINCIPAL.scopes, 'admin', 'audit_read'])],
     allowedSpaces: [spaceId], trustedDirectAdd: true,
   } satisfies PrincipalContext;
-  const reader: PrincipalContext = { ...owner, connectionId: 'reader-connection', scopes: ['read'],
-    maxSensitivity: 'internal' };
-  const auditor: PrincipalContext = { ...reader, connectionId: 'auditor-connection', scopes: ['read', 'audit_read'] };
-  const keys = { owner: randomUUID(), reader: randomUUID(), auditor: randomUUID() };
+  const reader: PrincipalContext = { ...owner, connectionId: 'reader-connection', scopes: ['read'] };
+  const connected = (tier: 'write' | 'admin'): PrincipalContext => ({
+    ...owner, connectionId: tier + '-connection', spacePermissions: { [spaceId]: tier },
+    scopes: unionScopesFromPermissions({ [spaceId]: tier }), trustedDirectAdd: false,
+  });
+  const keys = { owner: randomUUID(), reader: randomUUID(), writer: randomUUID(), administrator: randomUUID() };
   let server: StartedVellumServer;
   let store: SpaceStore;
   let clock = Date.now();
@@ -81,14 +83,15 @@ function createWorld() {
       }
       await store.upsertSpace(privateSpace(owner, spaceId, 'Observatory library', since));
       const auth = createStaticBearerAuthResolver(new Map([
-        [keys.owner, owner], [keys.reader, reader], [keys.auditor, auditor],
+        [keys.owner, owner], [keys.reader, reader],
+        [keys.writer, connected('write')], [keys.administrator, connected('admin')],
       ]));
       server = await serve({ store, auth });
     },
     records: [] as Array<{ id: string; auditId: string }>,
     entityId: 'observatory', claimId: '',
     denied: undefined as Response | undefined,
-    audit: [] as AuditEntry[], limitedAudit: [] as AuditEntry[],
+    audit: [] as AuditEntry[], repeatedAudit: [] as AuditEntry[],
     pages: [] as ChangesPage[], referenceAudit: [] as AuditEntry[], readerPage: undefined as ChangesPage | undefined,
     changeError: '',
     afterLatest: undefined as ChangesPage | undefined,
@@ -159,13 +162,11 @@ async function expectSearchSnapshot(w: World, spaceId: string) {
 
 bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../specs/behavior/09-audit-changes-and-maintenance.feature', import.meta.url),
   bind => {
-    bind('a private library in {storage} contains an internal and a confidential source', async (w, _, storage) => {
+    bind('a private library in {storage} contains two sources', async (w, _, storage) => {
       await w.start(storage);
-      for (const [sensitivity, content, title] of [
-        ['internal', passage, 'Notebook'], ['confidential', restricted, 'Calibration'],
-      ] as const) {
+      for (const [content, title] of [[passage, 'Notebook'], [calibration, 'Calibration']] as const) {
         const result = await w.rpc('owner', 'kb_add_source', {
-          kind: 'note', title, content, sensitivity, why: writeReason,
+          kind: 'note', title, content, why: writeReason,
         });
         expect(result.isError, result.content[0].text).toBeFalsy();
         const { source, auditEntryId } = JSON.parse(result.content[0].text);
@@ -194,37 +195,39 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../specs/behavior/
       w.audit = entries;
     });
     bind('the audit trail omits the credentials and original passage', w => {
-      for (const privateValue of [...Object.values(w.keys), passage, restricted]) {
+      for (const privateValue of [...Object.values(w.keys), passage, calibration]) {
         expect(JSON.stringify(w.audit)).not.toContain(privateValue);
       }
     });
     bind('the owner inspects the same recorded activity again', async w => {
       const result = await w.rpc('owner', 'audit_query');
       expect(result.isError).toBeFalsy();
-      w.limitedAudit = JSON.parse(result.content[0].text).entries;
+      w.repeatedAudit = JSON.parse(result.content[0].text).entries;
     });
     bind('the original entries are identical', w => {
       const ids = new Set(w.audit.map(row => row.id));
-      expect(w.limitedAudit.filter(row => ids.has(row.id))).toEqual(w.audit);
+      expect(w.repeatedAudit.filter(row => ids.has(row.id))).toEqual(w.audit);
     });
-    bind('a read-only connection tries to inspect the audit trail', async w => {
-      w.denied = await w.request('reader', auditPath(w));
-      const result = await w.rpc('reader', 'audit_query');
-      expect(w.denied.status).toBe(403);
-      expect(result.isError).toBe(true);
+    bind('connections with read or write access try to inspect the audit trail', async w => {
+      for (const actor of ['reader', 'writer'] as const) {
+        w.denied = await w.request(actor, auditPath(w));
+        const result = await w.rpc(actor, 'audit_query');
+        expect(w.denied.status, actor).toBe(403);
+        expect(result.isError, actor).toBe(true);
+        expect(result.content[0].text, actor).not.toContain(w.records[0]!.auditId);
+      }
     });
     bind('access is denied', async w => {
       expect(await w.denied!.json()).toEqual({ error: expect.stringMatching(/missing required scope/) });
     });
-    bind('an authorized auditor with internal clearance inspects the trail', async w => {
-      const result = await w.rpc('auditor', 'audit_query');
+    bind('a connection with admin access inspects the audit trail', async w => {
+      const result = await w.rpc('administrator', 'audit_query');
       expect(result.isError).toBeFalsy();
-      w.limitedAudit = JSON.parse(result.content[0].text).entries;
+      w.repeatedAudit = JSON.parse(result.content[0].text).entries;
     });
-    bind('the confidential activity is absent', w => {
-      const confidential = w.records[1]!;
-      expect(w.limitedAudit.map(row => row.id)).not.toContain(confidential.auditId);
-      expect(JSON.stringify(w.limitedAudit)).not.toContain(confidential.id);
+    bind('it sees the same original entries as the owner', w => {
+      const ids = new Set(w.audit.map(row => row.id));
+      expect(w.repeatedAudit.filter(row => ids.has(row.id))).toEqual(w.audit);
     });
     bind('the library has indexed an entity and a claim', async w => {
       const lease = await w.store.claimWork(w.owner, { spaceId: w.spaceId, capabilities: ['extract_source'] });
@@ -288,12 +291,13 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../specs/behavior/
     bind('a read-only connection opens the change feed over {interface}', async (w, _, transport) => {
       w.readerPage = page(await w.changes('reader', transport, { limit: 50 }));
     });
-    bind('the visible source summary omits original text and hidden changes', w => {
+    bind('the source summaries omit original text and audit activity', w => {
       const result = w.readerPage!;
-      expect(result.sources).toEqual([expect.objectContaining({ id: w.records[0]!.id, preview: '' })]);
+      expect(result.sources).toHaveLength(2);
+      for (const source of result.sources) expect(source.preview).toBe('');
       expect(result.auditEntries).toEqual([]);
-      expect(result.totalCounts).toMatchObject({ sources: 1, auditEntries: 0 });
-      expect(JSON.stringify(result)).not.toContain(restricted);
+      expect(result.totalCounts).toMatchObject({ sources: 2, auditEntries: 0 });
+      expect(JSON.stringify(result)).not.toContain(calibration);
       expect(JSON.stringify(result)).not.toContain(passage);
     });
     bind('the owner reuses a source continuation for entity changes over {interface}', async (w, _, transport) => {
@@ -313,7 +317,7 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../specs/behavior/
       for (const expires of [0, Date.now() + 3_600_000, undefined]) {
         const grant = await mintBearerToken(clients.tokens, {
           tenantId: w.tenantId, principalId: w.owner.principalId, allowedSpaces: [w.spaceId], connectionId: 'pat',
-          label: 'Observatory access', scopes: ['read'], maxSensitivity: 'internal', enabled: true,
+          label: 'Observatory access', scopes: ['read'], enabled: true,
           dailyItemQuota: 1, trustedDirectAdd: false,
           ...(expires === undefined ? {} : { expiresAt: new Date(expires).toISOString() }),
         });
@@ -429,13 +433,13 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../specs/behavior/
       expect(w.maintenance!.failures).toEqual([]);
       expect(w.maintenance!.backups).toEqual([expect.objectContaining({
         spaceId: w.spaceId, offsite: true, filesCopied: 3, filesSkipped: 0,
-        bytesCopied: passage.length + restricted.length + image.length,
+        bytesCopied: passage.length + calibration.length + image.length,
       })]);
     });
     bind('the report shows that no source file was copied again', w => {
       expect(w.maintenance!.failures).toEqual([]);
       expect(w.maintenance!.backups).toEqual([expect.objectContaining({
-        filesCopied: 0, bytesCopied: 0, filesSkipped: 3, bytesSkipped: passage.length + restricted.length + image.length,
+        filesCopied: 0, bytesCopied: 0, filesSkipped: 3, bytesSkipped: passage.length + calibration.length + image.length,
       })]);
     });
     bind('the operator restores the library into empty storage', async w => {
@@ -450,7 +454,7 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../specs/behavior/
       expect(saved.map(row => row.rowKey)).toEqual(expect.arrayContaining(['entity!' + w.entityId, 'claim!' + w.claimId]));
       for (const row of saved) {
         const restored = await recovery.table.getEntity<{ data: string }>(row.partitionKey, row.rowKey);
-        expect(restored).toMatchObject({ data: row.data, sequence: row.sequence, sensitivity: row.sensitivity });
+        expect(restored).toMatchObject({ data: row.data, sequence: row.sequence });
       }
     });
     bind('every restored source file matches its recorded hash', async w => {

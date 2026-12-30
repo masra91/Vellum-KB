@@ -97,7 +97,6 @@ describe('Synthetic Study Store & Mutations', () => {
     const store = createSyntheticStore();
     const allRes = store.search('personal-lab', 'Cascadia');
     expect(allRes.hits.length).toBeGreaterThanOrEqual(3);
-    expect(allRes.withheldCount).toBeGreaterThan(0);
 
     const entityOnly = store.search('personal-lab', 'Cascadia', { kinds: ['entity'] });
     expect(entityOnly.hits.every((h) => h.kind === 'entity')).toBe(true);
@@ -137,7 +136,6 @@ describe('Synthetic Study Store & Mutations', () => {
       title: 'Harmonic Filter Vendor Note',
       content: 'Active harmonic filter cabinet reduces Substation 4 THD below 2.5%.',
       kind: 'note',
-      sensitivity: 'internal',
       why: 'Evaluating mitigation for the 1.9 MW interim charger cap.',
       autoEnqueueExtract: true,
     });
@@ -155,7 +153,7 @@ describe('Synthetic Study Store & Mutations', () => {
     const res = store.requeueWorkItem(
       'personal-lab',
       'wrk-106',
-      'Retrying after raising worker clearance for confidential safety brief.',
+      'Retrying after giving the worker access to source text.',
     );
 
     expect(res.workItem.status).toBe('queued');

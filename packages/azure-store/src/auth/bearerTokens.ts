@@ -1,8 +1,8 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { TableClient } from '@azure/data-tables';
-import { allowedSpacesFromPermissions, normalizeSpacePermissions, unionScopesFromPermissions } from '@vellum/core';
+import { allowedSpacesFromPermissions, normalizeSpacePermissions, unionScopesFromPermissions, withoutLegacyLabels } from '@vellum/core';
 import type { ConnectionTokenRecord, PrincipalContext } from '@vellum/core/contracts';
-import { check, digest, findRow, retry, segment, validLabel } from '../storage.js';
+import { check, digest, findRow, retry, segment } from '../storage.js';
 import { allowlist } from './allowlist.js';
 
 type Grant = Omit<ConnectionTokenRecord, 'tokenHash' | 'createdAt' | 'lastUsedAt'>;
@@ -23,12 +23,11 @@ function withSpacePermissions<T extends Pick<Grant, 'spacePermissions' | 'allowe
   };
 }
 export async function mintBearerToken(table: TableClient, input: Grant) {
-  const grant = withSpacePermissions(input);
+  const grant = withSpacePermissions(withoutLegacyLabels(input));
   check(
     grant.allowedSpaces.length &&
       grant.allowedSpaces.every((s) => s !== '*' && segment(s)) &&
       grant.scopes.length &&
-      validLabel(grant.maxSensitivity) &&
       Number.isSafeInteger(grant.dailyItemQuota) &&
       grant.dailyItemQuota >= 0 &&
       grant.principalId &&
@@ -76,7 +75,6 @@ export async function verifyBearerToken(
     !g.tenantId ||
     !allowed(g.principalId) ||
     (tenant && tenant !== g.tenantId) ||
-    !validLabel(g.maxSensitivity) ||
     g.allowedSpaces.includes('*') ||
     (g.expiresAt !== undefined && !(Date.parse(g.expiresAt) > Date.now()))
   )
@@ -89,7 +87,6 @@ export async function verifyBearerToken(
     allowedSpaces: g.allowedSpaces,
     scopes: g.scopes,
     ...(g.spacePermissions && { spacePermissions: g.spacePermissions }),
-    maxSensitivity: g.maxSensitivity,
     trustedDirectAdd: g.trustedDirectAdd,
     dailyItemQuota: g.dailyItemQuota,
     authMethod: 'api_token',

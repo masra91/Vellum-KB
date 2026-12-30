@@ -90,7 +90,6 @@ async function captureViews(baseUrl, live) {
     await dialog.getByRole('tab', { name: 'Upload File' }).click();
     await dropFile(page, spec, true);
     await expect(dialog.getByLabel('Title (optional)')).toHaveValue(spec.name);
-    await dialog.getByLabel('Sensitivity ceiling').selectOption('internal');
     await dialog.getByLabel(/Audit rationale/).fill('Record the shore interface and acceptance procedure for berth 04.');
     await dialog.getByLabel(/Audit rationale/).blur();
     await page.mouse.move(0, 0);

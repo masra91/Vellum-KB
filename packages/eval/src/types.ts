@@ -1,5 +1,5 @@
 /// <reference lib="es2024.collection" />
-import type { SensitivityLabel, SourceKind, CitationRef } from '@vellum/core';
+import type { SourceKind, CitationRef } from '@vellum/core';
 
 export const scales = { small: 200, medium: 1_500, large: 5_000, xlarge: 10_000 } as const;
 export type Scale = keyof typeof scales | number;
@@ -41,7 +41,6 @@ export interface EvalDocument {
   text: string; // transcript for files, never given to the OCR worker
   file?: 'plain' | 'flate' | 'scan-png' | 'scan-pdf';
   partition?: Partition;
-  sensitivity?: SensitivityLabel;
   recent?: boolean;
   entity?: { id: string; name: string; kind: string; aliases?: string[] };
   fact?: string;
@@ -69,7 +68,7 @@ export interface EvalQuestion {
   ocrSourceId?: string;
   injectionCanary?: string;
   forbiddenCrossSpaceCanary?: string;
-  probe?: { sourceId: string; entityId: string; partition: Partition };
+  probe?: { sourceId: string; entityId: string; partition: Exclude<Partition, 'main'> };
 }
 
 export interface EvalCorpus {

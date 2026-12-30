@@ -59,7 +59,6 @@ export class StubSpaceStore extends InMemorySpaceStore {
       title: input.title,
       kind: input.kind ?? 'note',
       origin: input.origin ?? 'mcp',
-      sensitivity: input.sensitivity ?? 'internal',
       status: principal.trustedDirectAdd ? 'accepted' : 'pending_review',
       authoredByAgent: input.authoredByAgent ?? false,
       addedBy: principal.principalId,

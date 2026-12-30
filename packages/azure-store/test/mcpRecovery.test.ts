@@ -9,7 +9,7 @@ import { connect, serve } from './specs/harness.js';
 const clients = emulator();
 const principal: PrincipalContext = {
   tenantId: 'recovery', principalId: 'guest', displayName: 'Guest', authMethod: 'api_token', connectionId: 'guest',
-  allowedSpaces: ['kept-lab', 'removed-lab'], scopes: ['read', 'queue_work'], maxSensitivity: 'embargoed',
+  allowedSpaces: ['kept-lab', 'removed-lab'], scopes: ['read', 'queue_work'],
 };
 
 async function start() {

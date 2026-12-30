@@ -10,20 +10,19 @@ export function hasScope(p: PrincipalContext, scope: ConnectionScope) {
   return p.scopes.includes('admin') || p.scopes.includes(scope);
 }
 
-/** Both adapters supply only the rows their own partition and clearance checks allow. */
+/** Both adapters supply only the rows their own partition and membership checks allow. */
 export function graphView(
   spaceId: string, entities: EntityRecord[], claims: Iterable<ClaimRecord>, links: Iterable<LinkRecord>,
-  withheldCount: number,
 ): GraphResponse {
   const counts = new Map<string, number>();
   for (const { subjectEntityId: id } of claims) counts.set(id, (counts.get(id) ?? 0) + 1);
-  const nodes = entities.map(({ id, kind, name, summary, tags, confidence, reviewState, sensitivity, derivedFrom }) => ({
-    id, kind, name, summary, tags, confidence, reviewState, sensitivity,
+  const nodes = entities.map(({ id, kind, name, summary, tags, confidence, reviewState, derivedFrom }) => ({
+    id, kind, name, summary, tags, confidence, reviewState,
     claimCount: counts.get(id) ?? 0, sourceCount: derivedFrom.length,
   }));
   const edges = Array.from(links, ({ id, fromEntityId: from, toEntityId: to, relation, reason, confidence }) =>
     ({ id, from, to, relation, reason, confidence }));
-  return { spaceId, nodes, edges, withheldCount };
+  return { spaceId, nodes, edges };
 }
 
 export function entityConnections(entityId: string, visible: Iterable<LinkRecord>) {
@@ -138,12 +137,11 @@ export function rejectEntityConflicts(ids: readonly string[], headSequence: numb
   if (ids.length) throw new CommitConflictError(headSequence, ids);
 }
 
-type CommitStamp = Pick<EntityRecord, 'tenantId' | 'spaceId' | 'id' | 'sensitivity' | 'updatedAt'>;
+type CommitStamp = Pick<EntityRecord, 'tenantId' | 'spaceId' | 'id' | 'updatedAt'>;
 
 export function committedEntity(
   input: WorkCommitEntityInput, prior: EntityRecord | undefined, stamp: CommitStamp,
 ): EntityRecord {
-  if (prior && prior.sensitivity !== stamp.sensitivity) throw new Error('Sensitivity change requires review');
   return {
     ...stamp, name: input.name, kind: input.kind, confidence: input.confidence, reviewState: 'unreviewed',
     aliases: input.aliases ?? prior?.aliases ?? [], tags: input.tags ?? prior?.tags ?? [],

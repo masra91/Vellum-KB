@@ -47,7 +47,7 @@ function createWorld() {
   const owner: PrincipalContext = {
     tenantId, principalId: providerIds.microsoft, connectionId: 'owner', displayName: 'Owner',
     authMethod: 'microsoft', scopes: ['admin'], allowedSpaces: ['*'],
-    maxSensitivity: 'embargoed', trustedDirectAdd: true,
+    trustedDirectAdd: true,
   };
   const library = privateSpace(owner, spaceId, 'Private survey library');
   let store: SpaceStore = new AzureSpaceStore(clients);
@@ -83,7 +83,7 @@ function createWorld() {
     cookie: '', sessions: [] as string[], login: undefined as Response | undefined,
     response: undefined as Response | undefined, responses: [] as Response[],
     grant: undefined as Bearer | undefined,
-    files: {} as Record<'internal' | 'confidential', { id: string; text: string }>,
+    files: {} as Record<'first' | 'second', { id: string; text: string }>,
     secondSpace: randomUUID(),
     libraries: [spaceId],
     client: undefined as Client | undefined,
@@ -145,7 +145,7 @@ function createWorld() {
       world.grant = await mintBearerToken(clients.tokens, {
         tenantId, principalId: owner.principalId, connectionId: randomUUID(),
         allowedSpaces: [spaceId], label: 'Survey connector', scopes, dailyItemQuota,
-        maxSensitivity: 'internal', enabled: true, trustedDirectAdd: true,
+        enabled: true, trustedDirectAdd: true,
       });
     },
     reviewClient,
@@ -299,50 +299,50 @@ bindFeature<ReturnType<typeof createWorld>>(
       expect(missing.status).toBe(privateLibrary.status);
       expect(await privateLibrary.json()).toEqual(await missing.json());
     });
-    bind('internal and confidential files both match {query}', async (w, _, query) => {
-      for (const sensitivity of ['internal', 'confidential'] as const) {
-        const text = query + ' ' + sensitivity + ' findings';
+    bind('files in both libraries match {query}', async (w, _, query) => {
+      for (const [label, spaceId] of [['first', w.library.spaceId], ['second', w.secondSpace]] as const) {
+        const text = query + ' findings from the ' + label + ' library';
         const { source } = await w.store.addFileSource!(w.owner, {
-          spaceId: w.library.spaceId, sensitivity, title: text, filename: sensitivity + '.txt',
-          mimeType: 'text/plain', bytes: Buffer.from(text), why,
+          spaceId, title: text, filename: label + '.txt', mimeType: 'text/plain', bytes: Buffer.from(text), why,
         });
-        w.files[sensitivity] = { id: source.id, text };
+        w.files[label] = { id: source.id, text };
+        expect((await w.store.search(w.owner, spaceId, query)).hits.map(hit => hit.id)).toEqual([source.id]);
       }
-      const baseline = await w.store.search(w.owner, w.library.spaceId, query);
-      expect(baseline.hits.map(hit => hit.id)).toEqual(expect.arrayContaining(Object.values(w.files).map(file => file.id)));
     });
-    bind('the reader has an internal clearance ceiling', async w => { await w.mint(['read', 'read_sources']); });
-    bind('the reader searches for {query}', async (w, _, query) => {
-      w.response = await w.request(spacePath(w.library.spaceId) + '/search?' + new URLSearchParams({ q: query }), {
-        headers: fromToken(w.grant!),
-      });
+    bind('a connection may read sources only in the first library', async w => { await w.mint(['read', 'read_sources']); });
+    bind('the connection searches both libraries for {query}', async (w, _, query) => {
+      w.responses = await Promise.all([w.library.spaceId, w.secondSpace].map(id =>
+        w.request(spacePath(id) + '/search?' + new URLSearchParams({ q: query }), { headers: fromToken(w.grant!) })));
     });
-    bind('only the internal file appears and one result is withheld', async w => {
-      expect(w.response!.status).toBe(200);
-      const result = await w.response!.json() as SearchResponse;
-      expect(result.hits.map(hit => hit.id)).toEqual([w.files.internal.id]);
-      expect(result.withheldCount).toBe(1);
-      expect(JSON.stringify(result)).not.toContain(w.files.confidential.text);
+    bind('only the first library\'s file appears', async w => {
+      const [allowed, refused] = w.responses as [Response, Response];
+      expect([allowed.status, refused.status]).toEqual([200, 403]);
+      const result = await allowed.json() as SearchResponse;
+      expect(result.hits.map(hit => hit.id)).toEqual([w.files.first.id]);
+      expect(await refused.text()).not.toContain(w.files.second.text);
     });
-    bind('the reader requests passages and downloads for both files', async w => {
+    bind('the connection requests the passage and download for each file', async w => {
       const headers = fromToken(w.grant!);
-      w.responses = await Promise.all((['internal', 'confidential'] as const).flatMap(label => {
-        const base = spacePath(w.library.spaceId) + '/sources/' + w.files[label].id;
+      const { first, second } = w.files;
+      // The second file is also requested through the first library, where the connection does have access.
+      w.responses = await Promise.all(([
+        [w.library.spaceId, first], [w.library.spaceId, second], [w.secondSpace, second],
+      ] as const).flatMap(([spaceId, { id }]) => {
+        const base = spacePath(spaceId) + '/sources/' + id;
         return [w.request(base + '/passage?' + new URLSearchParams({ why }), { headers }),
           w.request(base + '/file', { headers })];
       }));
     });
-    bind('the internal passage and original file are available', async w => {
+    bind('the first library\'s passage and original file are available', async w => {
       const [passage, file] = w.responses as [Response, Response];
       expect([passage.status, file.status]).toEqual([200, 200]);
-      expect(await passage.json()).toMatchObject({ passage: expect.stringContaining(w.files.internal.text) });
-      expect(await file.text()).toEqual(w.files.internal.text);
+      expect(await passage.json()).toMatchObject({ passage: expect.stringContaining(w.files.first.text) });
+      expect(await file.text()).toEqual(w.files.first.text);
     });
-    bind('the confidential passage and download appear missing', async w => {
-      for (const result of w.responses.slice(2)) {
-        expect(result.status).toBe(404);
-        expect(await result.text()).not.toContain(w.files.confidential.text);
-      }
+    bind('the second library\'s passage and original file are not', async w => {
+      const refused = w.responses.slice(2);
+      expect(refused.map(result => result.status)).toEqual([404, 404, 403, 403]);
+      for (const result of refused) expect(await result.text()).not.toContain(w.files.second.text);
     });
     bind('the owner belongs to a second private library', async w => {
       await w.store.upsertSpace({ ...w.library, spaceId: w.secondSpace });

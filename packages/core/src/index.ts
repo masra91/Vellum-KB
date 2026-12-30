@@ -1,5 +1,5 @@
 export * from './contracts.js';
-export * from './sensitivity.js';
+export * from './legacyRecords.js';
 export * from './spaceCreation.js';
 export * from './connections.js';
 export * from './untrustedSource.js';
@@ -10,7 +10,7 @@ export * from './inMemoryStore.js';
 export * from './syntheticVault.js';
 export * from './workErrors.js';
 export * from './fileSources.js';
-export { clearance } from './partition.js';
+export { canAccessSpace } from './partition.js';
 export { cursorScope, changesPage, sourceSummary } from './pagination.js';
 export { isoTime, sourceTiming, sourcePassage, entityCandidates, evidenceContext } from './recall.js';
 export * from './search.js';

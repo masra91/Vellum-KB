@@ -15,7 +15,7 @@ const primary = emulator(), backup = emulator(), recovery = emulator();
 const tenantId = 'backups', why = 'Verify the backup';
 const owner: PrincipalContext = {
   tenantId, principalId: 'owner', connectionId: 'operator', authMethod: 'api_token', displayName: 'Owner',
-  scopes: ['admin'], maxSensitivity: 'embargoed', allowedSpaces: ['*'], trustedDirectAdd: true,
+  scopes: ['admin'], allowedSpaces: ['*'], trustedDirectAdd: true,
 };
 const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZxkAAAAASUVORK5CYII=', 'base64',
@@ -42,7 +42,7 @@ async function fixture() {
   let time = Date.now();
   const store = new AzureSpaceStore({ table: primary.table, container: primary.container, now: () => time });
   await store.upsertSpace(privateSpace(owner, spaceId, 'Evidence'));
-  const add = { spaceId, why, sensitivity: 'internal' as const };
+  const add = { spaceId, why };
   const text = (await store.addSource(owner, { ...add, title: 'Notebook', content: note, autoEnqueueExtract: false })).source;
   const file = (await store.addFileSource(owner, {
     ...add, filename: 'ledger.md', mimeType: 'text/markdown', bytes: markdown, autoEnqueue: false,

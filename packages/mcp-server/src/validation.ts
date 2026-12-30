@@ -1,4 +1,4 @@
-import { isoTime, MAX_CONNECTION_NAME, SPACE_PERMISSIONS, SENSITIVITY_LABELS, SPACE_SLUG_PATTERN, type AuditAction } from '@vellum/core';
+import { isoTime, MAX_CONNECTION_NAME, SPACE_PERMISSIONS, SPACE_SLUG_PATTERN, type AuditAction } from '@vellum/core';
 import { z } from 'zod';
 
 export function isIsoTimestamp(val: string): boolean {
@@ -28,13 +28,11 @@ export function hasReservedKey(input: unknown): boolean {
   return false;
 }
 
-export const SensitivitySchema = z.enum(SENSITIVITY_LABELS);
 export const CreateSpaceBodySchema = z.object({
   spaceId: z.string().regex(SPACE_SLUG_PATTERN).optional(),
   name: z.string().trim().min(1).max(120),
   description: z.string().trim().max(500).optional(),
   visibility: z.enum(['private', 'shared']).optional(),
-  defaultSensitivity: SensitivitySchema.optional(),
 }).strict();
 export const SourceKindSchema = z.enum(['note', 'article', 'meeting', 'clip', 'document', 'agent-note']);
 export const ReviewStatusSchema = z.enum(['open', 'resolved', 'dismissed']);
@@ -101,7 +99,6 @@ export const sourceFields = {
   content: z.string().min(1).describe('Provide the full text to save as an immutable source.'),
   origin: z.string().optional().describe('Say where the source came from, such as its original URL.'),
   kind: SourceKindSchema.optional().describe('Choose the category that best describes the source.'),
-  sensitivity: SensitivitySchema.optional().describe('Choose the sensitivity label for the source.'),
   authoredByAgent: z.boolean().optional().describe('Set this to true if an agent authored the source.'),
   idempotencyKey: idempotencyKey().optional(),
   why: whySchema(),

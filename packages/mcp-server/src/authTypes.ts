@@ -70,7 +70,6 @@ const DEFAULT_LOCAL_DEV_PRINCIPAL: PrincipalContext = {
   connectionId: 'conn_local_dev',
   allowedSpaces: ['*'],
   scopes: [...ALL_CONNECTION_SCOPES],
-  maxSensitivity: 'embargoed',
   trustedDirectAdd: true,
 };
 

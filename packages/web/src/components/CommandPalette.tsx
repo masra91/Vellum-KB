@@ -5,7 +5,7 @@ import { useSearch, type ResultKind } from '../lib/useSearch';
 import { HitPills, HitText } from './SearchResults';
 import { FilterChips } from './Filters';
 import { useEscape, useFocusTrap } from '../lib/useFocusTrap';
-import { IconClose, IconSearch, IconShield } from './Icons';
+import { IconClose, IconSearch } from './Icons';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -123,18 +123,6 @@ export const CommandPalette = React.memo(function CommandPalette({
         {error && (
           <div style={{ padding: '10px 12px 0' }}>
             <ErrorBanner style={{ padding: '8px 12px', fontSize: '0.78rem' }}>{error}</ErrorBanner>
-          </div>
-        )}
-
-        {result && result.withheldCount > 0 && (
-          <div style={{ padding: '8px 12px 0' }}>
-            <div className="notice-banner" style={{ padding: '7px 11px', fontSize: '0.76rem' }}>
-              <IconShield size={14} />
-              <span>
-                <strong>{result.withheldCount}</strong> higher-sensitivity record
-                {result.withheldCount === 1 ? '' : 's'} withheld for scoped worker connections (visible under owner clearance).
-              </span>
-            </div>
           </div>
         )}
 

@@ -1,29 +1,26 @@
 import React, { useMemo, useState } from 'react';
 import { PageHeader } from '../components/PageHeader';
 import { EmptyState } from '../components/Feedback';
-import { FilterChips, FilterSelect, SearchField, SensitivityFilter } from '../components/Filters';
-import type { SensitivityLabel, SourceKind, SourceRecord, SourceStatus } from '@vellum/core';
+import { FilterChips, FilterSelect, SearchField } from '../components/Filters';
+import type { SourceKind, SourceRecord, SourceStatus } from '@vellum/core';
 import { formatBytes, formatShortDate } from '../lib/format';
 import { EXTRACTION_LABELS, isFileSource } from '../lib/sourceFiles';
-import { IconPlus, IconShield } from '../components/Icons';
+import { IconPlus } from '../components/Icons';
 import { SourcePills } from '../components/Pills';
 
 interface SourcesViewProps {
   sources: SourceRecord[];
-  withheldCount: number;
   onOpenSource: (sourceId: string) => void;
   onOpenAddSource: () => void;
 }
 
 export const SourcesView = React.memo(function SourcesView({
   sources,
-  withheldCount,
   onOpenSource,
   onOpenAddSource,
 }: SourcesViewProps) {
   const [search, setSearch] = useState('');
   const [kindFilter, setKindFilter] = useState<SourceKind | 'all'>('all');
-  const [sensitivityFilter, setSensitivityFilter] = useState<SensitivityLabel | 'all'>('all');
   const [extraction, setExtraction] = useState<'all' | 'needs_ocr' | 'ready'>('all');
   const [statusFilter, setStatusFilter] = useState<SourceStatus | 'all'>('all');
 
@@ -33,11 +30,10 @@ export const SourcesView = React.memo(function SourcesView({
     return newestFirst.filter((s) => {
       if (extraction !== 'all' && (!isFileSource(s) || s.extractionStatus !== extraction)) return false;
       if (kindFilter !== 'all' && s.kind !== kindFilter) return false;
-      if (sensitivityFilter !== 'all' && s.sensitivity !== sensitivityFilter) return false;
       if (statusFilter !== 'all' && s.status !== statusFilter) return false;
       return !q || `${s.title} ${s.preview} ${s.origin} ${s.originalFilename ?? ''} ${s.connectionId}`.toLowerCase().includes(q);
     });
-  }, [newestFirst, search, kindFilter, sensitivityFilter, statusFilter, extraction]);
+  }, [newestFirst, search, kindFilter, statusFilter, extraction]);
 
   return (
     <div className="view-enter">
@@ -67,8 +63,6 @@ export const SourcesView = React.memo(function SourcesView({
           <option value="agent-note">Agent note</option>
         </FilterSelect>
 
-        <SensitivityFilter value={sensitivityFilter} onChange={setSensitivityFilter} />
-
         <FilterSelect label="Filter by status" all="All statuses" value={statusFilter} onChange={setStatusFilter}>
           <option value="accepted">Accepted</option>
           <option value="pending_review">Pending review</option>
@@ -77,15 +71,6 @@ export const SourcesView = React.memo(function SourcesView({
         <FilterChips label="Filter by extraction status" value={extraction} onChange={setExtraction}
           labels={{ all: 'All', needs_ocr: EXTRACTION_LABELS.needs_ocr, ready: EXTRACTION_LABELS.ready }} />
       </div>
-
-      {withheldCount > 0 && (
-        <div className="notice-banner" style={{ marginBottom: 14 }}>
-          <IconShield size={16} />
-          <span>
-            <strong>{withheldCount}</strong> embargoed {withheldCount === 1 ? 'source remains' : 'sources remain'} sealed from agent workers under sensitivity policy.
-          </span>
-        </div>
-      )}
 
       {filtered.length === 0 ? (
         <EmptyState title="No sources match these filters">

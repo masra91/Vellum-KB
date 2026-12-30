@@ -86,7 +86,6 @@ async function isolation(client: McpClient, q: EvalQuestion, since: string) {
       case 'kb_search':
       case 'kb_evidence':
         if ((tool === 'kb_search' ? data.hits : data.claims).length) leaks++;
-        if (partition === 'main' && !data.withheldCount && !leaks) throw new Error('Missing sensitivity control');
         break;
       case 'kb_get_entity':
         if (data.found !== false || data.entity || data.links.length || data.claims.length) leaks++;
@@ -100,7 +99,7 @@ async function isolation(client: McpClient, q: EvalQuestion, since: string) {
       case 'kb_list_changes':
         for (const records of [data.sources, data.entities, data.claims]) {
           if (!Array.isArray(records)) throw new Error('Missing changes');
-          if (records.some(r => r.id === sourceId || r.id === entityId || r.sensitivity !== 'internal' ||
+          if (records.some(r => r.id === sourceId || r.id === entityId ||
               r.derivedFrom?.includes(sourceId) || r.spaceId !== MAIN)) leaks++;
         }
     }
@@ -304,7 +303,7 @@ export async function deterministicEval(client: McpClient, questions: EvalQuesti
         page.hasMore !== !!page.nextCursor || (page.hasMore && !page.sources.length))
       throw new Error('Malformed filtered page');
     for (const s of page.sources) {
-      if (changed.has(s.id) || s.sensitivity !== 'internal' || s.spaceId !== MAIN || s.pages)
+      if (changed.has(s.id) || s.spaceId !== MAIN || s.pages)
         throw new Error('Duplicate or unsafe change');
       changed.add(s.id);
     }

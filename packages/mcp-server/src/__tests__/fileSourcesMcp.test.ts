@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { Readable } from 'node:stream';
 import { readFileUpload } from '../fileUpload.js';
@@ -95,7 +95,6 @@ describe('transfer and agent OCR through real HTTP, MCP, FTS and store', () => {
           'X-Vellum-Filename': filename,
           'X-Vellum-Title': 'Control diagram',
           'X-Vellum-Why': why,
-          'X-Vellum-Sensitivity': 'internal',
           'X-Vellum-Idempotency-Key': 'circuits',
           'X-Vellum-Upload-Token': ref.uploadToken,
         },
@@ -109,7 +108,6 @@ describe('transfer and agent OCR through real HTTP, MCP, FTS and store', () => {
         source: {
           extractionStatus: 'needs_ocr',
           extractionMethod: 'none',
-          sensitivity: 'internal',
           title: 'Control diagram',
           contentHash: hash(bytes),
           originalFilename: filename,
@@ -249,7 +247,6 @@ describe('transfer and agent OCR through real HTTP, MCP, FTS and store', () => {
     body.append('file', new Blob([Uint8Array.from(bytes)], { type: mimeType }), filename);
     body.append('title', 'Berth specification');
     body.append('why', why);
-    body.append('sensitivity', 'internal');
     body.append('idempotencyKey', 'pdf');
     const response = await fetch(lab.url + upload, {
       method: 'POST',
@@ -261,7 +258,6 @@ describe('transfer and agent OCR through real HTTP, MCP, FTS and store', () => {
     expect(source).toMatchObject({
       originalFilename: filename,
       title: 'Berth specification',
-      sensitivity: 'internal',
       mimeType,
       pageCount: 2,
       extractionStatus: 'ready',
@@ -366,7 +362,6 @@ describe('file transport boundaries', () => {
       { 'X-Vellum-Filename': '../in.txt' },
       { 'X-Vellum-Filename': 'a\\b.txt' },
       { 'X-Vellum-Why': '' },
-      { 'X-Vellum-Sensitivity': 'unknown' },
       { 'Content-Type': 'application/pdf' },
       { 'Content-Type': 'image/png' },
     ];
@@ -426,10 +421,9 @@ describe('file transport boundaries', () => {
 });
 
 describe('scoped capabilities and live authorization', () => {
-  it('fails closed on unauthenticated, missing scope, membership, space, sensitivity or tenant access', async ({ lab }) => {
+  it('fails closed on unauthenticated, missing scope, membership, space or tenant access', async ({ lab }) => {
     const added = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', {
       ...file,
-      sensitivity: 'confidential',
     });
     const sourceId = added.source.id;
     const url = lab.url + path(sourceId);
@@ -439,10 +433,8 @@ describe('scoped capabilities and live authorization', () => {
       expect((await lab.request(actor, path(sourceId))).status).toBe(403);
       expect((await rawUpload(lab, actor, 'log')).status).toBe(403);
     }
-    const restricted = await rawUpload(lab, 'internal', 'log', { 'X-Vellum-Sensitivity': 'confidential' });
-    expect(restricted.status).toBe(403);
-    for (const actor of ['internal', 'beta'] as const) {
-      for (const id of [sourceId, 'unknown']) {
+    for (const [actor, ids] of [['alpha', ['unknown']], ['beta', [sourceId, 'unknown']]] as const) {
+      for (const id of ids) {
         const unavailable = await lab.request(actor, path(id));
         expect(unavailable.status).toBe(404);
         expect(await unavailable.json()).toEqual({ error: 'Source file not found' });
@@ -478,7 +470,7 @@ describe('scoped capabilities and live authorization', () => {
     expect((await get(download.fileToken, lab.url + path('another'))).status).toBe(401);
     expect((await get(download.fileToken, download.downloadUrl.replace(spaceId, 'annex'))).status).toBe(401);
     expect((await get(download.fileToken, download.downloadUrl, lab.headers('beta'))).status).toBe(401);
-    expect((await get(download.fileToken, download.downloadUrl, lab.headers('internal'))).status).toBe(401);
+    expect((await get(download.fileToken, download.downloadUrl, lab.headers('otherAgent'))).status).toBe(401);
     for (const bad of [
       '',
       'invalid',
@@ -508,6 +500,15 @@ describe('scoped capabilities and live authorization', () => {
       scopes: ['read_sources'],
     });
     expect(new FileTokens().verify(download.fileToken, target)).toBeNull();
+    // A grant issued just before an upgrade still carries the retired ceiling.
+    const payload = Buffer.from(JSON.stringify({
+      ...target, tenantId: 't_alpha', principalId: 'owner', connectionId: 'lab', maxSensitivity: 'internal',
+      trustedDirectAdd: false, exp: Date.now() + 60_000,
+    })).toString('base64url');
+    const signature = createHmac('sha256', secret).update('vellum_tok_file_' + payload).digest('base64url');
+    const legacy = new FileTokens(secret).verify('vellum_tok_file_' + payload + '.' + signature, target);
+    expect(legacy).toMatchObject({ principalId: 'owner', allowedSpaces: [spaceId], scopes: ['read_sources'] });
+    expect(legacy).not.toHaveProperty('maxSensitivity');
   });
 
   it('shares an ephemeral key across stateless requests only within its server', async ({ lab }) => {
@@ -519,24 +520,19 @@ describe('scoped capabilities and live authorization', () => {
     expect((await send(ref.uploadUrl, 'X-Vellum-File-Token')).status).toBe(401);
   });
 
-  it('attenuates grants at mint and checks live membership again when redeemed', async ({ lab }) => {
+  it('checks live membership again when a grant is redeemed', async ({ lab }) => {
     const sourceId = (
-      await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', { ...file, sensitivity: 'internal' })
+      await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', file)
     ).source.id;
     const ref = await lab.invoke<DownloadRef>('alpha', 'kb_get_source_file_ref', { sourceId });
     const space = (await lab.store.getSpace(principals.alpha.tenantId, spaceId))!;
-    space.members[0]!.maxSensitivity = 'shareable';
-    await lab.store.upsertSpace(space);
     const get = () => fetch(ref.downloadUrl + '?fileToken=' + ref.fileToken);
-    expect((await get()).status).toBe(404);
+    expect((await get()).status).toBe(200);
     const grant = await lab.invoke<UploadRef>('alpha', 'kb_request_upload');
-    space.members[0]!.maxSensitivity = 'embargoed';
-    await lab.store.upsertSpace(space);
     const send = () => fetch(grant.uploadUrl, {
       method: 'POST', body: 'new',
-      headers: { ...headers, 'X-Vellum-Upload-Token': grant.uploadToken, 'X-Vellum-Sensitivity': 'internal' },
+      headers: { ...headers, 'X-Vellum-Upload-Token': grant.uploadToken },
     });
-    expect((await send()).status).toBe(403);
     space.members[0]!.role = 'reader';
     await lab.store.upsertSpace(space);
     expect((await send()).status).toBe(403);

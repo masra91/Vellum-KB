@@ -105,7 +105,7 @@ const caught = (promise: Promise<unknown>) => promise.then(() => undefined, (err
 const note = (spaceId: string, content = 'Tide reading') =>
   ({ spaceId, title: 'Reading', content, why: 'Keep the reading.' });
 const upload = (file: File, spaceId = 'personal-lab') =>
-  ({ spaceId, file, sensitivity: 'internal' as const, why: 'Keep the original.' });
+  ({ spaceId, file, why: 'Keep the original.' });
 
 const files: Record<string, () => File> = {
   PDF: () => new File(['%PDF-1.4\n%%EOF'], 'survey.pdf', { type: 'application/pdf' }),

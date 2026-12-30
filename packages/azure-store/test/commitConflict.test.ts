@@ -10,7 +10,7 @@ const clients = emulator();
 const why = 'Verify commit conflict reporting';
 const owner: PrincipalContext = {
   tenantId: 'tenant', principalId: 'owner', connectionId: 'agent', displayName: 'Owner', authMethod: 'api_token',
-  scopes: ['read', 'read_sources', 'add_source', 'queue_work', 'queue_admin'], maxSensitivity: 'embargoed',
+  scopes: ['read', 'read_sources', 'add_source', 'queue_work', 'queue_admin'],
   allowedSpaces: ['*'], trustedDirectAdd: true,
 };
 

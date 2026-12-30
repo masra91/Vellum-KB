@@ -46,14 +46,15 @@ Feature: Auth, identity and privacy
       | Azure    | "another tenant's owner"       |
       | Azure    | "a non-member"                 |
 
-  Scenario: Internal readers cannot retrieve confidential sources
-    Given internal and confidential files both match "survey"
-    And the reader has an internal clearance ceiling
-    When the reader searches for "survey"
-    Then only the internal file appears and one result is withheld
-    When the reader requests passages and downloads for both files
-    Then the internal passage and original file are available
-    And the confidential passage and download appear missing
+  Scenario: A connection to one library cannot retrieve another library's files
+    Given the owner belongs to a second private library
+    And files in both libraries match "survey"
+    And a connection may read sources only in the first library
+    When the connection searches both libraries for "survey"
+    Then only the first library's file appears
+    When the connection requests the passage and download for each file
+    Then the first library's passage and original file are available
+    And the second library's passage and original file are not
 
   Scenario: A bearer token is limited to its permitted library and actions
     Given the owner belongs to a second private library

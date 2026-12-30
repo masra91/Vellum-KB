@@ -8,7 +8,7 @@ import { Partition } from './partition.js';
 let store: InMemorySpaceStore;
 const spaceId = 'stations', now = '2025-02-01T00:00:00Z';
 const owner = { ...DEFAULT_DEV_PRINCIPAL, allowedSpaces: [spaceId] };
-const reader: PrincipalContext = { ...owner, scopes: ['read', 'read_sources'], maxSensitivity: 'internal' };
+const reader: PrincipalContext = { ...owner, scopes: ['read', 'read_sources'] };
 const options: SearchOptions = { mode: 'hybrid_rrf', kinds: ['source'] };
 const search = (query: string, opts: SearchOptions = {}, p = reader) =>
   store.search(p, spaceId, query, { ...options, ...opts });
@@ -18,14 +18,13 @@ afterEach(() => store.close());
 function fixture(tenantId = owner.tenantId, space = spaceId) {
   const key = { tenantId, spaceId: space };
   const d = new Partition({
-    ...key, name: space, visibility: 'private', ownerId: owner.principalId, defaultSensitivity: 'internal',
+    ...key, name: space, visibility: 'private', ownerId: owner.principalId,
     headSequence: 1, indexSequence: 1, createdAt: now, updatedAt: now,
-    members: [{ principalId: owner.principalId, role: 'owner', addedAt: now, addedBy: owner.principalId,
-      maxSensitivity: 'embargoed' }],
+    members: [{ principalId: owner.principalId, role: 'owner', addedAt: now, addedBy: owner.principalId }],
   });
   function source(id: string, title: string, body: string, opts: Partial<SourceRecord> = {}) {
     d.saveSource({ source: {
-      ...key, id, title, kind: 'note', origin: 'fixture', sensitivity: 'internal', status: 'accepted',
+      ...key, id, title, kind: 'note', origin: 'fixture', status: 'accepted',
       authoredByAgent: false, addedBy: 'owner', connectionId: 'test', contentHash: '', byteLength: body.length,
       blobRef: '', preview: body.slice(0, 240), createdAt: now, ...opts,
     }, rawContent: body });
@@ -33,7 +32,7 @@ function fixture(tenantId = owner.tenantId, space = spaceId) {
   function entity(id: string, name: string, from: string, opts: Partial<EntityRecord> = {}) {
     d.saveEntity({
       ...key, id, name, kind: 'station', aliases: [], tags: [], summary: '', derivedFrom: [from],
-      sensitivity: 'internal', confidence: 1, reviewState: 'reviewed', version: 1, createdAt: now, updatedAt: now,
+      confidence: 1, reviewState: 'reviewed', version: 1, createdAt: now, updatedAt: now,
       ...opts,
     });
   }
@@ -111,35 +110,30 @@ it('preserves default lexical results, scopes cursors to mode, and pages the ful
   expect((await search('** " \0')).totalMatched).toBe(0);
 });
 
-it.each(['entity', 'link', 'source'])('cannot surface or boost via a hidden %s, even if other labels are stale', async kind => {
+it.each(['pending_review', 'blocked'] as const)('cannot surface or boost via a %s source', async status => {
   const { d, source, entity, edge } = fixture();
-  source('secret', 'Classified', 'Not public', { sensitivity: 'confidential' });
+  source('draft', 'Classified', 'Not accepted', { status });
   source('bridge-log', 'Handoff', 'Shift report');
   source('target', 'Roads', 'Spares');
-  source('other', 'Delta Signal Station', 'Delta Signal Station');
   source('boost', 'Unrelated', 'A delta with a signal at the station.');
-  entity('bridge', 'Maintenance', 'bridge-log', { sensitivity: kind === 'entity' ? 'confidential' : 'internal' });
+  entity('bridge', 'Maintenance', 'bridge-log');
   entity('end', 'Garage', 'target', { derivedFrom: ['target', 'boost'] });
   store.installFixture(d);
   const q = 'Delta Signal Station';
   const before = await search(q);
   expect(before.hits.map(h => h.id)).toContain('boost');
-  const one = edge('root', 'bridge', 'start', ...(kind === 'source' ? ['secret'] : []));
-  const two = edge('bridge', 'end', 'bridge-log');
-  // Exercise each guard independently even if an old edge has the wrong label.
-  d.labels.set(one, kind === 'link' ? 'confidential' : 'internal');
-  d.labels.set(two, 'internal');
+  edge('root', 'bridge', 'start', 'draft');
+  edge('bridge', 'end', 'bridge-log');
   const after = await search(q);
   expect({ ...after, elapsedMs: 0 }).toEqual({ ...before, elapsedMs: 0 });
-  expect(JSON.stringify(after)).not.toContain('target');
-  expect((await search(q, {}, owner)).hits.map(h => h.id)).toContain('target');
+  edge('root', 'bridge', 'start');
+  expect((await search(q)).hits.map(h => h.id)).toContain('target');
 });
 
 it('keeps aliases and homonyms scoped, including when ID strings repeat across partitions', async () => {
   const { d, source, entity, edge } = fixture();
   source('target', 'Visible', 'Streetlight');
   entity('target-node', 'Beacon', 'target');
-  entity('classified', 'Secret', 'target', { aliases: ['Hidden'], sensitivity: 'embargoed' });
   source('alias', 'Coastal', 'Public');
   entity('alt', 'Coastal', 'alias', { aliases: ['Old Lighthouse'] });
   edge('root', 'absent', 'start');
@@ -147,13 +141,12 @@ it('keeps aliases and homonyms scoped, including when ID strings repeat across p
   for (const [tenant, space] of [[owner.tenantId, 'other'], ['other', spaceId]] as const) {
     const foreign = fixture(tenant, space);
     foreign.source('target', 'Sealed', 'Secret instructions');
-    foreign.entity('absent', 'Sealed', 'target');
+    foreign.entity('absent', 'Sealed', 'target', { aliases: ['Hidden'] });
     foreign.edge('root', 'absent', 'target');
     foreign.edge('root', 'target-node', 'target');
     store.installFixture(foreign.d);
   }
   expect((await search('Hidden')).hits).toEqual([]);
-  expect((await search('Hidden', {}, owner)).hits.map(h => h.id)).toEqual(['target']);
   expect((await search('DSS')).hits.map(h => h.id)).toEqual(['start']);
   expect(await search('Old Lighthouse')).toMatchObject({ confidence: 'low', totalMatched: 2, hasStrongEvidence: false });
   await expect(store.search(owner, 'other', 'DSS', options)).rejects.toThrow(/denied/);
@@ -170,13 +163,14 @@ it('does not count incidental alias text twice or let distractors bury a homonym
   expect(result.hasStrongEvidence).toBe(false);
 });
 
-it('rejects an underclassified alias whose provenance includes one restricted source', async () => {
+it('rejects an alias whose provenance includes one unaccepted source', async () => {
   const { d, source, entity } = fixture();
-  source('restricted', 'Restricted', 'Private', { sensitivity: 'confidential' });
-  entity('archive', 'Records', 'start', { aliases: ['Brine'], derivedFrom: ['start', 'restricted'] });
+  source('draft', 'Draft', 'Private', { status: 'pending_review' });
+  entity('archive', 'Records', 'start', { aliases: ['Brine'], derivedFrom: ['start', 'draft'] });
+  entity('ledger', 'Ledger', 'start', { aliases: ['Cider'] });
   store.installFixture(d);
   expect((await search('Brine', { kinds: ['source', 'entity'] })).hits).toEqual([]);
-  expect((await search('Brine', {}, owner)).hits.map(h => h.id)).toContain('start');
+  expect((await search('Cider')).hits.map(h => h.id)).toContain('start');
 });
 
 it('promotes a corroborated lexical match without upgrading its evidence score', async () => {
@@ -199,7 +193,6 @@ it('honors explicit supersession, date bounds and recency even for nonlexical gr
   const { d, source, entity, edge } = fixture();
   source('old', 'Depth', 'Five metres', { effectiveAt: '2022-05-01' });
   source('new', 'Depth', 'Six metres', { effectiveAt: '2023-09-01', supersedesSourceId: 'old' });
-  source('private', 'Depth', 'Ten metres', { sensitivity: 'confidential', supersedesSourceId: 'new' });
   entity('bay', 'Bay', 'new', { derivedFrom: ['old', 'new'] });
   edge('root', 'bay', 'start');
   store.installFixture(d);
@@ -207,7 +200,6 @@ it('honors explicit supersession, date bounds and recency even for nonlexical gr
     hits: [{ id: 'old', superseded: true }], hasStrongEvidence: false,
   });
   expect((await search('DSS', { currentOnly: true })).hits.map(h => h.id)).toEqual(['start', 'new']);
-  expect((await search('DSS', { currentOnly: true }, owner)).hits.map(h => h.id)).toEqual(['start']);
   expect((await search('DSS', { sortBy: 'recency' })).hits.map(h => h.id)).toEqual(['start', 'new', 'old']);
 });
 
@@ -245,7 +237,7 @@ it('frames graph, entity and claim snippets with a non-colliding marker after hi
   entity('team', 'Dispatch', 'log', { summary: body });
   edge('root', 'team', 'start');
   d.saveClaim({ ...d.key, id: 'claim', subjectEntityId: 'team', statement: body, confidence: 1, status: 'fact',
-    sensitivity: 'internal', reviewState: 'reviewed', quotes: [], derivedFrom: ['log'], relatedEntityIds: [],
+    reviewState: 'reviewed', quotes: [], derivedFrom: ['log'], relatedEntityIds: [],
     createdAt: now, updatedAt: now, createdByConnection: 'test' });
   store.installFixture(d);
   const graph = await search('DSS', { kinds: ['source', 'entity'] });

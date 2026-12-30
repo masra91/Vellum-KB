@@ -1,7 +1,7 @@
 import type { TableClient } from '@azure/data-tables';
 import {
   ConnectionError, connectionAudit, connectionReason, isConnectionActive, newConnectionRecord, normalizeSpacePermissions,
-  ownsConnection, updatedConnection,
+  ownsConnection, updatedConnection, withoutLegacyLabels,
 } from '@vellum/core';
 import type {
   CreateConnectionInput, McpConnectionRecord, PrincipalContext, SpaceStore, UpdateConnectionGrantsInput,
@@ -23,7 +23,7 @@ const encode = (record: McpConnectionRecord) => {
   return { partitionKey, rowKey: record.connectionId, data, ...(lastUsedAt && { lastUsedAt }) };
 };
 function decode({ data, lastUsedAt }: Row, connectionId: string): McpConnectionRecord {
-  const record = JSON.parse(data) as McpConnectionRecord;
+  const record = withoutLegacyLabels(JSON.parse(data) as McpConnectionRecord);
   check(record.connectionId === connectionId, 'Invalid connection record');
   return {
     ...record, spacePermissions: normalizeSpacePermissions(record.spacePermissions), ...(lastUsedAt && { lastUsedAt }),

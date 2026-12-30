@@ -22,8 +22,8 @@ beforeEach(async () => {
   const now = new Date().toISOString();
   await store.upsertSpace({
     tenantId: p.tenantId, spaceId, name: 'test', ownerId: p.principalId,
-    visibility: 'private', defaultSensitivity: 'internal',
-    members: [{ principalId: p.principalId, role: 'owner', maxSensitivity: 'embargoed', addedAt: now, addedBy: p.principalId }],
+    visibility: 'private',
+    members: [{ principalId: p.principalId, role: 'owner', addedAt: now, addedBy: p.principalId }],
     headSequence: 0, indexSequence: 0, createdAt: now, updatedAt: now,
   });
   const added = await store.addSource(p, {

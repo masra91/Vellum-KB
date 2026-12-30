@@ -25,7 +25,6 @@ function maintain<T>(
     const t = new Tx(store.db, tenant, space, system);
     check(await t.open(), 'Missing space');
     t.seen.operation = operation;
-    t.level = 'embargoed';
     const result = await fn(t);
     const writeHead = operation === 'Rebuild search index';
     await t.finish(writeHead ? 'index.rebuild' : 'kb.changes.read', operation, { writeHead });
@@ -127,13 +126,13 @@ function openRows(db: Storage, tenantId: string, spaceId: string, data: Buffer) 
 }
 function expectedFiles(t: Tx) {
   const files = new Map<string, ExpectedFile>();
-  for (const s of t.all('source', true)) {
+  for (const s of t.all('source')) {
     files.set(s.blobRef, { path: s.blobRef, hash: s.contentHash });
     // Early text sources point both references at the same original.
     if (s.textBlobRef && s.textBlobRef !== s.blobRef)
       files.set(s.textBlobRef, { path: s.textBlobRef, hash: t.row('source', s.id)?.textHash ?? '' });
   }
-  for (const w of t.all('work', true)) {
+  for (const w of t.all('work')) {
     const { resultArtifactRef: path, artifactHash: hash } = w as typeof w & { artifactHash?: string };
     if (path && hash) files.set(path, { path, hash, artifact: true });
   }
@@ -143,7 +142,7 @@ function expectedFiles(t: Tx) {
 // that now, as cleanup does, instead of reporting recoverable files as missing.
 async function publishPending(t: Tx, present: Map<string, StoredFile>) {
   let pending = false;
-  for (const w of t.all('work', true)) {
+  for (const w of t.all('work')) {
     if (!w.resultArtifactRef || present.has(w.resultArtifactRef)) continue;
     pending = true;
     try {
@@ -285,7 +284,7 @@ export async function restoreSpaceFromBackup(
   const { indexHash, ...head } = t.head;
   await table.createEntity({
     partitionKey: partition(tenantId, spaceId), rowKey: 'head!', data: JSON.stringify({ ...head, indexSequence: 0 }),
-    sequence: t.head.headSequence, sensitivity: t.rows.get('head!')!.sensitivity,
+    sequence: t.head.headSequence,
   });
   const indexSequence = await rebuildSpaceIndex(store, tenantId, spaceId);
   return { path, rowsRestored: t.rows.size, filesRestored, bytesRestored, indexSequence };
@@ -328,7 +327,6 @@ export function gcOrphanBlobs(
     candidates.delete(indexPath(t, t.head.headSequence));
     // Commit a head barrier after listing. Any writer which uploaded a
     // candidate but hasn't referenced it yet must now retry with a new ID.
-    t.level = 'embargoed';
     t.seen = { operation: 'gc', candidateCount: candidates.size };
     await t.finish('kb.changes.read', 'Repair artifacts and collect orphan blobs', { writeHead: true });
     let deleted = 0;

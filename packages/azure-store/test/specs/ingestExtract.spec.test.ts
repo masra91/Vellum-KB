@@ -57,12 +57,12 @@ async function library(storage: string) {
   const tenantId = randomUUID(), spaceId = randomUUID();
   const owner: PrincipalContext = {
     tenantId, principalId: 'owner', connectionId: 'owner-connection', displayName: 'Owner',
-    authMethod: 'api_token', scopes: ['admin', 'add_source', 'read_sources'], maxSensitivity: 'embargoed',
+    authMethod: 'api_token', scopes: ['admin', 'add_source', 'read_sources'],
     allowedSpaces: [spaceId], trustedDirectAdd: true,
   };
   const agent: PrincipalContext = {
     ...owner, principalId: 'agent', connectionId: 'agent-connection', displayName: 'Agent',
-    scopes: ['add_source', 'read_sources'], maxSensitivity: 'internal',
+    scopes: ['add_source', 'read_sources'],
     trustedDirectAdd: false,
   };
   const worker: PrincipalContext = {
@@ -74,8 +74,8 @@ async function library(storage: string) {
   const now = new Date().toISOString();
   const space = privateSpace(owner, spaceId, 'Field library', now);
   space.members.push(
-    { principalId: agent.principalId, role: 'editor', maxSensitivity: 'internal', addedAt: now, addedBy: owner.principalId },
-    { principalId: worker.principalId, role: 'worker', maxSensitivity: 'internal', addedAt: now, addedBy: owner.principalId },
+    { principalId: agent.principalId, role: 'editor', addedAt: now, addedBy: owner.principalId },
+    { principalId: worker.principalId, role: 'worker', addedAt: now, addedBy: owner.principalId },
   );
   await store.upsertSpace(space);
   const api = bearerApi(store, clients.tokens, space, [owner.principalId, agent.principalId], 20, uploadLimit);

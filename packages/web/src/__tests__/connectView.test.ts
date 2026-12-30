@@ -79,7 +79,7 @@ describe('ConnectView', () => {
     }
     expect(html).toContain('23 MCP tools');
     expect(html).toContain('OAuth additions wait for review');
-    expect(html).toContain('<code>internal</code>');
+    expect(html).toContain('connections with admin access to a space can read its audit log');
   });
 
   it('mounts the manager only for sessions permitted to manage connections', () => {

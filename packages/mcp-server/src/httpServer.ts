@@ -8,7 +8,6 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import {
   buildSafeContentDisposition,
   canCreateSpace,
-  canPrincipalReadSensitivity,
   effectiveSpacePermission,
   isConnectionActive,
   principalForSpace,
@@ -115,8 +114,8 @@ function mapDomainErrorToStatus(err: unknown): number {
     if (typeof status === 'number' && status >= 400 && status < 600) return status;
   }
   const msg = err instanceof Error ? err.message : '';
-  if (/not found|^Dead letter unavailable$/i.test(msg)) return 404;
-  if (/forbidden|not permitted|not allowed|denied|sensitivity ceiling/i.test(msg)) return 403;
+  if (/not found|^Dead letter unavailable$|^Missing (?:reference|source|entity|claim|directive|review|work)$/i.test(msg)) return 404;
+  if (/forbidden|not permitted|not allowed|denied/i.test(msg)) return 403;
   if (/conflict|stale|lease|dead_letter|already resolved|etag/i.test(msg)) return 409;
   if (/unsupported file mime/i.test(msg)) return 415;
   if (/invalid|required|must be|unsupported|unsafe|signature/i.test(msg)) return 400;
@@ -407,7 +406,7 @@ async function handleFileRequest(
       if (!bearer) return;
       if (bearer.tenantId !== principal.tenantId || bearer.principalId !== principal.principalId ||
           bearer.connectionId !== principal.connectionId || !isSpaceAllowed(bearer, spaceId) ||
-          !principalForSpace(bearer, spaceId).scopes.includes(principal.scopes[0]!) || !canPrincipalReadSensitivity(bearer, principal.maxSensitivity))
+          !principalForSpace(bearer, spaceId).scopes.includes(principal.scopes[0]!))
         return rejectToken();
       principal.trustedDirectAdd = principal.trustedDirectAdd && bearer.trustedDirectAdd === true;
     }

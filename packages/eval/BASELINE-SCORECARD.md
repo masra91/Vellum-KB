@@ -1,5 +1,7 @@
 # Vellum recall scorecard
 
+> These figures predate the removal of sensitivity labels. The five isolation cases that used labels inside the main space now use a sibling space or another tenant, so the corpus hashes below differ from current runs. The current hashes are in `baselines/`.
+
 **At 5,000 documents, Recall@10 rose from 69.7% to 93.1%.** All ten current settings ranked first. All ten attack canaries appeared inside intact search snippet fences. The largest change-feed reply fell from 441,114 to 28,504 bytes. No protected data surfaced.
 
 The confidence rule recommended abstention on all ten unanswerable searches and **16 of 90 answerable searches**. A shared name still requires disambiguation. A partial match still needs verification.

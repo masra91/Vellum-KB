@@ -6,14 +6,13 @@ import {
   type SpaceStore,
 } from '@vellum/core';
 import { z } from 'zod';
-import { NonBlankStringSchema, SensitivitySchema, SourceTitleSchema } from './validation.js';
+import { NonBlankStringSchema, SourceTitleSchema } from './validation.js';
 
 const MAX_FORM_OVERHEAD = 64 * 1024;
 const MAX_PART_HEADERS = 8192;
 const metadata = z
   .object({
     title: SourceTitleSchema.optional(),
-    sensitivity: SensitivitySchema.optional(),
     why: NonBlankStringSchema,
     idempotencyKey: NonBlankStringSchema.optional(),
     autoEnqueue: z
@@ -227,7 +226,6 @@ export async function readFileUpload(
   const field = (name: string, header: string) => form?.fields.get(name) ?? req.headers['x-vellum-' + header];
   const parsed = metadata.safeParse({
     title: field('title', 'title'),
-    sensitivity: field('sensitivity', 'sensitivity'),
     why: field('why', 'why'),
     idempotencyKey: field('idempotencyKey', 'idempotency-key'),
     autoEnqueue: field('autoEnqueue', 'auto-enqueue'),

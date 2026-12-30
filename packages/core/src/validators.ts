@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { CommitWorkInput, SensitivityLabel, SourceRecord } from './contracts.js';
-import { canPrincipalReadSensitivity, isSensitivityLabel } from './sensitivity.js';
+import type { CommitWorkInput, SourceRecord } from './contracts.js';
 import { MAX_FILE_UPLOAD_BYTES } from './fileSources.js';
 
 export interface SourceContent {
@@ -44,7 +43,6 @@ export function validateConfidence(n: number) {
 export function validateCommitResult(
   result: CommitWorkInput['result'],
   sourcesById: ReadonlyMap<string, SourceContent>,
-  principalMaxSensitivity: SensitivityLabel,
   parentDepth: number,
 ): void {
   if (
@@ -59,8 +57,6 @@ export function validateCommitResult(
     const row = sourcesById.get(id);
     if (!row || row.source.id !== id || row.source.status !== 'accepted')
       throw new Error('Missing or unaccepted cited source');
-    if (!canPrincipalReadSensitivity(principalMaxSensitivity, row.source.sensitivity))
-      throw new Error('Source exceeds sensitivity ceiling');
     return result.extractedText?.sourceId === id ? result.extractedText.text : row.rawContent;
   }
   const extracted = result.extractedText;
@@ -68,7 +64,7 @@ export function validateCommitResult(
     assertText(extracted?.sourceId, 'Extracted source id');
     source(extracted.sourceId);
     const record = sourcesById.get(extracted.sourceId)!.source;
-    if (!record.originalBlobRef || !record.textBlobRef || !isSensitivityLabel(record.sensitivity))
+    if (!record.originalBlobRef || !record.textBlobRef)
       throw new Error('Invalid file source for extraction');
     assertText(extracted.text, 'Extracted text');
     if (extracted.text.includes('\0') || Buffer.byteLength(extracted.text, 'utf8') > MAX_FILE_UPLOAD_BYTES)

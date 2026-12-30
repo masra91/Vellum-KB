@@ -23,7 +23,6 @@ const owner: PrincipalContext = {
   authMethod: 'api_token',
   displayName: 'Owner',
   scopes: ['admin'],
-  maxSensitivity: 'embargoed',
   allowedSpaces: ['*'],
   trustedDirectAdd: true,
 };
@@ -32,7 +31,6 @@ const worker: PrincipalContext = {
   principalId: 'worker',
   connectionId: 'ocr',
   scopes: ['queue_work', 'read_sources'],
-  maxSensitivity: 'confidential',
 };
 const png = {
   filename: 'scan.png',
@@ -79,7 +77,7 @@ async function fixture() {
   const store = new AzureSpaceStore({ ...clients, now: () => time });
   const space = privateSpace(owner, spaceId, 'Evidence', now);
   space.members.push({
-    principalId: worker.principalId, role: 'worker', maxSensitivity: 'internal', addedAt: now, addedBy: owner.principalId,
+    principalId: worker.principalId, role: 'worker', addedAt: now, addedBy: owner.principalId,
   });
   await store.upsertSpace(space);
   const prefix = tenantId + '/' + spaceId + '/';
@@ -334,17 +332,11 @@ test('invalid signatures, types, encodings, sizes and filenames leave zero new r
   expect(await blobs()).toEqual([]);
 });
 
-test('tenant, space, member, scopes and both sensitivity ceilings deny file access with isolated audits', async () => {
+test('tenant, space, member and scopes deny file access with isolated audits', async () => {
   const { store, spaceId, input, principal, blobs } = await fixture();
   await expect(store.addFileSource({ ...owner, scopes: ['read_sources'] }, input)).rejects.toThrow(/denied/);
-  await expect(store.addFileSource({ ...owner, maxSensitivity: 'shareable' }, input)).rejects.toThrow(
-    /denied/,
-  );
-  await expect(store.addFileSource(owner, { ...input, sensitivity: 'unknown' as never })).rejects.toThrow(
-    /denied/,
-  );
   expect(await blobs()).toEqual([]);
-  const { source } = await store.addFileSource(owner, { ...input, sensitivity: 'confidential' });
+  const { source } = await store.addFileSource(owner, input);
   const download = (p: PrincipalContext, s = spaceId) => store.getSourceFile(p, s, source.id, why);
   await expect(download({ ...owner, tenantId: 'other' })).rejects.toThrow(/denied/);
   const foreign = [];
@@ -359,16 +351,13 @@ test('tenant, space, member, scopes and both sensitivity ceilings deny file acce
   await expect(download({ ...owner, scopes: ['read'] })).rejects.toThrow(/denied/);
   await expect(download({ ...owner, allowedSpaces: [] })).rejects.toThrow(/denied/);
   await expect(download({ ...owner, principalId: 'stranger' })).rejects.toThrow(/denied/);
-  await expect(download({ ...owner, maxSensitivity: 'unknown' as never })).rejects.toThrow(/denied/);
-  const low = { ...owner, maxSensitivity: 'internal' as const };
-  expect(await download(low)).toBeNull();
-  expect(await download(principal)).toBeNull();
-  expect(await store.getSourceFile(low, spaceId, randomUUID(), why)).toBeNull();
+  expect((await download(principal))?.sha256).toBe(source.contentHash);
+  expect(await store.getSourceFile(principal, spaceId, randomUUID(), why)).toBeNull();
   expect(await download(owner, (await fixture()).spaceId)).toBeNull();
-  expect(await store.claimWork(principal, { spaceId })).toBeNull();
   const denied = await store.queryAudit(owner, { spaceId, action: 'auth.denied' });
-  expect(denied.entries.filter((a) => a.serverSeen.operation === 'kb.source.download_file')).toHaveLength(7);
-  expect((await store.queryAudit(owner, { spaceId, action: 'kb.source.download_file' })).entries).toEqual([]);
+  expect(denied.entries.filter((a) => a.serverSeen.operation === 'kb.source.download_file')).toHaveLength(4);
+  expect((await store.queryAudit(owner, { spaceId, action: 'kb.source.download_file' })).entries)
+    .toMatchObject([{ principalId: principal.principalId, outcome: 'ok' }]);
 });
 
 test('file receipts are action-scoped, hash bytes and metadata, and do not double-charge the daily PAT quota', async () => {
@@ -442,7 +431,7 @@ test('OCR rejects wrong inputs, empty text, invalid anchors, credentials and mis
     ).rejects.toThrow();
   await expect(store.commitWork(principal, { ...commit, result: {} })).rejects.toThrow(/Missing extracted/);
   await expect(store.commitWork(principal, { ...commit, leaseToken: 'bad' })).rejects.toThrow(/lease/);
-  await expect(store.commitWork({ ...principal, maxSensitivity: 'shareable' }, commit)).rejects.toThrow();
+  await expect(store.commitWork({ ...principal, connectionId: 'other' }, commit)).rejects.toThrow(/lease/);
   const bad = structuredClone(commit);
   bad.result.claims![0]!.quotes[0]!.quote = 'invented';
   await expect(store.commitWork(principal, bad)).rejects.toThrow(/Quote/);
@@ -756,7 +745,6 @@ test('blocked (owner-rejected) file uploads cannot be downloaded via getSourceFi
     bytes: png.bytes,
     mimeType: 'image/png',
     filename: 'untrusted-scan.png',
-    sensitivity: 'internal',
   });
   expect(added.source.status).toBe('pending_review');
   const reviews = await store.listReviews(owner, spaceId, 'open');

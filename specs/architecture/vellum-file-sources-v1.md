@@ -9,7 +9,7 @@ Status: **Locked Design (2026-12-25, `req_my3uckwon9ww`)**
    - **Fast deterministic backend path** (pure Node/TS, zero paid APIs, zero external binaries): plain text (`text/plain`), Markdown (`text/markdown`), JSON (`application/json`), CSV (`text/csv`), HTML-to-text (`text/html`), and born-digital embedded PDF text layers (`application/pdf` via lightweight zero-bloat parser when readable text is present).
    - **Agent OCR via transactional work queue:** Scanned/image-only PDFs, raster images (`image/png`, `image/jpeg`, `image/webp`, `image/gif`), and non-text binaries automatically get `extractionStatus: "needs_ocr"` (or `"pending_extraction"`) and enqueue an idempotent `extract_text` work item (`{ sourceId, sha256, mimeType, originalFilename, byteSize, extractionHint }`) onto the existing transactional queue. External agents claim it (`queue_claim`), download the original via authenticated HTTP (`kb_get_source_file_ref`), run OCR/vision locally on their own compute/subscription, and commit derived text + optional page/section anchors + confidence back atomically via `queue_commit` (updating `text.txt`, setting `extractionStatus: "ready"`, indexing into SQLite FTS5, and logging an immutable audit entry).
 4. **Security & tenant isolation:**
-   - Strict `(tenantId, spaceId)` partition isolation, `members[]` ACL checks, and fail-closed sensitivity enforcement on every upload, download, file-ref mint, and extraction commit.
+   - Strict `(tenantId, spaceId)` partition isolation, and fail-closed `members[]` ACL and scope checks on every upload, download, file-ref mint, and extraction commit.
    - Safe upload byte limit (default **10 MiB** per file, configurable via server option).
    - Allowlisted MIME types + **magic-byte signature verification** (rejecting MIME spoofing, e.g. executable/script disguised as `image/png` or `application/pdf`, and rejecting disallowed executable/archive types).
    - Filename sanitization & path-traversal rejection (`..`, slashes, null bytes, control chars).
@@ -41,7 +41,7 @@ All existing 19 MCP tools and existing text-only `SourceRecord` fields remain 10
 
 To avoid shipping giant base64 blobs inside MCP JSON-RPC frames:
 - **HTTP Streaming Upload:** `POST /api/spaces/:spaceId/files`
-  - Accepts `multipart/form-data` OR raw binary body with metadata headers (`X-Vellum-Filename`, `X-Vellum-Title`, `X-Vellum-Sensitivity`, `X-Vellum-Why`, `X-Vellum-Idempotency-Key`, `Content-Type`).
+  - Accepts `multipart/form-data` OR raw binary body with metadata headers (`X-Vellum-Filename`, `X-Vellum-Title`, `X-Vellum-Why`, `X-Vellum-Idempotency-Key`, `Content-Type`).
   - Enforces auth (`add_source` scope), CSRF/Origin on cookie sessions, 10 MiB streaming byte cap (413), MIME allowlist + magic-byte check (400/415), and returns `{ source, workItemId, idempotentReplay, auditEntryId }`.
 - **HTTP Streaming Download:** `GET /api/spaces/:spaceId/sources/:sourceId/file`
   - Accepts normal Bearer/Session auth (`read_sources` scope) OR a short-lived (5-minute) HMAC-signed single-resource query/header file token minted by `kb_get_source_file_ref`.

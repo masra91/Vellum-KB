@@ -10,13 +10,11 @@ import type {
   LinkRecord,
   PrincipalContext,
   ReviewRecord,
-  SensitivityLabel,
   SpaceRecord,
   WorkItem,
 } from './contracts.js';
 import { uploadedSource, type prepareFileUpload } from './fileSources.js';
 import { SqliteFtsIndex } from './ftsIndex.js';
-import { canPrincipalReadSensitivity, mostRestrictive } from './sensitivity.js';
 import { sanitizeAuditEntry } from './workErrors.js';
 import { newUlid } from './ulid.js';
 import { assertText, payloadSha256, type SourceContent } from './validators.js';
@@ -64,7 +62,6 @@ export class Partition {
   readonly reviews = new Rows<ReviewRecord>(this.journal);
   readonly directives = new Rows<DirectiveRecord>(this.journal);
   readonly work = new Rows<WorkItem>(this.journal);
-  readonly labels = new Rows<SensitivityLabel>(this.journal);
   readonly receipts = new Rows<{ hash: string; response: unknown; subjectIds: AuditEntry['subjectIds'] }>(this.journal);
   audit: AuditEntry[] = [];
 
@@ -113,17 +110,9 @@ export class Partition {
     return entry;
   }
 
-  label(id: string) {
-    return (
-      this.sources.get(id)?.source.sensitivity ??
-      this.entities.get(id)?.sensitivity ??
-      this.claims.get(id)?.sensitivity ??
-      this.labels.get(id)
-    );
-  }
-
-  classify(ids: string[], fallback = this.space.defaultSensitivity) {
-    return ids.length ? mostRestrictive(ids.map((id) => this.label(id) ?? fallback)) : fallback;
+  has(id: string) {
+    return [this.sources, this.entities, this.claims, this.links, this.reviews, this.directives, this.work]
+      .some(rows => rows.has(id));
   }
 
   saveEntity(entity: EntityRecord) {
@@ -159,7 +148,6 @@ export class Partition {
     const prefix = [this.space.tenantId, this.space.spaceId, 'sources', id].map(encodeURIComponent).join('/');
     const source = uploadedSource(principal, input, file, extracted, {
       ...this.key, id, createdAt, title: input.title ?? file.filename,
-      sensitivity: input.sensitivity ?? this.space.defaultSensitivity,
       authoredByAgent: input.authoredByAgent ?? input.kind === 'agent-note',
       blobRef: prefix + '/original', textBlobRef: prefix + '/text.txt', preview: extracted.text.slice(0, 240),
     });
@@ -168,36 +156,25 @@ export class Partition {
     return source;
   }
 
-  saveLink(link: LinkRecord, sensitivity = this.classify([link.fromEntityId, link.toEntityId, ...link.sourceIds])) {
+  saveLink(link: LinkRecord) {
     this.index.upsertLink(link);
     this.links.set(link.id, link);
-    this.labels.set(link.id, sensitivity);
   }
-  saveReview(review: ReviewRecord, sensitivity = this.classify([...review.sourceIds, ...review.subjectIds])) {
+  saveReview(review: ReviewRecord) {
     this.reviews.set(review.id, review);
-    this.labels.set(review.id, sensitivity);
   }
-  saveWork(work: WorkItem, inherited?: SensitivityLabel) {
+  saveWork(work: WorkItem) {
     this.work.set(work.id, work);
-    const label = this.classify([...work.inputRefs, ...work.dependsOn]);
-    this.labels.set(work.id, mostRestrictive([label, inherited ?? this.label(work.id) ?? label]));
   }
 }
 
-export function clearance(p: PrincipalContext, space: SpaceRecord): SensitivityLabel | undefined {
+export function canAccessSpace(p: PrincipalContext, space: SpaceRecord): boolean {
   const member = space.members.find((m) => m.principalId === p.principalId);
-  if (
-    !member ||
-    !['owner', 'editor', 'reader', 'worker'].includes(member.role) ||
-    p.tenantId !== space.tenantId ||
-    !(
-      p.allowedSpaces.includes(space.spaceId) ||
-      (p.allowedSpaces.includes('*') && member.role === 'owner' && space.ownerId === p.principalId)
-    )
-  )
-    return;
-  if (!canPrincipalReadSensitivity(p, 'shareable') || !canPrincipalReadSensitivity(member, 'shareable')) return;
-  return canPrincipalReadSensitivity(p, member.maxSensitivity) ? member.maxSensitivity : p.maxSensitivity;
+  return !!member &&
+    ['owner', 'editor', 'reader', 'worker'].includes(member.role) &&
+    p.tenantId === space.tenantId &&
+    (p.allowedSpaces.includes(space.spaceId) ||
+      (p.allowedSpaces.includes('*') && member.role === 'owner' && space.ownerId === p.principalId));
 }
 
 export class Operation {
@@ -208,41 +185,10 @@ export class Operation {
   constructor(
     readonly data: Partition,
     readonly principal: PrincipalContext,
-    readonly max: SensitivityLabel,
   ) {}
 
-  canRead(label: SensitivityLabel) {
-    return canPrincipalReadSensitivity(this.max, label);
-  }
-  visible(id: string) {
-    const label = this.data.label(id);
-    return label !== undefined && this.canRead(label);
-  }
-  readSource(id: string) {
-    const row = this.data.sources.get(id);
-    if (!row || this.visible(id)) return row ?? null;
-    this.outcome = 'withheld_by_sensitivity';
-    return null;
-  }
-  requireVisible(id: string) {
-    if (!this.visible(id)) throw new Error('Missing reference or sensitivity ceiling exceeded');
-  }
-  readableAudit(entry: AuditEntry) {
-    return Object.values(entry.subjectIds).every(id => {
-      const label = this.data.label(id);
-      return label === undefined || this.canRead(label);
-    });
-  }
-  filter<T extends { id: string }>(items: Iterable<T>) {
-    const visible: T[] = [];
-    let withheldCount = 0;
-    for (const item of items) {
-      if (this.visible(item.id)) visible.push(item);
-      else withheldCount++;
-    }
-    this.seen.withheldCount = withheldCount;
-    if (withheldCount && !visible.length) this.outcome = 'withheld_by_sensitivity';
-    return { visible, withheldCount };
+  requireRecord(id: string) {
+    if (!this.data.has(id)) throw new Error('Missing reference');
   }
   event(
     action: AuditAction,
@@ -283,7 +229,7 @@ export class Operation {
     const prior = this.data.receipts.get(token);
     if (prior) {
       if (prior.hash !== hash) throw new Error('Idempotency key conflict: different payload hash');
-      Object.values(prior.subjectIds).forEach((id) => this.requireVisible(id));
+      Object.values(prior.subjectIds).forEach((id) => this.requireRecord(id));
       this.subjects = prior.subjectIds;
       this.outcome = 'idempotent_replay';
       return { ...(prior.response as T), idempotentReplay: true };
@@ -293,11 +239,7 @@ export class Operation {
     return response;
   }
 
-  *readable<T extends { id: string }>(items: Iterable<T>) {
-    for (const item of items) if (this.visible(item.id)) yield item;
-  }
-
   stats() {
-    return queueStats(this.data.space.spaceId, this.readable(this.data.work.values()));
+    return queueStats(this.data.space.spaceId, this.data.work.values());
   }
 }

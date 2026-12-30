@@ -40,9 +40,9 @@ import {
   ConnectionError, connectionAudit, connectionReason, GLOBAL_AUDIT_SPACE, isGlobalAudit, newConnectionRecord,
   ownsConnection, principalForSpace, requireConnectionManager, updatedConnection,
 } from './connections.js';
-import { isSensitivityLabel } from './sensitivity.js';
+import { currentAuditOutcome, withoutLegacyLabels } from './legacyRecords.js';
 import { buildSafeContentDisposition, prepareFileUpload } from './fileSources.js';
-import { type AuditInput, auditFacts, clearance, now, Operation, Partition } from './partition.js';
+import { type AuditInput, auditFacts, canAccessSpace, now, Operation, Partition } from './partition.js';
 import { sanitizeAuditEntry, sanitizeWorkItem } from './workErrors.js';
 import * as queue from './queue.js';
 import { newUlid } from './ulid.js';
@@ -133,7 +133,7 @@ export class InMemorySpaceStore implements SpaceStore {
 
   async listSpaces(p: PrincipalContext) {
     return [...this.partitions.values()]
-      .filter((d) => clearance(principalForSpace(p, d.space.spaceId), d.space))
+      .filter((d) => canAccessSpace(principalForSpace(p, d.space.spaceId), d.space))
       .map((d) => this.run(p, d.space.spaceId, 'kb.changes.read', 'List accessible spaces', (op) => op.data.space));
   }
 
@@ -207,17 +207,17 @@ export class InMemorySpaceStore implements SpaceStore {
   private assertGrantable(p: PrincipalContext, { spacePermissions }: McpConnectionRecord) {
     for (const spaceId of Object.keys(spacePermissions)) {
       const space = this.partitions.get(partitionKey(p.tenantId, spaceId))?.space;
-      if (!space || !clearance(p, space)) throw new ConnectionError(400, 'Invalid space in permissions');
+      if (!space || !canAccessSpace(p, space)) throw new ConnectionError(400, 'Invalid space in permissions');
     }
   }
 
   async upsertSpace(space: SpaceRecord) {
     const key = partitionKey(space.tenantId, space.spaceId);
     const current = this.partitions.get(key);
-    if (!current) this.partitions.set(key, new Partition(structuredClone(space)));
+    if (!current) this.partitions.set(key, new Partition(structuredClone(withoutLegacyLabels(space))));
     else {
       if (space.headSequence < current.space.headSequence) throw new Error('Cannot regress headSequence');
-      current.space = structuredClone(space);
+      current.space = structuredClone(withoutLegacyLabels(space));
     }
   }
 
@@ -238,6 +238,13 @@ export class InMemorySpaceStore implements SpaceStore {
     ]) {
       if (partitionKey(row.tenantId, row.spaceId) !== key) throw new Error('Invalid fixture partition');
     }
+    // Fixtures can hold records saved before labels were removed.
+    d.space = withoutLegacyLabels(d.space);
+    for (const [id, row] of d.sources) d.sources.set(id, { ...row, source: withoutLegacyLabels(row.source) });
+    for (const [id, source] of d.replacements) d.replacements.set(id, withoutLegacyLabels(source));
+    for (const [id, entity] of d.entities) d.entities.set(id, withoutLegacyLabels(entity));
+    for (const [id, claim] of d.claims) d.claims.set(id, withoutLegacyLabels(claim));
+    d.audit = d.audit.map(entry => ({ ...entry, outcome: currentAuditOutcome(entry.outcome) }));
     d.index.setMeta('indexSequence', d.space.indexSequence);
     this.partitions.set(key, d);
   }
@@ -277,11 +284,10 @@ export class InMemorySpaceStore implements SpaceStore {
     const p = principalForSpace(caller, spaceId);
     const key = partitionKey(p.tenantId, spaceId);
     const current = this.partitions.get(key);
-    const max = current && clearance(p, current.space);
     const role = current?.space.members.find((m) => m.principalId === p.principalId)?.role;
     if (
       !current ||
-      !max ||
+      !canAccessSpace(p, current.space) ||
       !hasScope(p, scope) ||
       (write && role === 'reader') ||
       (['review_decide', 'queue_admin'].includes(scope) && role !== 'owner')
@@ -301,7 +307,7 @@ export class InMemorySpaceStore implements SpaceStore {
       else this.appendGlobal(denial);
       throw new Error('Space access denied');
     }
-    const op = new Operation(current, p, max);
+    const op = new Operation(current, p);
     op.subjects = subjects;
     const execute = () => {
       assertText(why, 'Audit why');
@@ -320,7 +326,7 @@ export class InMemorySpaceStore implements SpaceStore {
     try {
       return write ? current.transaction(execute) : execute();
     } catch (error) {
-      new Operation(current, p, max).event(
+      new Operation(current, p).event(
         action,
         why?.trim() || 'Missing required reason',
         subjects,
@@ -345,18 +351,15 @@ export class InMemorySpaceStore implements SpaceStore {
           assertText(i.title, 'Source title');
           assertText(i.content, 'Source content');
           const d = op.data;
-          const sensitivity = i.sensitivity ?? d.space.defaultSensitivity;
-          if (!op.canRead(sensitivity)) throw new Error('Source exceeds sensitivity ceiling');
           const id = newUlid();
           const accepted = p.trustedDirectAdd === true;
           const source: SourceRecord = {
             ...d.key,
-            ...sourceTiming(i, sensitivity, ref => d.sources.get(ref)?.source),
+            ...sourceTiming(i, ref => d.sources.get(ref)?.source),
             id,
             title: i.title,
             kind: i.kind ?? 'note',
             origin: i.origin ?? 'manual',
-            sensitivity,
             status: accepted ? 'accepted' : 'pending_review',
             authoredByAgent: i.authoredByAgent ?? i.kind === 'agent-note',
             addedBy: p.principalId,
@@ -387,9 +390,6 @@ export class InMemorySpaceStore implements SpaceStore {
       input.why,
       (op) => {
         const { bytes, ...metadata } = input;
-        const sensitivity = input.sensitivity ?? op.data.space.defaultSensitivity;
-        if (!isSensitivityLabel(sensitivity) || !op.canRead(sensitivity))
-          throw new Error('Source exceeds sensitivity ceiling');
         if (input.title !== undefined) assertText(input.title, 'Source title');
         const upload = prepareFileUpload({ bytes, ...metadata });
         const { file } = upload;
@@ -432,11 +432,9 @@ export class InMemorySpaceStore implements SpaceStore {
           !source.originalFilename ||
           !source.mimeType ||
           source.status === 'blocked' ||
-          source.status === 'deleted' ||
-          !isSensitivityLabel(source.sensitivity) ||
-          !op.visible(sourceId)
+          source.status === 'deleted'
         ) {
-          op.outcome = 'withheld_by_sensitivity';
+          op.outcome = 'rejected';
           return null;
         }
         const { mimeType, originalFilename: filename, contentHash: sha256, extractionStatus } = source;
@@ -457,59 +455,51 @@ export class InMemorySpaceStore implements SpaceStore {
 
   async listSources(p: PrincipalContext, spaceId: string) {
     return this.run(p, spaceId, 'kb.source.read_passage', 'List source records', op => {
-      const { visible, withheldCount } = op.filter(Array.from(op.data.sources.values(), row => row.source));
-      const sources = hasScope(op.principal, 'read_sources') ? visible : visible.map(source => sourceSummary(source));
-      return { sources, withheldCount };
+      const sources = Array.from(op.data.sources.values(), row => row.source);
+      return { sources: hasScope(op.principal, 'read_sources') ? sources : sources.map(source => sourceSummary(source)) };
     }, { scope: 'read' });
   }
 
   async getSource(p: PrincipalContext, spaceId: string, sourceId: string) {
     return this.run(p, spaceId, 'kb.source.read_passage', 'Inspect original source',
-      op => op.readSource(sourceId), { subjects: { sourceId } });
+      op => op.data.sources.get(sourceId) ?? null, { subjects: { sourceId } });
   }
 
   async getSourcePassage(p: PrincipalContext, spaceId: string, sourceId: string, query: PassageOptions, why: string) {
     return this.run(p, spaceId, 'kb.source.read_passage', why, op => {
-      const row = op.readSource(sourceId);
+      const row = op.data.sources.get(sourceId);
       if (!row) return null;
       const { start, length, ...passage } = sourcePassage(row.rawContent, sourceId, query);
       op.seen = { start, length };
-      return { sourceId, title: row.source.title, sensitivity: row.source.sensitivity, ...passage };
+      return { sourceId, title: row.source.title, ...passage };
     }, { subjects: { sourceId } });
   }
 
   private retrieve(op: Operation, query: string, opts: SearchOptions) {
     const { data: d, principal: p } = op;
     const { spaceId, indexSequence, headSequence } = d.space;
-    const superseded = new Set<string>();
-    for (const source of d.replacements.values()) {
-      if (op.canRead(source.sensitivity)) superseded.add(source.supersedesSourceId!);
-    }
+    const superseded = new Set(Array.from(d.replacements.values(), source => source.supersedesSourceId!));
     const sources = hasScope(p, 'read_sources');
     const hybrid = opts.mode === 'hybrid_rrf';
     const local = (r: { tenantId: string; spaceId: string }) => r.tenantId === p.tenantId && r.spaceId === spaceId;
     const result = searchKnowledge({
-      scope: cursorScope(p, spaceId, headSequence, op.max),
-      visibleEntities: [...d.entities.values()].filter(e =>
-        op.canRead(e.sensitivity) && (!hybrid || (local(e) && op.visible(e.id)))),
+      scope: cursorScope(p, spaceId, headSequence),
+      visibleEntities: [...d.entities.values()].filter(e => !hybrid || local(e)),
       graph: hybrid && sources ? {
         *visibleLinks() {
-          for (const link of d.links.values()) if (local(link) && op.visible(link.id)) yield link;
+          for (const link of d.links.values()) if (local(link)) yield link;
         },
         visibleSource: id => {
           const s = d.sources.get(id)?.source;
-          return !!s && local(s) && s.status === 'accepted' && (!s.extractionStatus || s.extractionStatus === 'ready')
-            && op.visible(id);
+          return !!s && local(s) && s.status === 'accepted' && (!s.extractionStatus || s.extractionStatus === 'ready');
         },
       } : undefined,
       superseded,
-      visible: hit => op.canRead(hit.sensitivity) && (sources || hit.kind !== 'source'),
+      visible: hit => sources || hit.kind !== 'source',
       // Do not deserialize full JSON records (including page arrays) for every hit.
       read: request => d.index.read({ ...request, deferSnippets: true }, (kind, id) => searchMetadata(kind === 'source'
         ? d.sources.get(id)!.source : kind === 'entity' ? d.entities.get(id)! : d.claims.get(id)!)),
     }, query, opts);
-    op.seen.withheldCount = result.withheldCount;
-    if (result.withheldCount && !result.totalMatched) op.outcome = 'withheld_by_sensitivity';
     return { spaceId, query, indexSequence, headSequence, ...result };
   }
 
@@ -526,13 +516,13 @@ export class InMemorySpaceStore implements SpaceStore {
     return this.run(p, spaceId, 'kb.evidence', opts.why ?? 'Inspect supporting quotations', (op) => {
       const d = op.data;
       const canReadSources = hasScope(op.principal, 'read_sources');
-      const { hits, withheldCount, hasStrongEvidence, abstentionRecommended, abstentionReason } =
+      const { hits, hasStrongEvidence, abstentionRecommended, abstentionReason } =
         this.retrieve(op, query, { kinds: ['claim'], limit: opts.limit });
       const claims = hits.map((hit) => {
         const claim = d.claims.get(hit.id)!;
         const quotes = claim.quotes.map(citation => {
           const { sourceId, quote } = citation;
-          op.requireVisible(sourceId);
+          op.requireRecord(sourceId);
           const { source, rawContent } = d.sources.get(sourceId)!;
           const fencedContext = canReadSources
             ? evidenceContext(rawContent, sourceId, quote, citation.startOffset, citation.endOffset)
@@ -547,15 +537,12 @@ export class InMemorySpaceStore implements SpaceStore {
         };
       });
       op.seen.claimCount = claims.length;
-      return { spaceId, query, claims, withheldCount, hasStrongEvidence, abstentionRecommended, abstentionReason };
+      return { spaceId, query, claims, hasStrongEvidence, abstentionRecommended, abstentionReason };
     });
   }
 
   async listEntities(p: PrincipalContext, spaceId: string) {
-    return this.run(p, spaceId, 'kb.entity.read', 'List knowledge entities', (op) => {
-      const { visible, withheldCount } = op.filter(op.data.entities.values());
-      return { entities: visible, withheldCount };
-    });
+    return this.run(p, spaceId, 'kb.entity.read', 'List knowledge entities', (op) => ({ entities: [...op.data.entities.values()] }));
   }
 
   async listClaims(
@@ -568,16 +555,13 @@ export class InMemorySpaceStore implements SpaceStore {
       spaceId,
       'kb.evidence',
       'List recorded claims',
-      (op) => {
-        const { visible, withheldCount } = op.filter(
-          [...op.data.claims.values()].filter(
-            (c) =>
-              (!opts.entityId || opts.entityId === c.subjectEntityId) &&
-              (!opts.reviewState || opts.reviewState === c.reviewState),
-          ),
-        );
-        return { claims: visible, withheldCount };
-      },
+      (op) => ({
+        claims: [...op.data.claims.values()].filter(
+          (c) =>
+            (!opts.entityId || opts.entityId === c.subjectEntityId) &&
+            (!opts.reviewState || opts.reviewState === c.reviewState),
+        ),
+      }),
       { subjects: opts.entityId ? { entityId: opts.entityId } : {} },
     );
   }
@@ -585,16 +569,13 @@ export class InMemorySpaceStore implements SpaceStore {
   async getEntity(p: PrincipalContext, spaceId: string, name: string, why = 'Inspect entity and related claims') {
     return this.run(p, spaceId, 'kb.entity.read', why, (op) => {
       const d = op.data;
-      const candidates = entityCandidates([...d.entities.values()].filter(e => op.canRead(e.sensitivity)), name);
+      const candidates = entityCandidates(d.entities.values(), name);
       const entity = candidates[0]?.entity;
-      if (!entity) {
-        if (d.entities.has(name)) op.outcome = 'withheld_by_sensitivity';
-        return null;
-      }
+      if (!entity) return null;
       op.subjects = { entityId: entity.id };
-      const claims = [...d.claims.values()].filter((c) => c.subjectEntityId === entity.id && op.visible(c.id));
+      const claims = [...d.claims.values()].filter((c) => c.subjectEntityId === entity.id);
       const links = [...d.links.values()].filter(
-        (l) => [l.fromEntityId, l.toEntityId].includes(entity.id) && op.visible(l.id),
+        (l) => [l.fromEntityId, l.toEntityId].includes(entity.id),
       );
       return { entity, claims, links, candidates, ambiguous: candidates.length > 1 };
     });
@@ -602,14 +583,12 @@ export class InMemorySpaceStore implements SpaceStore {
 
   async getConnections(p: PrincipalContext, spaceId: string, entityId: string, why = 'Trace entity relationships') {
     return this.run(p, spaceId, 'kb.connections.read', why,
-      op => entityConnections(entityId, op.readable(op.data.links.values())), { subjects: { entityId } });
+      op => entityConnections(entityId, op.data.links.values()), { subjects: { entityId } });
   }
 
   async getGraph(p: PrincipalContext, spaceId: string) {
-    return this.run(p, spaceId, 'kb.connections.read', 'Explore the space graph', (op) => {
-      const { visible, withheldCount } = op.filter(op.data.entities.values());
-      return graphView(spaceId, visible, op.readable(op.data.claims.values()), op.readable(op.data.links.values()), withheldCount);
-    });
+    return this.run(p, spaceId, 'kb.connections.read', 'Explore the space graph', ({ data: d }) =>
+      graphView(spaceId, [...d.entities.values()], d.claims.values(), d.links.values()));
   }
 
   async listChanges(p: PrincipalContext, spaceId: string, since: string, options: string | ChangesOptions = {}) {
@@ -617,12 +596,11 @@ export class InMemorySpaceStore implements SpaceStore {
     return this.run(p, spaceId, 'kb.changes.read', opts.why ?? 'Catch up on recent changes', (op) => {
       const d = op.data;
       const kinds = new Set(opts.kinds ?? ['source', 'entity', 'claim', 'audit']);
-      return changesPage(cursorScope(op.principal, spaceId, d.space.headSequence, op.max), since, opts, {
-        sources: kinds.has('source') ? Array.from(d.sources.values(), s => s.source).filter(s => op.canRead(s.sensitivity)) : [],
-        entities: kinds.has('entity') ? [...d.entities.values()].filter(e => op.canRead(e.sensitivity)) : [],
-        claims: kinds.has('claim') ? [...d.claims.values()].filter(c => op.canRead(c.sensitivity)) : [],
-        auditEntries: hasScope(op.principal, 'audit_read') && kinds.has('audit')
-          ? d.audit.filter(a => op.readableAudit(a)) : [],
+      return changesPage(cursorScope(op.principal, spaceId, d.space.headSequence), since, opts, {
+        sources: kinds.has('source') ? Array.from(d.sources.values(), s => s.source) : [],
+        entities: kinds.has('entity') ? [...d.entities.values()] : [],
+        claims: kinds.has('claim') ? [...d.claims.values()] : [],
+        auditEntries: hasScope(op.principal, 'audit_read') && kinds.has('audit') ? d.audit : [],
       }, hasScope(op.principal, 'read_sources'));
     });
   }
@@ -633,11 +611,10 @@ export class InMemorySpaceStore implements SpaceStore {
       return citations.map((citation) => {
         const { sourceId, claimId, entityId } = citation;
         const row = op.data.sources.get(sourceId);
-        const sourceExists = !!row && op.visible(sourceId);
-        return citationResult(citation, sourceExists,
-          sourceExists && row.source.status === 'accepted' ? row.rawContent : undefined,
-          claimId === undefined ? undefined : op.data.claims.has(claimId) && op.visible(claimId),
-          entityId === undefined ? undefined : op.data.entities.has(entityId) && op.visible(entityId));
+        return citationResult(citation, !!row,
+          row?.source.status === 'accepted' ? row.rawContent : undefined,
+          claimId === undefined ? undefined : op.data.claims.has(claimId),
+          entityId === undefined ? undefined : op.data.entities.has(entityId));
       });
     });
   }
@@ -653,11 +630,10 @@ export class InMemorySpaceStore implements SpaceStore {
         op.once('kb.directive.add', i.idempotencyKey, i, () => {
           const d = op.data;
           assertText(i.summary, 'Directive summary');
-          op.requireVisible(i.targetId);
+          op.requireRecord(i.targetId);
           const id = newUlid();
           const directive = proposedDirective(d.key, p, i, id, now());
           d.directives.set(id, directive);
-          d.labels.set(id, d.classify([i.targetId]));
           const reviewId = newUlid();
           d.saveReview({
             ...d.key,
@@ -685,7 +661,7 @@ export class InMemorySpaceStore implements SpaceStore {
 
   async listReviews(p: PrincipalContext, spaceId: string, status?: ReviewRecord['status']) {
     return this.run(p, spaceId, 'kb.changes.read', 'Inspect review decisions', (op) =>
-      [...op.data.reviews.values()].filter((r) => (!status || status === r.status) && op.visible(r.id)),
+      [...op.data.reviews.values()].filter((r) => !status || status === r.status),
     );
   }
 
@@ -698,7 +674,7 @@ export class InMemorySpaceStore implements SpaceStore {
       (op) => {
         const d = op.data;
         const prev = d.reviews.get(i.reviewId);
-        if (!prev || !op.visible(i.reviewId)) throw new Error('Review not found');
+        if (!prev) throw new Error('Review not found');
         if (prev.status !== 'open') throw new Error('Review already resolved');
         if (!prev.options.some((o) => o.id === i.optionId)) throw new Error('Invalid review option');
         const resolution = {
@@ -815,7 +791,7 @@ export class InMemorySpaceStore implements SpaceStore {
       why,
       (op) => {
         const prior = op.data.work.get(workItemId);
-        if (!prior || !op.visible(workItemId) || prior.status !== 'dead_letter')
+        if (!prior || prior.status !== 'dead_letter')
           throw new Error('Dead letter unavailable');
         const workItem = {
           ...queue.transition(prior, 'queued'),
@@ -833,7 +809,7 @@ export class InMemorySpaceStore implements SpaceStore {
   async listWorkItems(p: PrincipalContext, spaceId: string, status?: WorkItemStatus): Promise<WorkItem[]> {
     return this.run(p, spaceId, 'kb.changes.read', 'Inspect work queue', op => {
       const items: WorkItem[] = [];
-      for (const item of op.readable(op.data.work.values())) {
+      for (const item of op.data.work.values()) {
         if (status && item.status !== status) continue;
         const work = sanitizeWorkItem(item);
         if (work.leasedByPrincipal === p.principalId && work.leasedByConnection === p.connectionId) items.push(work);
@@ -860,7 +836,6 @@ export class InMemorySpaceStore implements SpaceStore {
       const until = f.until ? Date.parse(f.until) : Infinity;
       const entries = op.data.audit.filter(
         (a) =>
-          op.readableAudit(a) &&
           (!f.action || a.action === f.action) &&
           (!f.connectionId || a.connectionId === f.connectionId) &&
           (!f.principalId || a.principalId === f.principalId) &&
@@ -883,20 +858,15 @@ export class InMemorySpaceStore implements SpaceStore {
   async getOverview(p: PrincipalContext, spaceId: string) {
     return this.run(p, spaceId, 'kb.changes.read', 'Load space overview', (op) => {
       const d = op.data;
-      function count(items: Iterable<string>) {
-        let visible = 0;
-        for (const id of items) if (op.visible(id)) visible++;
-        return visible;
-      }
-      const audit = hasScope(op.principal, 'audit_read') ? d.audit.filter((a) => op.readableAudit(a)) : [];
+      const audit = hasScope(op.principal, 'audit_read') ? d.audit : [];
       return {
         space: d.space,
         counts: {
-          sources: count(d.sources.keys()),
-          entities: count(d.entities.keys()),
-          claims: count(d.claims.keys()),
-          links: count(d.links.keys()),
-          openReviews: [...d.reviews.values()].filter((r) => r.status === 'open' && op.visible(r.id)).length,
+          sources: d.sources.size,
+          entities: d.entities.size,
+          claims: d.claims.size,
+          links: d.links.size,
+          openReviews: [...d.reviews.values()].filter((r) => r.status === 'open').length,
           auditEntries: audit.length,
         },
         queue: op.stats(),

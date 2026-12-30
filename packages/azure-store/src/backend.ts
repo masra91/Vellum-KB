@@ -68,9 +68,8 @@ export async function createAzureBackend(env = process.env) {
       name: 'Library',
       ownerId,
       visibility: 'private',
-      defaultSensitivity: 'internal',
       members: [
-        { principalId: ownerId, role: 'owner', addedAt: now, addedBy: ownerId, maxSensitivity: 'embargoed' },
+        { principalId: ownerId, role: 'owner', addedAt: now, addedBy: ownerId },
       ],
       headSequence: 0,
       indexSequence: 0,

@@ -1,20 +1,18 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
-  clearance,
+  canAccessSpace,
   MAX_FILE_UPLOAD_BYTES,
-  isSensitivityLabel,
-  canPrincipalReadSensitivity,
   type SourceRecord,
   type PrincipalContext,
   type SpaceStore,
 } from '@vellum/core';
 import { z } from 'zod';
-import { SensitivitySchema } from './validation.js';
 
 // Signed grants are intentionally reusable (not single-use) until expiry; this short
 // 5-minute TTL is what bounds replay.
 const TTL_MS = 5 * 60 * 1000;
 const prefix = 'vellum_tok_file_';
+// Only signed claims reach this schema. Drop retired ones, such as the ceiling in tokens issued before an upgrade.
 const claimsSchema = z
   .object({
     kind: z.enum(['upload', 'download']),
@@ -23,11 +21,9 @@ const claimsSchema = z
     connectionId: z.string().min(1),
     spaceId: z.string().min(1),
     sourceId: z.string().min(1).optional(),
-    maxSensitivity: SensitivitySchema,
     trustedDirectAdd: z.boolean(),
     exp: z.number().int(),
-  })
-  .strict();
+  });
 
 export type FileTarget =
   { kind: 'upload'; spaceId: string; sourceId?: never } | { kind: 'download'; spaceId: string; sourceId: string };
@@ -54,14 +50,13 @@ export class FileTokens {
   }
 
   issue(principal: PrincipalContext, target: FileTarget) {
-    const { tenantId, principalId, connectionId, maxSensitivity } = principal;
+    const { tenantId, principalId, connectionId } = principal;
     const exp = Date.now() + TTL_MS;
     const claims = claimsSchema.parse({
       ...target,
       tenantId,
       principalId,
       connectionId,
-      maxSensitivity,
       trustedDirectAdd: target.kind === 'upload' && principal.trustedDirectAdd === true,
       exp,
     });
@@ -91,7 +86,6 @@ export class FileTokens {
         connectionId: claims.connectionId,
         displayName: 'File transfer',
         authMethod: 'api_token',
-        maxSensitivity: claims.maxSensitivity,
         trustedDirectAdd: claims.trustedDirectAdd,
         allowedSpaces: [claims.spaceId],
         scopes: [target.kind === 'upload' ? 'add_source' : 'read_sources'],
@@ -112,30 +106,29 @@ export function canReadFile(
     source.spaceId === target.spaceId &&
     source.id === target.sourceId &&
     source.status !== 'blocked' &&
-    source.status !== 'deleted' &&
-    isSensitivityLabel(source.sensitivity) &&
-    canPrincipalReadSensitivity(principal, source.sensitivity);
+    source.status !== 'deleted';
 }
 
-/** Scope checks precede this check. Bound a transfer to the lower member and connection ceiling,
- * even if membership becomes more permissive between issuance and redemption. */
-export async function filePrincipal(store: SpaceStore, p: PrincipalContext, target: FileTarget) {
+/** Scope checks precede this check. Membership is checked at both issuance and redemption. */
+export async function filePrincipal(
+  store: SpaceStore, p: PrincipalContext, target: FileTarget,
+): Promise<PrincipalContext> {
   const space = await store.getSpace(p.tenantId, target.spaceId);
-  const maxSensitivity = space && space.spaceId === target.spaceId && clearance(p, space);
+  const allowed = space && space.spaceId === target.spaceId && canAccessSpace(p, space);
   const role = space?.members.find((m) => m.principalId === p.principalId)?.role;
-  if (!maxSensitivity || (target.kind === 'upload' && role === 'reader')) {
+  if (!allowed || (target.kind === 'upload' && role === 'reader')) {
     await store.appendAudit({
       tenantId: p.tenantId,
       spaceId: target.spaceId,
       principalId: p.principalId,
       connectionId: p.connectionId,
       action: 'auth.denied',
-      why: 'File transfer denied by space membership or sensitivity grant',
+      why: 'File transfer denied by space membership',
       subjectIds: {},
       outcome: 'rejected',
       serverSeen: { kind: target.kind },
     });
     throw new Error('Space access denied');
   }
-  return { ...p, maxSensitivity };
+  return p;
 }

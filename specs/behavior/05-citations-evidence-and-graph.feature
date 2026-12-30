@@ -2,7 +2,7 @@ Feature: Citations, evidence and graph
   Readers can verify quotations, inspect their surrounding text and trace visible relationships.
 
   Background:
-    Given a library reader can see internal records
+    Given a reader can open one library but not the owner's other private library
 
   Scenario Outline: Citation verification preserves the words and numbers
     Given an accessible station log records "The pump delivered 24 liters."
@@ -21,8 +21,8 @@ Feature: Citations, evidence and graph
     Then the citation is valid
 
   Scenario: Unavailable sources cannot verify a quote
-    Given a confidential log records "The pump delivered 24 liters."
-    When the reader verifies the same quote against the confidential log and a missing log
+    Given a log in the other library records "The pump delivered 24 liters."
+    When the reader verifies the same quote against that log and a missing log
     Then both citations are rejected with the same source-unavailable reason
 
   Scenario: Supporting quotations include surrounding source text
@@ -63,23 +63,23 @@ Feature: Citations, evidence and graph
     And the excerpt omits the opening and closing of the log
     And the whole excerpt is inside untrusted-data boundaries
 
-  Scenario: Entity lookup exposes only visible relationships
-    Given a visible relay has incoming and outgoing connections and two restricted connections
+  Scenario: Entity lookup exposes only relationships in the library
+    Given a relay has incoming and outgoing connections and more connections in the other library
     When the reader looks up "Relay"
-    Then the relay has its two visible typed relationships
-    And the restricted node and links are absent from the response
+    Then the relay has its two typed relationships
+    And the other library's node and links are absent from the response
 
   Scenario: A reader can follow directed relationships across multiple hops
-    Given a visible relay has incoming and outgoing connections and two restricted connections
+    Given a relay has incoming and outgoing connections and more connections in the other library
     When the reader follows connections from the station through the relay to the depot
     Then each step identifies the direction and type of its visible connections
-    And the restricted node and links are absent from the response
+    And the other library's node and links are absent from the response
 
-  Scenario: The library graph omits restricted nodes and edges
-    Given a visible relay has incoming and outgoing connections and two restricted connections
+  Scenario: The library graph omits nodes and edges from other libraries
+    Given a relay has incoming and outgoing connections and more connections in the other library
     When the reader opens the library graph
-    Then the graph contains the visible station, relay and depot with their visible typed relationships
-    And the restricted node and links are absent from the response
+    Then the graph contains the station, relay and depot with their typed relationships
+    And the other library's node and links are absent from the response
 
   Scenario: An instruction in a long log stays inside its passage boundaries
     Given a long log mentions the pump repeatedly before giving a unique calibration reading

@@ -17,7 +17,6 @@ const LIVE_PRINCIPAL: PrincipalContext = {
   connectionId: 'conn_web',
   allowedSpaces: ['personal-lab'],
   scopes: ['read', 'read_sources', 'add_source', 'review_decide', 'queue_read', 'queue_admin', 'audit_read'],
-  maxSensitivity: 'embargoed',
   trustedDirectAdd: true,
 };
 
@@ -389,7 +388,7 @@ describe('VellumApiClient live-mode integrity, auth, and error propagation', () 
 describe('File upload transport', () => {
   const file = new File(['# Pier log\n'], 'berth.md', { type: 'text/markdown' });
   const input = {
-    spaceId: 'bay / 4', file, sensitivity: 'confidential' as const,
+    spaceId: 'bay / 4', file,
     why: 'Preserve the pier log.', title: 'Pier record', autoEnqueue: false,
   };
 
@@ -419,7 +418,7 @@ describe('File upload transport', () => {
       expect(headers.has('Content-Type')).toBe(false);
       expect(req.body).toBeInstanceOf(FormData);
       expect(Object.fromEntries(req.body as FormData)).toEqual({
-        file, title: input.title, sensitivity: input.sensitivity, why: input.why, autoEnqueue: 'false',
+        file, title: input.title, why: input.why, autoEnqueue: 'false',
       });
       expect((req.body as FormData).get('file')).toBe(file);
       return jsonResponse(result, 201);
@@ -566,7 +565,7 @@ describe('Live session transitions and request lifetime', () => {
       return jsonResponse({}, 201);
     });
     await client.uploadFileSource({
-      spaceId: 'sea', file: new File(['# Log'], 'log.md'), title: '  ', why: ' Archive ', sensitivity: 'internal',
+      spaceId: 'sea', file: new File(['# Log'], 'log.md'), title: '  ', why: ' Archive ',
     });
   });
 

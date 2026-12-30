@@ -269,8 +269,8 @@ export const ConnectView = React.memo(function ConnectView({
           </table>
           <p className="notice-banner">
             <IconShield size={15} />
-            <span>OAuth additions wait for review. OAuth connections stay capped at <code>internal</code> sensitivity.
-              Sensitive audit records are available only to the owner in the Viewer.</span>
+            <span>OAuth additions wait for review. A connection sees everything in the spaces you choose for it.
+              Only you and connections with admin access to a space can read its audit log.</span>
           </p>
         </section>
       </div>

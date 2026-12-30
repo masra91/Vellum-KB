@@ -3,8 +3,8 @@ import type { ChangesOptions, ChangesPage, PrincipalContext, SourceRecord } from
 import { isoTime } from './recall.js';
 import { sanitizeAuditEntry } from './workErrors.js';
 
-export function cursorScope(p: PrincipalContext, spaceId: string, headSequence: number, ceiling: string | number) {
-  return [p.tenantId, spaceId, headSequence, p.principalId, p.connectionId, ceiling, [...p.scopes].sort()];
+export function cursorScope(p: PrincipalContext, spaceId: string, headSequence: number) {
+  return [p.tenantId, spaceId, headSequence, p.principalId, p.connectionId, [...p.scopes].sort()];
 }
 
 // A cursor is a position, never authority. Always reapply ACLs and predicates

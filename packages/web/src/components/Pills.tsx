@@ -6,7 +6,6 @@ import type {
   ExtractionStatus,
   EntityRecord,
   ReviewRecord,
-  SensitivityLabel,
   SourceStatus,
   SourceRecord,
   WorkItemStatus,
@@ -20,9 +19,9 @@ function styleFor<K extends string>(styles: Record<K, PillStyle>, key: K, fallba
   return styles[Object.hasOwn(styles, key) ? key : fallback];
 }
 
-function glyphPill(label: string, [tone, glyph]: PillStyle, mono = false, title?: string) {
+function glyphPill(label: string, [tone, glyph]: PillStyle, mono = false) {
   return (
-    <span className={`pill ${mono ? 'pill--mono ' : ''}pill--${tone}`} title={title}>
+    <span className={`pill ${mono ? 'pill--mono ' : ''}pill--${tone}`}>
       <span aria-hidden="true">{glyph}</span>
       {label}
     </span>
@@ -46,18 +45,6 @@ export const ExtractionStatusPill: React.FC<{ status: ExtractionStatus }> = ({ s
   );
 };
 
-const sensitivityStyles: Record<SensitivityLabel, PillStyle> = {
-  shareable: ['viridian', '○'],
-  internal: ['slate', '◐'],
-  confidential: ['gold', '◆'],
-  'private-opinion': ['oxide', '■'],
-  embargoed: ['oxide', '■'],
-};
-
-export function SensitivityPill({ value }: { value: SensitivityLabel }) {
-  return glyphPill(value, styleFor(sensitivityStyles, value, 'embargoed'), true, `Sensitivity: ${value}`);
-}
-
 export function EntityKindPill({ kind }: { kind: string }) {
   const { label, pillTone, glyph } = getKindStyle(kind);
   return glyphPill(label, [pillTone, glyph]);
@@ -67,7 +54,6 @@ export function EntityPills({ entity }: { entity: EntityRecord }) {
   return (
     <>
       <EntityKindPill kind={entity.kind} />
-      <SensitivityPill value={entity.sensitivity} />
       <ReviewStatePill state={entity.reviewState} />
     </>
   );
@@ -121,7 +107,6 @@ export function SourcePills({ source, showFileType }: { source: SourceRecord; sh
       {file && showFileType
         ? <span className="pill pill--deep pill--mono">{fileBadge(source)}</span>
         : <span className="pill pill--stone">{source.kind}</span>}
-      <SensitivityPill value={source.sensitivity} />
       <SourceStatusPill status={source.status} />
       {file && source.extractionStatus && <ExtractionStatusPill status={source.extractionStatus} />}
       {source.authoredByAgent && <span className="pill pill--gold">Agent-authored</span>}
@@ -154,9 +139,7 @@ export const AuditOutcomePill: React.FC<{ outcome: AuditEntry['outcome'] }> = ({
       ? 'pill--viridian'
       : outcome === 'idempotent_replay'
         ? 'pill--slate'
-        : outcome === 'withheld_by_sensitivity'
-          ? 'pill--gold'
-          : 'pill--oxide';
+        : 'pill--oxide';
   return <span className={`pill pill--mono ${tone}`}>{outcome}</span>;
 };
 

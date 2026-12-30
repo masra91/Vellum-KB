@@ -20,17 +20,6 @@ export type SpaceId = string;
 export type PrincipalId = string;
 export type AuthProvider = 'microsoft' | 'google' | 'apple' | 'api_token';
 
-/** Sensitivity classification labels (ordered in sensitivity.ts; unknown fails closed). */
-export const SENSITIVITY_LABELS = [
-  'shareable',
-  'internal',
-  'confidential',
-  'private-opinion',
-  'embargoed',
-] as const;
-export type SensitivityLabel = (typeof SENSITIVITY_LABELS)[number];
-export const DEFAULT_SENSITIVITY: SensitivityLabel = 'internal';
-
 export type SpaceVisibility = 'private' | 'shared';
 export type SpaceRole = 'owner' | 'editor' | 'reader' | 'worker';
 
@@ -73,7 +62,6 @@ export interface PrincipalContext {
    * space is `none`, and `scopes` is only the union across spaces, never authority in one space.
    */
   spacePermissions?: Record<SpaceId, SpacePermission>;
-  maxSensitivity: SensitivityLabel;
   /** True when the connection is a trusted direct-add source (else new agent sources wait for review). */
   trustedDirectAdd?: boolean;
 }
@@ -81,7 +69,6 @@ export interface PrincipalContext {
 export interface SpaceMember {
   principalId: PrincipalId;
   role: SpaceRole;
-  maxSensitivity: SensitivityLabel;
   addedAt: string;
   addedBy: PrincipalId;
 }
@@ -91,7 +78,6 @@ export interface CreateSpaceInput {
   name: string;
   description?: string;
   visibility?: SpaceVisibility;
-  defaultSensitivity?: SensitivityLabel;
 }
 
 export interface SpaceRecord {
@@ -101,7 +87,6 @@ export interface SpaceRecord {
   description?: string;
   ownerId: PrincipalId;
   visibility: SpaceVisibility;
-  defaultSensitivity: SensitivityLabel;
   members: SpaceMember[];
   /** Monotonic commit sequence for optimistic concurrency & index freshness. */
   headSequence: number;
@@ -122,7 +107,6 @@ export interface ConnectionTokenRecord {
   scopes: ConnectionScope[];
   /** When present, `allowedSpaces` and `scopes` are derived from this map. */
   spacePermissions?: Record<SpaceId, SpacePermission>;
-  maxSensitivity: SensitivityLabel;
   dailyItemQuota: number;
   trustedDirectAdd: boolean;
   enabled: boolean;
@@ -205,7 +189,6 @@ export interface SourceRecord extends SourceTiming {
   title: string;
   kind: SourceKind;
   origin: string;
-  sensitivity: SensitivityLabel;
   status: SourceStatus;
   authoredByAgent: boolean;
   addedBy: PrincipalId;
@@ -247,7 +230,6 @@ export interface EntityRecord {
   aliases: string[];
   summary: string;
   tags: string[];
-  sensitivity: SensitivityLabel;
   confidence: number;
   reviewState: 'unreviewed' | 'reviewed' | 'disputed';
   derivedFrom: string[]; // source IDs
@@ -273,7 +255,6 @@ export interface ClaimRecord {
   statement: string;
   status: ClaimStatus;
   confidence: number;
-  sensitivity: SensitivityLabel;
   reviewState: 'unreviewed' | 'reviewed' | 'disputed' | 'superseded';
   quotes: ClaimQuote[];
   derivedFrom: string[]; // source IDs
@@ -304,8 +285,7 @@ export type DirectiveKind =
   | 'disambiguation'
   | 'consolidation'
   | 'contradiction'
-  | 'guidance'
-  | 'sensitivity_override';
+  | 'guidance';
 
 export interface DirectiveRecord {
   tenantId: TenantId;
@@ -475,7 +455,6 @@ export interface ClaimWorkResult {
   sources: Array<{
     id: string;
     title: string;
-    sensitivity: SensitivityLabel;
     fencedContent: string;
   }>;
 }
@@ -643,7 +622,7 @@ export interface AuditEntry {
     directiveId?: string;
     workItemId?: string;
   };
-  outcome: 'ok' | 'rejected' | 'idempotent_replay' | 'withheld_by_sensitivity';
+  outcome: 'ok' | 'rejected' | 'idempotent_replay';
   /** Authoritative facts observed by Vellum server. */
   serverSeen: Record<string, unknown>;
   /** Unverified metadata self-reported by the calling agent (never trusted as proof). */
@@ -705,7 +684,6 @@ export interface SearchHitItem {
   matchType?: 'exact' | 'alias' | 'partial';
   superseded?: boolean;
   effectiveAt?: string;
-  sensitivity: SensitivityLabel;
   entityKind?: string;
   reviewState?: string;
   sourceIds?: string[];
@@ -726,7 +704,6 @@ export interface SearchResponse extends EvidenceStrength {
   spaceId: SpaceId;
   query: string;
   hits: SearchHitItem[];
-  withheldCount: number;
   indexSequence: number;
   headSequence: number;
   elapsedMs: number;
@@ -746,7 +723,6 @@ export interface EvidenceBundle extends EvidenceStrength {
     }>;
     disputed: boolean;
   }>;
-  withheldCount: number;
 }
 
 export interface EntityLookup {
@@ -788,7 +764,6 @@ export interface GraphNodeDTO {
   reviewState: EntityRecord['reviewState'];
   claimCount: number;
   sourceCount: number;
-  sensitivity: SensitivityLabel;
 }
 
 export interface GraphEdgeDTO {
@@ -804,7 +779,6 @@ export interface GraphResponse {
   spaceId: SpaceId;
   nodes: GraphNodeDTO[];
   edges: GraphEdgeDTO[];
-  withheldCount: number;
 }
 
 export interface ViewerOverviewResponse {
@@ -831,7 +805,6 @@ export interface AddSourceInput extends SourceTiming {
   content: string;
   origin?: string;
   kind?: SourceKind;
-  sensitivity?: SensitivityLabel;
   authoredByAgent?: boolean;
   idempotencyKey?: string;
   why: string;
@@ -853,7 +826,6 @@ export interface AddFileSourceInput {
   title?: string;
   origin?: string;
   kind?: SourceKind;
-  sensitivity?: SensitivityLabel;
   authoredByAgent?: boolean;
   idempotencyKey?: string;
   why: string;
@@ -921,7 +893,7 @@ export interface SpaceStore {
   addSource(principal: PrincipalContext, input: AddSourceInput): Promise<AddSourceResult>;
   addFileSource?(principal: PrincipalContext, input: AddFileSourceInput): Promise<AddFileSourceResult>;
   getSourceFile?(principal: PrincipalContext, spaceId: SpaceId, sourceId: string, why?: string): Promise<SourceFileDownload | null>;
-  listSources(principal: PrincipalContext, spaceId: SpaceId): Promise<{ sources: SourceRecord[]; withheldCount: number }>;
+  listSources(principal: PrincipalContext, spaceId: SpaceId): Promise<{ sources: SourceRecord[] }>;
   getSource(principal: PrincipalContext, spaceId: SpaceId, sourceId: string): Promise<{ source: SourceRecord; rawContent: string } | null>;
   getSourcePassage(
     principal: PrincipalContext,
@@ -929,14 +901,14 @@ export interface SpaceStore {
     sourceId: string,
     queryOrOffset: PassageOptions,
     why: string,
-  ): Promise<{ sourceId: string; title: string; sensitivity: SensitivityLabel; passage: string; matched: boolean } | null>;
+  ): Promise<{ sourceId: string; title: string; passage: string; matched: boolean } | null>;
 
   // Entities, Claims, Links, Search & Citations
   search(principal: PrincipalContext, spaceId: SpaceId, query: string, opts?: SearchOptions): Promise<SearchResponse>;
   evidence(principal: PrincipalContext, spaceId: SpaceId, query: string, opts?: { limit?: number; why?: string }): Promise<EvidenceBundle>;
   getEntity(principal: PrincipalContext, spaceId: SpaceId, entityIdOrName: string, why?: string): Promise<EntityLookup | null>;
-  listEntities(principal: PrincipalContext, spaceId: SpaceId): Promise<{ entities: EntityRecord[]; withheldCount: number }>;
-  listClaims(principal: PrincipalContext, spaceId: SpaceId, opts?: { entityId?: string; reviewState?: ClaimRecord['reviewState'] }): Promise<{ claims: ClaimRecord[]; withheldCount: number }>;
+  listEntities(principal: PrincipalContext, spaceId: SpaceId): Promise<{ entities: EntityRecord[] }>;
+  listClaims(principal: PrincipalContext, spaceId: SpaceId, opts?: { entityId?: string; reviewState?: ClaimRecord['reviewState'] }): Promise<{ claims: ClaimRecord[] }>;
   getConnections(principal: PrincipalContext, spaceId: SpaceId, entityId: string, why?: string): Promise<{ incoming: LinkRecord[]; outgoing: LinkRecord[] }>;
   getGraph(principal: PrincipalContext, spaceId: SpaceId): Promise<GraphResponse>;
   listChanges(principal: PrincipalContext, spaceId: SpaceId, since: string, options?: string | ChangesOptions): Promise<ChangesPage>;

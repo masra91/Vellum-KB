@@ -1,5 +1,4 @@
 import type { CSSProperties, ReactNode } from 'react';
-import type { SensitivityLabel } from '@vellum/core';
 import { IconSearch } from './Icons';
 
 export function SearchField({ label, placeholder, value, onChange, maxWidth }: {
@@ -17,9 +16,6 @@ export function SearchField({ label, placeholder, value, onChange, maxWidth }: {
     </div>
   );
 }
-
-const sensitivities: SensitivityLabel[] = ['shareable', 'internal', 'confidential', 'private-opinion', 'embargoed'];
-export const sensitivityOptions = sensitivities.map((value) => <option key={value} value={value}>{value}</option>);
 
 type FilterProps<T extends string> = {
   value: T;
@@ -43,14 +39,6 @@ export function FilterSelect<T extends string>({ label, all, value, onChange, st
 
 export const reviewOptions = ['Reviewed', 'Unreviewed', 'Disputed'].map((label) =>
   <option key={label} value={label.toLowerCase()}>{label}</option>);
-
-export function SensitivityFilter({ minWidth, ...props }: FilterProps<SensitivityLabel | 'all'> & { minWidth?: number }) {
-  return (
-    <FilterSelect label="Filter by sensitivity" all="All sensitivities" style={{ minWidth }} {...props}>
-      {sensitivityOptions}
-    </FilterSelect>
-  );
-}
 
 export function FilterChips<T extends string>({ label, labels, value, onChange }: FilterProps<T> & {
   label: string;

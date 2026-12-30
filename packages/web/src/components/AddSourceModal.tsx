@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { AddFileSourceResult, SensitivityLabel, SourceKind } from '@vellum/core';
-import { sensitivityOptions } from './Filters';
+import type { AddFileSourceResult, SourceKind } from '@vellum/core';
 import { errorMessage } from '../lib/errors';
 import { vellumClient } from '../api/client';
 import { formatBytes } from '../lib/format';
@@ -32,9 +31,7 @@ function savedMessage({ source, workItemId, workItemType }: AddFileSourceResult)
     : `Saved immutable source “${title}”.`;
 }
 
-const emptyDraft = {
-  title: '', sensitivity: 'internal' as SensitivityLabel, why: '', autoEnqueue: true,
-};
+const emptyDraft = { title: '', why: '', autoEnqueue: true };
 
 export const AddSourceModal = React.memo(function AddSourceModal({
   open,
@@ -50,7 +47,7 @@ export const AddSourceModal = React.memo(function AddSourceModal({
   const draft = upload ? fileDraft : noteDraft;
   const updateDraft = (change: Partial<typeof draft>) =>
     (upload ? setFileDraft : setNoteDraft)((prev) => ({ ...prev, ...change }));
-  const { title, sensitivity, why, autoEnqueue } = draft;
+  const { title, why, autoEnqueue } = draft;
   const [kind, setKind] = useState<SourceKind>('note');
   const [origin, setOrigin] = useState('');
   const [content, setContent] = useState('');
@@ -102,13 +99,12 @@ export const AddSourceModal = React.memo(function AddSourceModal({
     setError(null);
     try {
       const result = upload && file
-        ? await vellumClient.uploadFileSource({ spaceId, file, title, sensitivity, why: why.trim(), autoEnqueue })
+        ? await vellumClient.uploadFileSource({ spaceId, file, title, why: why.trim(), autoEnqueue })
         : await vellumClient.addSource({
             spaceId,
             title: title.trim(),
             kind,
             origin: origin.trim() || undefined,
-            sensitivity,
             content: content.trim(),
             why: why.trim(),
             autoEnqueueExtract: autoEnqueue,
@@ -227,7 +223,7 @@ export const AddSourceModal = React.memo(function AddSourceModal({
                 <div ref={alertRef} className="notice-banner notice-banner--ember" role="alert">{issue || error}</div>
               )}
 
-              <div className={upload ? 'source-fields' : 'source-fields source-fields--note'}>
+              <div className="source-fields">
                 <div className="field">
                   <label htmlFor="src-title" className="field__label">{upload ? 'Title (optional)' : 'Title'}</label>
                   <input ref={titleInputRef} id="src-title" className="input" value={title}
@@ -248,14 +244,6 @@ export const AddSourceModal = React.memo(function AddSourceModal({
                     </select>
                   </div>
                 )}
-
-                <div className="field">
-                  <label htmlFor="src-sens" className="field__label">Sensitivity ceiling</label>
-                  <select id="src-sens" className="select" value={sensitivity}
-                    onChange={(e) => updateDraft({ sensitivity: e.target.value as SensitivityLabel })}>
-                    {sensitivityOptions}
-                  </select>
-                </div>
               </div>
 
               {!upload && (

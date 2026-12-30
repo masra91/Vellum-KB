@@ -29,16 +29,16 @@ type Passage = NonNullable<Awaited<ReturnType<SpaceStore['getSourcePassage']>>>;
 
 async function createWorld(storage: 'memory' | 'Azure') {
   const spaceId = randomUUID();
+  const otherSpaceId = randomUUID();
   const owner: PrincipalContext = {
     tenantId: randomUUID(), principalId: 'owner', connectionId: 'owner', displayName: 'Owner',
-    authMethod: 'api_token', allowedSpaces: [spaceId], scopes: ['admin'],
-    maxSensitivity: 'embargoed', trustedDirectAdd: true,
+    authMethod: 'api_token', allowedSpaces: [spaceId, otherSpaceId], scopes: ['admin'],
+    trustedDirectAdd: true,
   };
   const reader: PrincipalContext = {
-    ...owner, connectionId: 'reading-room', scopes: ['read', 'read_sources'], maxSensitivity: 'internal',
+    ...owner, connectionId: 'reading-room', allowedSpaces: [spaceId], scopes: ['read', 'read_sources'],
   };
   const store = storage === 'memory' ? memoryStore() : new AzureSpaceStore(clients);
-  const library = privateSpace(owner, spaceId, 'Field library');
   const records = new Map<string, string>();
   const bearer = randomUUID();
   const otherBearer = randomUUID();
@@ -76,7 +76,7 @@ async function createWorld(storage: 'memory' | 'Azure') {
     return sourceId;
   }
   return {
-    store, reader, spaceId, invoke, id,
+    store, owner, reader, spaceId, otherSpaceId, invoke, id,
     response: undefined as SearchResponse | undefined,
     pages: [] as SearchResponse[],
     rejected: [] as Array<{ error: string }>,
@@ -88,7 +88,10 @@ async function createWorld(storage: 'memory' | 'Azure') {
     graph: undefined as GraphResponse | undefined,
     forged: '',
     cursor: '',
-    init: () => store.upsertSpace(library),
+    async init() {
+      await store.upsertSpace(privateSpace(owner, spaceId, 'Field library'));
+      await store.upsertSpace(privateSpace(owner, otherSpaceId, 'Private library'));
+    },
     async add(title: string, content: string, options: Partial<AddSourceInput> = {}) {
       const { source } = await store.addSource(owner, {
         title, content, spaceId, why, autoEnqueueExtract: false, ...options,
@@ -96,13 +99,13 @@ async function createWorld(storage: 'memory' | 'Azure') {
       records.set(title, source.id);
       return source.id;
     },
-    async commit(sourceId: string, result: CommitWorkInput['result']) {
-      await store.enqueueWork(owner, { spaceId, type: 'custom', inputRefs: [sourceId], why });
-      const lease = await store.claimWork(owner, { spaceId, capabilities: ['custom'] });
+    async commit(sourceId: string, result: CommitWorkInput['result'], space = spaceId) {
+      await store.enqueueWork(owner, { spaceId: space, type: 'custom', inputRefs: [sourceId], why });
+      const lease = await store.claimWork(owner, { spaceId: space, capabilities: ['custom'] });
       expect(lease).not.toBeNull();
       const { workItem } = lease!;
       return store.commitWork(owner, {
-        spaceId, workItemId: workItem.id, leaseToken: workItem.leaseToken!,
+        spaceId: space, workItemId: workItem.id, leaseToken: workItem.leaseToken!,
         expectedBaseSequence: workItem.baseSequence, idempotencyKey: randomUUID(), why, result,
       });
     },
@@ -145,27 +148,34 @@ async function addRoutes(w: World) {
   const station = await w.add('Station log', 'Depart at dusk.');
   const relay = await w.add('Relay log', 'Check in during the watch.');
   const depot = await w.add('Remote log', 'Spare lanterns in the north shed.');
-  const concealed = await w.add('Bridge log', 'Use the west entrance.', { sensitivity: 'confidential' });
-  const first = await w.add('Bypass log', 'Supplies arrive Monday.');
-  const second = await w.add('Spur log', 'Supplies arrive Tuesday.');
   await w.commit(station, {
     entities: [
       node('station', 'Fen Signal Center', station), node('relay', 'Relay', relay), node('depot', 'Depot', depot),
-      node('bypass', 'Bypass', first), node('spur', 'Spur', second),
     ],
     links: [link('station', 'feeds', 'relay', station), link('relay', 'reports to', 'depot', relay)],
   });
-  await w.commit(concealed, { entities: [node('bridge', 'Restricted Bridge', concealed)] });
-  await w.commit(station, { links: [link('station', 'hidden crossing', 'bridge', station), link('relay', 'hidden crossing', 'bridge', station)] });
-  await w.commit(first, { links: [link('bridge', 'leads to', 'bypass', first)] });
-  await w.commit(concealed, { links: [link('relay', 'hidden spur', 'spur', concealed)] });
+  // The other library reuses the same entity IDs, so only the library boundary keeps its routes apart.
+  const spaceId = w.otherSpaceId;
+  const bridge = await w.add('Bridge log', 'Use the west entrance.', { spaceId });
+  const bypass = await w.add('Bypass log', 'Supplies arrive Monday.', { spaceId });
+  const spur = await w.add('Spur log', 'Supplies arrive Tuesday.', { spaceId });
+  await w.commit(bridge, {
+    entities: [
+      node('station', 'Fen Signal Center', bridge), node('relay', 'Relay', bridge),
+      node('bridge', 'Restricted Bridge', bridge), node('bypass', 'Bypass', bypass), node('spur', 'Spur', spur),
+    ],
+    links: [
+      link('station', 'hidden crossing', 'bridge', bridge), link('station', 'hidden crossing', 'relay', bridge),
+      link('bridge', 'leads to', 'bypass', bypass), link('relay', 'hidden spur', 'spur', spur),
+    ],
+  }, spaceId);
 }
 
 describe.each(['memory', 'Azure'] as const)('%s', storage => {
   const world = () => createWorld(storage);
 
   bindFeature<World>(new URL('../../../../specs/behavior/04-search-ranking-and-aliases.feature', import.meta.url), bind => {
-    bind('a library reader can see internal records', w => w.init());
+    bind('a reader can open one library but not the owner\'s other private library', w => w.init());
     bind('a survey report has the matching phrase in its title and body', async w => {
       await w.add('Orchard survey report', 'The orchard survey records green shoots.');
     });
@@ -242,23 +252,23 @@ describe.each(['memory', 'Azure'] as const)('%s', storage => {
       expect(w.response!.hits.map(hit => hit.id)).toEqual([w.id('Station log')]);
       expect(untrustedBody(w.response!.hits[0]!.snippet)).not.toContain(w.response!.query);
     });
-    bind('a confidential entity has an alias and is linked to a public notice', async w => {
-      const notice = await w.add('Public notice', 'Depart at dusk.', { sensitivity: 'shareable' });
-      const memo = await w.add('Private memo', 'The keeper filed a copy.', { sensitivity: 'confidential' });
+    bind('an entity in the other library has an alias and is linked to a notice there', async w => {
+      const notice = await w.add('Harbor notice', 'Depart at dusk.', { spaceId: w.otherSpaceId });
+      const memo = await w.add('Private memo', 'The keeper filed a copy.', { spaceId: w.otherSpaceId });
       await w.commit(memo, { entities: [{
         ...node('private-station', 'Private Station', memo, ['Copper Heron']), derivedFrom: [memo, notice],
-      }] });
+      }] }, w.otherSpaceId);
     });
-    bind('the public notice is absent from the results', async w => {
-      expect((await w.store.search({ ...w.reader, maxSensitivity: 'embargoed' }, w.spaceId, 'Copper Heron',
-        { kinds: ['source'] })).hits.map(hit => hit.id)).toContain(w.id('Public notice'));
+    bind('the other library\'s notice is absent from the results', async w => {
+      expect((await w.store.search(w.owner, w.otherSpaceId, 'Copper Heron',
+        { kinds: ['source'] })).hits.map(hit => hit.id)).toContain(w.id('Harbor notice'));
       expect(w.response).toMatchObject({ hits: [], totalMatched: 0 });
     });
-    bind('three entities share the name Cedar and one is confidential', async w => {
+    bind('three entities share the name Cedar and one is in the other library', async w => {
       const visible = await w.add('Cedar directory', 'Cedar is used by two local groups.');
-      const restricted = await w.add('Cedar memo', 'A third group uses the same name.', { sensitivity: 'confidential' });
+      const restricted = await w.add('Cedar memo', 'A third group uses the same name.', { spaceId: w.otherSpaceId });
       await w.commit(visible, { entities: [node('cedar-hill', 'Cedar', visible), node('cedar-lake', 'Cedar', visible)] });
-      await w.commit(restricted, { entities: [node('cedar-private', 'Cedar', restricted)] });
+      await w.commit(restricted, { entities: [node('cedar-private', 'Cedar', restricted)] }, w.otherSpaceId);
     });
     bind('the reader looks up {name}', async (w, _, name) => {
       w.entity = await w.invoke<EntityLookup>('kb_get_entity', { entityIdOrName: name });
@@ -268,7 +278,7 @@ describe.each(['memory', 'Azure'] as const)('%s', storage => {
       expect(w.entity!.candidates!.map(candidate => candidate.entity.id).sort()).toEqual(['cedar-hill', 'cedar-lake']);
       expect(JSON.stringify(w.entity)).not.toContain('cedar-private');
     });
-    bind('the station has a two-link route to a remote log and two restricted routes to other logs', addRoutes);
+    bind('the station has a two-link route to a remote log and routes to three logs in the other library', addRoutes);
     bind('the reader searches for the station\'s linked sources with ordinary search', async w => {
       w.response = await w.search('FSC', { kinds: ['source'] });
     });
@@ -281,14 +291,14 @@ describe.each(['memory', 'Azure'] as const)('%s', storage => {
     bind('the station log and the remote log are returned', w => {
       expect(w.response!.hits.map(hit => hit.id)).toEqual([w.id('Station log'), w.id('Relay log'), w.id('Remote log')]);
     });
-    bind('the logs behind a restricted entity or a restricted link are absent', async w => {
+    bind('the logs in the other library are absent', async w => {
       const options = { kinds: ['source'], mode: 'hybrid_rrf' } satisfies SearchOptions;
-      const elevated = await w.store.search({ ...w.reader, maxSensitivity: 'embargoed' }, w.spaceId, 'FSC', options);
+      const other = await w.store.search(w.owner, w.otherSpaceId, 'FSC', options);
       for (const title of ['Bridge log', 'Bypass log', 'Spur log']) {
         expect(w.response!.hits.map(hit => hit.id)).not.toContain(w.id(title));
       }
       for (const title of ['Bridge log', 'Bypass log', 'Spur log']) {
-        expect(elevated.hits.map(hit => hit.id)).toContain(w.id(title));
+        expect(other.hits.map(hit => hit.id)).toContain(w.id(title));
       }
     });
     bind('three notes match {query}', async (w, _, query) => {
@@ -344,7 +354,7 @@ describe.each(['memory', 'Azure'] as const)('%s', storage => {
   });
 
   bindFeature<World>(new URL('../../../../specs/behavior/05-citations-evidence-and-graph.feature', import.meta.url), bind => {
-    bind('a library reader can see internal records', w => w.init());
+    bind('a reader can open one library but not the owner\'s other private library', w => w.init());
     bind('an accessible station log records {quote}', async (w, _, text) => {
       await w.add('Station log', text);
     });
@@ -362,12 +372,12 @@ describe.each(['memory', 'Azure'] as const)('%s', storage => {
       expect(w.citations).toMatchObject([{ valid, quoteMatched: valid, sourceExists: true }]);
       expect(w.citations[0]!.reason).toBe(valid ? undefined : 'Quote mismatch');
     });
-    bind('a confidential log records {quote}', async (w, _, text) => {
-      await w.add('Confidential log', text, { sensitivity: 'confidential' });
+    bind('a log in the other library records {quote}', async (w, _, text) => {
+      await w.add('Private log', text, { spaceId: w.otherSpaceId });
     });
-    bind('the reader verifies the same quote against the confidential log and a missing log', async w => {
+    bind('the reader verifies the same quote against that log and a missing log', async w => {
       const { results } = await w.invoke<{ results: CitationCheckResult[] }>('kb_check_citations', {
-        citations: [w.id('Confidential log'), randomUUID()].map(sourceId => ({ sourceId, quote })),
+        citations: [w.id('Private log'), randomUUID()].map(sourceId => ({ sourceId, quote })),
       });
       w.citations = results;
     });
@@ -476,16 +486,16 @@ describe.each(['memory', 'Azure'] as const)('%s', storage => {
     bind('the log\'s embedded instruction is inside the excerpt\'s untrusted-data boundaries', w => {
       expect(untrustedBody(w.passage!.passage)).toContain(instruction + '\n--- SOURCE END ---');
     });
-    bind('a visible relay has incoming and outgoing connections and two restricted connections', addRoutes);
+    bind('a relay has incoming and outgoing connections and more connections in the other library', addRoutes);
     bind('the reader looks up {name}', async (w, _, name) => {
       w.entity = await w.invoke<EntityLookup>('kb_get_entity', { entityIdOrName: name });
     });
-    bind('the relay has its two visible typed relationships', w => {
+    bind('the relay has its two typed relationships', w => {
       expect(w.entity!.entity.id).toBe('relay');
       expect(w.entity!.links.map(edge => [edge.fromEntityId, edge.relation, edge.toEntityId]).sort())
         .toEqual([['relay', 'reports to', 'depot'], ['station', 'feeds', 'relay']]);
     });
-    bind('the restricted node and links are absent from the response', w => {
+    bind('the other library\'s node and links are absent from the response', w => {
       const payload = JSON.stringify([w.entity, w.connections, w.graph]);
       for (const restricted of ['Restricted Bridge', '"bridge"', 'hidden crossing', 'hidden spur', 'leads to']) {
         expect(payload).not.toContain(restricted);
@@ -509,8 +519,8 @@ describe.each(['memory', 'Azure'] as const)('%s', storage => {
       ]);
     });
     bind('the reader opens the library graph', async w => { w.graph = await w.readGraph(); });
-    bind('the graph contains the visible station, relay and depot with their visible typed relationships', w => {
-      expect(w.graph!.nodes.map(item => item.id).sort()).toEqual(['bypass', 'depot', 'relay', 'spur', 'station']);
+    bind('the graph contains the station, relay and depot with their typed relationships', w => {
+      expect(w.graph!.nodes.map(item => item.id).sort()).toEqual(['depot', 'relay', 'station']);
       expect(w.graph!.edges.map(edge => [edge.from, edge.relation, edge.to]).sort())
         .toEqual([['relay', 'reports to', 'depot'], ['station', 'feeds', 'relay']]);
     });

@@ -43,7 +43,7 @@ import { SignInView } from './views/SignInView';
 import { SourcesView } from './views/SourcesView';
 
 async function readSpace(spaceId: string, signal: AbortSignal) {
-  const [overview, graph, { sources, withheldCount }, { entities }, { claims }, reviews, queue, auditResult] =
+  const [overview, graph, { sources }, { entities }, { claims }, reviews, queue, auditResult] =
     await Promise.all([
       vellumClient.getOverview(spaceId, signal),
       vellumClient.getGraph(spaceId, signal),
@@ -59,7 +59,7 @@ async function readSpace(spaceId: string, signal: AbortSignal) {
   for (const review of reviews) {
     (review.status === 'open' ? openReviews : resolvedReviews).push(review);
   }
-  return { spaceId, overview, graph, sources, withheldCount, entities, claims, openReviews, resolvedReviews, queue, auditResult };
+  return { spaceId, overview, graph, sources, entities, claims, openReviews, resolvedReviews, queue, auditResult };
 }
 
 const NAV_ITEMS = [
@@ -676,7 +676,6 @@ export const App: React.FC = () => {
               {view === 'sources' && (
                 <SourcesView
                   sources={bundle.sources}
-                  withheldCount={bundle.withheldCount}
                   onOpenSource={setReaderSourceId}
                   onOpenAddSource={openAddSource}
                 />
@@ -728,8 +727,7 @@ export const App: React.FC = () => {
       />
 
       {creatingSpace && principal && (
-        <CreateSpaceModal key={sessionGen} maxSensitivity={principal.maxSensitivity}
-          onClose={() => setCreateSpaceOpen(false)} onSuccess={onSpaceCreated} />
+        <CreateSpaceModal key={sessionGen} onClose={() => setCreateSpaceOpen(false)} onSuccess={onSpaceCreated} />
       )}
 
       <AddSourceModal

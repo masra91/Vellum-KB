@@ -134,7 +134,6 @@ async function sourceJourney(page, url) {
   };
   for (const [id, value] of Object.entries(fields)) await modal.locator('#' + id).fill(value);
   await modal.getByLabel('Source kind').selectOption('document');
-  await modal.getByLabel('Sensitivity ceiling').selectOption('shareable');
   const save = button(modal, 'Save immutable source');
   const deny = (route) => route.request().method() === 'POST'
     ? route.fulfill({ status: 403, json: { error: 'Draft permission denied' } })
@@ -148,7 +147,6 @@ async function sourceJourney(page, url) {
     await expect(page.locator('.source-card').filter({ hasText: title })).toHaveCount(0);
     for (const [id, value] of Object.entries(fields)) await expect(modal.locator('#' + id)).toHaveValue(value);
     await expect(modal.getByLabel('Source kind')).toHaveValue('document');
-    await expect(modal.getByLabel('Sensitivity ceiling')).toHaveValue('shareable');
   } finally {
     await page.unroute(url + sourcePath, deny);
   }

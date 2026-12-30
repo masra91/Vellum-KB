@@ -50,14 +50,13 @@ const ownerPrincipal: PrincipalContext = {
   connectionId: 'conn_owner',
   allowedSpaces: ['*'],
   scopes: [...ALL_CONNECTION_SCOPES],
-  maxSensitivity: 'embargoed',
   trustedDirectAdd: true,
 };
 
 const readerPrincipal: PrincipalContext = {
   tenantId: TENANT_ID, principalId: 'principal_reader', displayName: 'Read-Only Agent', authMethod: 'api_token',
   connectionId: 'conn_reader', allowedSpaces: [SPACE_MAIN], scopes: ['read'],
-  maxSensitivity: 'internal', trustedDirectAdd: false,
+  trustedDirectAdd: false,
 };
 const workerPrincipal: PrincipalContext = {
   ...readerPrincipal, principalId: 'principal_worker', displayName: 'Queue Worker Agent',
@@ -149,8 +148,8 @@ describe('@vellum/mcp-server live HTTP integration', () => {
   beforeAll(async () => {
     const now = '2026-12-25T10:00:00.000Z';
 
-    const member = ({ principalId, maxSensitivity }: PrincipalContext, role: 'owner' | 'reader' | 'worker') =>
-      ({ principalId, role, maxSensitivity, addedAt: now, addedBy: ownerPrincipal.principalId });
+    const member = ({ principalId }: PrincipalContext, role: 'owner' | 'reader' | 'worker') =>
+      ({ principalId, role, addedAt: now, addedBy: ownerPrincipal.principalId });
     const owner = member(ownerPrincipal, 'owner');
     const space = {
       tenantId: TENANT_ID, ownerId: ownerPrincipal.principalId, visibility: 'private' as const,
@@ -158,11 +157,11 @@ describe('@vellum/mcp-server live HTTP integration', () => {
     };
     const main = new Partition({
       ...space, spaceId: SPACE_MAIN, name: 'Main Research Vault', description: 'Primary test space',
-      defaultSensitivity: 'internal', members: [owner, member(readerPrincipal, 'reader'), member(workerPrincipal, 'worker')],
+      members: [owner, member(readerPrincipal, 'reader'), member(workerPrincipal, 'worker')],
       headSequence: 1, indexSequence: 1,
     });
     const journal = new Partition({
-      ...space, spaceId: SPACE_PRIVATE, name: 'Private Journal', defaultSensitivity: 'confidential',
+      ...space, spaceId: SPACE_PRIVATE, name: 'Private Journal',
       members: [owner], headSequence: 0, indexSequence: 0,
     });
 
@@ -171,7 +170,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
     main.saveSource({
       source: {
         ...seed, id: 'src_seed_1', title: 'Architecture Note', kind: 'note', origin: 'seed',
-        sensitivity: 'internal', status: 'accepted', authoredByAgent: false,
+        status: 'accepted', authoredByAgent: false,
         addedBy: ownerPrincipal.principalId, connectionId: ownerPrincipal.connectionId,
         contentHash: 'abc123', byteLength: 74, blobRef: 'blobs/src_seed_1.txt', preview: rawContent,
       },
@@ -179,7 +178,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
     });
 
     const reviewed = {
-      ...seed, updatedAt: now, sensitivity: 'internal' as const, reviewState: 'reviewed' as const,
+      ...seed, updatedAt: now, reviewState: 'reviewed' as const,
       derivedFrom: ['src_seed_1'],
     };
     main.saveEntity({
@@ -997,13 +996,13 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       for (const spaceId of [...Object.keys(TIERS), 'space_new']) {
         await rbacStore.upsertSpace({
           tenantId: TENANT_ID, spaceId, name: spaceId, ownerId: ownerPrincipal.principalId, visibility: 'private',
-          defaultSensitivity: 'internal', headSequence: 0, indexSequence: 0, createdAt: now, updatedAt: now,
-          members: [{ principalId: ownerPrincipal.principalId, role: 'owner', maxSensitivity: 'embargoed', addedAt: now, addedBy: 'x' }],
+          headSequence: 0, indexSequence: 0, createdAt: now, updatedAt: now,
+          members: [{ principalId: ownerPrincipal.principalId, role: 'owner', addedAt: now, addedBy: 'x' }],
         });
       }
       const spacePermissions: Record<string, SpacePermission> = TIERS;
       agent = {
-        ...ownerPrincipal, connectionId: 'conn_agent', maxSensitivity: 'internal', trustedDirectAdd: false, spacePermissions,
+        ...ownerPrincipal, connectionId: 'conn_agent', trustedDirectAdd: false, spacePermissions,
         allowedSpaces: allowedSpacesFromPermissions(spacePermissions), scopes: unionScopesFromPermissions(spacePermissions),
       };
       rbac = await startVellumServer({

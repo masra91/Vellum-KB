@@ -7,7 +7,6 @@ import type {
   AuditQueryResult,
   ClaimWorkResult,
   CommitWorkResult,
-  SensitivityLabel,
   WorkItem,
 } from '@vellum/core';
 import { createVellumMcpServer, VELLUM_MCP_TOOL_NAMES, type VellumMcpToolName } from '../index.js';
@@ -269,8 +268,8 @@ it.each(['beta', 'annex'] as const)('keeps all 23 tools isolated from real %s re
   const started = await invoke('alpha', 'kb_start');
   expect(started).toMatchObject({ spaces: [{ spaceId, openWorkByType: {}, openReviewCount: 0 }] });
   expect(JSON.stringify(started)).not.toMatch(/annex|t_beta|Orchid/);
-  expect(await invoke('alpha', 'kb_search', { query: 'survey' })).toMatchObject({ hits: [], withheldCount: 0 });
-  expect(await invoke('alpha', 'kb_evidence', { query: 'survey' })).toMatchObject({ claims: [], withheldCount: 0 });
+  expect(await invoke('alpha', 'kb_search', { query: 'survey' })).toMatchObject({ hits: [] });
+  expect(await invoke('alpha', 'kb_evidence', { query: 'survey' })).toMatchObject({ claims: [] });
   expect(await invoke('alpha', 'kb_list_changes', { since })).toMatchObject({ sources: [], claims: [], entities: [] });
   expect(await invoke('alpha', 'kb_list_reviews')).toMatchObject({ reviews: [] });
   expect(await invoke('alpha', 'queue_status')).toMatchObject({ items: [], stats: { leased: 0, queued: 0, deadLetter: 0 } });
@@ -306,51 +305,37 @@ it.each(['beta', 'annex'] as const)('keeps all 23 tools isolated from real %s re
   expect((await store.queryAudit(foreign, { spaceId: target })).entries.every((e) => e.outcome === 'ok')).toBe(true);
 });
 
-it.each(['shareable', 'internal'] as const)('filters all recall and fenced work for %s clearance', async (actor) => {
+it('keeps all recall and fenced work inside the caller\'s space', async () => {
   const lab = await startLab();
-  const records = [];
-  const labels = ['shareable', 'internal', 'confidential', 'private-opinion', 'embargoed', 'future-label'];
-  const allowed = actor === 'shareable' ? 1 : 2;
-  for (const [i, label] of labels.entries()) {
-    // A historical label not in the current enum must still be classified conservatively.
-    records.push(await seedSurvey(lab.store, principals.alpha, 'Marker' + i, label as SensitivityLabel));
-  }
-  const hidden = records.slice(allowed);
   const { invoke } = lab;
-  const check = (data: unknown) => {
-    const serialized = JSON.stringify(data);
-    for (let i = allowed; i < labels.length; i++) expect(serialized.includes('Marker' + i)).toBe(false);
-  };
+  const records = [];
+  for (const marker of ['Maple', 'Willow']) records.push(await seedSurvey(lab.store, principals.alpha, marker));
+  const foreign = await seedSurvey(lab.store, principals.beta, 'Orchid');
+  const check = (data: unknown) => expect(JSON.stringify(data)).not.toContain('Orchid');
+  // Another connection of the same member sees the same records.
+  const actor = 'otherAgent';
   const search = await invoke(actor, 'kb_search', { query: 'Survey', limit: 1 });
-  expect(search).toMatchObject({ withheldCount: hidden.length * 4, hits: [expect.anything()] });
+  expect(search).toMatchObject({ totalMatched: 8, hits: [expect.anything()] });
   const evidence = await invoke(actor, 'kb_evidence', { query: 'Survey', limit: 1 });
-  expect(evidence).toMatchObject({ withheldCount: hidden.length, claims: [expect.anything()] });
-  check(search);
-  check(evidence);
-  const changes = await invoke<{ sources: unknown[]; entities: unknown[]; claims: unknown[] }>(
-    actor, 'kb_list_changes', { since },
-  );
-  expect(changes.sources).toHaveLength(allowed);
-  expect(changes.entities).toHaveLength(allowed * 2);
-  expect(changes.claims).toHaveLength(allowed);
-  check(changes);
-  check(await invoke(actor, 'audit_query'));
-  check(await invoke(actor, 'kb_list_reviews'));
-  check(await invoke(actor, 'queue_status'));
+  expect(evidence).toMatchObject({ claims: [expect.anything()] });
+  const changes = await invoke<{ sources: unknown[]; entities: unknown[]; claims: unknown[] }>(actor, 'kb_list_changes', { since });
+  expect([changes.sources.length, changes.entities.length, changes.claims.length]).toEqual([2, 4, 2]);
+  for (const data of [search, evidence, changes]) check(data);
+  for (const tool of ['audit_query', 'kb_list_reviews', 'queue_status'] as const) check(await invoke(actor, tool));
 
-  for (const row of hidden) {
-    expect(await invoke(actor, 'kb_get_entity', { entityIdOrName: row.entityId })).toMatchObject({ found: false });
-    expect(await invoke(actor, 'kb_get_connections', { entityId: row.entityId })).toEqual({ incoming: [], outgoing: [] });
-    expect(await invoke(actor, 'kb_get_source_passage', { sourceId: row.sourceId, why }))
-      .toMatchObject({ found: false, passage: null });
-    const citation = { sourceId: row.sourceId, quote: 'Survey', entityId: row.entityId, claimId: row.claimId };
-    expect(await invoke(actor, 'kb_check_citations', { citations: [citation] })).toMatchObject({
-      allValid: false, results: [{ quoteMatched: false, sourceExists: false, entityExists: false, claimExists: false }],
-    });
-    expect(await invoke(actor, 'audit_query', { subjectId: row.sourceId })).toMatchObject({ totalMatched: 0 });
-  }
+  expect(await invoke(actor, 'kb_get_entity', { entityIdOrName: foreign.entityId })).toMatchObject({ found: false });
+  expect(await invoke(actor, 'kb_get_connections', { entityId: foreign.entityId })).toEqual({ incoming: [], outgoing: [] });
+  expect(await invoke(actor, 'kb_get_source_passage', { sourceId: foreign.sourceId, why })).toMatchObject({ found: false, passage: null });
+  const citation = { sourceId: foreign.sourceId, quote: 'Survey', entityId: foreign.entityId, claimId: foreign.claimId };
+  expect(await invoke(actor, 'kb_check_citations', { citations: [citation] })).toMatchObject({
+    allValid: false, results: [{ quoteMatched: false, sourceExists: false, entityExists: false, claimExists: false }],
+  });
+  // The failed passage read is the only entry about the foreign source. It names no contents.
+  const audit = await invoke<{ entries: Array<{ action: string; outcome: string }> }>(actor, 'audit_query', { subjectId: foreign.sourceId });
+  expect(audit.entries.map(entry => entry.action)).toEqual(['kb.source.read_passage']);
+
   const seen = [];
-  for (let i = 0; i < allowed; i++) {
+  for (const _ of records) {
     const claimed = await invoke<ClaimWorkResult>(actor, 'queue_claim', { capabilities: ['custom'] });
     check(claimed);
     expect(claimed.sources).toHaveLength(1);
@@ -358,7 +343,16 @@ it.each(['shareable', 'internal'] as const)('filters all recall and fenced work 
     expect(claimed.sources[0]!.fencedContent).toContain('SOURCE END');
     seen.push(claimed.sources[0]!.id);
   }
-  expect(seen.sort()).toEqual(records.slice(0, allowed).map((r) => r.sourceId).sort());
+  expect(seen.sort()).toEqual(records.map(row => row.sourceId).sort());
   expect(await invoke(actor, 'queue_claim')).toMatchObject({ claimed: false });
-  expect((await lab.store.getQueueStats(principals.alpha, spaceId)).queued).toBe(hidden.length);
+  expect((await lab.store.getQueueStats(principals.beta, spaceId)).queued).toBe(1);
+});
+it.each(['kb_add_source', 'kb_add_file_source'] as const)('%s refuses a retired label instead of ignoring it', async name => {
+  const lab = await startLab();
+  const input = name === 'kb_add_source' ? { title: 'Note', content: 'Note', why }
+    : { filename: 'note.txt', mimeType: 'text/plain', contentBase64: 'Tm90ZQ==', why };
+  // Silently dropping the label would let a caller believe that the source is protected.
+  const refused = await lab.rpc('alpha', name, { ...input, sensitivity: 'confidential' });
+  expect(await refused.text()).toContain('Remove unrecognized fields');
+  expect((await lab.store.listSources(principals.alpha, spaceId)).sources).toEqual([]);
 });

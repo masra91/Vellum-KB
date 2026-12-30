@@ -1,5 +1,4 @@
 import type { CreateSpaceInput, PrincipalContext, SpaceRecord } from './contracts.js';
-import { canPrincipalReadSensitivity, isSensitivityLabel } from './sensitivity.js';
 
 export const SPACE_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
@@ -32,17 +31,12 @@ export function newSpaceRecord(principal: PrincipalContext, input: CreateSpaceIn
   }
   const visibility = input.visibility === undefined ? 'private' : input.visibility;
   if (visibility !== 'private' && visibility !== 'shared') throw new SpaceCreationError(400, 'Invalid visibility');
-  const defaultSensitivity = input.defaultSensitivity === undefined ? 'internal' : input.defaultSensitivity;
-  if (!isSensitivityLabel(defaultSensitivity)) throw new SpaceCreationError(400, 'Invalid default sensitivity');
-  if (!canPrincipalReadSensitivity(principal, defaultSensitivity)) {
-    throw new SpaceCreationError(403, 'Default sensitivity exceeds your sensitivity ceiling');
-  }
 
-  const { tenantId, principalId, maxSensitivity } = principal;
+  const { tenantId, principalId } = principal;
   return {
     tenantId, spaceId, name, description: description?.trim(), ownerId: principalId,
-    visibility, defaultSensitivity,
-    members: [{ principalId, role: 'owner', maxSensitivity, addedAt: now, addedBy: principalId }],
+    visibility,
+    members: [{ principalId, role: 'owner', addedAt: now, addedBy: principalId }],
     headSequence: 0, indexSequence: 0, createdAt: now, updatedAt: now,
   };
 }

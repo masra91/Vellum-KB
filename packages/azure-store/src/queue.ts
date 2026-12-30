@@ -13,7 +13,7 @@ import type {
   WorkItemStatus,
   WorkCommitExtractedTextInput,
 } from '@vellum/core/contracts';
-import { check, compactPages, digest, id, immutable, rank, segment, Tx } from './storage.js';
+import { check, compactPages, digest, id, immutable, segment, Tx } from './storage.js';
 import { MAX_FILE_BYTES } from './fileExtraction.js';
 
 // Idle queues need no knowledge rows. For one distinct reference, check both
@@ -33,7 +33,7 @@ export function stats(tx: Tx): QueueStats {
   return queueStats(tx.spaceId, tx.all('work'));
 }
 /**
- * Returns the identical open job instead, if the caller can see one. Load all work
+ * Returns the identical open job instead, if there is one. Load all work
  * first unless the inputs are new. The head's etag rejects the write if another
  * request changed the queue after that read, and the retry then finds its job.
  */
@@ -58,10 +58,7 @@ export function makeWork(
     tx.require(source ? 'source' : 'entity', ref);
   }
   const existing = findOpenWork(input, open);
-  if (existing) {
-    tx.require('work', existing.id);
-    return { item: existing, alreadyOpen: true };
-  }
+  if (existing) return { item: existing, alreadyOpen: true };
   const item = queuedWork(input, tx.head, tx.actor.principalId, depth, maxAttempts, tx.now, id);
   tx.put('work', item.id, item);
   return { item };
@@ -95,7 +92,6 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
       // Bound cleanup per claim to leave room for the lease and its audit in the EGT.
       if (expired >= 20) continue;
       expired++;
-      const level = tx.level;
       tx.require('work', w.id);
       w.errors.push({
         attempt: w.attempt,
@@ -121,7 +117,6 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
         serverSeen: { expiredWorkItemId: w.id, attempt: w.attempt },
         outcome: 'ok',
       });
-      tx.level = level;
       continue;
     }
     tx.require('work', w.id);
@@ -133,7 +128,6 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
         sources.push({
           id: s.id,
           title: s.title,
-          sensitivity: s.sensitivity,
           fencedContent: fenceUntrustedSource(await tx.raw(s), s.id),
         });
     }
@@ -321,7 +315,6 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     c.contradictsClaimIds?.forEach((i) => tx.require('claim', i));
   }
   for (const v of [...links, ...reviews]) v.sourceIds.forEach(source);
-  // Propagate the strictest input classification to every generated record.
   const fresh = new Set<string>();
   const conflictingIds: string[] = [];
   const ids = entities.map((e) => {
@@ -363,13 +356,13 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     const i = ids[n]!;
     const previous = tx.get('entity', i);
     confidence(e.confidence);
-    tx.put('entity', i, committedEntity(e, previous, { tenantId, spaceId, id: i, sensitivity: tx.level, updatedAt: now }));
+    tx.put('entity', i, committedEntity(e, previous, { tenantId, spaceId, id: i, updatedAt: now }));
   });
   const raisedReviewIds = reviews.map((r) => review(tx, r, w.id));
   const savedClaimIds = claims.map((c) => {
     const i = id();
     confidence(c.confidence);
-    const stamp = { tenantId, spaceId, id: i, sensitivity: tx.level, updatedAt: now };
+    const stamp = { tenantId, spaceId, id: i, updatedAt: now };
     const claim = committedClaim(c, stamp, w.id, tx.actor.connectionId);
     tx.put('claim', i, claim);
     if (c.contradictsClaimIds?.length)
@@ -406,9 +399,6 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     });
     return i;
   });
-  // Mixed-sensitivity work must not project restricted data onto a lower-classified source.
-  // Check before follow-ups: matching an open job with a higher label puts none of it in the text.
-  if (updated) check(rank(tx.level) <= rank(updated.sensitivity), 'Access denied');
   const outcome: WorkItemStatus = raisedReviewIds.length ? 'needs_review' : 'done';
   // This job's row still says leased. Match follow-ups against the status it is about to have.
   const open = followUpWork.length
@@ -430,7 +420,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     // Keep the canonical path free until the EGT wins. A stale lease or
     // concurrent loser must never pin its own bytes at sources/<id>/text.txt.
     const textHash = digest(extractedText.text);
-    tx.put('source', updated.id, updated, updated.sensitivity, { textHash, textStage: staged });
+    tx.put('source', updated.id, updated, { textHash, textStage: staged });
     tx.subjects.sourceId = updated.id;
     const auditId = newUlid();
     tx.put('audit', auditId, {

@@ -12,7 +12,7 @@ import {
 import { z } from 'zod';
 import {
   AuditActionSchema, ChangeKindSchema,
-  ReviewStatusSchema, SearchKindSchema, SensitivitySchema, SourceKindSchema,
+  ReviewStatusSchema, SearchKindSchema, SourceKindSchema,
   WorkItemStatusSchema, hasReservedKey, idempotencyKey, nonBlank, passageQuerySchema,
   reviewFields, sourceFields, sourceTitle, timestamp, whySchema,
 } from './validation.js';
@@ -64,7 +64,6 @@ const DirectiveKindSchema = z.enum([
   'consolidation',
   'contradiction',
   'guidance',
-  'sensitivity_override',
 ]);
 const ReviewKindSchema = z.enum([
   'entity_merge',
@@ -427,7 +426,7 @@ const tools = [
         ...fileRefAudit(p, spaceId, why ?? 'Request scoped file upload'),
         subjectIds: {},
         outcome: 'ok',
-        serverSeen: { kind: 'upload', maxBytes, expiresAt, maxSensitivity: p.maxSensitivity },
+        serverSeen: { kind: 'upload', maxBytes, expiresAt },
       });
       return {
         uploadUrl: spaceUrl(spaceId) + '/files',
@@ -501,7 +500,6 @@ const tools = [
       title: sourceTitle().optional(),
       origin: z.string().optional().describe('Say where the file came from, such as its original URL.'),
       kind: SourceKindSchema.optional().describe('Choose the category that best describes the file source.'),
-      sensitivity: SensitivitySchema.optional().describe('Choose the sensitivity label for the file source.'),
       authoredByAgent: z.boolean().optional().describe('Set this to true if an agent authored the file.'),
       idempotencyKey: idempotencyKey().optional(),
       autoEnqueue: z.boolean().optional().describe('Set this to true to queue extraction after upload.'),

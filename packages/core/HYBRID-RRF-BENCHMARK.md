@@ -1,5 +1,7 @@
 # Local hybrid search benchmark
 
+> These figures predate the removal of sensitivity labels. The five isolation cases that used labels inside the main space now use a sibling space or another tenant, so the corpus hashes below differ from current runs. The current hashes are in `packages/eval/baselines/`.
+
 **Keep `hybrid_rrf` opt-in.** At both scales, raw multi-hop Recall@10 rose from **37.5% to 92.5%**. Overall Recall@5 and Recall@10 rose from **93.056% to 99.167%**. First-hit quality was unchanged. At 5,000 documents the paired run added 0.229 ms at p50 and 0.413 ms at p95. The benefit here is finding additional supporting documents for a named entity.
 
 ## Reproduce
@@ -110,7 +112,7 @@ Omitting `mode` or specifying `lexical` keeps the previous behavior. Core also e
 4. **Local fallback, weight 0.75.** On a two-to-eight-term miss with no resolved entity or full match, shortlist up to 64 rows per FTS index using literal and prefix anchors. Retain the qualifier for generic attributes such as “number”. Rank the visible pool by exact term support weighted by `1 + ln((N + 1) / (df + 1))` and discounted character-bigram Dice similarity in the title and body prefix. A reworded interior term can be missing when both ends match. This handles spelling and partial wording overlap. The suite already had successful partial paraphrases, so the measured gain comes from graph coverage.
 5. **Fusion and confidence.** Sum `weight / (60 + oneBasedRank)` over lists by kind and ID. The graph weight puts a first uncorroborated neighbor just below the first single-list lexical hit. Stable sorting respects requested recency and demotes explicit supersession. `currentOnly`, date, kind and visibility filters run before paging. Cursors cannot cross modes. RRF orders results while the public `rank` retains BM25 (zero without MATCH). New graph or fuzzy leads are partial, use full-document literal term coverage, score at most 0.5 and cannot create strong evidence. All hybrid snippet kinds use source-specific collision-resistant fences.
 
-Both adapters scope the candidate set to one tenant and space. Traversal requires source-read authority, visible endpoints, readable accepted provenance and an independently authorized link. Core checks `op.visible`. Azure persists the Table link label separately because `LinkRecord` carries no sensitivity field. New snapshots include compact edges and a source-label lookup. A delta shadows the old row even if the replacement is restricted. Older snapshots fall back to partition-scoped Table reads for link and source metadata until a rebuild. This costs extra I/O. See the [core](src/hybridRrf.test.ts) and [Azurite](../azure-store/test/hybridRrf.test.ts) adversarial tests.
+Both adapters scope the candidate set to one tenant and space. Traversal requires source-read authority, endpoints in the same space and accepted provenance. New Azure snapshots include compact edges and a lookup of searchable sources. A delta shadows the old row even if the replacement is not searchable. Older snapshots fall back to partition-scoped Table reads for link and source metadata until a rebuild. This costs extra I/O. See the [core](src/hybridRrf.test.ts) and [Azurite](../azure-store/test/hybridRrf.test.ts) adversarial tests.
 
 ## Interpretation and limits
 

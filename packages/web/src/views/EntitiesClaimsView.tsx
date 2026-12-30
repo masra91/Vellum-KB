@@ -8,7 +8,7 @@ import { TabList } from '../components/TabList';
 import type { ClaimRecord, ClaimStatus, EntityRecord, SourceRecord } from '@vellum/core';
 import { ENTITY_KINDS } from '../lib/format';
 import { IconArrowRight } from '../components/Icons';
-import { ClaimPills, ConfidenceMeter, EntityPills, EntityTags, SensitivityPill } from '../components/Pills';
+import { ClaimPills, ConfidenceMeter, EntityPills, EntityTags } from '../components/Pills';
 
 const kindLabels = { all: 'All kinds', ...Object.fromEntries(ENTITY_KINDS.map((kind) => [kind, kind])) };
 
@@ -182,7 +182,6 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
                 <div className="split-row wrap">
                   <div className="chip-group">
                     <ClaimPills claim={claim} />
-                    <SensitivityPill value={claim.sensitivity} />
                     <ConfidenceMeter value={claim.confidence} />
                   </div>
                   {subject && (

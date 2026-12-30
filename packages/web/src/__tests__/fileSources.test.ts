@@ -10,7 +10,7 @@ import { fileBadge, fileProblem, isFileSource, isRasterImage } from '../lib/sour
 
 const spaceId = 'personal-lab';
 const why = 'Record the signal survey for the commissioning log.';
-const input = { spaceId, sensitivity: 'confidential' as const, why };
+const input = { spaceId, why };
 const original = (name: string) => readFileSync(new URL('../data/files/' + name, import.meta.url));
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
@@ -75,7 +75,7 @@ describe('Standalone study originals', () => {
     expect(result.workItemType).toBe('extract_text');
     expect(source).toMatchObject({
       title: file.name, extractionStatus: 'needs_ocr', extractionMethod: 'none',
-      sensitivity: input.sensitivity, byteLength: file.size, contentHash: digest(bytes),
+      byteLength: file.size, contentHash: digest(bytes),
     });
     expect((await client.getSource(spaceId, source.id))?.rawContent).toBe('');
     expect((await client.getQueue(spaceId)).items[0]).toMatchObject({

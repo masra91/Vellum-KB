@@ -48,22 +48,22 @@ async function library(storage: string) {
   const now = new Date().toISOString();
   const members: SpaceRecord['members'] = [];
   const people = new Map<string, Omit<PrincipalContext, 'authMethod'>>();
-  function person(connectionId: string, role: SpaceRole, scopes: PrincipalContext['scopes'],
-    maxSensitivity: PrincipalContext['maxSensitivity'] = 'internal', principalId = connectionId) {
-    if (!members.some(member => member.principalId === principalId)) {
-      members.push({ principalId, role, maxSensitivity, addedAt: now, addedBy: 'owner' });
+  function person(connectionId: string, role: SpaceRole | null, scopes: PrincipalContext['scopes'],
+    principalId = connectionId) {
+    if (role && !members.some(member => member.principalId === principalId)) {
+      members.push({ principalId, role, addedAt: now, addedBy: 'owner' });
     }
     people.set(connectionId, {
       tenantId, principalId, connectionId, displayName: connectionId, allowedSpaces: [spaceId],
-      scopes, maxSensitivity, trustedDirectAdd: connectionId === 'owner',
+      scopes, trustedDirectAdd: connectionId === 'owner',
     });
   }
   person('owner', 'owner', [
     'read', 'read_sources', 'add_source', 'suggest', 'queue_admin', 'queue_read', 'review_decide',
-  ], 'embargoed');
-  person('limited-reviewer', 'owner', ['read', 'review_decide'], 'internal', 'owner');
-  for (const worker of workers) person(worker, 'worker', ['queue_work', 'read', 'read_sources'], 'confidential');
-  person('limited-worker', 'worker', ['queue_work']);
+  ]);
+  for (const worker of workers) person(worker, 'worker', ['queue_work', 'read', 'read_sources']);
+  // Someone who may use this deployment, with every scope the scenarios need, but who is not a member of the library.
+  person('outsider', null, ['read', 'read_sources', 'suggest', 'queue_read', 'queue_work', 'review_decide']);
   person('collaborator', 'editor', ['read', 'suggest']);
   person('reader', 'reader', ['read', 'read_sources']);
   // Browser sessions and OAuth grants carry queue scopes wider than these roles.
@@ -78,10 +78,10 @@ async function library(storage: string) {
   person('queue-only-owner', 'owner', ['queue_work']);
   const space: SpaceRecord = {
     tenantId, spaceId, name: 'Survey library', ownerId: 'owner', visibility: 'private',
-    defaultSensitivity: 'internal', createdAt: now, updatedAt: now, headSequence: 0, indexSequence: 0, members,
+    createdAt: now, updatedAt: now, headSequence: 0, indexSequence: 0, members,
   };
   await store.upsertSpace(space);
-  const api = bearerApi(store, clients.tokens, space, members.map(m => m.principalId), 30);
+  const api = bearerApi(store, clients.tokens, space, [...people.values()].map(p => p.principalId), 30);
   function principal(actor: string) {
     const p = people.get(actor);
     if (!p) throw Error('Unknown actor ' + actor);
@@ -107,8 +107,8 @@ async function library(storage: string) {
   async function request(path: string, init: RequestInit = {}, actor = 'owner') {
     return api.request(principal(actor), path, init);
   }
-  function addSource(content: string, sensitivity: 'internal' | 'confidential' = 'internal') {
-    return request('/sources', post({ title: 'Survey notes', content, sensitivity, why, autoEnqueueExtract: false }))
+  function addSource(content: string) {
+    return request('/sources', post({ title: 'Survey notes', content, why, autoEnqueueExtract: false }))
       .then(response => json<AddSourceResult>(response, 201));
   }
   async function enqueue(inputRefs: string[] = [], maxAttempts = 3, payload = {}) {
@@ -433,25 +433,28 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
   bind('the original download still matches the upload', w => checkOriginal(w, 'owner'));
   bind('the worker reports an unrecoverable OCR failure', w => fail(w, 'Scan cannot be transcribed', false));
 
-  bind('the owner queues work for a confidential source', async w => {
-    w.source = await w.library.addSource(sourceText, 'confidential');
+  bind('the owner queues work for a source', async w => {
+    w.source = await w.library.addSource(sourceText);
     await enqueue(w, 3, [w.source.source.id]);
   });
-  bind('workers with lower clearance see no work to list or claim', async w => {
-    expect(await w.library.queue('limited-worker')).toMatchObject({ stats: { queued: 0 }, items: [] });
-    expect(await w.library.claim('limited-worker')).toBeNull();
+  bind('a worker outside the library cannot list or claim the work', async w => {
+    const listed = await w.library.request('/queue', {}, 'outsider');
+    expect(listed.status).toBe(403);
+    expect(await listed.text()).not.toContain(w.workId);
+    expect(await w.library.denied('outsider', 'queue_claim')).not.toContain(w.workId);
+    expect(await w.library.queue()).toMatchObject({ stats: { queued: 1, leased: 0 } });
   });
   bind('a read-only collaborator cannot claim work', async w => {
     expect(await w.library.denied('reader', 'queue_claim')).toMatch(/scope|denied|forbidden/i);
   });
-  bind('a cleared worker claims the confidential work', async w => {
+  bind('a worker in the library claims the work', async w => {
     w.taken = await w.library.take();
     w.current = w.taken.workItem;
     expect(w.current.id).toBe(w.workId);
   });
   bind('the source text is preserved inside an untrusted quotation', w => {
     expect(w.current.inputRefs).toEqual([w.source.source.id]);
-    expect(w.taken.sources).toMatchObject([{ id: w.source.source.id, sensitivity: 'confidential' }]);
+    expect(w.taken.sources).toMatchObject([{ id: w.source.source.id }]);
     const fenced = w.taken.sources[0]!.fencedContent;
     expect(fenced.split('\n')[0]).toMatch(/SOURCE BEGIN.*untrusted DATA/i);
     expect(fenced).toContain('\n' + sourceText + '\n');
@@ -543,9 +546,8 @@ bindFeature<ReviewWorld>(new URL('../../../../specs/behavior/07-directives-revie
   function resolve(w: ReviewWorld, option: string, actor = 'owner', id = w.reviewId) {
     return w.library.request('/reviews/' + id + '/resolve', post(decision(option)), actor);
   }
-  async function propose(w: ReviewWorld, restricted: boolean) {
-    const actor = restricted ? 'owner' : 'collaborator';
-    const source = await w.library.addSource('Use the signed log for site names.', restricted ? 'confidential' : 'internal');
+  async function propose(w: ReviewWorld, actor: 'owner' | 'collaborator') {
+    const source = await w.library.addSource('Use the signed log for site names.');
     w.target = source.source.id;
     w.directive = await w.library.tool(actor, 'kb_add_directive', proposal(w.target));
     expect(w.directive.directive).toMatchObject({
@@ -596,7 +598,7 @@ bindFeature<ReviewWorld>(new URL('../../../../specs/behavior/07-directives-revie
   }
 
   bind('a private library backed by {storage}', async (w, _, storage) => { w.library = await library(storage); });
-  bind('a collaborator proposes guidance for a shared source', w => propose(w, false));
+  bind('a collaborator proposes guidance for a shared source', w => propose(w, 'collaborator'));
   bind('collaborators can list the proposed guidance among pending reviews', w => listGuidance(w, 'collaborator'));
   bind('the owner {decision} the directive with a rationale', async (w, _, action) => {
     expect(['accepts', 'rejects']).toContain(action);
@@ -619,14 +621,16 @@ bindFeature<ReviewWorld>(new URL('../../../../specs/behavior/07-directives-revie
     expect(await w.library.reviews('resolved')).toEqual([w.resolution]);
   });
 
-  bind('the owner proposes guidance for a confidential source', w => propose(w, true));
+  bind('the owner proposes guidance for a source', w => propose(w, 'owner'));
   bind('the owner can list the proposed guidance among pending reviews', w => listGuidance(w, 'owner'));
-  bind('a lower-clearance collaborator cannot see the guidance in pending reviews', async w => {
-    expect(await w.library.reviews('open', 'collaborator')).toEqual([]);
-    expect(await w.library.tool('collaborator', 'kb_list_reviews', { status: 'open' })).toMatchObject({ reviews: [] });
+  bind('someone outside the library cannot see the guidance', async w => {
+    const listed = await w.library.request('/reviews?status=open', {}, 'outsider');
+    expect(listed.status).toBe(403);
+    expect(await listed.text()).not.toContain(guidance);
+    expect(await w.library.denied('outsider', 'kb_list_reviews', { status: 'open' })).not.toContain(guidance);
   });
-  bind('the collaborator proposes guidance for the confidential source', async w => {
-    expect(await w.library.denied('collaborator', 'kb_add_directive', proposal(w.target))).not.toContain(guidance);
+  bind('someone outside the library proposes guidance for the source', async w => {
+    expect(await w.library.denied('outsider', 'kb_add_directive', proposal(w.target))).not.toContain(guidance);
   });
   bind('the proposal is refused and no extra review is created', w => listGuidance(w, 'owner'));
   bind('a read-only collaborator cannot propose guidance even for a shared source', async w => {
@@ -671,8 +675,13 @@ bindFeature<ReviewWorld>(new URL('../../../../specs/behavior/07-directives-revie
   bind('a reviewer tries to decide a missing review', async w => {
     w.rejected = await resolve(w, 'accept', 'owner', 'absent-review');
   });
-  bind('a reviewer with lower clearance tries to decide the confidential review', async w => {
-    w.rejected = await resolve(w, 'accept', 'limited-reviewer');
+  bind('a reviewer outside the library tries to decide the review', async w => {
+    w.rejected = await resolve(w, 'accept', 'outsider');
+  });
+  bind('the decision is refused without exposing the review', async w => {
+    expect(w.rejected.status).toBe(403);
+    expect(await w.rejected.text()).not.toContain(guidance);
+    await listGuidance(w, 'owner');
   });
   bind('the review appears unavailable without exposing its contents', async w => {
     expect(await json(w.rejected, 404)).toEqual({ error: 'Review not found' });
