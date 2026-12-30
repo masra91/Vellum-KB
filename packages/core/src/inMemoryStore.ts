@@ -56,7 +56,9 @@ import { entityCandidates, evidenceContext, sourcePassage, sourceTiming, sourceW
 import { checkedWebMetadata } from './webSource.js';
 import { searchKnowledge, searchMetadata } from './search.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
-import { citationResult, entityConnections, graphView, hasScope, proposedDirective } from './storeRecords.js';
+import {
+  citationResult, entityConnections, graphView, hasScope, proposedDirective, withoutTextHistory,
+} from './storeRecords.js';
 import { assertText } from './validators.js';
 
 const partitionKey = (tenantId: string, spaceId: string) => JSON.stringify([tenantId, spaceId]);
@@ -470,7 +472,8 @@ export class InMemorySpaceStore implements SpaceStore {
   async listSources(p: PrincipalContext, spaceId: string) {
     return this.run(p, spaceId, 'kb.source.read_passage', 'List source records', op => {
       const sources = Array.from(op.data.sources.values(), row => row.source);
-      return { sources: hasScope(op.principal, 'read_sources') ? sources : sources.map(source => sourceSummary(source)) };
+      return { sources: hasScope(op.principal, 'read_sources')
+        ? sources : sources.map(source => sourceSummary(withoutTextHistory(source))) };
     }, { scope: 'read' });
   }
 
@@ -483,8 +486,10 @@ export class InMemorySpaceStore implements SpaceStore {
     return this.run(p, spaceId, 'kb.source.read_passage', why, op => {
       const row = op.data.sources.get(sourceId);
       if (!row) return null;
-      const { start, length, ...passage } = sourcePassage(row.rawContent, sourceId, query);
-      op.seen = { start, length };
+      const text = op.data.citedText(row.source, { ...query, sourceId });
+      if (text === undefined) return null;
+      const { start, length, ...passage } = sourcePassage(text, sourceId, query);
+      op.seen = { start, length, ...(query.textVersion !== undefined && { textVersion: query.textVersion }) };
       return { sourceId, title: row.source.title, ...sourceWebFields(row.source), ...passage };
     }, { subjects: { sourceId } });
   }
@@ -537,9 +542,10 @@ export class InMemorySpaceStore implements SpaceStore {
         const quotes = claim.quotes.map(citation => {
           const { sourceId, quote } = citation;
           op.requireRecord(sourceId);
-          const { source, rawContent } = d.sources.get(sourceId)!;
+          const { source } = d.sources.get(sourceId)!;
+          // Claims without a version were saved when their source had only one.
           const fencedContext = canReadSources
-            ? evidenceContext(rawContent, sourceId, quote, citation.startOffset, citation.endOffset)
+            ? evidenceContext(d.textAt(sourceId, citation.textVersion ?? 1) ?? '', sourceId, quote, citation.startOffset, citation.endOffset)
             : fenceUntrustedSource(quote, sourceId);
           return { sourceId, sourceTitle: source.title, ...sourceWebFields(source), quote, fencedContext };
         });
@@ -611,7 +617,7 @@ export class InMemorySpaceStore implements SpaceStore {
       const d = op.data;
       const kinds = new Set(opts.kinds ?? ['source', 'entity', 'claim', 'audit']);
       return changesPage(cursorScope(op.principal, spaceId, d.space.headSequence), since, opts, {
-        sources: kinds.has('source') ? Array.from(d.sources.values(), s => s.source) : [],
+        sources: kinds.has('source') ? Array.from(d.sources.values(), s => withoutTextHistory(s.source)) : [],
         entities: kinds.has('entity') ? [...d.entities.values()] : [],
         claims: kinds.has('claim') ? [...d.claims.values()] : [],
         auditEntries: hasScope(op.principal, 'audit_read') && kinds.has('audit') ? d.audit : [],
@@ -626,7 +632,9 @@ export class InMemorySpaceStore implements SpaceStore {
         const { sourceId, claimId, entityId } = citation;
         const row = op.data.sources.get(sourceId);
         return citationResult(citation, !!row,
-          row?.source.status === 'accepted' ? row.rawContent : undefined,
+          row?.source.status === 'accepted'
+            ? op.data.citedText(row.source, citation, claimId === undefined ? undefined : op.data.claims.get(claimId))
+            : undefined,
           claimId === undefined ? undefined : op.data.claims.has(claimId),
           entityId === undefined ? undefined : op.data.entities.has(entityId));
       });
