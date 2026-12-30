@@ -6,13 +6,16 @@ import {
   type SpaceStore,
 } from '@vellum/core';
 import { z } from 'zod';
-import { NonBlankStringSchema, SourceTitleSchema } from './validation.js';
+import { NonBlankStringSchema, SourceKindSchema, SourceTitleSchema, capturedAt, webUrl } from './validation.js';
 
 const MAX_FORM_OVERHEAD = 64 * 1024;
 const MAX_PART_HEADERS = 8192;
 const metadata = z
   .object({
     title: SourceTitleSchema.optional(),
+    kind: SourceKindSchema.optional(),
+    url: webUrl().optional(),
+    capturedAt: capturedAt().optional(),
     why: NonBlankStringSchema,
     idempotencyKey: NonBlankStringSchema.optional(),
     autoEnqueue: z
@@ -226,11 +229,17 @@ export async function readFileUpload(
   const field = (name: string, header: string) => form?.fields.get(name) ?? req.headers['x-vellum-' + header];
   const parsed = metadata.safeParse({
     title: field('title', 'title'),
+    kind: field('kind', 'kind'),
+    url: field('url', 'url'),
+    capturedAt: field('capturedAt', 'captured-at'),
     why: field('why', 'why'),
     idempotencyKey: field('idempotencyKey', 'idempotency-key'),
     autoEnqueue: field('autoEnqueue', 'auto-enqueue'),
   });
-  if (!parsed.success) throw new Error('Invalid file metadata. A non-empty why is required.');
+  if (!parsed.success) {
+    const issue = parsed.error.issues.find(i => ['kind', 'url', 'capturedAt'].includes(String(i.path[0])));
+    throw new Error('Invalid file metadata. ' + (issue ? issue.path[0] + ': ' + issue.message : 'A non-empty why is required.'));
+  }
   const filename = form ? form.filename : req.headers['x-vellum-filename'];
   if (typeof filename !== 'string') throw new Error('Invalid or missing filename');
   const mimeType = form ? (form.mimeType ?? '') : media;

@@ -184,6 +184,28 @@ bindFeature<Ingest>(new URL('../../../../specs/behavior/02-source-ingest-and-fil
   bind('the source is absent from search', async w => {
     expect((await w.library.search(quote)).hits).toEqual([]);
   });
+  const web = { url: 'https://example.com/field-notes', capturedAt: '2026-01-15T09:30:00Z' };
+  const addWeb = (w: Ingest, extra: object, principal = w.library.agent) =>
+    w.library.request('/sources', post({ title: 'Field notes', content: quote, why, ...extra }), principal);
+  bind('an agent adds a {kind} without its web address and capture time', async (w, _, kind) => {
+    w.response = await addWeb(w, { kind });
+  });
+  bind('the addition is refused and nothing is saved', async w => {
+    expect(w.response.status, await w.response.text()).toBe(400);
+    const { store, owner, spaceId } = w.library;
+    expect((await store.listSources(owner, spaceId)).sources).toEqual([]);
+  });
+  bind('the agent adds the {kind} with its web address and capture time', async (w, _, kind) => {
+    w.added = await addition(await addWeb(w, { kind, ...web }));
+  });
+  bind('search and the quoted passage show the web address and capture time', async w => {
+    const { store, owner, spaceId } = w.library;
+    expect((await w.library.search(quote)).hits).toMatchObject([web]);
+    expect(await store.getSourcePassage(owner, spaceId, w.added.source.id, { quote }, why)).toMatchObject(web);
+  });
+  bind('the owner adds a text source with the address {address}', async (w, _, address) => {
+    w.response = await addWeb(w, { url: address }, w.library.owner);
+  });
   bind('the owner approves the addition', async w => { await w.library.resolve(w.added.source.id, 'approve'); });
   bind('the owner has added a {kind} with an idempotency key', async (w, _, kind) => {
     const key = 'field-addition';

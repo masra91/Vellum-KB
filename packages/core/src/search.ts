@@ -4,13 +4,13 @@ import type {
 } from './contracts.js';
 import { pagePosition, pageSize } from './pagination.js';
 import { fuzzyWord, neighborhood, reciprocalRankFuse, similar, type SearchGraph } from './hybridRrf.js';
-import { isoTime, significantTerms, words } from './recall.js';
+import { isoTime, significantTerms, words, sourceWebFields } from './recall.js';
 import { isSuperseded } from './storeRecords.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
 
 type Kind = SearchHitItem['kind'];
 type Match = NonNullable<SearchHitItem['matchType']>;
-type Metadata = Pick<SearchHitItem, 'entityKind' | 'reviewState' | 'sourceIds'> & SourceTiming;
+type Metadata = Pick<SearchHitItem, 'entityKind' | 'reviewState' | 'sourceIds' | 'url' | 'capturedAt'> & SourceTiming;
 type SearchEntity = Pick<EntityRecord, 'name' | 'aliases' | 'tags' | 'derivedFrom'> & { id?: string };
 
 export function searchMetadata(r: SourceRecord | EntityRecord | ClaimRecord): Metadata {
@@ -27,6 +27,7 @@ export function searchMetadata(r: SourceRecord | EntityRecord | ClaimRecord): Me
   return {
     effectiveAt: r.effectiveAt ?? leadingDate(r.preview) ?? leadingDate(r.title) ?? r.createdAt,
     supersedesSourceId: r.supersedesSourceId, supersededBySourceId: r.supersededBySourceId,
+    ...sourceWebFields(r),
   };
 }
 
@@ -120,11 +121,12 @@ export function* readFts(
     const id = String(row.id), kind = row.kind as Kind;
     const meta: Metadata = metadata ? metadata(kind, id) :
       table === 'docs' ? JSON.parse(String(row.data)) : searchMetadata(JSON.parse(String(row.data)));
-    const { entityKind, reviewState, effectiveAt } = meta;
+    const { entityKind, reviewState, effectiveAt, url, capturedAt } = meta;
     const sourceIds = kind === 'source' ? [id] : meta.sourceIds;
     const hit: SearchHitItem = {
       kind, id, title: String(row.title), rank: Number(row.score), snippet: '', entityKind,
       reviewState, sourceIds, effectiveAt, superseded: !!meta.supersededBySourceId || reviewState === 'superseded',
+      ...sourceWebFields({ url, capturedAt }),
     };
     if (!defer) hit.snippet = formatSnippet(hit, String(row.snippet));
     yield {

@@ -307,6 +307,26 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
     await w.library.enqueue(w.entity.derivedFrom);
     w.current = (await w.library.take()).workItem;
   });
+  bind('the worker asks the owner a question and queues a follow-up check', async w => {
+    const sourceIds = [w.source.source.id];
+    await w.library.tool('worker-one', 'queue_commit', submission(w.current, {
+      reviews: [{
+        kind: 'disambiguation', question: 'Which span was surveyed?', detail: accounts[0], subjectIds: [], sourceIds,
+        options: [{ id: 'east', label: 'The eastern span' }],
+      }],
+      followUpWork: [{ type: 'verify_claims', inputRefs: sourceIds, why }],
+    }));
+  });
+  bind('the owner answers the question', async w => {
+    const [review] = await w.library.reviews('open');
+    await w.library.tool('owner', 'kb_resolve_review', { reviewId: review!.id, optionId: 'east', note, why });
+  });
+  bind("the follow-up check includes the question and the owner's answer", async w => {
+    expect((await w.library.take('worker-two')).answeredQuestions).toEqual([expect.objectContaining({
+      question: 'Which span was surveyed?', chosenOptionId: 'east', chosenOptionLabel: 'The eastern span',
+      resolutionNote: note, resolvedBy: 'owner',
+    })]);
+  });
   bind('the worker cannot submit with the wrong lease token', async w => {
     expect(await w.library.denied('worker-one', 'queue_commit', {
       ...claimResult(w, accounts[0]), leaseToken: 'wrong-lease-token',

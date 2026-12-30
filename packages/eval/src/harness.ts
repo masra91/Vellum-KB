@@ -94,6 +94,9 @@ async function seed(store: InMemorySpaceStore, corpus: EvalCorpus) {
       const input = {
         spaceId: p.allowedSpaces[0]!, why: 'Plant reproducible recall fixture',
         title: doc.title, kind: doc.kind,
+        // Stores require provenance for articles and clips added by token principals.
+        ...((doc.kind === 'article' || doc.kind === 'clip') &&
+          { url: 'https://fixtures.example/' + encodeURIComponent(doc.id), capturedAt: createdAt }),
       };
       const scan = doc.file?.startsWith('scan');
       const { source } = doc.file

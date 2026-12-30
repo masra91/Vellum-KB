@@ -209,7 +209,15 @@ export interface SourceTiming {
   supersededBySourceId?: string;
 }
 
-export interface SourceRecord extends SourceTiming {
+/** Where and when a web source was captured. Absent on sources that predate these fields. */
+export interface WebSourceMetadata {
+  /** http(s) address of the captured page. */
+  url?: string;
+  /** ISO-8601 time the content was captured. */
+  capturedAt?: string;
+}
+
+export interface SourceRecord extends SourceTiming, WebSourceMetadata {
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -489,6 +497,48 @@ export interface ClaimWorkInput {
   why?: string;
 }
 
+/** An existing entity, handed to a worker so it can reuse the ID instead of creating a duplicate. */
+export interface WorkerEntity {
+  id: string;
+  name: string;
+  kind: string;
+  aliases: string[];
+  summary: string;
+  /** IDs of the sources the stored entity came from. A commit adds to the stored list. */
+  derivedFrom: string[];
+  /** Set when the summary, alias list or source list was shortened to fit. Do not write a shortened value back. */
+  shortened?: true;
+}
+
+export interface WorkerClaim {
+  id: string;
+  statement: string;
+  status: ClaimStatus;
+  confidence: number;
+  reviewState: ClaimRecord['reviewState'];
+  /** `fencedQuote` holds the verbatim quote inside untrusted-source delimiters. */
+  quotes: Array<{ sourceId: string; fencedQuote: string }>;
+}
+
+export interface WorkerInputEntity extends WorkerEntity {
+  claims: WorkerClaim[];
+}
+
+/** A review the owner has decided, relevant to the claimed job. */
+export interface AnsweredQuestion {
+  reviewId: string;
+  kind: ReviewRecord['kind'];
+  question: string;
+  detail: string;
+  chosenOptionId: string;
+  chosenOptionLabel: string;
+  resolutionNote?: string;
+  resolvedAt: string;
+  resolvedBy: PrincipalId;
+  /** Set when the question, detail, chosen option label or note was shortened to fit. */
+  shortened?: true;
+}
+
 export interface ClaimWorkResult {
   workItem: WorkItem;
   instructions: string;
@@ -497,6 +547,15 @@ export interface ClaimWorkResult {
     title: string;
     fencedContent: string;
   }>;
+  /** Entities named in `workItem.inputRefs`, with their active claims. */
+  entities: WorkerInputEntity[];
+  /** Other existing entities whose name or alias appears in the source text. */
+  matchedEntities: WorkerEntity[];
+  answeredQuestions: AnsweredQuestion[];
+  /** True when anything above was left out or shortened to stay within the size limit. */
+  contextTruncated: boolean;
+  /** Number of relevant records left out entirely. */
+  omitted: { entities: number; claims: number; reviews: number };
 }
 
 export interface HeartbeatWorkInput {
@@ -713,7 +772,7 @@ export interface SearchOptions {
   why?: string;
 }
 
-export interface SearchHitItem {
+export interface SearchHitItem extends WebSourceMetadata {
   kind: 'entity' | 'claim' | 'source';
   id: string;
   title: string;
@@ -756,7 +815,7 @@ export interface EvidenceBundle extends EvidenceStrength {
   claims: Array<{
     claim: ClaimRecord;
     subjectName: string;
-    quotes: Array<{
+    quotes: Array<WebSourceMetadata & {
       sourceId: string;
       sourceTitle: string;
       quote: string;
@@ -840,7 +899,7 @@ export interface ViewerOverviewResponse {
 // 6. SpaceStore Abstraction (implemented by InMemorySpaceStore & AzureSpaceStore)
 // ---------------------------------------------------------------------------
 
-export interface AddSourceInput extends SourceTiming {
+export interface AddSourceInput extends SourceTiming, WebSourceMetadata {
   spaceId: SpaceId;
   title: string;
   content: string;
@@ -859,7 +918,7 @@ export interface AddSourceResult {
   auditEntryId: string;
 }
 
-export interface AddFileSourceInput {
+export interface AddFileSourceInput extends WebSourceMetadata {
   spaceId: SpaceId;
   filename: string;
   mimeType: string;
@@ -948,7 +1007,7 @@ export interface SpaceStore {
     sourceId: string,
     queryOrOffset: PassageOptions,
     why: string,
-  ): Promise<{ sourceId: string; title: string; passage: string; matched: boolean } | null>;
+  ): Promise<WebSourceMetadata & { sourceId: string; title: string; passage: string; matched: boolean } | null>;
 
   // Entities, Claims, Links, Search & Citations
   search(principal: PrincipalContext, spaceId: SpaceId, query: string, opts?: SearchOptions): Promise<SearchResponse>;
