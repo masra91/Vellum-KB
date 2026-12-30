@@ -9,13 +9,21 @@ export const QUESTION_MAX_REFS = 32;
 export const QUESTION_REF_MAX_CHARS = 180;
 export const QUESTION_CLAIM_SECONDS = { min: 60, default: 300, max: 900 } as const;
 
-const filler = new Set([
-  'a', 'an', 'the', 'who', 'which', 'what', 'please', 'tell', 'me', 'can', 'could', 'would',
-  'you', 'we', 'should', 'is', 'are', 'was', 'were', 'does', 'did', 'do', 'to', 'of', 'for', 'from',
-  'in', 'on', 'off', 'about',
+// Words that shape a request without naming its subject.
+const stopwords = new Set([
+  'a', 'about', 'an', 'are', 'at', 'be', 'been', 'by', 'can', 'could', 'did', 'do', 'does', 'for', 'from', 'i',
+  'in', 'is', 'it', 'may', 'me', 'my', 'of', 'off', 'on', 'our', 'please', 'should', 'tell', 'that', 'the',
+  'these', 'this', 'those', 'to', 'was', 'we', 'were', 'what', 'which', 'who', 'will', 'with', 'would', 'you', 'your',
 ]);
-const words = (text: string) => text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}\p{M}]+/gu) ?? [];
-const keyWords = (tokens: string[]) => new Set(tokens.filter(word => !filler.has(word)));
+// Case, Latin accents, punctuation and spacing never make a different question.
+const words = (text: string) => text.normalize('NFKD').replace(/(\p{Script=Latin})\p{M}+/gu, '$1')
+  .toLowerCase().match(/[\p{L}\p{N}\p{M}]+/gu) ?? [];
+// Rough English stems, only for comparing: "monthly" meets "month", "released" meets "releases".
+const stem = (word: string) => word
+  .replace(/(?<=..)ies$/, 'y').replace(/(?<=s|x|z|ch|sh)es$/, '').replace(/(?<=..[^isu])s$/, '')
+  .replace(/(?<=.{4})(?:ly|ing|ed)$/, '').replace(/(?<=.{4})e$/, '');
+const keyStems = (tokens: string[]) => new Set(tokens.filter(word => !stopwords.has(word)).map(stem));
+const orderedText = (text: string, tokens: string[]) => tokens.join(' ') || text.normalize('NFKC').toLowerCase();
 const intersect = (left: string[], right: string[]) => left.some(id => right.includes(id));
 const union = (left: string[] = [], right: string[] = []) => [...new Set([...left, ...right])];
 
@@ -25,22 +33,27 @@ interface Candidate {
   sourceIds: string[];
 }
 
+/**
+ * Two levels of likeness:
+ * - exact: the same words in the same order. An open exact question is never saved twice.
+ * - close: enough shared stems in any order. The caller sees these first and may confirm a new
+ *   question, since word order can carry the meaning. Reopening a dismissal also needs new evidence.
+ */
 function questionMatches(input: Candidate, reviews: readonly ReviewRecord[]) {
   const tokens = words(input.question);
-  const terms = keyWords(tokens);
-  const phrase = tokens.join(' ') || input.question.normalize('NFKC').toLowerCase();
+  const terms = keyStems(tokens);
+  const text = orderedText(input.question, tokens);
   return reviews.flatMap(review => {
     if (!takesAnswer(review.kind)) return [];
     const subjects = intersect(input.subjectIds, review.subjectIds);
     if (input.subjectIds.length && review.subjectIds.length && !subjects) return [];
     const other = words(review.question);
-    const otherPhrase = other.join(' ') || review.question.normalize('NFKC').toLowerCase();
-    const otherTerms = keyWords(other);
+    const otherTerms = keyStems(other);
     const common = [...terms].filter(term => otherTerms.has(term)).length;
-    const similarity = common / Math.max(1, terms.size + otherTerms.size - common);
-    const exact = phrase === otherPhrase || (similarity === 1 && common >= 2);
+    const dice = 2 * common / Math.max(1, terms.size + otherTerms.size);
     const corroborated = subjects || intersect(input.sourceIds, review.sourceIds);
-    if (!exact && (common < 2 || similarity < (corroborated ? 0.45 : 0.6))) return [];
+    const exact = text === orderedText(review.question, other);
+    if (!exact && (common < (corroborated ? 1 : 2) || dice < 0.5)) return [];
     return [{ review: normalizeQuestionStatus(review), exact }];
   });
 }

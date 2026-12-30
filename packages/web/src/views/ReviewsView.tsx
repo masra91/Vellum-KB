@@ -47,7 +47,7 @@ export const ReviewsView = React.memo(function ReviewsView({
   async function handleResolve({ id, kind }: ReviewRecord, optionId: string) {
     const draft = drafts[id];
     const dismissal = optionId === 'dismiss';
-    const why = draft?.why?.trim() || (dismissal ? 'Owner dismissed this question in the Viewer.' : undefined);
+    const why = draft?.why?.trim();
     // Sent exactly as typed. The server saves it word for word.
     const answerText = !dismissal && takesAnswer(kind) && draft?.answer?.trim() ? draft.answer : undefined;
     if (!optionId && !answerText) {

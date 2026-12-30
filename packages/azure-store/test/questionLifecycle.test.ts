@@ -142,4 +142,57 @@ describe.each([false, true])('question lifecycle (Azurite=%s)', azure => {
       reviewId, question, answerText: exactAnswer, answerSourceId: review.answerSourceId,
     }));
   });
+
+  test.each(['open', 'answered', 'dismissed'])('finds a reworded question before saving (%s)', async state => {
+    const f = await fixture(azure);
+    const asked = await f.ask({ question: 'May I publish the monthly report?' });
+    if (asked.status !== 'created') throw Error('Expected a new question');
+    const reviewId = asked.review.id;
+    const resolve = { spaceId: f.spaceId, reviewId, why };
+    if (state === 'answered') await f.store.resolveReview(owner, { ...resolve, answerText: exactAnswer });
+    if (state === 'dismissed') await f.store.resolveReview(owner, { ...resolve, optionId: 'dismiss' });
+    const reworded = { question: 'Can I release the report for this month?' };
+    expect(await f.ask(reworded, f.b)).toMatchObject({ status: 'matches_found', matches: [{ id: reviewId }] });
+    // Rewording is not new evidence, so confirming cannot reopen a dismissal.
+    if (state === 'dismissed')
+      expect(await f.ask({ ...reworded, confirmNew: true }, f.b)).toMatchObject({ status: 'matches_found' });
+    expect(await f.store.listReviews(owner, f.spaceId)).toHaveLength(1);
+  });
+
+  test('creates a question whose word order changes its meaning once confirmed', async () => {
+    const f = await fixture(azure);
+    const asked = await f.ask({ question: 'Did Dawn send the invoice to Reid?' });
+    if (asked.status !== 'created') throw Error('Expected a new question');
+    const swapped = { question: 'Did Reid send the invoice to Dawn?' };
+    expect(await f.ask(swapped, f.b)).toMatchObject({ status: 'matches_found', matches: [{ id: asked.review.id }] });
+    expect(await f.ask({ ...swapped, confirmNew: true }, f.b)).toMatchObject({ status: 'created', review: swapped });
+    expect(await f.list()).toHaveLength(2);
+  });
+
+  test('never saves an exact duplicate, whatever its case, accents, punctuation or spacing', async () => {
+    const f = await fixture(azure);
+    const asked = await f.ask({ question: 'Did Zoë file the café invoice?' });
+    if (asked.status !== 'created') throw Error('Expected a new question');
+    expect(await f.ask({ question: '  did ZOE file   the Cafe\u0301 invoice?! ', confirmNew: true }, f.b))
+      .toMatchObject({ status: 'matches_found', matches: [{ id: asked.review.id }] });
+    expect(await f.list()).toHaveLength(1);
+  });
+
+  const officeWordings = ['Which office signed the dispatch log?', 'Dispatch log signed by which office?!'] as const;
+
+  test('commits one question when two agents word it differently at the same moment', async () => {
+    const f = await fixture(azure);
+    const results = await Promise.all(officeWordings.map((text, i) => f.ask({ question: text }, i ? f.b : f.a)));
+    expect(results.map(r => r.status).sort()).toEqual(['created', 'matches_found']);
+    expect(await f.list()).toHaveLength(1);
+  });
+
+  test('takes a confirmation at its word when the wording is ordered differently', async () => {
+    // Matching cannot tell a passive rewrite from swapped roles. Only the same words in the
+    // same order are refused after confirmNew; a reordered wording is the caller's call.
+    const f = await fixture(azure);
+    const results = await Promise.all(officeWordings.map((text, i) =>
+      f.ask({ question: text, confirmNew: true }, i ? f.b : f.a)));
+    expect(results.map(r => r.status)).toEqual(['created', 'created']);
+  });
 });
