@@ -473,6 +473,7 @@ export class InMemorySpaceStore implements SpaceStore {
             title: i.title,
             kind: i.kind ?? 'note',
             origin: i.origin ?? 'manual',
+            tags: i.tags,
             status: accepted ? 'accepted' : 'pending_review',
             authoredByAgent: i.authoredByAgent ?? i.kind === 'agent-note',
             addedBy: p.principalId,

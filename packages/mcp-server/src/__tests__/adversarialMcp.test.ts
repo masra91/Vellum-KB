@@ -31,7 +31,6 @@ const calls = {
   kb_add_source: [['add_source'], source],
   kb_request_upload: [['add_source'], { why }],
   kb_get_source_file_ref: [['read_sources'], { sourceId: 'source', why }],
-  kb_add_file_source: [['add_source'], { filename: 'x.txt', mimeType: 'text/plain', contentBase64: 'eA==', why }],
   kb_add_directive: [['suggest'], directive],
   kb_list_reviews: [read, {}],
   kb_resolve_review: [['review_answer', 'review_decide'], decision],
@@ -245,7 +244,7 @@ it('redacts before failWork and on MCP and REST reads of legacy work and audit r
   expect(legacyWork.errors[0]!.message).toBe(failure);
 });
 
-it.each(['beta', 'annex'] as const)('keeps all 24 tools isolated from real %s records and leases', async (actor) => {
+it.each(['beta', 'annex'] as const)('keeps all 23 tools isolated from real %s records and leases', async (actor) => {
   const lab = await startLab();
   const { store, invoke } = lab;
   const foreign = principals[actor];
@@ -350,12 +349,13 @@ it('keeps all recall and fenced work inside the caller\'s space', async () => {
   expect(await invoke(actor, 'queue_claim')).toMatchObject({ claimed: false });
   expect((await lab.store.getQueueStats(principals.beta, spaceId)).queued).toBe(1);
 });
-it.each(['kb_add_source', 'kb_add_file_source'] as const)('%s refuses a retired label instead of ignoring it', async name => {
+it.each([
+  ['text', { title: 'Note', content: 'Note', why }],
+  ['a file', { originalFilename: 'note.txt', mimeType: 'text/plain', contentBase64: 'Tm90ZQ==', why }],
+])('adding %s refuses a retired label instead of ignoring it', async (_kind, input) => {
   const lab = await startLab();
-  const input = name === 'kb_add_source' ? { title: 'Note', content: 'Note', why }
-    : { filename: 'note.txt', mimeType: 'text/plain', contentBase64: 'Tm90ZQ==', why };
   // Silently dropping the label would let a caller believe that the source is protected.
-  const refused = await lab.rpc('alpha', name, { ...input, sensitivity: 'confidential' });
+  const refused = await lab.rpc('alpha', 'kb_add_source', { ...input, sensitivity: 'confidential' });
   expect(await refused.text()).toContain('Remove unrecognized fields');
   expect((await lab.store.listSources(principals.alpha, spaceId)).sources).toEqual([]);
 });

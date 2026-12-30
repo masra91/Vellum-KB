@@ -156,12 +156,34 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../../specs/behavi
     bind('the agent requests the MCP tool catalog', async w => {
       w.response = await w.lab.request('alpha', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' });
     });
-    bind('exactly the 24 advertised library capabilities are available', async w => {
+    bind('exactly the 23 advertised library capabilities are available', async w => {
       expect(w.response!.status).toBe(200);
       const { result } = await w.response!.json() as { result: ListToolsResult };
       expect(result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual([...VELLUM_MCP_TOOL_NAMES].sort());
-      expect(result.tools).toHaveLength(24);
+      expect(result.tools).toHaveLength(23);
       for (const tool of result.tools) expect(tool.inputSchema.additionalProperties, tool.name).toBe(false);
+    });
+    const large = Buffer.alloc(512 * 1024 + 1, 'a');
+    let link: { uploadUrl: string; headers: Record<string, string>; fields: Record<string, string> };
+    bind('the agent adds a file too large to send inline', async w => {
+      link = await w.lab.invoke('alpha', 'kb_add_source', {
+        byteLength: large.length, originalFilename: 'survey.txt', mimeType: 'text/plain', why,
+      });
+    });
+    bind('it receives an upload link and nothing is stored yet', async w => {
+      expect(link).toMatchObject({ uploadRequired: true, uploadUrl: w.lab.url + base + '/files' });
+      expect((await w.lab.store.listSources(principals.alpha, spaceId)).sources).toEqual([]);
+    });
+    bind('the agent posts the file to that link', async w => {
+      const form = new FormData();
+      for (const [name, value] of Object.entries(link.fields)) form.append(name, value);
+      form.append('file', new Blob([large], { type: 'text/plain' }), 'survey.txt');
+      w.response = await fetch(link.uploadUrl, { method: 'POST', headers: link.headers, body: form });
+    });
+    bind('the file is stored as a source', async w => {
+      expect(w.response!.status).toBe(201);
+      expect((await w.lab.store.listSources(principals.alpha, spaceId)).sources)
+        .toMatchObject([{ originalFilename: 'survey.txt', byteLength: large.length }]);
     });
     bind('the library holds several sources', async w => {
       for (const marker of ['one', 'two', 'three']) await seedSurvey(w.lab.store, principals.alpha, marker);

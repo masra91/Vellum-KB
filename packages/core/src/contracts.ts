@@ -247,6 +247,8 @@ export interface SourceTextVersion {
 
 export interface SourceTiming {
   effectiveAt?: string;
+  /** Recorded end of validity. Search ranking does not use it. */
+  effectiveUntil?: string;
   supersedesSourceId?: string;
   supersededBySourceId?: string;
 }
@@ -270,6 +272,7 @@ export interface SourceRecord extends SourceTiming, WebSourceMetadata {
   authoredByAgent: boolean;
   addedBy: PrincipalId;
   connectionId: string;
+  tags?: string[];
   contentHash: string;
   byteLength: number;
   /** Storage pointer (e.g. blob path) for the immutable raw payload. */
@@ -301,6 +304,10 @@ export interface SourceRecord extends SourceTiming, WebSourceMetadata {
   idempotencyKey?: string;
   /** False when a file was added with automatic extraction off. Absent means on. */
   autoEnqueueExtract?: boolean;
+  /** Set when this source is the owner's answer to a review question. `addedBy` and `connectionId` say who passed it on. */
+  answerToReviewId?: string;
+  /** The records that question was about. */
+  answerToSubjectIds?: string[];
   createdAt: string;
 }
 
@@ -421,8 +428,12 @@ export interface ReviewRecord {
   raisedByConnection: string;
   workItemId?: string;
   createdAt: string;
+  /** The owner's exact words, also saved as the source `answerSourceId`. Never set on approvals. */
+  answerText?: string;
+  answerSourceId?: string;
   resolution?: {
-    optionId: string;
+    /** Absent when a question was answered only in words. */
+    optionId?: string;
     note?: string;
     why: string;
     resolvedBy: PrincipalId;
@@ -580,8 +591,12 @@ export interface AnsweredQuestion {
   kind: ReviewRecord['kind'];
   question: string;
   detail: string;
-  chosenOptionId: string;
-  chosenOptionLabel: string;
+  /** Absent when the owner answered only in words. */
+  chosenOptionId?: string;
+  chosenOptionLabel?: string;
+  /** The owner's exact words, never shortened. Quote them from the source `answerSourceId`. */
+  answerText?: string;
+  answerSourceId?: string;
   resolutionNote?: string;
   resolvedAt: string;
   resolvedBy: PrincipalId;
@@ -1004,6 +1019,7 @@ export interface AddSourceInput extends SourceTiming, WebSourceMetadata {
   content: string;
   origin?: string;
   kind?: SourceKind;
+  tags?: string[];
   authoredByAgent?: boolean;
   idempotencyKey?: string;
   why: string;
@@ -1017,7 +1033,7 @@ export interface AddSourceResult {
   auditEntryId: string;
 }
 
-export interface AddFileSourceInput extends WebSourceMetadata {
+export interface AddFileSourceInput extends SourceTiming, WebSourceMetadata {
   spaceId: SpaceId;
   filename: string;
   mimeType: string;
@@ -1025,6 +1041,7 @@ export interface AddFileSourceInput extends WebSourceMetadata {
   title?: string;
   origin?: string;
   kind?: SourceKind;
+  tags?: string[];
   authoredByAgent?: boolean;
   idempotencyKey?: string;
   why: string;
@@ -1068,7 +1085,11 @@ export interface AddDirectiveResult {
 export interface ResolveReviewInput {
   spaceId: SpaceId;
   reviewId: string;
-  optionId: string;
+  /** Required for `source_approval` and `directive`. Questions take this, `answerText`, or both. */
+  optionId?: string;
+  /** The owner's answer to a question, saved verbatim as an accepted source. */
+  answerText?: string;
+  /** A comment on the decision. It is not saved as a source. */
   note?: string;
   why: string;
 }
@@ -1077,6 +1098,13 @@ export interface ListClaimsOptions {
   entityId?: string;
   reviewState?: ClaimRecord['reviewState'];
   includeSuperseded?: boolean;
+}
+
+export interface ResolveReviewResult {
+  review: ReviewRecord;
+  auditEntryId: string;
+  /** The same answer was already saved. Nothing changed. */
+  idempotentReplay?: true;
 }
 
 export interface SpaceStore {
@@ -1128,7 +1156,7 @@ export interface SpaceStore {
   // Directives & Reviews
   addDirective(principal: PrincipalContext, input: AddDirectiveInput): Promise<AddDirectiveResult>;
   listReviews(principal: PrincipalContext, spaceId: SpaceId, status?: ReviewRecord['status']): Promise<ReviewRecord[]>;
-  resolveReview(principal: PrincipalContext, input: ResolveReviewInput): Promise<{ review: ReviewRecord; auditEntryId: string }>;
+  resolveReview(principal: PrincipalContext, input: ResolveReviewInput): Promise<ResolveReviewResult>;
 
   // Transactional Work Queue
   enqueueWork(principal: PrincipalContext, input: EnqueueWorkInput): Promise<EnqueueWorkResult>;

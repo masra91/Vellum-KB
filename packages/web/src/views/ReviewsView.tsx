@@ -3,6 +3,7 @@ import { PageHeader } from '../components/PageHeader';
 import { EmptyState, ErrorBanner } from '../components/Feedback';
 import { TabList } from '../components/TabList';
 import type { ReviewRecord } from '@vellum/core';
+import { MAX_ANSWER_CHARS, takesAnswer } from '../../../core/src/reviewAnswer.js';
 import { errorMessage } from '../lib/errors';
 import { vellumClient } from '../api/client';
 import { formatRelativeTime, formatShortDate } from '../lib/format';
@@ -11,6 +12,7 @@ import { ReviewKindPill } from '../components/Pills';
 
 interface ReviewDraft {
   optionId?: string;
+  answer?: string;
   why?: string;
   note?: string;
   error?: string;
@@ -42,10 +44,15 @@ export const ReviewsView = React.memo(function ReviewsView({
     setDrafts((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } }));
   }
 
-  async function handleResolve(id: string, optionId: string) {
+  async function handleResolve({ id, kind }: ReviewRecord, optionId: string) {
     const draft = drafts[id];
     const why = draft?.why?.trim();
-    if (!optionId) return;
+    // Sent exactly as typed. The server saves it word for word.
+    const answerText = takesAnswer(kind) && draft?.answer?.trim() ? draft.answer : undefined;
+    if (!optionId && !answerText) {
+      update(id, { error: takesAnswer(kind) ? 'Please write an answer, choose an option, or do both.' : 'Please choose an option.' });
+      return;
+    }
     if (!why) {
       update(id, { error: 'Please enter a short “Why” rationale — Vellum records every decision in the immutable audit trail.' });
       return;
@@ -55,9 +62,9 @@ export const ReviewsView = React.memo(function ReviewsView({
     update(id, { error: '' });
     try {
       const res = await vellumClient.resolveReview(spaceId, id, {
-        optionId, note: draft.note?.trim() || undefined, why,
+        optionId: optionId || undefined, answerText, note: draft.note?.trim() || undefined, why,
       });
-      update(id, { why: '', note: '' });
+      update(id, { answer: '', why: '', note: '' });
       onSuccess(`Decision recorded & logged to Audit Explorer (${res.auditEntryId}).`);
     } catch (err) {
       const msg = errorMessage(err, 'Unable to resolve review.');
@@ -92,7 +99,9 @@ export const ReviewsView = React.memo(function ReviewsView({
         <div className="review-list stack">
           {shown.map((rev) => {
             const draft = drafts[rev.id];
-            const chosenOption = draft?.optionId ?? rev.options[0]?.id ?? '';
+            const question = takesAnswer(rev.kind);
+            // A question starts with no option chosen, so a written answer never records one by accident.
+            const chosenOption = draft?.optionId ?? (question ? '' : rev.options[0]?.id ?? '');
             return (
               <article
                 key={rev.id}
@@ -138,7 +147,7 @@ export const ReviewsView = React.memo(function ReviewsView({
                           type="button"
                           className="review-option stack"
                           aria-pressed={chosenOption === opt.id}
-                          onClick={() => update(rev.id, { optionId: opt.id })}
+                          onClick={() => update(rev.id, { optionId: question && chosenOption === opt.id ? '' : opt.id })}
                         >
                           <span className="review-option__label">{opt.label}</span>
                           {opt.description && (
@@ -148,6 +157,22 @@ export const ReviewsView = React.memo(function ReviewsView({
                         </button>
                       ))}
                     </div>
+
+                    {question && (
+                      <div className="field">
+                        <label htmlFor={`answer-${rev.id}`} className="field__label">
+                          Your answer, in your own words
+                        </label>
+                        <textarea id={`answer-${rev.id}`} className="textarea" style={{ minHeight: 84 }}
+                          aria-describedby={`answer-hint-${rev.id}`} maxLength={MAX_ANSWER_CHARS}
+                          value={draft?.answer ?? ''}
+                          onChange={(e) => update(rev.id, { answer: e.target.value })}
+                          placeholder="Write an answer, choose an option above, or do both…" />
+                        <p id={`answer-hint-${rev.id}`} className="muted-note">
+                          Saved word for word as a source you can search and cite.
+                        </p>
+                      </div>
+                    )}
 
                     <div className="review-decision-box paired-grid">
                       {(['why', 'note'] as const).map((key) => (
@@ -172,7 +197,7 @@ export const ReviewsView = React.memo(function ReviewsView({
                         type="button"
                         className="btn btn--ember"
                         disabled={busyId === rev.id}
-                        onClick={() => void handleResolve(rev.id, chosenOption)}
+                        onClick={() => void handleResolve(rev, chosenOption)}
                       >
                         {busyId === rev.id ? 'Recording decision…' : 'Record decision & log audit'}
                       </button>
@@ -186,14 +211,31 @@ export const ReviewsView = React.memo(function ReviewsView({
                     >
                       <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8 }}>
                         <span className="pill pill--viridian">
-                          Chosen:{' '}
-                          {rev.options.find((o) => o.id === rev.resolution?.optionId)?.label ??
-                            rev.resolution.optionId}
+                          {rev.resolution.optionId === undefined ? 'Answered in words' : <>
+                            Chosen:{' '}
+                            {rev.options.find((o) => o.id === rev.resolution?.optionId)?.label ??
+                              rev.resolution.optionId}
+                          </>}
                         </span>
                         <span className="font-mono" style={{ fontSize: '0.73rem', color: 'var(--stone)' }}>
                           {rev.resolution.resolvedBy} · {formatShortDate(rev.resolution.resolvedAt)}
                         </span>
                       </div>
+                      {rev.answerText !== undefined && (
+                        <div className="quote-card">
+                          <p className="quote-card__text" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                            {rev.answerText}
+                          </p>
+                          {rev.answerSourceId && (
+                            <div className="quote-card__meta">
+                              <button type="button" className="quote-card__source-btn"
+                                onClick={() => onOpenSource(rev.answerSourceId!)}>
+                                Open the saved answer →
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
                       <p style={{ fontSize: '0.86rem', color: 'var(--ink)' }}>
                         <strong>Why:</strong> {rev.resolution.why}
                       </p>
