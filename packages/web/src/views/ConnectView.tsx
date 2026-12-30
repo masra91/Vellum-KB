@@ -92,7 +92,7 @@ function ClientSteps({ client, endpoint, copied, onCopy }: {
   const oauth = <>Choose <strong>OAuth</strong> with automatic registration (DCR). {BLANK_CLIENT}</>;
   const consent = <>Sign in with Microsoft, pick <strong>None / Read / Write / Admin</strong> for each space on the
     consent screen, and approve the connection.</>;
-  const renewal = <>Rotating refresh tokens renew access automatically for up to 30 days; after that, sign in again.</>;
+  const renewal = <>Access renews automatically while the connection is used. Sign in again after 30 days without use.</>;
 
   if (client === 'chatgpt' || client === 'claude') {
     return (
@@ -244,7 +244,7 @@ export const ConnectView = React.memo(function ConnectView({
           <ul className="connect-steps">
             <li>Streamable HTTP transport with OAuth 2.1 (PKCE <code>S256</code>).</li>
             <li>Stateless Dynamic Client Registration (RFC 7591): no client secret to manage.</li>
-            <li>15-minute access tokens and rotating refresh tokens, valid for up to 30 days from sign-in.</li>
+            <li>15-minute access tokens and rotating refresh tokens. Connections expire after 30 days without use.</li>
             <li>Bearer token fallback for headless or non-OAuth clients.</li>
           </ul>
         </section>

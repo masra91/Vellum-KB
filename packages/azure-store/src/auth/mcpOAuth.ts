@@ -102,6 +102,7 @@ export function createMcpOAuth(
   allowed: Allowed,
   /** Reads the current record on every call. Null unless active, unexpired and owned by the principal. */
   liveConnection: (principalId: string, connectionId: unknown) => Promise<McpConnectionRecord | null>,
+  renewConnection: (principalId: string, connectionId: string, now: number, expires: number) => Promise<boolean>,
 ) {
   const audience = origin + '/mcp';
   function clientId(normalized: string, nonce: string) {
@@ -145,7 +146,7 @@ export function createMcpOAuth(
       throw error;
     }
   }
-  async function issueTokens(session: Session, familyExpires: number, now: number) {
+  async function issueTokens(session: Session, familyExpires: number) {
     const { clientId, principalId, connectionId, familyId } = session;
     const access_token = await jwt.sign(
       audience, { sub: principalId, client_id: clientId, cid: connectionId, scope: 'vellum', jti: fresh() }, accessLifetime,
@@ -158,7 +159,7 @@ export function createMcpOAuth(
       principalId,
       connectionId,
       familyId,
-      expires: Math.min(familyExpires, now + refreshLifetime),
+      expires: familyExpires,
       familyExpires,
       used: false,
       keyTag: refreshKeyTag(session),
@@ -186,10 +187,12 @@ export function createMcpOAuth(
     requireOAuth(/^[\w.~-]{43,128}$/.test(verifier) && equal(challenge(verifier), row.pkce), 'invalid_grant');
     const { principalId, connectionId } = row;
     requireOAuth(await liveConnection(principalId, connectionId), 'invalid_grant');
-    return issueTokens({ clientId, principalId, connectionId, familyId: fresh() }, now + refreshLifetime, now);
+    return issueTokens({ clientId, principalId, connectionId, familyId: fresh() }, now + refreshLifetime);
   }
   async function revokeReusedFamily(row: RefreshGrant): Promise<never> {
-    await table.upsertEntity({ partitionKey: 'refresh-revoked', rowKey: row.familyId, expires: row.familyExpires }, 'Replace');
+    // Descendants may live beyond the replayed grant's original deadline.
+    const expires = Math.max(row.familyExpires, Date.now() + refreshLifetime);
+    await table.upsertEntity({ partitionKey: 'refresh-revoked', rowKey: row.familyId, expires }, 'Replace');
     throw new OAuthError('invalid_grant', 'oauth_refresh_reuse_detected');
   }
   async function refresh(params: URLSearchParams) {
@@ -218,7 +221,9 @@ export function createMcpOAuth(
       if (isMissingEntity(error)) throw new OAuthError('invalid_grant');
       throw error;
     }
-    return issueTokens(row, row.familyExpires, now);
+    const expires = now + refreshLifetime;
+    requireOAuth(await renewConnection(row.principalId, row.connectionId, now, expires), 'invalid_grant');
+    return issueTokens(row, expires);
   }
   return {
     metadata: oauthMetadata(origin, audience),

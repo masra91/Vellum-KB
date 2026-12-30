@@ -104,7 +104,8 @@ export function createAzureAuthResolver(options: AuthOptions) {
   const fed = createFederatedAuth(origin, jwt, providers);
   const connections = connectionStore(tokens, options.audit);
   const oauth = createMcpOAuth(origin, signingKey, jwt, tokens, allowed,
-    (principalId, connectionId) => connections.live({ tenantId, principalId }, connectionId));
+    (principalId, connectionId) => connections.live({ tenantId, principalId }, connectionId),
+    (principalId, connectionId, now, expires) => connections.renew({ tenantId, principalId }, connectionId, now, expires));
   async function presentedSpaces(principal: PrincipalContext) {
     const spaces: { spaceId: string; name: string }[] =
       options.spaces ? await options.spaces.listSpaces(principal) : [{ spaceId, name: spaceId }];

@@ -31,7 +31,7 @@ const providerConfig = {
 const originalFetch = fetch;
 let keys: Awaited<ReturnType<typeof generateKeyPair>>;
 beforeAll(async () => { keys = await generateKeyPair('RS256'); });
-afterEach(() => { vi.unstubAllGlobals(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 const spacePath = (space: string) => '/api/spaces/' + space;
 const overview = (space: string) => spacePath(space) + '/overview';
@@ -477,6 +477,30 @@ bindFeature<ReturnType<typeof createWorld>>(
       expect((await w.manage(w.client!.id, 'PATCH', { spacePermissions: { [w.library.spaceId]: 'none' } })).status).toBe(200);
     });
     bind('the client\'s next attempt to read is refused', async w => { expect(await w.abilities(w.library.spaceId)).toEqual([]); });
+    bind('a connected client may read in the library', async w => {
+      await w.connectClient({ [w.library.spaceId]: 'read' });
+    });
+    bind('the client renews its access every 15 days for 45 days', async w => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const day = 86400_000;
+      for (let renewal = 0; renewal < 3; renewal++) {
+        vi.setSystemTime(Date.now() + 15 * day);
+        const { client_id, refresh_token } = w.client!;
+        const response = await w.request('/oauth/token', {
+          method: 'POST', body: new URLSearchParams({ grant_type: 'refresh_token', client_id, refresh_token }),
+        });
+        expect(response.status).toBe(200);
+        Object.assign(w.client!, await response.json());
+      }
+    });
+    bind('the owner sees the connection end date move forward', async w => {
+      w.cookie = await w.browserSession('microsoft');
+      const [connection] = await w.listClients();
+      expect(connection).toMatchObject({ expiresAt: new Date(Date.now() + 30 * 86400_000).toISOString() });
+    });
+    bind('the client goes unused for another 31 days', () => {
+      vi.setSystemTime(Date.now() + 31 * 86400_000);
+    });
     bind('the owner revokes the client', async w => {
       expect((await w.manage(w.client!.id + '/revoke', 'POST')).status).toBe(200);
     });
