@@ -6,12 +6,18 @@ import { bindFeature } from '../../../../specs/behavior/gherkin.js';
 import { createStaticBearerAuthResolver, type StartedVellumServer,
   type VellumMcpToolName } from '../../../mcp-server/src/index.js';
 import { AzureSpaceStore, backupSpaceTablesToBlob, gcExpiredOAuthCodes, gcOrphanBlobs,
-  mintBearerToken, rebuildSpaceIndex, runTenantMaintenance, verifyBearerToken } from '../../src/index.js';
+  mintBearerToken, rebuildSpaceIndex, restoreSpaceFromBackup, runTenantMaintenance, verifyBearerToken } from '../../src/index.js';
 import { privateSpace } from '../space.js';
 import { memoryStore, serve } from './harness.js';
 import { emulator } from '../emulator.js';
 
 const clients = emulator();
+// Separate processes, so a restore cannot read the library's own storage.
+const backup = emulator();
+const recovery = emulator();
+const image = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZxkAAAAASUVORK5CYII=', 'base64',
+);
 const since = '2000-01-01T00:00:00.000Z';
 const passage = 'The original observatory notebook contains unpublished measurements.';
 const restricted = 'Private telescope calibration details';
@@ -91,6 +97,8 @@ function createWorld() {
     orphan: undefined as ReturnType<typeof clients.container.getBlockBlobClient> | undefined,
     backupPath: '', snapshotSequence: 0,
     maintenance: undefined as Awaited<ReturnType<typeof runTenantMaintenance>> | undefined,
+    missingFile: '',
+    restored: new AzureSpaceStore({ table: recovery.table, container: recovery.container, now: () => clock }),
     advanceClock() { clock += 90_000_000; },
     async changes(actor: Actor, transport: string, options: { limit: number; cursor?: string; kinds?: ('source' | 'entity')[]; since?: string }) {
       if (transport === 'MCP') {
@@ -392,7 +400,7 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../specs/behavior/
     bind("nightly maintenance has run for the tenant's initial library", async w => {
       await w.azure.createSpaceIfMissing(privateSpace(w.owner, w.spaceId, 'Initial library', since));
       const firstRun = await runTenantMaintenance({ store: w.azure, tokens: clients.tokens, tenantId: w.tenantId });
-      expect(firstRun).toEqual({ spaces: [w.spaceId], failures: [] });
+      expect(firstRun).toMatchObject({ spaces: [w.spaceId], failures: [], backups: [{ spaceId: w.spaceId, offsite: false }] });
     });
     bind('the tenant administrator creates another library', async w => {
       await w.azure.createSpace({ ...w.owner, allowedSpaces: ['*'] }, { name: 'New library', spaceId: laterSpace });
@@ -405,6 +413,69 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../specs/behavior/
       await expectBackup(w, laterSpace);
       await expectSearchSnapshot(w, laterSpace);
       expect(await abandonedUpload(w, laterSpace).exists()).toBe(false);
+    });
+    bind('the library holds an uploaded image', async w => {
+      const { source } = await w.azure.addFileSource(w.owner, {
+        spaceId: w.spaceId, filename: 'dome.png', mimeType: 'image/png', bytes: image, why: writeReason,
+      });
+      w.records.push({ id: source.id, auditId: '' });
+    });
+    bind('nightly maintenance runs with a separate backup account', async w => {
+      w.maintenance = await runTenantMaintenance({
+        store: w.azure, tokens: clients.tokens, tenantId: w.tenantId, backupContainer: backup.container,
+      });
+    });
+    bind('the report gives the number and total size of the source files copied', w => {
+      expect(w.maintenance!.failures).toEqual([]);
+      expect(w.maintenance!.backups).toEqual([expect.objectContaining({
+        spaceId: w.spaceId, offsite: true, filesCopied: 3, filesSkipped: 0,
+        bytesCopied: passage.length + restricted.length + image.length,
+      })]);
+    });
+    bind('the report shows that no source file was copied again', w => {
+      expect(w.maintenance!.failures).toEqual([]);
+      expect(w.maintenance!.backups).toEqual([expect.objectContaining({
+        filesCopied: 0, bytesCopied: 0, filesSkipped: 3, bytesSkipped: passage.length + restricted.length + image.length,
+      })]);
+    });
+    bind('the operator restores the library into empty storage', async w => {
+      expect(w.maintenance!.failures).toEqual([]);
+      const result = await restoreSpaceFromBackup(w.restored, backup.container, w.tenantId, w.spaceId);
+      w.backupPath = result.path;
+      w.snapshotSequence = result.indexSequence;
+    });
+    bind('every restored record matches the backup', async w => {
+      const data = await backup.container.getBlobClient(w.backupPath).downloadToBuffer();
+      const saved = data.toString().trim().split('\n').map(line => JSON.parse(line)).filter(row => row.rowKey !== 'head!');
+      expect(saved.map(row => row.rowKey)).toEqual(expect.arrayContaining(['entity!' + w.entityId, 'claim!' + w.claimId]));
+      for (const row of saved) {
+        const restored = await recovery.table.getEntity<{ data: string }>(row.partitionKey, row.rowKey);
+        expect(restored).toMatchObject({ data: row.data, sequence: row.sequence, sensitivity: row.sensitivity });
+      }
+    });
+    bind('every restored source file matches its recorded hash', async w => {
+      const { sources } = await w.restored.listSources(w.owner, w.spaceId);
+      expect(sources.map(source => source.id).sort()).toEqual(w.records.map(row => row.id).sort());
+      for (const source of sources) {
+        const bytes = await recovery.container.getBlobClient(source.blobRef).downloadToBuffer();
+        expect(createHash('sha256').update(bytes).digest('hex')).toBe(source.contentHash);
+      }
+    });
+    bind('the restored library can be searched and its original passage can be read', async w => {
+      const search = await w.restored.search(w.owner, w.spaceId, 'observatory');
+      expect(search.indexSequence).toBe(w.snapshotSequence);
+      expect(search.hits.map(hit => hit.id)).toEqual(expect.arrayContaining([w.entityId, w.claimId, w.records[0]!.id]));
+      expect((await w.restored.getSource(w.owner, w.spaceId, w.records[0]!.id))?.rawContent).toBe(passage);
+    });
+    bind("an original source file has disappeared from the library's storage", async w => {
+      w.missingFile = w.tenantId + '/' + w.spaceId + '/sources/' + w.records[1]!.id + '/raw.txt';
+      await clients.container.deleteBlob(w.missingFile);
+    });
+    bind('the maintenance report names the missing source file and marks the backup as failed', w => {
+      expect(w.maintenance!.backups).toEqual([]);
+      expect(w.maintenance!.failures).toContainEqual({
+        spaceId: w.spaceId, step: 'backup', fileCount: 1, files: [{ path: w.missingFile, problem: 'missing' }],
+      });
     });
     return createWorld;
   });
