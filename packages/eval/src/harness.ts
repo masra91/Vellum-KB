@@ -70,7 +70,8 @@ async function seed(store: InMemorySpaceStore, corpus: EvalCorpus) {
       headSequence: 0, indexSequence: 0, createdAt, updatedAt: createdAt,
       members: [
         { ...member, principalId: 'owner', role: 'owner' },
-        { ...member, principalId: 'worker', role: 'worker' },
+        // The deterministic evaluator inspects the audit log using its narrowly scoped token.
+        { ...member, principalId: evaluator.principalId, role: p === owners.main ? 'owner' : 'worker' },
       ],
     });
   }

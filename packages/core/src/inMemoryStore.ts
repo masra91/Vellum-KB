@@ -38,14 +38,14 @@ import type {
 import { newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError } from './spaceCreation.js';
 import {
   ConnectionError, connectionAudit, connectionReason, GLOBAL_AUDIT_SPACE, isGlobalAudit, newConnectionRecord,
-  ownsConnection, principalForSpace, requireConnectionManager, updatedConnection,
+  ownsConnection, principalForSpace, requireConnectionManager, spaceMemberAllowsScope, updatedConnection,
 } from './connections.js';
 import { currentAuditOutcome, withoutLegacyLabels } from './legacyRecords.js';
 import { buildSafeContentDisposition, prepareFileUpload } from './fileSources.js';
 import { type AuditInput, auditFacts, canAccessSpace, now, Operation, Partition } from './partition.js';
 import { sanitizeAuditEntry, sanitizeWorkItem } from './workErrors.js';
 import * as queue from './queue.js';
-import { resolveOpenReview, type ReviewHandlers } from './reviewResolve.js';
+import { ReviewDecisionAccessError, resolveOpenReview, type ReviewHandlers } from './reviewResolve.js';
 import { resolveSourceApproval } from './reviewSourceApproval.js';
 import { resolveDirective } from './reviewDirective.js';
 import { resolveContradiction } from './reviewContradiction.js';
@@ -65,7 +65,6 @@ const scopes: Partial<Record<AuditAction, ConnectionScope>> = {
   'kb.source.upload_file': 'add_source',
   'kb.source.download_file': 'read_sources',
   'kb.directive.add': 'suggest',
-  'review.resolve': 'review_decide',
   'queue.enqueue': 'queue_work',
   'queue.claim': 'queue_work',
   'queue.heartbeat': 'queue_work',
@@ -302,7 +301,8 @@ export class InMemorySpaceStore implements SpaceStore {
       !canAccessSpace(p, current.space) ||
       !hasScope(p, scope) ||
       (write && role === 'reader') ||
-      (['review_decide', 'queue_admin'].includes(scope) && role !== 'owner')
+      (scope === 'queue_admin' && role !== 'owner') ||
+      ((scope === 'review_answer' || scope === 'review_decide') && !spaceMemberAllowsScope(role, scope))
     ) {
       const denial: AuditInput = {
         tenantId: p.tenantId,
@@ -339,7 +339,7 @@ export class InMemorySpaceStore implements SpaceStore {
       return write ? current.transaction(execute) : execute();
     } catch (error) {
       new Operation(current, p).event(
-        action,
+        error instanceof ReviewDecisionAccessError ? 'auth.denied' : action,
         why?.trim() || 'Missing required reason',
         subjects,
         { error: error instanceof Error ? error.message : 'Operation failed' },
@@ -678,13 +678,14 @@ export class InMemorySpaceStore implements SpaceStore {
   }
 
   async resolveReview(p: PrincipalContext, i: ResolveReviewInput) {
+    const scope = hasScope(principalForSpace(p, i.spaceId), 'review_answer') ? 'review_answer' : 'review_decide';
     return this.run(
       p,
       i.spaceId,
       'review.resolve',
       i.why,
-      (op) => resolveOpenReview(op, p, i, reviewHandlers),
-      { write: true, subjects: { reviewId: i.reviewId } },
+      (op) => resolveOpenReview(op, op.principal, i, reviewHandlers),
+      { write: true, scope, subjects: { reviewId: i.reviewId } },
     );
   }
 

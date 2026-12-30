@@ -567,13 +567,14 @@ async function connectionsJourney(page) {
 
   const personal = claude.getByRole('combobox', { name: /personal-lab/ });
   const harbor = claude.getByRole('combobox', { name: /harbor-research/ });
-  await expect(personal).toHaveValue('write');
+  await expect(personal).toHaveValue('worker+companion');
   await expect(harbor).toHaveValue('read');
-  await personal.selectOption('admin');
+  await expect(personal.locator('option[value=admin]')).toHaveCount(0);
+  await personal.selectOption('companion');
   await expect(page.locator('.toast')).toHaveText('Updated permissions for Claude.');
   await nav(page, 'Overview').click();
   await nav(page, 'Connect MCP').click();
-  await expect(personal).toHaveValue('admin');
+  await expect(personal).toHaveValue('companion');
   await expect(harbor).toHaveValue('read');
   console.log('PASS demo connections list, Copy ID and saved per-space permission changes');
 

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { isConnectionActive, MAX_CONNECTION_NAME } from '@vellum/core';
-import { SPACE_PERMISSIONS, type McpConnectionRecord, type SpacePermission } from '@vellum/core/contracts';
+import { canonicalSpacePermission, isConnectionActive, MAX_CONNECTION_NAME } from '@vellum/core';
+import { SPACE_PERMISSION_CHOICES, SPACE_PERMISSION_LABELS, type McpConnectionRecord, type SpacePermissionSet } from '@vellum/core/contracts';
 
 // The OAuth consent screen is served under `default-src 'none'`: no scripts, fonts or other
 // requests, and a single inline stylesheet admitted by its digest. Palette values mirror
@@ -136,7 +136,7 @@ li {
 }
 li label { min-width: 0; font-weight: 600; }
 li code { display: block; color: var(--stone); font: 12px/1.5 var(--mono); }
-li select { flex: none; width: 112px; }
+li select { flex: none; width: 188px; max-width: 100%; }
 /* Without :has(), both parts stay visible and the headings say which choice each belongs to. */
 form:has(.agents input:checked) .new-only { display: none; }
 .choice {
@@ -205,6 +205,10 @@ a:hover { background: var(--parchment); }
 button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--slate); outline-offset: 2px; }
 @media (max-width: 480px) {
   main { padding: 24px 20px; }
+  li { align-items: start; flex-direction: column; gap: 6px; }
+  li select { width: 100%; }
+  dl { grid-template-columns: minmax(0, 1fr); }
+  dd + dt { margin-top: 6px; }
   .actions { flex-direction: column; }
   button, a { width: 100%; }
 }
@@ -222,15 +226,20 @@ const mark =
   '<polygon points="12,7 17,12 12,17 7,12" stroke-width="1.1"/>' +
   '</g><circle class="pip" cx="12" cy="12" r="1.9"/></svg>';
 
-const tiers: Record<SpacePermission, { label: string; meaning: string }> = {
-  none: { label: 'None', meaning: 'No access. The space stays hidden.' },
-  read: { label: 'Read', meaning: 'Search and read knowledge, sources, reviews and the work queue.' },
-  write: { label: 'Write', meaning: 'Everything in Read, plus add sources, suggest changes and process queued work.' },
-  admin: { label: 'Admin', meaning: 'Everything in Write, plus decide reviews, requeue failed work and query the audit trail.' },
+const roleDescriptions: Record<SpacePermissionSet, string> = {
+  none: 'The space stays hidden.',
+  read: 'Search and read knowledge, sources, reviews and the work queue.',
+  worker: 'Read the space, process queued jobs and enqueue follow-up work.',
+  companion: 'Read the space, add sources, propose corrections and pass along your answers to review questions.',
+  'worker+companion': 'Both roles for agents that do queue work and help you add or review knowledge.',
+  admin: 'An existing grant can still approve sources and directives, requeue failed jobs and read the audit log.',
 };
-const options = SPACE_PERMISSIONS.map(tier =>
-  `<option value="${tier}"${tier === 'none' ? ' selected' : ''}>${tiers[tier].label}</option>`).join('');
-const meanings = SPACE_PERMISSIONS.map(tier => `<dt>${tiers[tier].label}</dt><dd>${tiers[tier].meaning}</dd>`).join('\n');
+const options = SPACE_PERMISSION_CHOICES.map(permission =>
+  `<option value="${permission}"${permission === 'none' ? ' selected' : ''}>${SPACE_PERMISSION_LABELS[permission]}</option>`).join('');
+
+function permissionMeaning(permission: SpacePermissionSet) {
+  return `<dt>${SPACE_PERMISSION_LABELS[permission]}</dt><dd>${roleDescriptions[permission]}</dd>`;
+}
 
 /** The client's name as shown to the owner. Only the allowlisted callback host is trusted. */
 export function clientLabel(redirect: string) {
@@ -252,7 +261,7 @@ function agentRow(agent: McpConnectionRecord, spaceNames: ReadonlyMap<string, st
   const { connectionId, name, clientLabel: label, clientOrigin, spacePermissions, lastUsedAt, revokedAt, expiresAt } = agent;
   const status = agent.status === 'revoked' ? 'Revoked' : isConnectionActive(agent) ? 'Active' : 'Expired';
   const permissions = Object.entries(spacePermissions)
-    .map(([spaceId, tier]) => `${escapeHtml(spaceNames.get(spaceId) ?? spaceId)}: ${tiers[tier].label}`).join(', ');
+    .map(([spaceId, permission]) => `${escapeHtml(spaceNames.get(spaceId) ?? spaceId)}: ${SPACE_PERMISSION_LABELS[canonicalSpacePermission(permission)]}`).join(', ');
   const ended = status === 'Revoked' && revokedAt ? ` · Revoked ${day(revokedAt)}`
     : status === 'Expired' && expiresAt ? ` · Expired ${day(expiresAt)}` : '';
   return `<label class="choice"><input type="radio" name="existingConnectionId" value="${escapeHtml(connectionId)}">` +
@@ -260,7 +269,7 @@ function agentRow(agent: McpConnectionRecord, spaceNames: ReadonlyMap<string, st
     `<code>${escapeHtml(connectionId)}</code>` +
     `<small>${escapeHtml(label)} · ${escapeHtml(clientOrigin)}</small>` +
     `<small>${lastUsedAt ? `Last used ${day(lastUsedAt)}` : 'Never used'}${ended}</small>` +
-    `<small>Permissions: ${permissions || 'None'}</small></span></label>`;
+    `<small>Permissions: ${permissions || 'No access'}</small></span></label>`;
 }
 
 function agentChoice(agents: readonly McpConnectionRecord[], hidden: number, spaceNames: ReadonlyMap<string, string>) {
@@ -328,9 +337,10 @@ ${spaces.length ? `<ul>\n${spaces.map(spaceRow).join('\n')}\n</ul>` : '<p class=
 </fieldset>
 </div>
 <dl>
-${meanings}
+${SPACE_PERMISSION_CHOICES.map(permissionMeaning).join('\n')}
+${agents.some(agent => Object.values(agent.spacePermissions).includes('admin')) ? permissionMeaning('admin') : ''}
 </dl>
-<p class="note"><span class="new-only">Spaces you leave unselected, and spaces you create later, default to <strong>None</strong>.</span> You can change or revoke these permissions at any time in <strong>Connect MCP</strong>, and changes apply immediately. The connection stays active while used and expires after 30 days without use.</p>
+<p class="note"><span class="new-only">Spaces you leave unselected, and spaces you create later, default to <strong>No access</strong>.</span> You can change or revoke these permissions at any time in <strong>Connect MCP</strong>, and changes apply immediately. The connection stays active while used and expires after 30 days without use.</p>
 <div class="actions">
 <button type="submit" name="approve" value="yes">Allow access</button>
 <a href="/">Cancel</a>
