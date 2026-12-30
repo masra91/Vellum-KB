@@ -16,4 +16,5 @@ export { cursorScope, changesPage, sourceSummary } from './pagination.js';
 export { sourceTiming, sourcePassage, entityCandidates, evidenceContext, sourceWebFields } from './recall.js';
 export * from './search.js';
 export * from './storeRecords.js';
+export * from './reviewAnswer.js';
 export * from './webSource.js';

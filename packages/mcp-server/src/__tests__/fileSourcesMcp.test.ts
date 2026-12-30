@@ -30,7 +30,7 @@ const it = test.extend<{ lab: Lab }>({
 });
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const file = {
-  filename: 'log.txt',
+  originalFilename: 'log.txt',
   mimeType: 'text/plain',
   contentBase64: Buffer.from('Ferry log').toString('base64'),
   why,
@@ -278,9 +278,9 @@ describe('transfer and agent OCR through real HTTP, MCP, FTS and store', () => {
 
   it('keeps active HTML an attachment and indexes only derived text', async ({ lab }) => {
     const html = '<p>Signal &amp; tower</p><script>restricted()</script>';
-    const added = await lab.invoke<AddFileSourceResult>('writer', 'kb_add_file_source', {
+    const added = await lab.invoke<AddFileSourceResult>('writer', 'kb_add_source', {
       ...file,
-      filename: 'port.html',
+      originalFilename: 'port.html',
       mimeType: 'text/html',
       contentBase64: Buffer.from(html).toString('base64'),
     });
@@ -297,20 +297,21 @@ describe('file transport boundaries', () => {
   it('lists the 23 additive tools and limits inline base64 on decoded bytes, including padding', async ({ lab }) => {
     expect(new Set(VELLUM_MCP_TOOL_NAMES).size).toBe(23);
     const encoded = (size: number) => Buffer.alloc(size, 65).toString('base64');
-    const atCap = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', {
+    const atCap = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_source', {
       ...file,
       contentBase64: encoded(MAX_MCP_INLINE_FILE_BYTES),
-      autoEnqueue: false,
+      autoEnqueueExtract: false,
     });
     expect(atCap.source.byteLength).toBe(MAX_MCP_INLINE_FILE_BYTES);
     expect(atCap.workItemId).toBeUndefined();
     for (const size of [MAX_MCP_INLINE_FILE_BYTES + 1, MAX_MCP_INLINE_FILE_BYTES + 10]) {
       const input = { ...file, contentBase64: encoded(size) };
-      const failure = await lab.invoke<{ error: string }>('alpha', 'kb_add_file_source', input, 'denied');
-      expect(failure.error).toContain('kb_request_upload');
+      expect(await lab.invoke('alpha', 'kb_add_source', input)).toMatchObject({
+        uploadRequired: true, uploadUrl: lab.url + upload, inlineLimitBytes: MAX_MCP_INLINE_FILE_BYTES,
+      });
     }
     for (const contentBase64 of ['%%%', 'abcd!!', 'Zg===', 'AB=='])
-      expect(await lab.invoke('alpha', 'kb_add_file_source', { ...file, contentBase64 }, 'denied')).toMatchObject({
+      expect(await lab.invoke('alpha', 'kb_add_source', { ...file, contentBase64 }, 'denied')).toMatchObject({
         error: expect.stringMatching(/base64/i),
       });
   });
@@ -426,7 +427,7 @@ describe('file transport boundaries', () => {
 
 describe('scoped capabilities and live authorization', () => {
   it('fails closed on unauthenticated, missing scope, membership, space or tenant access', async ({ lab }) => {
-    const added = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', {
+    const added = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_source', {
       ...file,
     });
     const sourceId = added.source.id;
@@ -526,7 +527,7 @@ describe('scoped capabilities and live authorization', () => {
 
   it('checks live membership again when a grant is redeemed', async ({ lab }) => {
     const sourceId = (
-      await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', file)
+      await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_source', file)
     ).source.id;
     const ref = await lab.invoke<DownloadRef>('alpha', 'kb_get_source_file_ref', { sourceId });
     const space = (await lab.store.getSpace(principals.alpha.tenantId, spaceId))!;
@@ -546,7 +547,7 @@ describe('scoped capabilities and live authorization', () => {
   });
 
   it('refuses transfers handed out before the agent reconnected', async ({ lab }) => {
-    const { source } = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', file);
+    const { source } = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_source', file);
     const { tenantId, principalId, connectionId } = principals.alpha;
     const at = new Date().toISOString();
     let record: McpConnectionRecord = {
@@ -606,7 +607,7 @@ describe('scoped capabilities and live authorization', () => {
 
 describe('file transport contracts', () => {
   it.for(['blocked', 'deleted'] as const)('withholds %s originals even if a store returns their bytes', async (status, { lab }) => {
-    const { source } = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', file);
+    const { source } = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_source', file);
     const original = await lab.store.getSourceFile(principals.alpha, spaceId, source.id, why);
     const record = await lab.store.getSource(principals.alpha, spaceId, source.id);
     expect(original).toBeTruthy();
@@ -652,7 +653,7 @@ describe('file transport contracts', () => {
   });
 
   it('requires exactly one transfer credential and keeps attachments outside the inline policy', async ({ lab }) => {
-    const { source } = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', file);
+    const { source } = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_source', file);
     const { downloadUrl, fileToken } = await lab.invoke<DownloadRef>('alpha', 'kb_get_source_file_ref', {
       sourceId: source.id, why,
     });

@@ -8,6 +8,21 @@ Feature: MCP and HTTP contracts
     When the agent requests the MCP tool catalog
     Then exactly the 23 advertised library capabilities are available
 
+  Scenario: An oversized file added by an agent comes back with a ready upload link
+    When the agent adds a file too large to send inline
+    Then it receives an upload link and nothing is stored yet
+    When the agent posts the file to that link
+    Then the file is stored as a source
+
+
+  Scenario: A read-only agent takes stock of a library without search words
+    Given the library holds several sources
+    When a read-only agent browses the sources one page at a time without naming a space
+    Then every source is listed exactly once without its text
+    And the browsing is recorded in the audit trail
+    When the agent browses a space outside its grant
+    Then the browse is refused
+
   Scenario: Tool discovery combines the roles of reachable spaces
     Given an agent has the worker role in one library and the companion role in another
     When the agent requests its tool list

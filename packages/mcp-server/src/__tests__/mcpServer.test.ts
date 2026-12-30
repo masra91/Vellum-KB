@@ -973,13 +973,12 @@ describe('@vellum/mcp-server live HTTP integration', () => {
     const why = 'Exercise the permission matrix';
     const lease = { workItemId: 'missing', leaseToken: 'missing' };
     const toolArgs: Record<VellumMcpToolName, Record<string, unknown>> = {
-      kb_start: {},
+      kb_start: {}, kb_browse: { target: 'sources' },
       kb_search: { query: 'x' }, kb_evidence: { query: 'x' }, kb_get_entity: { entityIdOrName: 'x' },
       kb_get_connections: { entityId: 'x' }, kb_get_source_passage: { sourceId: 'x', why },
       kb_get_source_file_ref: { sourceId: 'x' }, kb_list_changes: { since: '2026-01-01T00:00:00Z' },
       kb_check_citations: { citations: [{ sourceId: 'x', quote: 'x' }] }, kb_list_reviews: {}, queue_status: {},
       kb_add_source: { title: 'x', content: 'x', why }, kb_request_upload: {},
-      kb_add_file_source: { filename: 'x.txt', mimeType: 'text/plain', contentBase64: 'eA==', why },
       kb_add_directive: { kind: 'guidance', targetId: 'x', summary: 'x', why },
       queue_enqueue: { type: 'custom', inputRefs: [], why }, queue_claim: {}, queue_heartbeat: lease,
       queue_commit: { ...lease, idempotencyKey: 'x', why, result: {} }, queue_fail: { ...lease, error: 'x', retryable: true },
@@ -1045,7 +1044,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
     });
 
     it.each([
-      ['space_none', 1, 'FORBIDDEN_SPACE'], ['space_new', 1, 'FORBIDDEN_SPACE'], ['space_read', 11, 'FORBIDDEN_SCOPE'],
+      ['space_none', 1, 'FORBIDDEN_SPACE'], ['space_new', 1, 'FORBIDDEN_SPACE'], ['space_read', 12, 'FORBIDDEN_SCOPE'],
       ['space_write', 21, 'FORBIDDEN_SCOPE'], ['space_admin', 23, ''],
     ] as const)('%s allows exactly %i of 23 tools', async (spaceId, count, code) => {
       const tier = spaceId === 'space_new' ? 'none' : TIERS[spaceId];

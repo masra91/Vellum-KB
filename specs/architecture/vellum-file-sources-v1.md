@@ -40,15 +40,15 @@ All existing 19 MCP tools and existing text-only `SourceRecord` fields remain 10
 
 To avoid shipping giant base64 blobs inside MCP JSON-RPC frames:
 - **HTTP Streaming Upload:** `POST /api/spaces/:spaceId/files`
-  - Accepts `multipart/form-data` OR raw binary body with metadata headers (`X-Vellum-Filename`, `X-Vellum-Title`, `X-Vellum-Why`, `X-Vellum-Idempotency-Key`, `Content-Type`).
+  - Accepts `multipart/form-data` OR raw binary body with metadata headers (`X-Vellum-Filename`, `X-Vellum-Why`, `Content-Type`, and optional `X-Vellum-*` forms of the `kb_add_source` metadata such as `X-Vellum-Title` and `X-Vellum-Effective-At`).
   - Enforces auth (`add_source` scope), CSRF/Origin on cookie sessions, 10 MiB streaming byte cap (413), MIME allowlist + magic-byte check (400/415), and returns `{ source, workItemId, idempotentReplay, auditEntryId }`.
 - **HTTP Streaming Download:** `GET /api/spaces/:spaceId/sources/:sourceId/file`
   - Accepts normal Bearer/Session auth (`read_sources` scope) OR a short-lived (5-minute) HMAC-signed single-resource query/header file token minted by `kb_get_source_file_ref`.
   - Streams original bytes with `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, and safe `Content-Disposition`.
-- **3 Additive MCP Tools (total 22 tools; all existing 19 unchanged):**
+- **File MCP Tools:**
   1. `kb_request_upload` (`add_source`) — mints a short-lived scoped upload token + exact `POST /api/spaces/:spaceId/files` URL + allowed MIME/byte limits so agents stream large files out-of-band over HTTP without base64 bloat.
   2. `kb_get_source_file_ref` (`read_sources`) — mints a short-lived (5-minute) scoped download URL/token + metadata (`sha256`, `mimeType`, `byteSize`, `extractionStatus`) for fetching an immutable original over HTTP (used by OCR worker agents after `queue_claim`).
-  3. `kb_add_file_source` (`add_source`) — convenience tool for small binary/text files (capped at ≤512 KiB base64 in MCP JSON; larger files return guidance to use `kb_request_upload` + HTTP upload).
+  3. `kb_add_source` (`add_source`) — adds text, or a small file (≤512 KiB base64 in MCP JSON). A larger file returns a signed upload link in the same response. See `vellum-mcp-v1-contracts.md`.
 
 ## 4. Future M4 Note: Opt-In Offline Container OCR (Tesseract)
 

@@ -163,6 +163,55 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../../specs/behavi
       expect(result.tools).toHaveLength(23);
       for (const tool of result.tools) expect(tool.inputSchema.additionalProperties, tool.name).toBe(false);
     });
+    const large = Buffer.alloc(512 * 1024 + 1, 'a');
+    let link: { uploadUrl: string; headers: Record<string, string>; fields: Record<string, string> };
+    bind('the agent adds a file too large to send inline', async w => {
+      link = await w.lab.invoke('alpha', 'kb_add_source', {
+        byteLength: large.length, originalFilename: 'survey.txt', mimeType: 'text/plain', why,
+      });
+    });
+    bind('it receives an upload link and nothing is stored yet', async w => {
+      expect(link).toMatchObject({ uploadRequired: true, uploadUrl: w.lab.url + base + '/files' });
+      expect((await w.lab.store.listSources(principals.alpha, spaceId)).sources).toEqual([]);
+    });
+    bind('the agent posts the file to that link', async w => {
+      const form = new FormData();
+      for (const [name, value] of Object.entries(link.fields)) form.append(name, value);
+      form.append('file', new Blob([large], { type: 'text/plain' }), 'survey.txt');
+      w.response = await fetch(link.uploadUrl, { method: 'POST', headers: link.headers, body: form });
+    });
+    bind('the file is stored as a source', async w => {
+      expect(w.response!.status).toBe(201);
+      expect((await w.lab.store.listSources(principals.alpha, spaceId)).sources)
+        .toMatchObject([{ originalFilename: 'survey.txt', byteLength: large.length }]);
+    });
+    bind('the library holds several sources', async w => {
+      for (const marker of ['one', 'two', 'three']) await seedSurvey(w.lab.store, principals.alpha, marker);
+    });
+    bind('a read-only agent browses the sources one page at a time without naming a space', async w => {
+      await connectAgent(w, principals.reader);
+      let cursor: string | undefined;
+      do {
+        const { data } = await agentCall(w, 'kb_browse', { target: 'sources', limit: 2, cursor, why: 'Take stock' });
+        cursor = data.nextCursor;
+      } while (cursor);
+    });
+    bind('every source is listed exactly once without its text', w => {
+      const items = w.toolReplies.flatMap(reply => reply.data.items);
+      expect(items.map(item => item.title).sort()).toEqual(['Survey one', 'Survey three', 'Survey two']);
+      expect(new Set(items.map(item => item.id)).size).toBe(3);
+      for (const { text } of w.toolReplies) expect(text).not.toContain('Data only');
+    });
+    bind('the browsing is recorded in the audit trail', async w => {
+      const { entries } = await w.lab.store.queryAudit(principals.alpha, { spaceId, text: 'Take stock' });
+      expect(entries).toHaveLength(2);
+    });
+    bind('the agent browses a space outside its grant', async w => {
+      await agentCall(w, 'kb_browse', { target: 'sources', spaceId: otherSpace });
+    });
+    bind('the browse is refused', w => {
+      expect(w.toolReplies.at(-1)!.data.code).toBe('FORBIDDEN_SPACE');
+    });
     bind('an agent has the worker role in one library and the companion role in another', async w => {
       await connectAgent(w, {
         ...principals.alpha, allowedSpaces: [spaceId, otherSpace],
