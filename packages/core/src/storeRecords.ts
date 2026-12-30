@@ -259,11 +259,15 @@ export class EntityMatchConflictError extends CommitConflictError {
 type EntityWrite = { entity: WorkCommitEntityInput; id: string; prior?: EntityRecord };
 
 /** Inspect the same pending writes in both stores, before either one saves results. */
-export function inspectEntityCreations(writes: readonly EntityWrite[], existing: () => Iterable<EntityRecord>) {
+export function inspectEntityCreations(
+  writes: readonly EntityWrite[], existing: () => Iterable<EntityRecord>,
+  reviews: readonly WorkCommitReviewInput[] = [],
+) {
   const matches: EntityMatch[] = [];
   const distinctEntities: { id: string; reason: string }[] = [];
+  // An ID the space does not hold yet creates an entity, whether or not the caller chose it.
   const unchecked = writes.filter(({ entity, id, prior }) => {
-    if (!entity.confirmDistinct) return entity.id === undefined;
+    if (!entity.confirmDistinct) return !prior;
     const reason = entity.distinctReason?.trim();
     if (!reason) throw new Error('A non-blank distinctReason is required when confirmDistinct is true');
     if (!prior) distinctEntities.push({ id, reason });
@@ -271,17 +275,19 @@ export function inspectEntityCreations(writes: readonly EntityWrite[], existing:
   });
   if (!unchecked.length) return { matches, distinctEntities };
 
-  const visible: EntityMatchCandidate[] = Array.from(existing(), ({ id, name, kind, aliases, summary }) =>
-    ({ id, name, kind, aliases, summary }));
+  const visible = new Map(Array.from(existing(), ({ id, name, kind, aliases, summary }) =>
+    [id, { id, name, kind, aliases, summary } as EntityMatchCandidate]));
+  // Match against the space as this commit would leave it, including updates to stored entities.
   writes.forEach(({ entity, id, prior }, proposedIndex) => {
-    if (prior) return;
-    const { name, kind, aliases = [], summary = '' } = entity;
-    visible.push({ id, name, kind, aliases, summary, proposedIndex });
+    const { name, kind, aliases = prior?.aliases ?? [], summary = prior?.summary ?? '' } = entity;
+    visible.set(id, { id, name, kind, aliases, summary, ...(!prior && { proposedIndex }) });
   });
   for (const { entity: { name, kind, aliases = [] }, id } of unchecked) {
-    const candidates = entityCandidates(visible, [name, ...aliases])
+    const candidates = entityCandidates(visible.values(), [name, ...aliases])
       .filter(match => match.entity.id !== id).map(match => match.entity);
-    if (candidates.length) matches.push({ proposedName: name, proposedKind: kind, candidates });
+    const merges = reviews.filter(review => review.kind === 'entity_merge' && review.subjectIds.includes(id));
+    if (candidates.some(candidate => !merges.some(review => review.subjectIds.includes(candidate.id))))
+      matches.push({ proposedName: name, proposedKind: kind, candidates });
   }
   return { matches, distinctEntities };
 }

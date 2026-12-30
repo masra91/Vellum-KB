@@ -38,7 +38,8 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
     return { entity, id, prior };
   });
   rejectEntityConflicts(conflictingIds, headSequence);
-  const { matches, distinctEntities } = inspectEntityCreations(entityWrites, () => d.entities.values());
+  const { matches, distinctEntities } = inspectEntityCreations(
+    entityWrites, () => d.entities.values(), result.reviews);
   if (matches.length) throw new EntityMatchConflictError(headSequence, matches);
   const ts = now();
   const connection = op.principal.connectionId;

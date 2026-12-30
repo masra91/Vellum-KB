@@ -38,7 +38,7 @@ async function fixture(storage: string) {
     await store.enqueueWork(owner, { spaceId, type: 'custom', inputRefs: [source.id], why });
     const principal = { ...worker, allowedSpaces: [spaceId] };
     const client = await api.connect(principal);
-    const claim = await client.callTool({ name: 'queue_claim', arguments: { spaceId, leaseSeconds: 60 } });
+    const claim = await client.callTool({ name: 'queue_claim', arguments: { spaceId, leaseSeconds: 60, why } });
     const [{ text: claimed }] = claim.content as [{ text: string }];
     const { workItem } = JSON.parse(claimed) as { workItem: WorkItem };
     expect(workItem.inputRefs).toEqual([source.id]);
@@ -209,6 +209,76 @@ describe.each(['memory', 'Azure'])('%s entity match guard', storage => {
     expect(entries.find(entry => entry.id === receipt.auditEntryId)?.serverSeen).toMatchObject({
       distinctEntities: [{ id: receipt.savedEntityIds[0], reason: distinctReason }],
     });
+  });
+
+  test('checks an unused explicit ID like any other new entity', async () => {
+    const f = await fixture(storage);
+    const seed = await f.work();
+    await seed.save({ entities: [seed.entity('José', { id: 'qa-jose-first' })] });
+    const job = await f.work();
+    const refused = (ids: string[]) => ({ isError: true, body: { code: 'ENTITY_MATCH_FOUND', matches: [
+      { proposedName: 'jose', candidates: ids.map(id => ({ id })) },
+    ] } });
+    expect(await job.commit({ entities: [job.entity('jose')] })).toMatchObject(refused(['qa-jose-first']));
+    const second = job.entity('jose', { id: 'qa-jose-second' });
+    const { headSequence } = (await f.store.getSpace(owner.tenantId, f.spaceId))!;
+    expect(await job.commit({ entities: [second] })).toMatchObject(refused(['qa-jose-first']));
+    // A review that leaves out either side of the match does not cover it.
+    const review = (subjectIds: string[]) => ({
+      kind: 'entity_merge' as const, subjectIds, sourceIds: [job.source.id],
+      question: 'Do both notes describe the same person?', detail: 'The available sources use the same name.',
+      options: [{ id: 'same', label: 'Same person' }, { id: 'different', label: 'Different people' }],
+    });
+    for (const subjectIds of [['qa-jose-first'], ['qa-jose-second']])
+      expect(await job.commit({ entities: [second], reviews: [review(subjectIds)] }))
+        .toMatchObject(refused(['qa-jose-first']));
+    expect(await f.entities()).toMatchObject([{ id: 'qa-jose-first', name: 'José' }]);
+    expect(await f.store.getSpace(owner.tenantId, f.spaceId)).toMatchObject({ headSequence });
+    expect(await f.store.listReviews(owner, f.spaceId, 'open')).toEqual([]);
+
+    const distinctReason = 'The notes identify different people with different occupations.';
+    const receipt = await job.save({
+      entities: [{ ...second, confirmDistinct: true, distinctReason }],
+    });
+    const { entries } = await f.store.queryAudit(owner, { spaceId: f.spaceId });
+    expect(entries.find(entry => entry.id === receipt.auditEntryId)?.serverSeen).toMatchObject({
+      distinctEntities: [{ id: 'qa-jose-second', reason: distinctReason }],
+    });
+
+    const reviewed = await f.work();
+    await reviewed.save({
+      entities: [reviewed.entity('jose', { id: 'qa-jose-third' })],
+      reviews: [{ ...review(['qa-jose-first', 'qa-jose-second', 'qa-jose-third']), sourceIds: [reviewed.source.id] }],
+    });
+    expect(await f.store.listReviews(owner, f.spaceId, 'open')).toHaveLength(1);
+
+    const unrelated = await f.work();
+    expect(await unrelated.save({ entities: [unrelated.entity('Juniper', { id: 'qa-juniper' })] }))
+      .toMatchObject({ savedEntityIds: ['qa-juniper'] });
+    expect((await f.entities()).map(entity => entity.id).sort())
+      .toEqual(['qa-jose-first', 'qa-jose-second', 'qa-jose-third', 'qa-juniper']);
+  });
+
+  test('matches new entities against aliases added by updates in the same commit', async () => {
+    const f = await fixture(storage);
+    const seed = await f.work();
+    await seed.save({ entities: [seed.entity('Elizabeth', { id: 'elizabeth' })] });
+    const job = await f.work();
+    const update = job.entity('Elizabeth', { id: 'elizabeth', aliases: ['Liz'] });
+    const { headSequence } = (await f.store.getSpace(owner.tenantId, f.spaceId))!;
+    for (const proposed of [job.entity('LÍZ'), job.entity('LÍZ', { id: 'qa-liz' })]) {
+      for (const entities of [[update, proposed], [proposed, update]]) {
+        expect(await job.commit({ entities })).toMatchObject({
+          isError: true, body: { code: 'ENTITY_MATCH_FOUND', matches: [
+            { proposedName: 'LÍZ', candidates: [{ id: 'elizabeth', name: 'Elizabeth', aliases: ['Liz'] }] },
+          ] },
+        });
+      }
+    }
+    expect(await f.entities()).toMatchObject([{ id: 'elizabeth', aliases: [], version: 1 }]);
+    expect(await f.store.getSpace(owner.tenantId, f.spaceId)).toMatchObject({ headSequence });
+    expect(await job.save({ entities: [update] })).toMatchObject({ savedEntityIds: ['elizabeth'] });
+    expect(await f.entities()).toMatchObject([{ id: 'elizabeth', aliases: ['Liz'], version: 2 }]);
   });
 
   test('preserves ENOENT and allows an entity_merge review of a candidate and a proposed entity', async () => {

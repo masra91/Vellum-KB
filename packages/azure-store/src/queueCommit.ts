@@ -54,7 +54,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     return { entity, id: i, prior };
   });
   rejectEntityConflicts(conflictingIds, headSequence);
-  const { matches, distinctEntities } = inspectEntityCreations(entityWrites, () => tx.all('entity'));
+  const { matches, distinctEntities } = inspectEntityCreations(entityWrites, () => tx.all('entity'), reviews);
   // A successful commit replaces the head with its original ETag in the same batch as the entity writes.
   // A refusal skips that batch, so verify the head explicitly before reporting matches from the scan.
   if (matches.length) {
