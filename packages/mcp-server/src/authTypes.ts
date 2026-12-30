@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
-  allowedSpacesFromPermissions, canManageConnections, effectiveSpacePermission, GLOBAL_AUDIT_SPACE, scopesForSpacePermission,
+  canManageConnections, effectiveSpacePermission, GLOBAL_AUDIT_SPACE, scopesForSpacePermission,
 } from '@vellum/core';
 import type {
   AuditEntry,
@@ -252,21 +252,36 @@ export async function enforceAccess(
   };
 }
 
+/** Explicit grants outlive removal from a space, so only advertise grants the store still lists. */
+async function reachableSpaces(store: SpaceStore, principal: PrincipalContext): Promise<string[]> {
+  // Listing needs `read`. A write-only token must still discover the spaces it belongs to.
+  const discovery: PrincipalContext = principal.spacePermissions === undefined
+    ? { ...principal, scopes: [...principal.scopes, 'read'] } : principal;
+  return (await store.listSpaces(discovery))
+    .map(space => space.spaceId)
+    .filter(spaceId => isSpaceAllowed(principal, spaceId))
+    .sort();
+}
+
 /** Resolve MCP space arguments from the connection's grants before checking tool scopes. */
 export async function enforceMcpAccess(
   store: SpaceStore,
   principal: PrincipalContext,
   opts: AccessCheckOptions & { spaceId: string },
 ) {
-  const reachable = principal.spacePermissions !== undefined
-    ? allowedSpacesFromPermissions(principal.spacePermissions)
-    : principal.allowedSpaces.includes('*')
-      ? (await store.listSpaces(principal)).map(space => space.spaceId).sort()
-      : [...principal.allowedSpaces].sort();
-  const requested = opts.spaceId.toLowerCase();
-  const spaceId = reachable.includes(opts.spaceId)
-    ? opts.spaceId
-    : reachable.find(id => id.toLowerCase() === requested);
+  // An exact granted ID needs no listing: the store checks membership when the tool runs.
+  const exactGrant = principal.spacePermissions !== undefined
+    ? effectiveSpacePermission(principal, opts.spaceId) !== 'none'
+    : !principal.allowedSpaces.includes('*') && principal.allowedSpaces.includes(opts.spaceId);
+  let spaceId: string | undefined = exactGrant ? opts.spaceId : undefined;
+  let reachable: string[] = [];
+  if (!exactGrant) {
+    reachable = await reachableSpaces(store, principal);
+    const requested = opts.spaceId.toLowerCase();
+    spaceId = reachable.includes(opts.spaceId)
+      ? opts.spaceId
+      : reachable.find(id => id.toLowerCase() === requested);
+  }
 
   if (spaceId === undefined) {
     // Preserve space-local denial auditing with the supplied ID, independent of the refusal text.

@@ -415,7 +415,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       try {
         const expired = await callMcpTool<ToolError>(WORKER_TOKEN, 'queue_heartbeat', lease);
         expect(expired.data).toMatchObject({
-          code: 'TOOL_ERROR', error: expect.stringContaining('Lease expired. Claim available work again'),
+          code: 'TOOL_ERROR', error: expect.stringContaining('Lease expired or invalid. Claim available work again'),
         });
       } finally {
         now.mockRestore();

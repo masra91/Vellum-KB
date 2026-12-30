@@ -80,8 +80,9 @@ export function mcpErrorMessage(err: unknown): string {
   if (/^stale baseSequence\b/i.test(message)) {
     return 'Stale baseSequence. Check the sequence from your claim. If the space changed, report a retryable failure with queue_fail, then claim again and rebuild from the fresh inputs.';
   }
-  if (/^lease expired\b|^invalid lease token or holder\b/i.test(message)) {
-    return `${message}. Claim available work again and use the lease token from that claim.`;
+  // Fixed text: a backend's lease message may carry details that must not reach clients.
+  if (/^(?:lease expired|invalid or expired lease|invalid lease token or holder)\b/i.test(message)) {
+    return 'Lease expired or invalid. Claim available work again and use the lease token from that claim.';
   }
   if (/^invalid (?:page )?cursor\b/i.test(message)) {
     return 'Invalid cursor for this query or space revision. Repeat the request without a cursor and use the new continuation with the same filters.';
