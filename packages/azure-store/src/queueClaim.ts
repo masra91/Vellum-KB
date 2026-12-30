@@ -3,7 +3,7 @@ import {
 } from '@vellum/core';
 import type { ClaimWorkInput, WorkItem } from '@vellum/core/contracts';
 import { id, Tx } from './storage.js';
-import { deadline, loadWorkInputs, transition } from './queueShared.js';
+import { deadline, loadKnowledge, loadWorkInputs, transition } from './queueShared.js';
 
 export async function claim(tx: Tx, input: ClaimWorkInput) {
   const candidates = tx
@@ -66,7 +66,10 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
     // Read only what this job's context can use. Claims matter only for entity inputs,
     // and the other entities only when there is source text to match them against.
     const hasEntityInput = w.inputRefs.some((ref) => tx.visible('entity', ref));
-    await tx.load(
+    // loadKnowledge hides facts that a committed reading replaced but has not rewritten yet.
+    await loadKnowledge(
+      tx,
+      undefined,
       'review',
       ...(hasEntityInput ? (['claim'] as const) : []),
       ...(scansForEntities(w.type) && sourceTexts.some(Boolean) ? (['entity'] as const) : []),

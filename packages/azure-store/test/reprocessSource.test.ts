@@ -339,6 +339,14 @@ describe('Azure transactions', () => {
     }
     expect(calls).toBe(3);
     expect(await head(f.spaceId)).toHaveProperty('pendingReadings');
+    // A worker claiming now must not be handed the earlier facts whose rows are still unfinished.
+    await f.store.enqueueWork(owner, {
+      spaceId: f.spaceId, type: 'resolve_entities', inputRefs: ['orchard'], payload: {}, why,
+    });
+    const job = (await f.store.claimWork(owner, { spaceId: f.spaceId }))!;
+    const shown = job.entities![0]!.claims.map(c => c.id);
+    expect(latest.savedClaimIds).toEqual(expect.arrayContaining(shown));
+    expect(shown.length + job.omitted!.claims).toBe(latest.savedClaimIds.length);
     const stale = (await storedRows(f.spaceId)).filter(r => r.record.reviewState === 'unreviewed' &&
       /^(claim|link)!/.test(r.rowKey));
     // 94 new facts and the 87 earlier ones that the first batch of 98 did not reach.
