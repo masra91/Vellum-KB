@@ -367,3 +367,40 @@ it('matches citations only for accepted sources', async () => {
     expect(check).toMatchObject({ valid: status === 'accepted', quoteMatched: status === 'accepted' });
   }
 });
+
+describe('space creation', () => {
+  const admin = { ...p, allowedSpaces: ['*'] };
+
+  it('derives a slug, initializes an empty owned space and records creation', async () => {
+    const space = await store.createSpace(admin, { name: '  Café & Notes  ', description: '  Field work  ' });
+    expect(space).toMatchObject({
+      tenantId: admin.tenantId, spaceId: 'cafe-notes', name: 'Café & Notes', description: 'Field work',
+      visibility: 'private', defaultSensitivity: 'internal', ownerId: admin.principalId,
+      members: [{ principalId: admin.principalId, role: 'owner', maxSensitivity: admin.maxSensitivity }],
+      headSequence: 0, indexSequence: 0,
+    });
+    expect(await store.queryAudit(admin, { spaceId: space.spaceId, action: 'space.create' }))
+      .toMatchObject({ totalMatched: 1, entries: [{ principalId: admin.principalId, outcome: 'ok' }] });
+  });
+
+  it('rejects a duplicate without changing the original', async () => {
+    const space = await store.createSpace(admin, { name: 'Fresh space' });
+    await expect(store.createSpace(admin, { name: 'Replacement', spaceId: space.spaceId }))
+      .rejects.toMatchObject({ status: 409, message: 'Space already exists' });
+    expect(await store.getSpace(admin.tenantId, space.spaceId)).toEqual(space);
+  });
+
+  it.each(['UPPER', 'x/y', ' x', 'x\n', '', 'x'.repeat(64)])('rejects invalid explicit slug %j', async (spaceId) => {
+    await expect(store.createSpace(admin, { name: 'Valid name', spaceId })).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('requires both an admin scope and tenant-wide space permission', async () => {
+    for (const caller of [p, { ...admin, scopes: [] }]) {
+      await expect(store.createSpace(caller, { name: 'Fresh space' })).rejects.toMatchObject({ status: 403 });
+    }
+    await expect(store.createSpace({ ...admin, maxSensitivity: 'internal' }, {
+      name: 'Fresh space', defaultSensitivity: 'confidential',
+    })).rejects.toMatchObject({ status: 403 });
+    expect(await store.getSpace(admin.tenantId, 'fresh-space')).toBeNull();
+  });
+});

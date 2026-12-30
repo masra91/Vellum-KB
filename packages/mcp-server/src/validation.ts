@@ -1,4 +1,4 @@
-import { isoTime, SENSITIVITY_LABELS, type AuditAction } from '@vellum/core';
+import { isoTime, SENSITIVITY_LABELS, SPACE_SLUG_PATTERN, type AuditAction } from '@vellum/core';
 import { z } from 'zod';
 
 export const passageQuerySchema = z.string().trim().min(1).max(4096).optional();
@@ -31,6 +31,13 @@ export function hasReservedKey(input: unknown): boolean {
 }
 
 export const SensitivitySchema = z.enum(SENSITIVITY_LABELS);
+export const CreateSpaceBodySchema = z.object({
+  spaceId: z.string().regex(SPACE_SLUG_PATTERN).optional(),
+  name: z.string().trim().min(1).max(120),
+  description: z.string().trim().max(500).optional(),
+  visibility: z.enum(['private', 'shared']).optional(),
+  defaultSensitivity: SensitivitySchema.optional(),
+}).strict();
 export const SourceKindSchema = z.enum(['note', 'article', 'meeting', 'clip', 'document', 'agent-note']);
 export const ReviewStatusSchema = z.enum(['open', 'resolved', 'dismissed']);
 export const WorkItemStatusSchema = z.enum([
@@ -65,6 +72,7 @@ const AuditActionValues = [
   'queue.requeue',
   'audit.query',
   'index.rebuild',
+  'space.create',
   'auth.denied',
 ] as const satisfies readonly AuditAction[];
 export const AuditActionSchema = z.enum(AuditActionValues);

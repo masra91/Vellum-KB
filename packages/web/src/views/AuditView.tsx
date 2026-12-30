@@ -17,6 +17,7 @@ const KNOWN_AUDIT_ACTIONS: readonly AuditAction[] = [
   'kb.changes.read',
   'kb.citations.check',
   'kb.source.add',
+  'space.create',
   'kb.source.upload_file',
   'kb.source.download_file',
   'kb.source.file_ref',

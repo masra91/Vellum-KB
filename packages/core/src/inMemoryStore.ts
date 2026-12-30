@@ -26,11 +26,13 @@ import type {
   PassageOptions,
   SearchOptions,
   SourceRecord,
+  CreateSpaceInput,
   SpaceRecord,
   SpaceStore,
   WorkItem,
   WorkItemStatus,
 } from './contracts.js';
+import { newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError } from './spaceCreation.js';
 import { isSensitivityLabel } from './sensitivity.js';
 import { buildSafeContentDisposition, prepareFileUpload } from './fileSources.js';
 import { type AuditInput, auditFacts, clearance, now, Operation, Partition } from './partition.js';
@@ -123,6 +125,20 @@ export class InMemorySpaceStore implements SpaceStore {
     return [...this.partitions.values()]
       .filter((d) => clearance(p, d.space))
       .map((d) => this.run(p, d.space.spaceId, 'kb.changes.read', 'List accessible spaces', (op) => op.data.space));
+  }
+
+  async createSpace(principal: PrincipalContext, input: CreateSpaceInput) {
+    const space = newSpaceRecord(principal, input, now());
+    const key = partitionKey(space.tenantId, space.spaceId);
+    if (this.partitions.has(key)) throw new SpaceCreationError(409, 'Space already exists');
+    const partition = new Partition(space);
+    partition.append({
+      tenantId: space.tenantId, spaceId: space.spaceId, action: 'space.create',
+      principalId: principal.principalId, connectionId: principal.connectionId,
+      ts: space.createdAt, why: SPACE_CREATED_REASON, subjectIds: {}, outcome: 'ok', serverSeen: {},
+    });
+    this.partitions.set(key, partition);
+    return structuredClone(space);
   }
 
   async upsertSpace(space: SpaceRecord) {

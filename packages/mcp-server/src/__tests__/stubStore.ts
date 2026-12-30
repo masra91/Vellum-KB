@@ -44,7 +44,7 @@ export class StubSpaceStore extends InMemorySpaceStore {
   override async addSource(principal: PrincipalContext, input: AddSourceInput): Promise<AddSourceResult> {
     const partition = this.fixtures.find(({ space }) =>
       space.tenantId === principal.tenantId && space.spaceId === input.spaceId);
-    if (!partition) throw new Error('Space not found');
+    if (!partition) return super.addSource(principal, input);
     const key = input.idempotencyKey && JSON.stringify([principal.tenantId, input.spaceId, input.idempotencyKey]);
     const existing = key && this.sourceIdempotency.get(key);
     if (existing) return { ...existing, idempotentReplay: true };

@@ -14,6 +14,7 @@ import type {
   SearchResponse,
   SourceRecord,
   SpaceRecord,
+  CreateSpaceInput,
   ViewerOverviewResponse,
   WorkItem,
   WorkItemStatus,
@@ -180,7 +181,7 @@ export class VellumApiClient {
       if (required) throw err;
       // CSRF endpoint may be absent in local-dev synthetic server mode
     }
-    if (required) throw new Error('Unable to verify this session. Sign in again and retry the upload.');
+    if (required) throw new Error('Unable to verify this session. Sign in again and retry.');
     return null;
   }
 
@@ -189,6 +190,7 @@ export class VellumApiClient {
     externalSignal?: AbortSignal,
     timeoutMs = 5000,
     body?: object,
+    requireCsrf = false,
   ): Promise<T> {
     const generation = this.sessionGeneration;
     const init: RequestInit = { credentials: 'same-origin' };
@@ -199,7 +201,7 @@ export class VellumApiClient {
       init.body = multipart ? body : JSON.stringify(body);
       const headers: Record<string, string> = {};
       if (!multipart) headers['Content-Type'] = 'application/json';
-      const token = await this.ensureCsrfToken(externalSignal, multipart && this.cookieSession);
+      const token = await this.ensureCsrfToken(externalSignal, (multipart || requireCsrf) && this.cookieSession);
       if (token) headers['X-CSRF-Token'] = token;
       init.headers = headers;
     }
@@ -381,6 +383,14 @@ export class VellumApiClient {
       return Array.isArray(res) ? res : (res.spaces ?? []);
     }
     return this.synthetic.listSpaces();
+  }
+
+  async createSpace(input: CreateSpaceInput): Promise<SpaceRecord> {
+    if (this.mode === 'live') {
+      const { space } = await this.fetchJson<{ space: SpaceRecord }>('/api/spaces', undefined, 8000, input, true);
+      return space;
+    }
+    return this.synthetic.createSpace(input);
   }
 
   async getOverview(spaceId: string, signal?: AbortSignal): Promise<ViewerOverviewResponse> {

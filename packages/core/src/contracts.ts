@@ -75,6 +75,14 @@ export interface SpaceMember {
   addedBy: PrincipalId;
 }
 
+export interface CreateSpaceInput {
+  spaceId?: SpaceId;
+  name: string;
+  description?: string;
+  visibility?: SpaceVisibility;
+  defaultSensitivity?: SensitivityLabel;
+}
+
 export interface SpaceRecord {
   tenantId: TenantId;
   spaceId: SpaceId;
@@ -545,6 +553,7 @@ export type AuditAction =
   | 'queue.requeue'
   | 'audit.query'
   | 'index.rebuild'
+  | 'space.create'
   | 'auth.denied';
 
 export interface AuditEntry {
@@ -826,6 +835,7 @@ export interface ResolveReviewInput {
 }
 
 export interface SpaceStore {
+  createSpace(principal: PrincipalContext, input: CreateSpaceInput): Promise<SpaceRecord>;
   // Spaces & ACL
   getSpace(tenantId: TenantId, spaceId: SpaceId): Promise<SpaceRecord | null>;
   listSpaces(principal: PrincipalContext): Promise<SpaceRecord[]>;
