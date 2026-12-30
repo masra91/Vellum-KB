@@ -9,7 +9,7 @@ import type {
   GraphResponse,
   LinkRecord,
   McpConnectionRecord,
-  SpacePermission,
+  UpdateConnectionGrantsInput,
   PrincipalContext,
   QueueStats,
   ResolveReviewInput,
@@ -399,7 +399,7 @@ export class VellumApiClient {
   }
 
   async updateConnectionGrants(
-    connectionId: string, input: { name?: string; spacePermissions: Record<string, SpacePermission>; why?: string },
+    connectionId: string, input: Omit<UpdateConnectionGrantsInput, 'connectionId'>,
   ): Promise<McpConnectionRecord> {
     if (this.mode === 'live') {
       const path = `/api/connections/${encodeURIComponent(connectionId)}`;

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, test } from 'vitest';
 import {
-  InMemorySpaceStore, MAX_ANSWER_CHARS, SqliteFtsIndex,
+  InMemorySpaceStore, MAX_ANSWER_CHARS, scopesForSpacePermission, SqliteFtsIndex,
   type ClaimWorkResult, type CommitWorkInput, type PrincipalContext, type ResolveReviewInput, type ReviewRecord,
 } from '@vellum/core';
 import { AzureSpaceStore } from '../src/azureSpaceStore.js';
@@ -60,6 +60,37 @@ async function fixture(storage: string) {
 }
 
 describe.each(['memory', 'Azure'])('%s answers as sources', storage => {
+  test('a companion passes on answers to questions but cannot decide approvals', async () => {
+    const f = await fixture(storage);
+    const companion: PrincipalContext = {
+      ...phone, scopes: scopesForSpacePermission('companion'), spacePermissions: { [f.spaceId]: 'companion' },
+      allowedSpaces: [f.spaceId],
+    };
+    for (const kind of ['disambiguation', 'contradiction', 'entity_merge'] as const) {
+      const { reviewId } = await f.ask(kind);
+      const { review } = await f.resolve(reviewId, { answerText }, companion);
+      expect(review).toMatchObject({ status: 'resolved', answerText });
+      expect((await f.store.getSource(owner, f.spaceId, review.answerSourceId!))!.source)
+        .toMatchObject({ status: 'accepted', connectionId: 'owner-phone', answerToReviewId: reviewId });
+      expect(await f.jobs(review.answerSourceId)).toHaveLength(1);
+    }
+
+    const pending = await f.store.addSource(companion, {
+      spaceId: f.spaceId, title: 'Unapproved', content: 'Waiting for the owner.', why,
+    });
+    await f.store.addDirective(companion, {
+      spaceId: f.spaceId, targetId: pending.source.id, kind: 'guidance', summary: 'Prefer the pier log.', why,
+    });
+    const before = (await f.answers()).length;
+    for (const kind of ['source_approval', 'directive'] as const) {
+      const review = (await f.store.listReviews(owner, f.spaceId, 'open')).find(r => r.kind === kind)!;
+      for (const input of [{ answerText }, { optionId: review.options[0]!.id }])
+        await expect(f.resolve(review.id, input, companion)).rejects.toThrow(/access denied/i);
+    }
+    expect(await f.answers()).toHaveLength(before);
+    expect((await f.store.getSource(owner, f.spaceId, pending.source.id))!.source.status).toBe('pending_review');
+  });
+
   test('a free-text answer needs no option and becomes an accepted, immutable, citable source', async () => {
     const f = await fixture(storage);
     const { reviewId } = await f.ask();

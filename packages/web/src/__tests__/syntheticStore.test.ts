@@ -9,14 +9,17 @@ describe('Synthetic Study Store & Mutations', () => {
     const store = createSyntheticStore();
     const [claude, chatgpt] = store.listConnections();
     expect([claude, chatgpt].map((agent) => [agent!.sessionGeneration, Boolean(agent!.reconnectedAt)])).toEqual([[2, true], [1, false]]);
-    expect(claude.spacePermissions).toEqual({ 'personal-lab': 'write', 'harbor-research': 'read' });
+    expect(claude.spacePermissions).toEqual({ 'personal-lab': 'worker+companion', 'harbor-research': 'read' });
     expect(chatgpt.spacePermissions).toEqual({ 'personal-lab': 'read' });
     const id = claude.connectionId;
     expect(() => store.updateConnectionGrants(id, { spacePermissions: { missing: 'read' } })).toThrow(
       expect.objectContaining({ status: 400 }),
     );
-    const updated = store.updateConnectionGrants(id, { spacePermissions: { 'personal-lab': 'admin' } });
-    expect(updated.spacePermissions).toEqual({ 'personal-lab': 'admin' });
+    expect(() => store.updateConnectionGrants(id, { spacePermissions: { 'personal-lab': 'admin' } })).toThrow(
+      expect.objectContaining({ status: 400 }),
+    );
+    const updated = store.updateConnectionGrants(id, { spacePermissions: { 'personal-lab': 'companion' } });
+    expect(updated.spacePermissions).toEqual({ 'personal-lab': 'companion' });
     expect(updated.updatedAt).not.toBe(claude.updatedAt);
     const revoked = store.revokeConnection(id);
     expect(revoked).toMatchObject({ status: 'revoked', revokedAt: revoked.updatedAt });

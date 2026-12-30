@@ -1,28 +1,42 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { canonicalSpacePermission, SPACE_PERMISSION_LABELS } from '@vellum/core';
 import { z } from 'zod';
 import { ChangeKindSchema, SearchKindSchema, nonBlank, passageQuerySchema, whySchema } from './validation.js';
 import { connectionOverview, listChanges } from './responses.js';
 import { reachableSpaces } from './authTypes.js';
 import {
-  READ, cursor, defineTool, nonEmpty, optionalCount, optionalWhy, pageLimit, sinceTimestamp, sourceSubject, strict,
+  READ, cursor, defineTool, describeTool, nonEmpty, optionalCount, optionalWhy, pageLimit, sinceTimestamp, sourceSubject, strict,
   toolFailure, toolResult, untilTimestamp, type ToolContext,
 } from './toolShared.js';
 
-// Takes no space, so it has no space access check. It reports only spaces the store lists for this connection.
+const startConfig = {
+  title: 'Start Here',
+  description: 'Call this first. Returns your identity, the spaces you can reach, your role set and scopes in each space, and open work and review counts.',
+  inputSchema: strict({}),
+  annotations: READ,
+};
+
+export const startToolDefinition = describeTool('kb_start', startConfig);
+
+// Every authenticated connection can start. The store limits the returned spaces to current membership.
 export function registerStartTool(server: McpServer, { store, principal }: ToolContext) {
-  server.registerTool('kb_start', {
-    title: 'Start Here',
-    description: 'Call this first. Returns your identity, the spaces this connection can reach with your permission in each, and their open work and review counts.',
-    inputSchema: strict({}),
-    annotations: READ,
-  }, async () => {
+  server.registerTool('kb_start', startConfig, async () => {
     try {
-      return toolResult(await connectionOverview(store, principal, await reachableSpaces(store, principal)));
+      const overview = await connectionOverview(store, principal, await reachableSpaces(store, principal));
+      return toolResult({
+        ...overview,
+        spaces: overview.spaces.map(space => ({
+          ...space,
+          roleLabel: space.permission === 'custom' ? 'Custom scopes' : SPACE_PERMISSION_LABELS[canonicalSpacePermission(space.permission)],
+        })),
+      });
     } catch (err) {
       return toolFailure(err);
     }
   });
 }
+
+const textVersion = (description: string) => z.number().int().positive().optional().describe(description);
 
 export const recallTools = [
   // Query and recall
@@ -88,11 +102,12 @@ export const recallTools = [
       query: passageQuerySchema,
       startOffset: optionalCount('Start the passage at this zero-based character offset.'),
       maxChars: z.number().int().min(1).max(20_000).optional().describe('Set the maximum passage length in characters, from 1 to 20,000.'),
+      textVersion: textVersion('Read this numbered version of a file\'s extracted text instead of the current one.'),
       why: whySchema(),
     },
-    run: async ({ spaceId, sourceId, quote, query, startOffset, maxChars, why }, { store, principal }) => {
+    run: async ({ spaceId, sourceId, quote, query, startOffset, maxChars, textVersion, why }, { store, principal }) => {
       const passage = await store.getSourcePassage(principal, spaceId, sourceId,
-        { quote, query, startOffset, maxChars }, why);
+        { quote, query, startOffset, maxChars, textVersion }, why);
       return passage ?? { found: false, sourceId, passage: null };
     },
     subjects: sourceSubject,
@@ -118,6 +133,7 @@ export const recallTools = [
       citations: z.array(strict({
         sourceId: nonBlank('Use the ID of the immutable source.'), quote: nonEmpty('Copy the exact text you expect to find in the cited source.'),
         claimId: nonBlank('Give the ID of the claim associated with the citation.').optional(), entityId: nonBlank('Give the ID of the entity associated with the citation.').optional(),
+        textVersion: textVersion('Check only this numbered version of a file\'s extracted text.'),
       })).min(1).max(100).describe('Provide up to 100 citations to check against their sources.'),
       why: optionalWhy(),
     },
