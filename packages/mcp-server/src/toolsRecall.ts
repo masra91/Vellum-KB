@@ -24,6 +24,8 @@ export function registerStartTool(server: McpServer, { store, principal }: ToolC
   });
 }
 
+const textVersion = (description: string) => z.number().int().positive().optional().describe(description);
+
 export const recallTools = [
   // Query and recall
   defineTool('kb_search', ['read'], READ, {
@@ -88,11 +90,12 @@ export const recallTools = [
       query: passageQuerySchema,
       startOffset: optionalCount('Start the passage at this zero-based character offset.'),
       maxChars: z.number().int().min(1).max(20_000).optional().describe('Set the maximum passage length in characters, from 1 to 20,000.'),
+      textVersion: textVersion('Read this numbered version of a file\'s extracted text instead of the current one.'),
       why: whySchema(),
     },
-    run: async ({ spaceId, sourceId, quote, query, startOffset, maxChars, why }, { store, principal }) => {
+    run: async ({ spaceId, sourceId, quote, query, startOffset, maxChars, textVersion, why }, { store, principal }) => {
       const passage = await store.getSourcePassage(principal, spaceId, sourceId,
-        { quote, query, startOffset, maxChars }, why);
+        { quote, query, startOffset, maxChars, textVersion }, why);
       return passage ?? { found: false, sourceId, passage: null };
     },
     subjects: sourceSubject,
@@ -118,6 +121,7 @@ export const recallTools = [
       citations: z.array(strict({
         sourceId: nonBlank('Use the ID of the immutable source.'), quote: nonEmpty('Copy the exact text you expect to find in the cited source.'),
         claimId: nonBlank('Give the ID of the claim associated with the citation.').optional(), entityId: nonBlank('Give the ID of the entity associated with the citation.').optional(),
+        textVersion: textVersion('Check only this numbered version of a file\'s extracted text.'),
       })).min(1).max(100).describe('Provide up to 100 citations to check against their sources.'),
       why: optionalWhy(),
     },

@@ -203,6 +203,34 @@ export interface ExtractedPageAnchor {
   section?: string;
 }
 
+/** Where a page starts and ends in the text of its version. */
+export interface SourcePageAnchor {
+  page: number;
+  startOffset: number;
+  endOffset: number;
+  section?: string;
+}
+
+/** One extraction of a file's text. Neither the entry nor its text changes once saved. */
+export interface SourceTextVersion {
+  version: number;
+  /** Blob path of this version's text (`text.txt` for version 1, then `text-v2.txt` and so on). */
+  blobRef?: string;
+  /** SHA-256 of the text itself, not of the original file. */
+  sha256: string;
+  method: ExtractionMethod;
+  /** The time and author are absent for a transcription saved before versions were recorded. */
+  extractedAt?: string;
+  extractedByPrincipalId?: PrincipalId;
+  extractedByConnectionId?: string;
+  /** The job that supplied the text. Absent when it was extracted on upload. */
+  workItemId?: string;
+  /** Absent when unknown, or when a long history leaves no room for them. */
+  pages?: SourcePageAnchor[];
+  pageCount?: number;
+  confidence?: number;
+}
+
 export interface SourceTiming {
   effectiveAt?: string;
   supersedesSourceId?: string;
@@ -232,8 +260,12 @@ export interface SourceRecord extends SourceTiming {
   originalFilename?: string;
   /** Blob path to the immutable uploaded binary original (`sources/<id>/original`). */
   originalBlobRef?: string;
-  /** Blob path to the derived searchable text (`sources/<id>/text.txt` or legacy `raw.txt`). */
+  /** Blob path to the current searchable text (`sources/<id>/text.txt`, `text-v2.txt` or legacy `raw.txt`). */
   textBlobRef?: string;
+  /** Number of the current text version. A ready file without one has only version 1. */
+  extractionVersion?: number;
+  /** Every text version, oldest first. Absent on files saved before versions were recorded, and in summaries. */
+  textVersions?: SourceTextVersion[];
   /** Current text-extraction lifecycle state for binary/file sources. */
   extractionStatus?: ExtractionStatus;
   /** How the derived text was obtained. */
@@ -274,6 +306,8 @@ export interface ClaimQuote {
   quote: string;
   startOffset?: number;
   endOffset?: number;
+  /** The file text version that holds this quote. Recorded on commit when omitted. */
+  textVersion?: number;
 }
 
 export interface ClaimRecord {
@@ -368,6 +402,8 @@ export interface CitationRef {
   quote: string;
   claimId?: string;
   entityId?: string;
+  /** Check only this text version. Defaults to the version the claim cites, then the current text, then version 1. */
+  textVersion?: number;
 }
 
 export interface CitationCheckResult {
@@ -687,6 +723,8 @@ export interface PassageOptions {
   query?: string;
   startOffset?: number;
   maxChars?: number;
+  /** Read this text version instead of the current one. */
+  textVersion?: number;
 }
 
 export interface SearchOptions {
