@@ -4,7 +4,7 @@ import type {
   LinkRecord, PrincipalContext, QueueStats, SpaceRecord, WorkCommitClaimInput,
   WorkCommitEntityInput, WorkItem, WorkItemStatus,
 } from './contracts.js';
-import { verifyQuoteInSource } from './validators.js';
+import { payloadSha256, verifyQuoteInSource } from './validators.js';
 
 export function hasScope(p: PrincipalContext, scope: ConnectionScope) {
   return p.scopes.includes('admin') || p.scopes.includes(scope);
@@ -83,6 +83,34 @@ export function queuedWork(
     dependsOn: input.dependsOn ?? [], baseSequence: headSequence, attempt: 0, maxAttempts, availableAt: now,
     etag: nextId(), idempotencyKey: input.idempotencyKey, errors: [], createdBy, createdAt: now, updatedAt: now,
   };
+}
+
+type WorkIdentity = Pick<EnqueueWorkInput, 'type' | 'inputRefs' | 'payload'>;
+
+/** Identifies the task itself. Input order, repeated inputs and object key order do not change it. */
+export function workFingerprint({ type, inputRefs, payload = {} }: WorkIdentity) {
+  return payloadSha256([type, [...new Set(inputRefs)].sort(), payload]);
+}
+
+export function isOpenWork({ status }: Pick<WorkItem, 'status'>) {
+  return status === 'queued' || status === 'leased' || status === 'needs_review';
+}
+
+/** Find the oldest identical open job. Supply only jobs the caller may see. */
+export function findOpenWork(input: WorkIdentity, visible: Iterable<WorkItem>): WorkItem | undefined {
+  const refs = new Set(input.inputRefs);
+  let fingerprint: string | undefined;
+  let found: WorkItem | undefined;
+  for (const item of visible) {
+    // Compare cheap fields first. Payloads can be large.
+    if (!isOpenWork(item) || item.type !== input.type || !item.inputRefs.every(id => refs.has(id))) continue;
+    fingerprint ??= workFingerprint(input);
+    if (workFingerprint(item) === fingerprint && (!found || item.createdAt < found.createdAt)) found = item;
+  }
+  if (!found) return;
+  // The job may be leased by another agent. Never hand out its credential.
+  const { leaseToken, ...work } = found;
+  return work;
 }
 
 export function releaseLease(item: WorkItem, status: WorkItemStatus, updatedAt: string, etag: string): WorkItem {

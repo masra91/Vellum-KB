@@ -4,6 +4,8 @@ import {
   InMemorySpaceStore,
   UNTRUSTED_SOURCE_DELIMITER_NOTE,
   UNTRUSTED_SOURCE_SKILL,
+  findOpenWork,
+  workFingerprint,
   type CommitWorkInput,
   type EnqueueWorkInput,
   type WorkItem,
@@ -143,7 +145,7 @@ describe('lease transactions', () => {
   });
   it('honors priority, dependencies, capabilities and completed prerequisites', async () => {
     const low = await enqueue({ priority: 1 });
-    const high = await enqueue({ priority: 3 });
+    const high = await enqueue({ priority: 3, payload: { pass: 2 } });
     const blocked = await enqueue({ priority: 10, dependsOn: [high.id], type: 'verify_claims' });
     expect(await store.claimWork(p, { spaceId, capabilities: ['verify_claims'] })).toBeNull();
     const first = await lease();
@@ -224,7 +226,7 @@ describe('lease transactions', () => {
     const seed = buildCommit(await enqueueAndLease());
     await store.commitWork(p, { ...seed, result: { entities: seed.result.entities } });
     await enqueue();
-    await enqueue();
+    await enqueue({ payload: { pass: 2 } });
     const a = await lease(),
       b = await lease();
     const first = buildCommit(a);
@@ -248,7 +250,7 @@ describe('lease transactions', () => {
     const seed = buildCommit(await enqueueAndLease());
     await store.commitWork(p, { ...seed, result: { entities: seed.result.entities } });
     await enqueue();
-    await enqueue();
+    await enqueue({ payload: { pass: 2 } });
     const a = await lease();
     const b = await lease();
     const update = buildCommit(a);
@@ -367,4 +369,37 @@ it('redacts worker errors before storage and on legacy reads', async () => {
   });
   const elapsedMs = Number(process.hrtime.bigint() - startNs) / 1e6;
   expect(elapsedMs).toBeLessThan(100);
+});
+
+describe('duplicate work', () => {
+  it('fingerprints the task, ignoring key order, input order and repeated inputs', () => {
+    const task = { type: 'custom' as const, inputRefs: ['a', 'b'], payload: { a: 1, b: { c: [1, 2], d: 2 } } };
+    const expected = workFingerprint(task);
+    expect(workFingerprint({ ...task, inputRefs: ['b', 'a', 'b'], payload: { b: { d: 2, c: [1, 2] }, a: 1 } })).toBe(expected);
+    expect(workFingerprint({ ...task, payload: { a: 1, b: { c: [2, 1], d: 2 } } })).not.toBe(expected);
+    expect(workFingerprint({ ...task, type: 'verify_claims' })).not.toBe(expected);
+    expect(workFingerprint({ ...task, inputRefs: ['a'] })).not.toBe(expected);
+    expect(workFingerprint({ ...task, payload: undefined })).toBe(workFingerprint({ ...task, payload: {} }));
+  });
+
+  it.each([
+    ['queued', true], ['leased', true], ['needs_review', true],
+    ['done', false], ['dead_letter', false], ['cancelled', false],
+  ] as const)('treats a %s job as open: %s', async (status, open) => {
+    const item = { ...await enqueue(), status, leaseToken: 'secret' };
+    const { leaseToken, ...safe } = item;
+    expect(findOpenWork(item, [item])).toEqual(open ? safe : undefined);
+  });
+
+  it('returns the open job to another agent and creates a new one after completion', async () => {
+    const other = { ...p, connectionId: 'different' };
+    const input = { spaceId, inputRefs: [sourceId], type: 'custom' as const, why };
+    const first = await store.enqueueWork(p, input);
+    expect(await store.enqueueWork(other, input))
+      .toMatchObject({ alreadyOpen: true, idempotentReplay: false, workItem: { id: first.workItem.id } });
+    await store.commitWork(p, { ...buildCommit(await lease()), result: { summary: 'Ready' } });
+    const repeat = await store.enqueueWork(other, input);
+    expect(repeat.alreadyOpen).toBeUndefined();
+    expect(repeat.workItem.id).not.toBe(first.workItem.id);
+  });
 });

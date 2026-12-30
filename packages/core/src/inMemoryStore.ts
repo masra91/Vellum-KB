@@ -100,7 +100,7 @@ function scheduleSource(op: Operation, source: SourceRecord, autoEnqueue = true)
     });
   } else if (autoEnqueue) {
     const work = queue.extractionWork(source);
-    return { workItemId: queue.enqueueChild(op, work), workItemType: work.type };
+    return { workItemId: queue.enqueueChild(op, work).id, workItemType: work.type };
   }
   return {};
 }
@@ -763,10 +763,10 @@ export class InMemorySpaceStore implements SpaceStore {
       (op) => {
         assertPrivatePayload(i);
         return op.once('queue.enqueue', i.idempotencyKey, i, () => {
-          const workItem = queue.enqueue(op, i);
+          const { workItem, alreadyOpen } = queue.enqueue(op, i);
           op.subjects = { workItemId: workItem.id };
-          op.seen = { type: workItem.type, depth: workItem.depth };
-          return { workItem, idempotentReplay: false, auditEntryId: op.auditId };
+          op.seen = { type: workItem.type, depth: workItem.depth, ...(alreadyOpen && { alreadyOpen }) };
+          return { workItem, ...(alreadyOpen && { alreadyOpen }), idempotentReplay: false, auditEntryId: op.auditId };
         });
       },
       { write: true, scope },

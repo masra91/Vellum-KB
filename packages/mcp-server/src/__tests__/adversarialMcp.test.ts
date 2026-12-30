@@ -252,7 +252,7 @@ it.each(['beta', 'annex'] as const)('keeps all 22 tools isolated from real %s re
   const foreignTask = { spaceId: target, inputRefs: [row.sourceId], type: 'custom' as const, why };
   await store.enqueueWork(foreign, foreignTask);
   const active = (await store.claimWork(foreign, { spaceId: target }))!.workItem;
-  await store.enqueueWork(foreign, foreignTask);
+  await store.enqueueWork(foreign, { ...foreignTask, payload: { pass: 2 } });
   const before = await store.getSpace(foreign.tenantId, target);
   const check = { sourceId: row.sourceId, claimId: row.claimId, entityId: row.entityId, quote: row.quote };
   const stamp = { spaceId: target };
