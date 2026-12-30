@@ -20,7 +20,6 @@ const spaceToolArgs: Record<Exclude<VellumMcpToolName, 'kb_start'>, Record<strin
   kb_get_source_file_ref: { sourceId: 'x' }, kb_list_changes: { since: at },
   kb_browse: { target: 'sources' }, kb_check_citations: { citations: [{ sourceId: 'x', quote: 'x' }] }, kb_list_reviews: {}, queue_status: {},
   kb_add_source: { title: 'x', content: 'x', why }, kb_request_upload: {},
-  kb_add_file_source: { filename: 'x.txt', mimeType: 'text/plain', contentBase64: 'eA==', why },
   kb_add_directive: { kind: 'guidance', targetId: 'x', summary: 'x', why },
   queue_enqueue: { type: 'custom', inputRefs: [], why }, queue_claim: {}, queue_heartbeat: lease,
   queue_commit: { ...lease, idempotencyKey: 'x', why, result: {} },
@@ -235,7 +234,7 @@ export function startHereScenarios(createStore: () => SpaceStore) {
   });
 
   const abilities: Partial<Record<VellumMcpToolName, readonly string[]>> = {
-    kb_add_source: ['companion'], kb_request_upload: ['companion'], kb_add_file_source: ['companion'],
+    kb_add_source: ['companion'], kb_request_upload: ['companion'],
     kb_add_directive: ['companion'], kb_resolve_review: ['companion'],
     queue_enqueue: ['worker'], queue_claim: ['worker'], queue_heartbeat: ['worker'],
     queue_commit: ['worker'], queue_fail: ['worker'],
@@ -246,7 +245,7 @@ export function startHereScenarios(createStore: () => SpaceStore) {
       abilities[name].some(required => role === required || role === 'worker+companion')));
 
   test.each([
-    ['none', 1], ['read', 12], ['worker', 17], ['companion', 17], ['worker+companion', 22], ['admin', 24],
+    ['none', 1], ['read', 12], ['worker', 17], ['companion', 16], ['worker+companion', 21], ['admin', 23],
   ] as const)('lists and authorizes the %s catalog with %i tools', async (permission, count) => {
     const { agent, connect } = await world();
     const spaceId = 'field-notes';
@@ -350,7 +349,7 @@ export function startHereScenarios(createStore: () => SpaceStore) {
     const { client } = await connect(agent({ 'field-notes': 'admin' }));
     const { tools } = await client.listTools();
     expect(tools.map(tool => tool.name)).toEqual([...VELLUM_MCP_TOOL_NAMES]);
-    expect(tools).toHaveLength(24);
+    expect(tools).toHaveLength(23);
     for (const tool of tools) {
       expectDescribedSchema(tool.inputSchema, tool.name);
       expect(tool.inputSchema.additionalProperties, tool.name).toBe(false);

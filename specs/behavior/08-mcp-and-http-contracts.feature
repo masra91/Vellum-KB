@@ -6,7 +6,14 @@ Feature: MCP and HTTP contracts
 
   Scenario: A legacy admin agent discovers the complete capability catalog
     When the agent requests the MCP tool catalog
-    Then exactly the 24 advertised library capabilities are available
+    Then exactly the 23 advertised library capabilities are available
+
+  Scenario: An oversized file added by an agent comes back with a ready upload link
+    When the agent adds a file too large to send inline
+    Then it receives an upload link and nothing is stored yet
+    When the agent posts the file to that link
+    Then the file is stored as a source
+
 
   Scenario: A read-only agent takes stock of a library without search words
     Given the library holds several sources

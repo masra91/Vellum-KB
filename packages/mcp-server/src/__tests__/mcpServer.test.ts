@@ -360,8 +360,8 @@ describe('@vellum/mcp-server live HTTP integration', () => {
     });
   });
 
-  describe('MCP Streamable HTTP protocol & all 24 tools', () => {
-    it('supports initialize and lists all 24 Vellum tools', async () => {
+  describe('MCP Streamable HTTP protocol & all 23 tools', () => {
+    it('supports initialize and lists all 23 Vellum tools', async () => {
       const init = await mcpRequest<{ serverInfo: { name: string } }>(OWNER_TOKEN, 'initialize', {
         protocolVersion: '2025-03-26',
         capabilities: {},
@@ -375,7 +375,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       const list = await mcpRequest<ListToolsResult>(OWNER_TOKEN, 'tools/list', {}, 2);
       expect(list.status).toBe(200);
       const toolNames = list.body.result?.tools.map((t) => t.name) ?? [];
-      expect(toolNames).toHaveLength(24);
+      expect(toolNames).toHaveLength(23);
       expect(new Set(toolNames)).toEqual(new Set(VELLUM_MCP_TOOL_NAMES));
       for (const tool of list.body.result!.tools) expectDescribedSchema(tool.inputSchema, tool.name);
     });
@@ -933,7 +933,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       try {
         await client.connect(transport);
         const tools = await client.listTools();
-        expect(tools.tools).toHaveLength(24);
+        expect(tools.tools).toHaveLength(23);
         expect(new Set(tools.tools.map((t) => t.name))).toEqual(new Set(VELLUM_MCP_TOOL_NAMES));
 
         const searchResult = await client.callTool({
@@ -980,7 +980,6 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       kb_get_source_file_ref: { sourceId: 'x' }, kb_list_changes: { since: '2026-01-01T00:00:00Z' },
       kb_check_citations: { citations: [{ sourceId: 'x', quote: 'x' }] }, kb_list_reviews: {}, queue_status: {},
       kb_add_source: { title: 'x', content: 'x', why }, kb_request_upload: {},
-      kb_add_file_source: { filename: 'x.txt', mimeType: 'text/plain', contentBase64: 'eA==', why },
       kb_add_directive: { kind: 'guidance', targetId: 'x', summary: 'x', why },
       queue_enqueue: { type: 'custom', inputRefs: [], why }, queue_claim: {}, queue_heartbeat: lease,
       queue_commit: { ...lease, idempotencyKey: 'x', why, result: {} }, queue_fail: { ...lease, error: 'x', retryable: true },
@@ -1047,8 +1046,8 @@ describe('@vellum/mcp-server live HTTP integration', () => {
 
     it.each([
       ['space_none', 1, 'FORBIDDEN_SPACE'], ['space_new', 1, 'FORBIDDEN_SPACE'], ['space_read', 12, 'FORBIDDEN_SCOPE'],
-      ['space_write', 22, 'FORBIDDEN_SCOPE'], ['space_admin', 24, ''],
-    ] as const)('%s allows exactly %i of 24 tools', async (spaceId, count, code) => {
+      ['space_write', 21, 'FORBIDDEN_SCOPE'], ['space_admin', 23, ''],
+    ] as const)('%s allows exactly %i of 23 tools', async (spaceId, count, code) => {
       const tier = spaceId === 'space_new' ? 'none' : TIERS[spaceId];
       const appendAudit = vi.spyOn(rbacStore, 'appendAudit');
       try {
@@ -1064,7 +1063,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
         expect(actual).toEqual(expected);
         expect(Object.values(actual).filter(value => value === 'allowed')).toHaveLength(count);
         const denials = appendAudit.mock.calls.map(([entry]) => entry).filter(entry => entry.action === 'auth.denied');
-        expect(denials).toHaveLength(24 - count);
+        expect(denials).toHaveLength(23 - count);
         for (const denial of denials) {
           expect(denial).toMatchObject({
             spaceId, connectionId: 'conn_agent', serverSeen: { reason: tier === 'none' ? 'space_not_allowed' : 'missing_scope' },
