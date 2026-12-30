@@ -22,6 +22,31 @@ const LIVE_PRINCIPAL: PrincipalContext = {
 };
 
 describe('VellumApiClient live-mode integrity, auth, and error propagation', () => {
+  it('lists connections and sends CSRF-protected grants and revoke requests to the encoded ID', async () => {
+    const connection = { connectionId: 'conn_space/a', name: 'Sample client' };
+    const path = '/api/connections/conn_space%2Fa';
+    const fetchImpl = vi.fn(async (url: RequestInfo | URL, _init?: RequestInit) => {
+      if (url === '/health') return jsonResponse({ ok: true });
+      if (url === '/auth/providers') return jsonResponse({ enabledProviders: [] });
+      if (url === '/auth/csrf') return jsonResponse({ csrfToken: 'proof' });
+      if (url === '/api/connections') return jsonResponse({ connections: [connection] });
+      if (url === path || url === path + '/revoke') return jsonResponse({ connection });
+      return jsonResponse({ principal: { ...LIVE_PRINCIPAL, authMethod: 'microsoft' } });
+    });
+    const client = new VellumApiClient({ fetchImpl });
+    await client.initSession();
+    await expect(client.listConnections()).resolves.toEqual([connection]);
+    expect(fetchImpl).toHaveBeenCalledWith('/api/connections', expect.objectContaining({ credentials: 'same-origin' }));
+    const grants = { name: 'Sample client', spacePermissions: { 'personal-lab': 'write' as const } };
+    await expect(client.updateConnectionGrants(connection.connectionId, grants)).resolves.toEqual(connection);
+    await expect(client.revokeConnection(connection.connectionId, 'Retired')).resolves.toEqual(connection);
+    for (const [url, method, payload] of [[path, 'PATCH', grants], [path + '/revoke', 'POST', { why: 'Retired' }]]) {
+      expect(fetchImpl).toHaveBeenCalledWith(url, expect.objectContaining({
+        method, body: JSON.stringify(payload), headers: expect.objectContaining({ 'X-CSRF-Token': 'proof' }),
+      }));
+    }
+  });
+
   it('reports an unreachable server as offline and never substitutes the sample study', async () => {
     let online = false;
     const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {

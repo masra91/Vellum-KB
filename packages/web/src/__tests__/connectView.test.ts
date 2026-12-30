@@ -1,3 +1,4 @@
+import { MCP_TOOL_PERMISSIONS } from '@vellum/core';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -38,7 +39,7 @@ describe('ConnectView', () => {
     expect(html).toContain(`<code class="connect-endpoint">${FALLBACK}</code>`);
     expect(html).toContain('no trailing slash');
     expect(html).toContain('aria-label="Copy URL"');
-    expect(html).toContain('aria-live="polite"');
+    expect(html).not.toContain('aria-live=');
     expect(html.match(/role="tab"/g)).toHaveLength(4);
     expect(html.match(/aria-controls="connect-panel"/g)).toHaveLength(4);
     expect(html).toMatch(/id="connect-panel" role="tabpanel" aria-labelledby="connect-tab-chatgpt"/);
@@ -67,13 +68,26 @@ describe('ConnectView', () => {
     for (const text of expected) expect(html).toContain(text);
   });
 
-  it('summarises all 22 tools and what OAuth cannot call', () => {
+  it('shows every MCP tool and the permission tiers', () => {
     const html = render();
-    for (const group of ['Read &amp; Recall (7)', 'Ingest &amp; Review (7)', 'Work Queue (7)', 'Audit (1)']) {
-      expect(html).toContain(group);
+    for (const heading of ['Read (10)', 'Write (9)', 'Admin (3)', 'None (0)']) {
+      expect(html).toContain(heading);
+    }
+    for (const tool of Object.keys(MCP_TOOL_PERMISSIONS)) {
+      expect(html).toContain(`<code>${tool}</code>`);
     }
     expect(html).toContain('22 MCP tools');
-    expect(html).toContain('OAuth sign-in can use 19 of them');
+    expect(html).toContain('OAuth additions wait for review');
+    expect(html).toContain('<code>internal</code>');
+  });
+
+  it('mounts the manager only for sessions permitted to manage connections', () => {
+    expect(render()).not.toContain('connections-heading');
+    const html = renderToStaticMarkup(createElement(ConnectView, {
+      onNotify: () => {}, canManageConnections: true, sessionGen: 1,
+    }));
+    expect(html).toContain('Connections Manager');
+    expect(html).toContain('Loading connections…');
   });
 
   it('is what a visitor sees at the connect address before any session exists', () => {

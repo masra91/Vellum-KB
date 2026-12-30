@@ -448,10 +448,16 @@ async function recoveryJourney(browser, url) {
   await expired.evaluate(() => { location.hash = '#sources'; });
   await expect(expired.locator('.source-card')).toHaveCount(0);
   assert.ok(title && !(await expired.locator('body').innerText()).includes(title));
+  const privateRequests = [];
+  expired.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/api/connections') privateRequests.push(request.url());
+  });
   await nav(expired, 'Connect MCP').click();
   await expect(expired.locator('.connect-endpoint')).toHaveText(url + '/mcp');
   await expect(expired.locator('.connect-space-id')).toHaveCount(0);
   await expect(button(expired, 'Copy ID')).toHaveCount(0);
+  await expect(expired.getByRole('heading', { name: 'Connections Manager' })).toHaveCount(0);
+  assert.deepEqual(privateRequests, []);
   await expired.close();
   console.log('PASS expired-session 401 sign-out clears private data and returns to sign-in');
 
@@ -550,6 +556,45 @@ async function connectJourney(page) {
   console.log('PASS connect setup from account, endpoint copy and keyboard client tabs');
 }
 
+async function connectionsJourney(page) {
+  const manager = page.getByRole('region', { name: 'Connections Manager' });
+  const claude = manager.getByRole('article', { name: 'Claude' });
+  const chatgpt = manager.getByRole('article', { name: 'ChatGPT' });
+  await expect(manager.getByRole('article')).toHaveCount(2);
+  await expect(claude.getByText('Active', { exact: true })).toBeVisible();
+  await expect(chatgpt.getByText('Never used')).toBeVisible();
+  await button(claude, 'Copy ID for Claude').click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'conn_demo_claude');
+  await expect(page.locator('.toast')).toHaveText('Copied connection ID "conn_demo_claude".');
+
+  const personal = claude.getByRole('combobox', { name: /personal-lab/ });
+  const harbor = claude.getByRole('combobox', { name: /harbor-research/ });
+  await expect(personal).toHaveValue('write');
+  await expect(harbor).toHaveValue('read');
+  await personal.selectOption('admin');
+  await expect(page.locator('.toast')).toHaveText('Updated permissions for Claude.');
+  await nav(page, 'Overview').click();
+  await nav(page, 'Connect MCP').click();
+  await expect(personal).toHaveValue('admin');
+  await expect(harbor).toHaveValue('read');
+  console.log('PASS demo connections list, Copy ID and saved per-space permission changes');
+
+  await button(claude, 'Revoke').click();
+  await expect(button(claude, 'Confirm revoke')).toBeFocused();
+  await button(claude, 'Cancel').click();
+  await expect(button(claude, 'Revoke')).toBeFocused();
+  await button(claude, 'Revoke').click();
+  await button(claude, 'Confirm revoke').click();
+  await expect(claude.getByText('Revoked', { exact: true })).toBeFocused();
+  await expect(claude.getByRole('combobox')).toHaveCount(0);
+  await expect(manager.getByRole('article').first()).toHaveAccessibleName('ChatGPT');
+  await expect(page.locator('.toast')).toHaveText(
+    'Revoked Claude. Existing tokens can no longer access Vellum or refresh.',
+  );
+  await assertViewerLayout(page, 'demo connections after revocation');
+  console.log('PASS demo revoke confirmation, focus, disabled grants and active-first ordering');
+}
+
 const standalone = process.argv.includes('--standalone');
 const withServer = standalone ? withPreviewServer : withLocalServer;
 await withServer(async (url) => {
@@ -585,6 +630,7 @@ await withServer(async (url) => {
       await page.setViewportSize(desktop);
       await page.goto(url + '/?demo=1#overview');
       await connectJourney(page);
+      await connectionsJourney(page);
       await page.goto(url + '/?demo=1#sources');
       await demoSpaceJourney(page);
       assert.equal(demos.length, 1);
@@ -608,7 +654,16 @@ await withServer(async (url) => {
     await queueJourney(page);
     await isolationJourney(page);
     await graphJourney(page);
+    const pinnedConnectionRequests = [];
+    const trackConnections = (request) => {
+      if (new URL(request.url()).pathname === '/api/connections') pinnedConnectionRequests.push(request.url());
+    };
+    page.on('request', trackConnections);
     await connectJourney(page);
+    page.off('request', trackConnections);
+    await expect(page.getByRole('heading', { name: 'Connections Manager' })).toHaveCount(0);
+    assert.deepEqual(pinnedConnectionRequests, []);
+    console.log('PASS space-pinned principal sees setup without requesting private connections');
     await responsiveJourney(page, url);
     assert.ok(deniedResources <= 2);
     assert.deepEqual(demos, [], 'Live sessions must not request the fixture bundle');

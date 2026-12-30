@@ -8,6 +8,8 @@ import type {
   EntityRecord,
   GraphResponse,
   LinkRecord,
+  McpConnectionRecord,
+  SpacePermission,
   PrincipalContext,
   QueueStats,
   ReviewRecord,
@@ -191,12 +193,13 @@ export class VellumApiClient {
     timeoutMs = 5000,
     body?: object,
     requireCsrf = false,
+    method: 'POST' | 'PATCH' = 'POST',
   ): Promise<T> {
     const generation = this.sessionGeneration;
     const init: RequestInit = { credentials: 'same-origin' };
-    // Every write is a POST. Let fetch supply the multipart boundary for files.
+    // Let fetch supply the multipart boundary for files.
     if (body !== undefined) {
-      init.method = 'POST';
+      init.method = method;
       const multipart = body instanceof FormData;
       init.body = multipart ? body : JSON.stringify(body);
       const headers: Record<string, string> = {};
@@ -383,6 +386,38 @@ export class VellumApiClient {
       return Array.isArray(res) ? res : (res.spaces ?? []);
     }
     return this.synthetic.listSpaces();
+  }
+
+  async listConnections(signal?: AbortSignal): Promise<McpConnectionRecord[]> {
+    if (this.mode === 'live') {
+      const { connections } = await this.fetchJson<{ connections: McpConnectionRecord[] }>('/api/connections', signal);
+      return connections;
+    }
+    return this.synthetic.listConnections();
+  }
+
+  async updateConnectionGrants(
+    connectionId: string, input: { name?: string; spacePermissions: Record<string, SpacePermission>; why?: string },
+  ): Promise<McpConnectionRecord> {
+    if (this.mode === 'live') {
+      const path = `/api/connections/${encodeURIComponent(connectionId)}`;
+      const { connection } = await this.fetchJson<{ connection: McpConnectionRecord }>(
+        path, undefined, 8000, input, true, 'PATCH',
+      );
+      return connection;
+    }
+    return this.synthetic.updateConnectionGrants(connectionId, input);
+  }
+
+  async revokeConnection(connectionId: string, why?: string): Promise<McpConnectionRecord> {
+    if (this.mode === 'live') {
+      const path = `/api/connections/${encodeURIComponent(connectionId)}/revoke`;
+      const { connection } = await this.fetchJson<{ connection: McpConnectionRecord }>(
+        path, undefined, 8000, { why }, true,
+      );
+      return connection;
+    }
+    return this.synthetic.revokeConnection(connectionId, why);
   }
 
   async createSpace(input: CreateSpaceInput): Promise<SpaceRecord> {

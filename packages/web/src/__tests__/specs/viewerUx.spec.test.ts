@@ -24,6 +24,7 @@ type World = {
   spaceId?: string;
   sourceId?: string;
   reviewId?: string;
+  connectionId?: string;
   uploads: File[];
   sourceIds: string[];
   hits: Array<Pick<SearchHitItem, 'kind' | 'id' | 'snippet' | 'sourceIds'> & { title: string }>;
@@ -452,6 +453,29 @@ bindFeature<World>(
     });
     bind('no secret is shown', (w) => {
       expect(w.shown[0]).not.toMatch(/Bearer (?!token|&lt;token&gt;)[\w.-]{16,}|client_secret/);
+    });
+    bind('private connections and space IDs are hidden', (w) => {
+      expect(w.shown[0]).not.toContain('connections-heading');
+      expect(w.shown[0]).not.toContain('Active space ID');
+    });
+    bind('the owner grants Read on one space and leaves the other space out', async (w) => {
+      const [connection] = await w.client.listConnections();
+      expect(Object.keys(connection.spacePermissions)).toHaveLength(2);
+      w.connectionId = connection.connectionId;
+      await w.client.updateConnectionGrants(connection.connectionId, { spacePermissions: { 'personal-lab': 'read' } });
+    });
+    bind('only that space has a stored grant for the connection', async (w) => {
+      const connection = (await w.client.listConnections()).find((item) => item.connectionId === w.connectionId);
+      expect(connection?.spacePermissions).toEqual({ 'personal-lab': 'read' });
+    });
+    bind('the owner revokes that connection', async (w) => {
+      await w.client.revokeConnection(w.connectionId!);
+    });
+    bind('the connection remains listed as revoked and its grants cannot be changed', async (w) => {
+      const connection = (await w.client.listConnections()).find((item) => item.connectionId === w.connectionId);
+      expect(connection).toMatchObject({ status: 'revoked', revokedAt: expect.any(String) });
+      await expect(w.client.updateConnectionGrants(w.connectionId!, { spacePermissions: {} }))
+        .rejects.toMatchObject({ status: 409 });
     });
     bind('a visitor chooses {client} on connection setup', (w, _, client) => {
       w.shown = [renderToStaticMarkup(createElement(ConnectView,

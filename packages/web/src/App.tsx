@@ -626,7 +626,9 @@ export const App: React.FC = () => {
           {offlineError ? (
             <OfflineState message={offlineError} onRetry={retryConnection} />
           ) : view === 'connect' ? (
-            <ConnectView onNotify={notify} activeSpace={isAuthenticated ? activeSpace : null} />
+            <ConnectView onNotify={notify} activeSpace={isAuthenticated ? activeSpace : null}
+              spaces={spaces} canManageConnections={Boolean(isAuthenticated && session?.principal && canCreateSpace(session.principal))}
+              sessionGen={sessionGen} />
           ) : session && (!isAuthenticated || view === 'signin') ? (
             <SignInView session={session} onNotify={notify} onSignOut={handleSignOut} onConnect={openConnect} />
           ) : !session || !bundle ? (

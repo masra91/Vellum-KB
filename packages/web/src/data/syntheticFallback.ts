@@ -10,6 +10,8 @@ import type {
   EntityRecord,
   GraphResponse,
   LinkRecord,
+  McpConnectionRecord,
+  UpdateConnectionGrantsInput,
   PrincipalContext,
   QueueStats,
   ReviewRecord,
@@ -23,6 +25,9 @@ import type {
   WorkItem,
   WorkItemStatus,
 } from '@vellum/core';
+import {
+  ConnectionError, connectionReason, newConnectionRecord, updatedConnection,
+} from '../../../core/src/connections.js';
 import { newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError } from '../../../core/src/spaceCreation.js';
 import { claimCounts } from '../lib/records';
 import { fileMime, fileProblem, isRasterImage, type UploadFileInput } from '../lib/sourceFiles';
@@ -1122,6 +1127,31 @@ export function createSyntheticStore() {
   const datasets = new Map([buildPersonalLabDataset(), buildHarborResearchDataset()]
     .map((ds) => [ds.space.spaceId, ds]));
 
+  const owner = { tenantId: TENANT, principalId: OWNER };
+  const openedAt = Date.now();
+  const connectionTime = (hoursAgo: number) => new Date(openedAt - hoursAgo * 3600_000).toISOString();
+  const expiresAt = connectionTime(-24 * 24);
+  const connections = new Map(
+    [
+      { ...newConnectionRecord(owner, {
+        connectionId: 'conn_demo_claude', kind: 'oauth', name: 'Claude',
+        clientOrigin: 'https://claude.ai', clientLabel: 'Claude', expiresAt,
+        spacePermissions: { 'personal-lab': 'write', 'harbor-research': 'read' },
+      }, connectionTime(24 * 6)), lastUsedAt: connectionTime(2) },
+      newConnectionRecord(owner, {
+        connectionId: 'conn_demo_chatgpt', kind: 'oauth', name: 'ChatGPT',
+        clientOrigin: 'https://chatgpt.com', clientLabel: 'ChatGPT', expiresAt,
+        spacePermissions: { 'personal-lab': 'read' },
+      }, connectionTime(24 * 6)),
+    ].map((record) => [record.connectionId, record]),
+  );
+
+  function getConnection(connectionId: string): McpConnectionRecord {
+    const record = connections.get(connectionId);
+    if (!record) throw new ConnectionError(404, 'Connection not found');
+    return record;
+  }
+
   let idCounter = 500;
 
   const session: SessionInfo = {
@@ -1368,6 +1398,31 @@ export function createSyntheticStore() {
 
     listSpaces(): SpaceRecord[] {
       return Array.from(datasets.values(), (d) => ({ ...d.space }));
+    },
+
+    listConnections(): McpConnectionRecord[] {
+      return structuredClone([...connections.values()]);
+    },
+
+    updateConnectionGrants(connectionId: string, input: Omit<UpdateConnectionGrantsInput, 'connectionId'>): McpConnectionRecord {
+      const previous = getConnection(connectionId);
+      connectionReason(input.why, 'Change connection permissions');
+      const record = updatedConnection(previous, { ...input, connectionId }, new Date().toISOString());
+      for (const spaceId of Object.keys(record.spacePermissions)) {
+        if (!datasets.has(spaceId)) throw new ConnectionError(400, 'Invalid space in permissions');
+      }
+      connections.set(connectionId, record);
+      return structuredClone(record);
+    },
+
+    revokeConnection(connectionId: string, why?: string): McpConnectionRecord {
+      const previous = getConnection(connectionId);
+      connectionReason(why, 'Revoke connection');
+      if (previous.status === 'revoked') return structuredClone(previous);
+      const at = new Date().toISOString();
+      const record = { ...previous, status: 'revoked' as const, updatedAt: at, revokedAt: at };
+      connections.set(connectionId, record);
+      return structuredClone(record);
     },
 
     async createSpace(input: CreateSpaceInput): Promise<SpaceRecord> {
