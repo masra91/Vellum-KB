@@ -4,6 +4,7 @@ import type {
   LinkRecord, PrincipalContext, QueueStats, ReviewRecord, SourcePageAnchor, SourceRecord, SourceTextVersion, SpaceRecord,
   WorkCommitClaimInput, WorkCommitEntityInput, WorkCommitReviewInput, WorkItem, WorkItemStatus,
 } from './contracts.js';
+import { RESTORE_CLAIM } from './connections.js';
 import { payloadSha256, verifyQuoteInSource } from './validators.js';
 
 export function hasScope(p: PrincipalContext, scope: ConnectionScope) {
@@ -174,8 +175,6 @@ function overlaps(a: string, b: string) {
   const [short, long] = a.length < b.length ? [a, b] : [b, a];
   return short.length >= MIN_OVERLAP_CHARS && long.includes(short);
 }
-
-const RESTORE_CLAIM = 'restore_claim';
 
 /** Ask the owner about a claim that was saved as superseded because it conflicts with an accepted correction. */
 export function heldClaimReview({ id, statement, derivedFrom }: ClaimRecord, correction: DirectiveRecord): WorkCommitReviewInput {

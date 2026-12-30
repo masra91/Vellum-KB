@@ -25,7 +25,7 @@ export function resolveOpenReview(op: Operation, p: PrincipalContext, i: Resolve
   const d = op.data;
   const prev = d.reviews.get(i.reviewId);
   if (!prev) throw new Error('Review not found');
-  if (reviewResolutionScope(prev.kind) === 'review_decide') {
+  if (reviewResolutionScope(prev.kind, prev.options) === 'review_decide') {
     const role = d.space.members.find(member => member.principalId === p.principalId)?.role;
     if (!hasScope(p, 'review_decide') || !spaceMemberAllowsScope(role, 'review_decide'))
       throw new ReviewDecisionAccessError();

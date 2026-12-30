@@ -269,6 +269,21 @@ describe.each(['memory', 'Azure'])('%s accepted directives', storage => {
     expect((await f.reprocess(f.sourceId, { claims: [f.fact(wrong, f.sourceId)] })).raisedReviewIds).toEqual([]);
   });
 
+  test('restoring a held claim needs the authority to decide, not only to answer', async () => {
+    const f = await fixture(storage);
+    await f.direct(f.wrongId, 'accept');
+    const { savedClaimIds: [held], raisedReviewIds: [reviewId] } =
+      await f.reprocess(f.sourceId, { claims: [f.fact(wrong, f.sourceId)] });
+    const answerer: PrincipalContext = { ...owner, connectionId: 'companion', scopes: ['read', 'review_answer'] };
+    for (const optionId of ['restore_claim', 'keep_correction'])
+      await expect(f.store.resolveReview(answerer, { spaceId: f.spaceId, reviewId: reviewId!, optionId, why }))
+        .rejects.toThrow('denied');
+    expect(await f.claim(held!)).toMatchObject({ reviewState: 'superseded' });
+    expect((await f.open()).map(r => r.id)).toEqual([reviewId]);
+    await f.resolve(reviewId!, 'restore_claim');
+    expect(await f.claim(held!)).toMatchObject({ reviewState: 'reviewed' });
+  });
+
   test('a rejected directive changes nothing', async () => {
     const f = await fixture(storage);
     const before = await f.claims();

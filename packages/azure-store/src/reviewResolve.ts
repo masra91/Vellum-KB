@@ -19,7 +19,7 @@ export function resolveOpenReview(t: Tx, p: PrincipalContext, x: ResolveReviewIn
   t.subjects.reviewId = reviewId;
   const r = t.get('review', reviewId);
   check(r, 'Review not found');
-  if (reviewResolutionScope(r.kind) === 'review_decide') t.authorize(p, 'review_decide');
+  if (reviewResolutionScope(r.kind, r.options) === 'review_decide') t.authorize(p, 'review_decide');
   t.require('review', reviewId);
   check(r.status === 'open', 'Review already resolved');
   check(r.options.some((o) => o.id === optionId), 'Invalid review option');
