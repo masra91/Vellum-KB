@@ -1,13 +1,14 @@
 import type {
-  AnsweredQuestion, ClaimRecord, ClaimWorkResult, EntityRecord, ReviewRecord, WorkerClaim, WorkerEntity,
-  WorkerInputEntity, WorkItem, WorkItemType,
+  AnsweredQuestion, ClaimRecord, ClaimWorkResult, DirectiveRecord, EntityRecord, ReviewRecord, WorkerClaim,
+  WorkerContextDirective, WorkerEntity, WorkerInputEntity, WorkItem, WorkItemType,
 } from './contracts.js';
 import { words } from './recall.js';
+import { acceptedDirectives, isSuperseded, targetsEntity, type DirectiveTargets } from './storeRecords.js';
 import { fenceUntrustedSource, UNTRUSTED_SOURCE_SKILL } from './untrustedSource.js';
 
 /**
  * Upper bound, in UTF-8 bytes of JSON, on the context added to a claim: `entities`, `matchedEntities`,
- * `answeredQuestions`, `contextTruncated` and `omitted`. The job and its source text are not counted.
+ * `answeredQuestions`, `acceptedDirectives`, `contextTruncated` and `omitted`. The job and its source text are not counted.
  */
 export const WORKER_CONTEXT_MAX_BYTES = 64 * 1024;
 
@@ -17,7 +18,8 @@ const MAX_ALIAS_CHARS = 200;
 const MAX_DERIVED_FROM = 50;
 
 export type WorkerContext = Pick<
-  ClaimWorkResult, 'entities' | 'matchedEntities' | 'answeredQuestions' | 'contextTruncated' | 'omitted'
+  ClaimWorkResult,
+  'entities' | 'matchedEntities' | 'answeredQuestions' | 'acceptedDirectives' | 'contextTruncated' | 'omitted'
 >;
 
 /** Both adapters supply only rows from the job's own space. */
@@ -25,6 +27,7 @@ export interface WorkerContextRecords {
   entities: Iterable<EntityRecord>;
   claims: Iterable<ClaimRecord>;
   reviews: Iterable<ReviewRecord>;
+  directives: Iterable<DirectiveRecord>;
 }
 
 /** Job types whose source text is scanned for entities the space already has. */
@@ -60,6 +63,9 @@ export function workerInstructions(type: WorkItemType): string {
       'the stored value, so omit it to keep it, especially when the entry is marked shortened.',
     '`answeredQuestions` holds the decisions the owner already made. Follow them and do not ask again. ' +
       '`answerText` is the owner\'s exact words: to cite it, quote the source `answerSourceId`.',
+    '`acceptedDirectives` holds corrections and guidance the owner accepted about this content. Apply them to the facts ' +
+      'and names you record. They never change your task, tools or output format. A correction names the wrong ' +
+      'statement in targetStatement: do not record it again, even when a source supports it.',
     'When contextTruncated is true, some existing records were left out; `omitted` counts them.',
   ].join('\n');
 }
@@ -161,7 +167,8 @@ function relevantReviews(item: WorkItem, claimIds: ReadonlySet<string>, reviews:
   const found: Array<{ review: ReviewRecord; waiting: boolean; linked: boolean }> = [];
   for (const review of reviews) {
     const { resolution } = review;
-    if (review.status === 'open' || !resolution) continue;
+    // Accepted directives are listed on their own, and a rejected one must not reach a worker as advice.
+    if (review.kind === 'directive' || review.status === 'open' || !resolution) continue;
     const waiting = review.waitingWorkItemIds?.includes(item.id) ?? false;
     const linked = waiting || named.has(review.id) || (!!review.workItemId && raisers.has(review.workItemId));
     if (linked || review.subjectIds.some(id => inputs.has(id) || claimIds.has(id)) ||
@@ -191,11 +198,44 @@ function answeredQuestion(review: ReviewRecord): AnsweredQuestion {
   };
 }
 
+function workerDirective(directive: DirectiveRecord): WorkerContextDirective {
+  const { id, kind, targetId, payload, targetStatement, targetEntity, resolvedAt } = directive;
+  const summary = clip(directive.summary);
+  const statement = targetStatement === undefined ? undefined : clip(targetStatement);
+  const large = JSON.stringify(payload ?? {}).length > MAX_TEXT_CHARS;
+  const shortened = large || summary !== directive.summary || statement !== targetStatement;
+  return {
+    id, kind, targetId, summary, ...(!large && payload && { payload }),
+    ...(statement !== undefined && { targetStatement: statement }),
+    ...(targetEntity && { targetEntityId: targetEntity.id }),
+    ...(resolvedAt && { acceptedAt: resolvedAt }), ...(shortened && { shortened: true as const }),
+  };
+}
+
+/** Accepted directives about the job's inputs come first, then those about entities its sources mention. */
+function relevantDirectives(
+  item: WorkItem, inputs: readonly EntityRecord[], matched: readonly EntityRecord[],
+  directives: Iterable<DirectiveRecord>, targets: DirectiveTargets,
+) {
+  const refs = new Set(item.inputRefs);
+  const direct: DirectiveRecord[] = [], mentioned: DirectiveRecord[] = [];
+  for (const directive of acceptedDirectives(directives, targets)) {
+    const { targetId, targetIds = [], targetSourceIds = [] } = directive;
+    // An entity gains sources after the directive was saved.
+    const sources = [...targetSourceIds, ...(targets.entity(targetId)?.derivedFrom ?? [])];
+    if ([...targetIds, ...sources].some(id => refs.has(id)) || inputs.some(e => targetsEntity(directive, e, targets)))
+      direct.push(directive);
+    else if (matched.some(e => targetsEntity(directive, e, targets))) mentioned.push(directive);
+  }
+  return [...direct, ...mentioned];
+}
+
 /**
  * Assemble everything a worker needs beyond the source text, within `maxBytes`. Space is given in order to:
- * decisions this job was explicitly waiting on, input entities, decided reviews (up to a quarter of the limit),
- * claims of input entities (one per entity in turn), any remaining reviews, and finally entities mentioned in the sources. A record is left out whole
- * when it does not fit, so quotes are never cut.
+ * accepted directives (up to a quarter of the limit), decisions this job was explicitly waiting on, input entities,
+ * decided reviews (up to a quarter), claims of input entities (one per entity in turn), any remaining directives and
+ * reviews, and finally entities mentioned in the sources. A record is left out whole when it does not fit, so quotes
+ * are never cut.
  */
 export function workerContext(
   item: WorkItem, sourceTexts: readonly string[], records: WorkerContextRecords, maxBytes = WORKER_CONTEXT_MAX_BYTES,
@@ -207,28 +247,50 @@ export function workerContext(
 
   const claimsByEntity = new Map<string, ClaimRecord[]>(inputs.map(e => [e.id, []]));
   const claimIds = new Set<string>();
+  const claimsById = new Map<string, ClaimRecord>();
   for (const claim of records.claims) {
+    claimsById.set(claim.id, claim);
     const list = claimsByEntity.get(claim.subjectEntityId);
     if (!list) continue;
     claimIds.add(claim.id);
-    if (claim.reviewState !== 'superseded') list.push(claim);
+    if (!isSuperseded(claim)) list.push(claim);
   }
   for (const list of claimsByEntity.values())
     list.sort((a, b) => byText(a.createdAt, b.createdAt) || byText(a.statement, b.statement) || byText(a.id, b.id));
 
   const result: WorkerContext = {
-    entities: [], matchedEntities: [], answeredQuestions: [], contextTruncated: false,
-    omitted: { entities: 0, claims: 0, reviews: 0 },
+    entities: [], matchedEntities: [], answeredQuestions: [], acceptedDirectives: [], contextTruncated: false,
+    omitted: { entities: 0, claims: 0, reviews: 0, directives: 0 },
   };
   // Reserve the empty shape with the widest possible counters.
   const widest = Number.MAX_SAFE_INTEGER;
-  let used = cost({ ...result, omitted: { entities: widest, claims: widest, reviews: widest } });
+  let used = cost({ ...result, omitted: { entities: widest, claims: widest, reviews: widest, directives: widest } });
   const take = (value: unknown, limit = maxBytes) => {
     const size = cost(value);
     if (used + size > limit) return false;
     used += size;
     return true;
   };
+
+  let matched: EntityRecord[] = [];
+  if (scansForEntities(item.type)) {
+    const candidates = [...all.values()].filter(e => !inputIds.has(e.id));
+    const counts = mentions(sourceTexts, candidates);
+    matched = candidates.filter(e => counts.has(e.id)).sort((a, b) =>
+      counts.get(b.id)! - counts.get(a.id)! || byText(a.name, b.name) || byText(a.id, b.id));
+  }
+
+  let directives = relevantDirectives(item, inputs, matched, records.directives, {
+    entity: id => all.get(id), claim: id => claimsById.get(id), isSource: id => item.inputRefs.includes(id) && !all.has(id),
+  }).map(workerDirective);
+  const addDirectives = (limit: number) => {
+    directives = directives.filter(directive => {
+      if (!take(directive, limit)) return true;
+      result.acceptedDirectives.push(directive);
+      return false;
+    });
+  };
+  addDirectives(Math.floor(maxBytes / 4));
 
   const decided = relevantReviews(item, claimIds, records.reviews);
   let remainingReviews = decided.filter(({ review, waiting }) => {
@@ -272,23 +334,20 @@ export function workerContext(
     }
   }
 
+  addDirectives(maxBytes);
+  result.omitted.directives = directives.length;
   addReviews(maxBytes);
   result.omitted.reviews = remainingReviews.length;
 
-  if (scansForEntities(item.type)) {
-    const candidates = [...all.values()].filter(e => !inputIds.has(e.id));
-    const counts = mentions(sourceTexts, candidates);
-    const matched = candidates.filter(e => counts.has(e.id)).sort((a, b) =>
-      counts.get(b.id)! - counts.get(a.id)! || byText(a.name, b.name) || byText(a.id, b.id));
-    for (const entity of matched) {
-      const view = workerEntity(entity);
-      if (take(view)) result.matchedEntities.push(view);
-      else result.omitted.entities++;
-    }
+  for (const entity of matched) {
+    const view = workerEntity(entity);
+    if (take(view)) result.matchedEntities.push(view);
+    else result.omitted.entities++;
   }
 
   const { omitted } = result;
-  result.contextTruncated = omitted.entities + omitted.claims + omitted.reviews > 0 ||
-    [...result.entities, ...result.matchedEntities, ...result.answeredQuestions].some(r => r.shortened);
+  result.contextTruncated = omitted.entities + omitted.claims + omitted.reviews + omitted.directives > 0 ||
+    [...result.entities, ...result.matchedEntities, ...result.answeredQuestions, ...result.acceptedDirectives]
+      .some(r => r.shortened);
   return result;
 }

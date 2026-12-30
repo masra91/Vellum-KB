@@ -27,7 +27,7 @@ export async function resolveOpenReview(
   const previous = t.get('review', reviewId);
   check(previous, 'Review not found');
   const dismiss = optionId === 'dismiss';
-  if (reviewResolutionScope(previous.kind) === 'review_decide' || dismiss) t.authorize(p, 'review_decide');
+  if (reviewResolutionScope(previous.kind, previous.options) === 'review_decide' || dismiss) t.authorize(p, 'review_decide');
   const owner = t.head.ownerId === p.principalId && hasScope(p, 'review_decide');
   check(owner || !claimedByOther(previous, p, t.now), 'Question conflict: claimed by another companion');
   const r = clearQuestionClaim(previous);

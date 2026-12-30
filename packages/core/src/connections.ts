@@ -69,7 +69,14 @@ export function spaceMemberAllowsScope(role: SpaceRole | undefined, scope: Conne
   return role === 'owner' || (role !== undefined && Object.hasOwn(memberScopes, role) && memberScopes[role].includes(scope));
 }
 
-export function reviewResolutionScope(kind: ReviewRecord['kind']): 'review_answer' | 'review_decide' {
+/** The review option that brings back a claim held by an accepted correction. */
+export const RESTORE_CLAIM = 'restore_claim';
+
+export function reviewResolutionScope(
+  kind: ReviewRecord['kind'], options: ReviewRecord['options'] = [],
+): 'review_answer' | 'review_decide' {
+  // Restoring a held claim undoes an accepted correction, whatever kind the question is.
+  if (options.some(({ id }) => id === RESTORE_CLAIM)) return 'review_decide';
   switch (kind) {
     case 'contradiction':
     case 'disambiguation':

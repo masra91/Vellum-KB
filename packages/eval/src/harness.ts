@@ -130,9 +130,11 @@ async function seed(store: InMemorySpaceStore, corpus: EvalCorpus) {
   const claims = new Map<string, { claimId: string; entityId: string }>();
   for (const d of graph) {
     const sourceId = lookup(d.id), derivedFrom = [sourceId];
-    const entities = [{ ...d.entity!, derivedFrom }];
+    // The corpus plants homonyms on purpose, so every seeded record is declared distinct.
+    const distinct = { confirmDistinct: true, distinctReason: 'Planted as a separate corpus record' };
+    const entities = [{ ...d.entity!, derivedFrom, ...distinct }];
     if (d.link?.relation === 'held_by')
-      entities.push({ id: d.link.to, name: d.entity!.name + ' custodian', kind: 'person', derivedFrom });
+      entities.push({ id: d.link.to, name: d.entity!.name + ' custodian', kind: 'person', derivedFrom, ...distinct });
     const result = await commit(d, {
       entities,
       claims: [{ subjectEntityId: d.entity!.id, statement: d.fact!, status: 'fact',

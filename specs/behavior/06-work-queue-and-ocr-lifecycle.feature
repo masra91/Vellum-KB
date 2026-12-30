@@ -38,6 +38,19 @@ Feature: Work queue and OCR lifecycle
       | memory  |
       | Azure   |
 
+  Scenario Outline: Parallel submissions identify a likely match before creating a duplicate
+    Given a private library backed by <storage>
+    And two workers have claimed separate notes naming the same person
+    When the workers submit the person as a new entity in parallel
+    Then one submission succeeds and the other reports the saved entity as a likely match
+    When the second submission is retried using the reported entity ID and its original lease
+    Then both tasks are complete and the library has one entity for the person
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
   Scenario Outline: A submission still needs a valid lease and verifiable evidence
     Given a private library backed by <storage>
     And a worker has claimed a task with a source

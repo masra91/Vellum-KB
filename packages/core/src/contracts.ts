@@ -354,6 +354,7 @@ export interface ClaimRecord extends Supersession {
   derivedFrom: string[]; // source IDs
   relatedEntityIds: string[];
   contradictsClaimIds?: string[];
+  supersededByDirectiveId?: string;
   /** Claims that now state this fact or cite the same quote. Empty when the new reading has no counterpart. */
   replacedByClaimIds?: string[];
   createdByConnection: string;
@@ -384,7 +385,23 @@ export type DirectiveKind =
   | 'contradiction'
   | 'guidance';
 
-export interface DirectiveRecord {
+/**
+ * What a directive was about, recorded when it was proposed. IDs of claims and entities change when a space is
+ * rebuilt, so the directive also keeps its sources, wording and subject. Directives saved without these are matched
+ * through `targetId` for as long as that record exists.
+ */
+export interface DirectiveAnchor {
+  /** `targetId`, and any other claims this correction superseded. */
+  targetIds?: string[];
+  targetSourceIds?: string[];
+  /** The statement and quotes of a target claim, shortened when long. */
+  targetStatement?: string;
+  targetQuotes?: Array<Pick<ClaimQuote, 'sourceId' | 'quote'>>;
+  /** The target entity, or the subject of the target claim. Name and kind are normalized for matching. */
+  targetEntity?: { id: string; name: string; kind: string };
+}
+
+export interface DirectiveRecord extends DirectiveAnchor {
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -609,6 +626,22 @@ export interface AnsweredQuestion {
   shortened?: true;
 }
 
+/** A correction, guidance or other directive the owner accepted, relevant to the claimed job. */
+export interface WorkerContextDirective {
+  id: string;
+  kind: DirectiveKind;
+  targetId: string;
+  summary: string;
+  /** Left out when too large. */
+  payload?: Record<string, unknown>;
+  /** The claim the directive is about, as it was worded. For a correction, this is the wrong statement. */
+  targetStatement?: string;
+  targetEntityId?: string;
+  acceptedAt?: string;
+  /** Set when the summary, statement or payload was shortened or left out to fit. */
+  shortened?: true;
+}
+
 export interface ClaimWorkResult {
   workItem: WorkItem;
   instructions: string;
@@ -622,10 +655,12 @@ export interface ClaimWorkResult {
   /** Other existing entities whose name or alias appears in the source text. */
   matchedEntities: WorkerEntity[];
   answeredQuestions: AnsweredQuestion[];
+  /** Accepted directives about the inputs, their claims or the matched entities. */
+  acceptedDirectives: WorkerContextDirective[];
   /** True when anything above was left out or shortened to stay within the size limit. */
   contextTruncated: boolean;
   /** Number of relevant records left out entirely. */
-  omitted: { entities: number; claims: number; reviews: number };
+  omitted: { entities: number; claims: number; reviews: number; directives: number };
 }
 
 export interface HeartbeatWorkInput {
@@ -641,6 +676,8 @@ export interface WorkCommitEntityInput {
   kind: string;
   name: string;
   aliases?: string[];
+  confirmDistinct?: boolean;
+  distinctReason?: string;
   summary?: string;
   tags?: string[];
   derivedFrom: string[];
@@ -895,8 +932,11 @@ export interface EvidenceBundle extends EvidenceStrength {
 
 export interface EntityLookup {
   entity: EntityRecord;
+  /** Active claims. Superseded ones are available from `listClaims`. */
   claims: ClaimRecord[];
   links: LinkRecord[];
+  /** Accepted directives about this entity or its claims, newest first. */
+  directives?: DirectiveRecord[];
   ambiguous?: boolean;
   candidates?: Array<{
     entity: EntityRecord;

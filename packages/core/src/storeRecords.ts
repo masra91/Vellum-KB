@@ -1,10 +1,12 @@
 import type {
-  AddDirectiveInput, CitationCheckResult, CitationRef, ClaimQuote, ClaimRecord, ConnectionScope, DirectiveRecord,
-  EnqueueWorkInput, EntityRecord, ExtractedPageAnchor, GraphResponse,
+  AddDirectiveInput, CitationCheckResult, CitationRef, ClaimQuote, ClaimRecord, ConnectionScope, DirectiveAnchor,
+  DirectiveRecord, EnqueueWorkInput, EntityRecord, ExtractedPageAnchor, GraphResponse,
   LinkRecord, ListClaimsOptions, PrincipalContext, QueueStats, ReviewRecord, SourcePageAnchor, SourceRecord,
   SourceTextVersion, SpaceRecord, Supersession,
   WorkCommitClaimInput, WorkCommitEntityInput, WorkCommitLinkInput, WorkCommitReviewInput, WorkItem, WorkItemStatus,
 } from './contracts.js';
+import { entityCandidates } from './recall.js';
+import { RESTORE_CLAIM } from './connections.js';
 import { payloadSha256, verifyQuoteInSource } from './validators.js';
 
 export function hasScope(p: PrincipalContext, scope: ConnectionScope) {
@@ -12,8 +14,9 @@ export function hasScope(p: PrincipalContext, scope: ConnectionScope) {
 }
 
 /** A later review decision may rewrite the state of a replaced claim. It stays replaced. */
-export function isSuperseded(record: Supersession & { reviewState?: string }) {
-  return record.reviewState === 'superseded' || !!record.supersededAt;
+export function isSuperseded(record: Supersession & { reviewState?: string; supersededByDirectiveId?: string }) {
+  return record.reviewState === 'superseded' || Boolean(record.supersededAt) ||
+    Boolean(record.supersededByWorkItemId) || Boolean(record.supersededByDirectiveId);
 }
 
 export function matchesClaim(claim: ClaimRecord, { entityId, reviewState, includeSuperseded }: ListClaimsOptions) {
@@ -55,12 +58,169 @@ export function proposedDirective(
   { tenantId, spaceId }: Pick<SpaceRecord, 'tenantId' | 'spaceId'>,
   { principalId, connectionId }: PrincipalContext,
   { targetId, kind, summary, payload, idempotencyKey }: AddDirectiveInput,
-  id: string, createdAt: string,
+  id: string, createdAt: string, records: DirectiveTargets,
 ): DirectiveRecord {
   return {
     tenantId, spaceId, id, targetId, kind, summary, payload, idempotencyKey,
     proposedBy: principalId, connectionId, createdAt, status: 'pending_review',
+    ...directiveAnchor(targetId, records),
   };
+}
+
+/** Looks up current records in one space. */
+export interface DirectiveTargets {
+  entity(id: string): EntityRecord | undefined;
+  claim(id: string): ClaimRecord | undefined;
+  isSource(id: string): boolean;
+}
+
+const MAX_ANCHOR_SOURCES = 50;
+const MAX_ANCHOR_QUOTES = 10;
+const MAX_ANCHOR_QUOTE_CHARS = 500;
+const MAX_ANCHOR_STATEMENT_CHARS = 2000;
+/** Shorter quotes must be equal. A few letters occur in almost any other quote. */
+const MIN_OVERLAP_CHARS = 12;
+
+/** Ignore case, spacing and closing punctuation, but nothing that can change a value. */
+function normalized(text: string) {
+  return text.normalize('NFKC').trim().replace(/\s+/g, ' ').replace(/[.,;:!?]+$/, '').toLowerCase();
+}
+const statementKey = (text: string) => normalized(text.slice(0, MAX_ANCHOR_STATEMENT_CHARS));
+
+function directiveAnchor(targetId: string, records: DirectiveTargets): DirectiveAnchor {
+  const claim = records.claim(targetId);
+  const entity = records.entity(claim?.subjectEntityId ?? targetId);
+  const sources = (claim ?? entity)?.derivedFrom ?? (records.isSource(targetId) ? [targetId] : []);
+  return {
+    targetIds: [targetId],
+    targetSourceIds: sources.slice(0, MAX_ANCHOR_SOURCES),
+    ...(claim && {
+      targetStatement: claim.statement.slice(0, MAX_ANCHOR_STATEMENT_CHARS),
+      targetQuotes: claim.quotes.slice(0, MAX_ANCHOR_QUOTES).map(({ sourceId, quote }) =>
+        ({ sourceId, quote: quote.slice(0, MAX_ANCHOR_QUOTE_CHARS) })),
+    }),
+    ...(entity && { targetEntity: { id: entity.id, name: normalized(entity.name), kind: normalized(entity.kind) } }),
+  };
+}
+
+/** Accepted directives, newest first. Those saved without an anchor get one from the records that remain. */
+export function acceptedDirectives(directives: Iterable<DirectiveRecord>, records: DirectiveTargets) {
+  return Array.from(directives).filter(d => d.status === 'accepted')
+    .map(d => d.targetIds ? d : { ...d, ...directiveAnchor(d.targetId, records) })
+    .sort((a, b) => (b.resolvedAt ?? '').localeCompare(a.resolvedAt ?? '') || a.id.localeCompare(b.id));
+}
+
+/** Match by name and kind only once the original entity is gone, so a namesake is never affected. */
+export function targetsEntity({ targetEntity: target }: DirectiveRecord, entity: EntityRecord, records: DirectiveTargets) {
+  if (!target) return false;
+  return target.id === entity.id || (!records.entity(target.id) &&
+    target.name === normalized(entity.name) && target.kind === normalized(entity.kind));
+}
+
+/** An entity as `getEntity` returns it: active claims, and the accepted directives about it. */
+export function entityKnowledge(
+  entity: EntityRecord, claims: Iterable<ClaimRecord>, directives: Iterable<DirectiveRecord>, records: DirectiveTargets,
+) {
+  return {
+    claims: Array.from(claims).filter(c => matchesClaim(c, { entityId: entity.id })),
+    directives: acceptedDirectives(directives, records).filter(d => targetsEntity(d, entity, records)),
+  };
+}
+
+/**
+ * Accept a directive. A correction of a claim also supersedes that claim, and every active claim that
+ * says the same about the same entity. The caller saves both.
+ */
+export function acceptDirective(
+  pending: DirectiveRecord, claims: Iterable<ClaimRecord>, records: DirectiveTargets, resolvedAt: string, resolvedBy: string,
+) {
+  const directive: DirectiveRecord = {
+    ...(pending.targetIds ? {} : directiveAnchor(pending.targetId, records)),
+    ...pending, status: 'accepted', resolvedAt, resolvedBy,
+  };
+  const superseded: ClaimRecord[] = [];
+  const { targetStatement } = directive;
+  if (directive.kind !== 'correction' || targetStatement === undefined) return { directive, superseded };
+  const wrong = statementKey(targetStatement);
+  for (const claim of claims) {
+    if (isSuperseded(claim)) continue;
+    const subject = records.entity(claim.subjectEntityId);
+    if (claim.id === directive.targetId ||
+        (subject && targetsEntity(directive, subject, records) && statementKey(claim.statement) === wrong))
+      superseded.push(supersededClaim(claim, directive.id, resolvedAt));
+  }
+  directive.targetIds = [...new Set([directive.targetId, ...superseded.map(c => c.id)])];
+  return { directive, superseded };
+}
+
+export function supersededClaim(claim: ClaimRecord, supersededByDirectiveId: string, at: string): ClaimRecord {
+  return { ...claim, reviewState: 'superseded', supersededAt: at, supersededByDirectiveId, updatedAt: at };
+}
+
+/**
+ * The accepted correction that a newly committed claim would undo: it repeats the corrected statement about the same
+ * entity or from the same source, or rests on the same quote about the same entity.
+ * `accepted` comes from `acceptedDirectives`.
+ */
+export function violatedCorrection(
+  claim: ClaimRecord, accepted: readonly DirectiveRecord[], claims: readonly ClaimRecord[], records: DirectiveTargets,
+) {
+  const subject = records.entity(claim.subjectEntityId);
+  const statement = statementKey(claim.statement);
+  const quotes = claim.quotes.map(q => ({ sourceId: q.sourceId, text: normalized(q.quote) }));
+  for (const directive of accepted) {
+    const { kind, summary, targetStatement, targetIds = [], targetSourceIds = [], targetQuotes = [] } = directive;
+    if (kind !== 'correction' || targetStatement === undefined) continue;
+    const sameSubject = !!subject && targetsEntity(directive, subject, records);
+    const repeated = statementKey(targetStatement) === statement &&
+      (sameSubject || claim.derivedFrom.some(id => targetSourceIds.includes(id)));
+    const sameQuote = !repeated && sameSubject && statement !== statementKey(summary) &&
+      targetQuotes.some(target => {
+        const text = normalized(target.quote);
+        return quotes.some(q => q.sourceId === target.sourceId && overlaps(q.text, text));
+      });
+    if (!repeated && !sameQuote) continue;
+    // The owner restored this statement, or left it in place when correcting another one from the same quote.
+    const settled = claims.some(c => !isSuperseded(c) && c.subjectEntityId === claim.subjectEntityId &&
+      !targetIds.includes(c.id) &&
+      (c.reviewState === 'reviewed' || (c.reviewState === 'unreviewed' && sameQuote)) &&
+      statementKey(c.statement) === statement);
+    if (!settled) return directive;
+  }
+}
+
+function overlaps(a: string, b: string) {
+  if (a === b) return true;
+  const [short, long] = a.length < b.length ? [a, b] : [b, a];
+  return short.length >= MIN_OVERLAP_CHARS && long.includes(short);
+}
+
+/** Ask the owner about a claim that was saved as superseded because it conflicts with an accepted correction. */
+export function heldClaimReview({ id, statement, derivedFrom }: ClaimRecord, correction: DirectiveRecord): WorkCommitReviewInput {
+  return {
+    kind: 'disambiguation',
+    question: 'A worker recorded a fact you already corrected. Keep the correction?',
+    detail: 'Recorded again: ' + statement.slice(0, MAX_ANCHOR_STATEMENT_CHARS) +
+      '\nAccepted correction ' + correction.id + ': ' + correction.summary.slice(0, MAX_ANCHOR_STATEMENT_CHARS),
+    subjectIds: [id, correction.id],
+    sourceIds: derivedFrom,
+    options: [
+      { id: 'keep_correction', label: 'Keep the correction', effect: 'The recorded fact stays out of the library.' },
+      { id: RESTORE_CLAIM, label: 'Restore this fact', effect: 'The recorded fact becomes active again.' },
+    ],
+  };
+}
+
+/** The claim to save when the owner restores it. Only the job that recorded the claim can have raised its review. */
+export function restoredClaim(
+  claim: ClaimRecord | undefined, { subjectIds, workItemId }: Pick<ReviewRecord, 'subjectIds' | 'workItemId'>,
+  optionId: string | undefined, updatedAt: string,
+): ClaimRecord | undefined {
+  if (optionId !== RESTORE_CLAIM || !claim || claim.reviewState !== 'superseded' || !workItemId ||
+      claim.workItemId !== workItemId || !claim.supersededByDirectiveId ||
+      !subjectIds.includes(claim.supersededByDirectiveId)) return;
+  const { supersededAt, supersededByDirectiveId, ...rest } = claim;
+  return { ...rest, reviewState: 'reviewed', updatedAt };
 }
 
 /** Version 1 keeps the path used before texts were versioned. */
@@ -219,19 +379,76 @@ export function validateCommitBaseline(baseline: number, headSequence: number) {
     throw new Error(`Invalid baseSequence. Use a nonnegative integer at or below headSequence ${headSequence}.`);
 }
 
-/** A commit would overwrite entities written after its baseline. The lease stays valid for a retry. */
+/** A retryable commit conflict. The lease stays valid. */
 export class CommitConflictError extends Error {
-  override readonly name = 'CommitConflictError';
+  override readonly name: string = 'CommitConflictError';
 
-  constructor(readonly currentSequence: number, readonly conflictingEntityIds: readonly string[]) {
-    super(`Entity update conflict at headSequence ${currentSequence}. ` +
+  constructor(readonly currentSequence: number, readonly conflictingEntityIds: readonly string[], message?: string) {
+    super(message ?? (`Entity update conflict at headSequence ${currentSequence}. ` +
       `Reread the conflicting entities and retry with expectedBaseSequence ${currentSequence}. ` +
-      `Conflicting entity IDs ${JSON.stringify(conflictingEntityIds)}.`);
+      `Conflicting entity IDs ${JSON.stringify(conflictingEntityIds)}.`));
   }
 }
 
 export function rejectEntityConflicts(ids: readonly string[], headSequence: number) {
   if (ids.length) throw new CommitConflictError(headSequence, ids);
+}
+
+type EntityMatchCandidate = Pick<EntityRecord, 'id' | 'name' | 'kind' | 'aliases' | 'summary'> & {
+  proposedIndex?: number;
+};
+
+type EntityMatch = {
+  proposedName: string;
+  proposedKind: string;
+  candidates: EntityMatchCandidate[];
+};
+
+/** A commit proposed a new entity matching a stored entity or another proposal in the batch. */
+export class EntityMatchConflictError extends CommitConflictError {
+  override readonly name = 'EntityMatchConflictError';
+
+  constructor(currentSequence: number, readonly matches: EntityMatch[]) {
+    super(currentSequence, [], 'Likely entity matches found. Retry under the same lease. ' +
+      `Reuse existing IDs with expectedBaseSequence ${currentSequence}, confirm a distinct entity with a reason, ` +
+      'or raise an entity_merge review.');
+  }
+}
+
+type EntityWrite = { entity: WorkCommitEntityInput; id: string; prior?: EntityRecord };
+
+/** Inspect the same pending writes in both stores, before either one saves results. */
+export function inspectEntityCreations(
+  writes: readonly EntityWrite[], existing: () => Iterable<EntityRecord>,
+  reviews: readonly WorkCommitReviewInput[] = [],
+) {
+  const matches: EntityMatch[] = [];
+  const distinctEntities: { id: string; reason: string }[] = [];
+  // An ID the space does not hold yet creates an entity, whether or not the caller chose it.
+  const unchecked = writes.filter(({ entity, id, prior }) => {
+    if (!entity.confirmDistinct) return !prior;
+    const reason = entity.distinctReason?.trim();
+    if (!reason) throw new Error('A non-blank distinctReason is required when confirmDistinct is true');
+    if (!prior) distinctEntities.push({ id, reason });
+    return false;
+  });
+  if (!unchecked.length) return { matches, distinctEntities };
+
+  const visible = new Map(Array.from(existing(), ({ id, name, kind, aliases, summary }) =>
+    [id, { id, name, kind, aliases, summary } as EntityMatchCandidate]));
+  // Match against the space as this commit would leave it, including updates to stored entities.
+  writes.forEach(({ entity, id, prior }, proposedIndex) => {
+    const { name, kind, aliases = prior?.aliases ?? [], summary = prior?.summary ?? '' } = entity;
+    visible.set(id, { id, name, kind, aliases, summary, ...(!prior && { proposedIndex }) });
+  });
+  for (const { entity: { name, kind, aliases = [] }, id } of unchecked) {
+    const candidates = entityCandidates(visible.values(), [name, ...aliases])
+      .filter(match => match.entity.id !== id).map(match => match.entity);
+    const merges = reviews.filter(review => review.kind === 'entity_merge' && review.subjectIds.includes(id));
+    if (candidates.some(candidate => !merges.some(review => review.subjectIds.includes(candidate.id))))
+      matches.push({ proposedName: name, proposedKind: kind, candidates });
+  }
+  return { matches, distinctEntities };
 }
 
 type CommitStamp = Pick<EntityRecord, 'tenantId' | 'spaceId' | 'id' | 'updatedAt'>;
@@ -333,7 +550,7 @@ function counterparts<T extends Fact>(current: readonly T[], keys: (record: T) =
 export function supersedeClaims(
   retired: readonly ClaimRecord[], current: readonly ClaimRecord[], { at, workItemId }: ReadingStamp,
 ): ClaimRecord[] {
-  const find = counterparts(current, c =>
+  const find = counterparts(current.filter(c => !isSuperseded(c)), c =>
     [claimFact(c), ...c.quotes.map(q => JSON.stringify([q.sourceId, spaced(q.quote)]))]);
   return retired.map(claim => ({
     ...claim, reviewState: 'superseded', updatedAt: at, supersededAt: at, supersededByWorkItemId: workItemId,

@@ -267,7 +267,9 @@ describe.each(['memory', 'Azure'] as const)('%s', storage => {
     bind('three entities share the name Cedar and one is in the other library', async w => {
       const visible = await w.add('Cedar directory', 'Cedar is used by two local groups.');
       const restricted = await w.add('Cedar memo', 'A third group uses the same name.', { spaceId: w.otherSpaceId });
-      await w.commit(visible, { entities: [node('cedar-hill', 'Cedar', visible), node('cedar-lake', 'Cedar', visible)] });
+      const homonym = { confirmDistinct: true, distinctReason: 'Separate places that are both called Cedar' };
+      await w.commit(visible, { entities: ['cedar-hill', 'cedar-lake'].map(
+        id => ({ ...node(id, 'Cedar', visible), ...homonym })) });
       await w.commit(restricted, { entities: [node('cedar-private', 'Cedar', restricted)] }, w.otherSpaceId);
     });
     bind('the reader looks up {name}', async (w, _, name) => {

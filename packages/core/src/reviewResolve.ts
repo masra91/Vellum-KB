@@ -33,7 +33,7 @@ export function resolveOpenReview(
   if (!prev) throw new Error('Review not found');
   const dismiss = i.optionId === 'dismiss';
   const role = d.space.members.find(member => member.principalId === p.principalId)?.role;
-  if (reviewResolutionScope(prev.kind) === 'review_decide' || dismiss) {
+  if (reviewResolutionScope(prev.kind, prev.options) === 'review_decide' || dismiss) {
     if (!hasScope(p, 'review_decide') || !spaceMemberAllowsScope(role, 'review_decide'))
       throw new ReviewDecisionAccessError();
   }

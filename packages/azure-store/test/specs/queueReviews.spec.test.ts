@@ -174,6 +174,7 @@ type QueueWorld = {
   revision: number;
   requests: EnqueueWorkResult[];
   readings: CommitWorkResult[];
+  parallelCommits: { actor: string; workItem: WorkItem; result: Awaited<ReturnType<Library['call']>> }[];
 };
 
 bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-ocr-lifecycle.feature', import.meta.url), bind => {
@@ -304,6 +305,63 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
     const { items } = await w.library.queue();
     for (const work of [w.first, w.current]) expect(items.find(item => item.id === work.id)?.status).toBe('done');
     expect(await readEntity(w, 'owner', w.entity.id!)).toMatchObject({ entity: { summary: secondUpdate, version: 3 } });
+  });
+
+  const personName = 'Ada Example';
+  const personEntity = (sourceId: string, id?: string): WorkCommitEntityInput => ({
+    id, name: personName, kind: 'person', derivedFrom: [sourceId],
+  });
+  bind('two workers have claimed separate notes naming the same person', async w => {
+    const first = await w.library.addSource(`${personName} inspected the eastern span.`);
+    const second = await w.library.addSource(`${personName} inspected the western span.`);
+    await w.library.enqueue([first.source.id]);
+    await w.library.enqueue([second.source.id]);
+    w.first = (await w.library.take('worker-one')).workItem;
+    w.current = (await w.library.take('worker-two')).workItem;
+    expect(w.first.inputRefs).not.toEqual(w.current.inputRefs);
+  });
+  bind('the workers submit the person as a new entity in parallel', async w => {
+    w.parallelCommits = await Promise.all([w.first, w.current].map(async (workItem, index) => {
+      const actor = workers[index]!;
+      const result = await w.library.call(actor, 'queue_commit', submission(workItem, {
+        entities: [personEntity(workItem.inputRefs[0]!)],
+      }));
+      return { actor, workItem, result };
+    }));
+  });
+  bind('one submission succeeds and the other reports the saved entity as a likely match', async w => {
+    const accepted = w.parallelCommits.filter(({ result }) => !result.isError);
+    const rejected = w.parallelCommits.filter(({ result }) => result.isError);
+    expect(accepted).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    const [{ text: success }] = accepted[0]!.result.content as [{ text: string }];
+    const [{ text: conflict }] = rejected[0]!.result.content as [{ text: string }];
+    const { savedEntityIds: [id], commitSequence } = JSON.parse(success) as CommitWorkResult;
+    expect(JSON.parse(conflict)).toMatchObject({
+      code: 'ENTITY_MATCH_FOUND', currentSequence: commitSequence, matches: [
+        { proposedName: personName, proposedKind: 'person', candidates: [{ id, name: personName }] },
+      ],
+    });
+    w.entity = personEntity(rejected[0]!.workItem.inputRefs[0]!, id);
+    w.revision = commitSequence;
+    expect((await w.library.queue()).items.find(item => item.id === rejected[0]!.workItem.id))
+      .toMatchObject({ status: 'leased', attempt: rejected[0]!.workItem.attempt });
+  });
+  bind('the second submission is retried using the reported entity ID and its original lease', async w => {
+    const { actor, workItem } = w.parallelCommits.find(({ result }) => result.isError)!;
+    expect(await w.library.tool<CommitWorkResult>(actor, 'queue_commit', {
+      ...submission(workItem, { entities: [w.entity] }), expectedBaseSequence: w.revision,
+    })).toMatchObject({ savedEntityIds: [w.entity.id] });
+  });
+  bind('both tasks are complete and the library has one entity for the person', async w => {
+    const { items } = await w.library.queue();
+    for (const { workItem } of w.parallelCommits)
+      expect(items.find(item => item.id === workItem.id)?.status).toBe('done');
+    expect(await readEntity(w, 'owner', personName)).toMatchObject({
+      ambiguous: false, candidates: [{ entity: {
+        id: w.entity.id, derivedFrom: expect.arrayContaining([...w.first.inputRefs, ...w.current.inputRefs]),
+      } }],
+    });
   });
 
   bind('a worker has claimed a task with a source', async w => {
@@ -696,6 +754,7 @@ type ReviewWorld = {
   workId: string;
   entityId: string;
   claimIds: string[];
+  accountSource: string;
   resolution: ReviewRecord;
   option: string;
   rejected: Response;
@@ -728,6 +787,7 @@ bindFeature<ReviewWorld>(new URL('../../../../specs/behavior/07-directives-revie
   async function recordAccount(w: ReviewWorld, conflicting: boolean) {
     const statement = accounts[conflicting ? 1 : 0];
     const sourceId = (await w.library.addSource(statement)).source.id;
+    w.accountSource = sourceId;
     const item = await w.library.enqueue([sourceId]);
     const claim = (subjectEntityId: string) => ({
       subjectEntityId, statement, status: 'fact' as const,
@@ -832,6 +892,64 @@ bindFeature<ReviewWorld>(new URL('../../../../specs/behavior/07-directives-revie
   });
   bind('the work that raised the review is complete', async w => {
     expect((await w.library.queue()).items.find(item => item.id === w.workId)?.status).toBe('done');
+  });
+
+  const correction = 'Juniper bridge opened in June.';
+  async function visibleClaims(w: ReviewWorld) {
+    const search = await w.library.tool<SearchResponse>('reader', 'kb_search', { query: 'Juniper bridge', kinds: ['claim'] });
+    const evidence = await w.library.tool<EvidenceBundle>('reader', 'kb_evidence', { query: 'Juniper bridge' });
+    const entity = await w.library.tool<EntityLookup>('reader', 'kb_get_entity', { entityIdOrName: w.entityId });
+    return {
+      entity, ids: [search.hits.map(hit => hit.id), evidence.claims.map(c => c.claim.id), entity.claims.map(c => c.id)],
+    };
+  }
+  async function nextWorker(w: ReviewWorld) {
+    await w.library.enqueue([w.accountSource]);
+    return w.library.take();
+  }
+  bind('a collaborator proposes a correction of that claim', async w => {
+    w.directive = await w.library.tool('collaborator', 'kb_add_directive', {
+      kind: 'correction', targetId: w.claimIds[0], summary: correction, why,
+    });
+    w.reviewId = w.directive.reviewId!;
+  });
+  bind('the corrected claim no longer appears in search, evidence or the entity', async w => {
+    expect((await visibleClaims(w)).ids).toEqual([[], [], []]);
+  });
+  bind('the entity lists the accepted correction', async w => {
+    expect((await visibleClaims(w)).entity.directives).toMatchObject([{
+      id: w.directive.directive.id, status: 'accepted', summary: correction, targetStatement: accounts[0],
+    }]);
+  });
+  bind('the next worker on the source is told about the correction', async w => {
+    expect((await nextWorker(w)).acceptedDirectives).toMatchObject([{
+      id: w.directive.directive.id, kind: 'correction', summary: correction, targetStatement: accounts[0],
+    }]);
+  });
+  bind('a worker records the corrected claim again from the same source', async w => {
+    const { workItem } = await nextWorker(w);
+    const committed = await w.library.tool<CommitWorkResult>('worker-one', 'queue_commit', submission(workItem, {
+      claims: [{
+        subjectEntityId: w.entityId, statement: accounts[0], status: 'fact',
+        quotes: [{ sourceId: w.accountSource, quote: accounts[0] }],
+      }],
+    }));
+    w.claimIds.push(committed.savedClaimIds[0]!);
+  });
+  bind('the owner is asked about the repeated claim, with the correction cited', async w => {
+    const reviews = await w.library.reviews('open');
+    expect(reviews).toMatchObject([{ kind: 'disambiguation', subjectIds: [w.claimIds[1], w.directive.directive.id] }]);
+    expect(reviews[0]!.detail).toContain(accounts[0]);
+    expect(reviews[0]!.detail).toContain(correction);
+  });
+  bind('the claim still appears in search, evidence and the entity', async w => {
+    expect((await visibleClaims(w)).ids).toEqual([w.claimIds, w.claimIds, w.claimIds]);
+  });
+  bind('neither the entity nor the next worker mentions the correction', async w => {
+    expect((await visibleClaims(w)).entity.directives).toEqual([]);
+    const claimed = await nextWorker(w);
+    expect(claimed.acceptedDirectives).toEqual([]);
+    expect(JSON.stringify(claimed)).not.toContain(correction);
   });
 
   bind('a reviewer tries to decide a missing review', async w => {
