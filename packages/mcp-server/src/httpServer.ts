@@ -8,6 +8,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import {
   buildSafeContentDisposition,
   canCreateSpace,
+  connectionGeneration,
   effectiveSpacePermission,
   isConnectionActive,
   principalForSpace,
@@ -305,11 +306,11 @@ function requireBrowserProof(req: IncomingMessage) {
 }
 
 // File tokens outlive the request that issued them. Recheck a managed connection when one is used,
-// so revoking it or lowering its permission also stops transfers already handed out.
+// so revoking it, reconnecting it or lowering its permission also stops transfers already handed out.
 async function fileTokenStillGranted(store: SpaceStore, principal: PrincipalContext, spaceId: string) {
   const connection = await store.getConnection?.(principal, principal.connectionId);
   if (!connection) return true; // Not a managed connection: owner sessions and plain bearer tokens.
-  return isConnectionActive(connection) &&
+  return isConnectionActive(connection) && connectionGeneration(connection) === (principal.sessionGeneration ?? 1) &&
     scopesForSpacePermission(effectiveSpacePermission({ ...principal, spacePermissions: connection.spacePermissions }, spaceId))
       .includes(principal.scopes[0]!);
 }

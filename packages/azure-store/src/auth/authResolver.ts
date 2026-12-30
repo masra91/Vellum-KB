@@ -1,9 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { TableClient } from '@azure/data-tables';
 import {
-  allowedSpacesFromPermissions, connectionName, isGrantableSpaceId, isSpacePermission, MAX_CONNECTION_NAME, unionScopesFromPermissions,
+  allowedSpacesFromPermissions, ConnectionError, connectionName, isConnectionActive, isGrantableSpaceId, isSpacePermission,
+  MAX_CONNECTION_NAME, unionScopesFromPermissions,
 } from '@vellum/core';
-import type { SpacePermission, PrincipalContext, ConnectionScope, SpaceStore } from '@vellum/core/contracts';
+import type { McpConnectionRecord, SpacePermission, PrincipalContext, ConnectionScope, SpaceStore } from '@vellum/core/contracts';
 import { check, digest, isMissingEntity, segment } from '../storage.js';
 import { allowlist, linkedPrincipal, type Provider, type Identity } from './allowlist.js';
 import { equal, fresh, verifyBearerToken } from './bearerTokens.js';
@@ -17,7 +18,7 @@ import {
   cookie,
   type ProviderConfig,
 } from './federatedAuth.js';
-import { connectionStore } from './connectionStore.js';
+import { connectionStore, connectionVersion, signInReference } from './connectionStore.js';
 import { createMcpOAuth, OAuthError, refreshLifetime, requireOAuth } from './mcpOAuth.js';
 import { clientLabel, consentPage } from './consentPage.js';
 
@@ -42,6 +43,10 @@ const sessionScopes: ConnectionScope[] = [
   'queue_admin', 'audit_read', 'review_decide', 'admin',
 ];
 const spaceField = 'space_';
+/** Blank or absent means a new agent. */
+const agentField = 'existingConnectionId';
+// Keeps the page usable, and the signed proof within the form limit, for an owner with many old connections.
+const maxPresentedAgents = 100;
 
 function readCookie(req: IncomingMessage, name: string) {
   const prefix = name + '=';
@@ -104,14 +109,23 @@ export function createAzureAuthResolver(options: AuthOptions) {
   const fed = createFederatedAuth(origin, jwt, providers);
   const connections = connectionStore(tokens, options.audit);
   const oauth = createMcpOAuth(origin, signingKey, jwt, tokens, allowed,
-    (principalId, connectionId) => connections.live({ tenantId, principalId }, connectionId),
-    (principalId, connectionId, now, expires) => connections.renew({ tenantId, principalId }, connectionId, now, expires));
+    (principalId, signIn) => connections.live({ tenantId, principalId }, signIn),
+    (principalId, signIn, now, expires) => connections.renew({ tenantId, principalId }, signIn, now, expires));
   async function presentedSpaces(principal: PrincipalContext) {
     const spaces: { spaceId: string; name: string }[] =
       options.spaces ? await options.spaces.listSpaces(principal) : [{ spaceId, name: spaceId }];
     return spaces.filter(space => isGrantableSpaceId(space.spaceId))
       .map(({ spaceId, name }) => ({ spaceId, name }))
       .sort((a, b) => a.name.localeCompare(b.name, 'en') || (a.spaceId < b.spaceId ? -1 : 1));
+  }
+  /** This principal's OAuth agents: usable ones first, then the most recently used. */
+  async function presentedAgents(principal: PrincipalContext) {
+    // One damaged record must not stop the owner from approving a client.
+    const records = (await connections.list(principal, { skipUnreadable: true })).filter(({ kind }) => kind === 'oauth');
+    const rank = (record: McpConnectionRecord) => record.status === 'revoked' ? 2 : isConnectionActive(record) ? 0 : 1;
+    const used = ({ lastUsedAt, reconnectedAt, createdAt }: McpConnectionRecord) => lastUsedAt ?? reconnectedAt ?? createdAt;
+    records.sort((a, b) => rank(a) - rank(b) || used(b).localeCompare(used(a)));
+    return { agents: records.slice(0, maxPresentedAgents), hiddenAgents: Math.max(0, records.length - maxPresentedAgents) };
   }
   async function session(req: IncomingMessage) {
     const token = readCookie(req, sessionCookie);
@@ -172,13 +186,14 @@ export function createAzureAuthResolver(options: AuthOptions) {
             check(new URL(req.url ?? '/', origin).pathname === '/mcp', 'Invalid resource');
             const connection = await oauth.access(token);
             await connections.touch(connection);
-            const { principalId, connectionId, name, spacePermissions } = connection;
+            const { principalId, connectionId, name, spacePermissions, sessionGeneration } = connection;
             return {
               ok: true,
               principal: {
                 tenantId,
                 principalId,
                 connectionId,
+                sessionGeneration,
                 connectionName: name,
                 displayName: name,
                 authMethod: 'api_token',
@@ -294,16 +309,17 @@ export function createAzureAuthResolver(options: AuthOptions) {
           requireOAuth(browser, 'access_denied');
           const { principal, csrf } = browser;
           if (get) {
-            const spaces = await presentedSpaces(principal);
+            const [spaces, { agents, hiddenAgents }] = await Promise.all([presentedSpaces(principal), presentedAgents(principal)]);
             const proof = await jwt.sign('consent', {
               binding, csrf, sub: principal.principalId, spaces: spaces.map(space => space.spaceId),
+              agents: Object.fromEntries(agents.map(agent => [agent.connectionId, connectionVersion(agent)])),
             }, 300);
-            const page = consentPage({ redirect: binding.redirect, spaces, proof });
+            const page = consentPage({ redirect: binding.redirect, spaces, agents, hiddenAgents, proof });
             res.writeHead(200, page.headers);
             res.end(page.body);
             return true;
           }
-          // Room for every presented space twice: once in the proof and once as a field.
+          // Room for every presented space twice: once in the proof and once as a field. Agents add under 12 KB.
           const form = await readForm(req, 256 * 1024);
           const proof = await jwt.verify('consent', form.get('proof') ?? '').catch(() => {
             throw new OAuthError('access_denied');
@@ -319,17 +335,33 @@ export function createAzureAuthResolver(options: AuthOptions) {
             'access_denied',
           );
           const label = clientLabel(binding.redirect);
-          const { connectionId } = await connections.create(principal, {
-            connectionId: 'conn_' + fresh().slice(0, 24),
-            kind: 'oauth',
-            name: submittedName(form, label),
+          const signIn = {
             clientOrigin: new URL(binding.redirect).origin,
             clientLabel: label,
-            spacePermissions: submittedPermissions(form, presented),
             expiresAt: new Date(Date.now() + refreshLifetime).toISOString(),
-            why: 'Approve a client on the consent page',
-          });
-          return redirect(await oauth.authorize(binding, principal.principalId, connectionId));
+          };
+          const existing = form.get(agentField);
+          let agent: McpConnectionRecord;
+          if (existing) {
+            // Accept only an agent named in the signed proof, in the state the owner saw. The store checks ownership again.
+            const agents = proof.agents as Record<string, string> | undefined;
+            requireOAuth(agents && Object.hasOwn(agents, existing), 'access_denied');
+            agent = await connections.reconnect(principal, {
+              ...signIn, connectionId: existing, version: agents[existing]!, why: 'Reconnect an agent on the consent page',
+            }).catch((error: unknown) => {
+              throw error instanceof ConnectionError ? new OAuthError('access_denied') : error;
+            });
+          } else {
+            agent = await connections.create(principal, {
+              ...signIn,
+              connectionId: 'conn_' + fresh().slice(0, 24),
+              kind: 'oauth',
+              name: submittedName(form, label),
+              spacePermissions: submittedPermissions(form, presented),
+              why: 'Approve a client on the consent page',
+            });
+          }
+          return redirect(await oauth.authorize(binding, principal.principalId, signInReference(agent)));
         }
         if (oauthRoute) throw new OAuthError('invalid_request');
         return json({ error: 'not_found' }, 404);

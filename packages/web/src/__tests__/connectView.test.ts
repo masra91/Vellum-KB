@@ -124,6 +124,26 @@ describe('ConnectView', () => {
     expect(expired).not.toContain('Space permissions');
   });
 
+  it('shows the lasting id, owner and last reconnection, and how to bring back a revoked agent', () => {
+    const at = new Date().toISOString();
+    const connection: McpConnectionRecord = {
+      connectionId: 'conn_lasting', tenantId: 'tenant', principalId: 'owner-account', kind: 'oauth', status: 'active',
+      name: 'Research client', clientLabel: 'Claude', clientOrigin: 'https://claude.ai', spacePermissions: {},
+      createdAt: at, updatedAt: at,
+    };
+    const card = (change: Partial<McpConnectionRecord>) => renderToStaticMarkup(createElement(ConnectionCard, {
+      connection: { ...connection, ...change }, spaces: [], onNotify: () => {}, onUpdate: () => {},
+    }));
+    const never = card({});
+    expect(never).toContain('<code>conn_lasting</code>');
+    expect(never).toContain('<dt>Owner</dt><dd><code>owner-account</code></dd>');
+    expect(never).not.toContain('Reconnected');
+    expect(never).not.toContain('To reconnect this agent');
+    expect(card({ sessionGeneration: 2, reconnectedAt: at })).toContain(`<dt>Reconnected</dt><dd><time dateTime="${at}">just now</time>`);
+    expect(card({ status: 'revoked', revokedAt: at })).toContain('To reconnect this agent, sign in again from its client');
+    expect(card({ status: 'revoked', revokedAt: at, kind: 'bearer' })).not.toContain('To reconnect this agent');
+  });
+
   it('is what a visitor sees at the connect address before any session exists', () => {
     vi.stubGlobal('window', {
       location: { hash: '#connect', protocol: 'https:', origin: 'https://kb.example.test', search: '' },

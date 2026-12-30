@@ -1,5 +1,7 @@
 import { newUlid, validateConfidence as confidence } from '@vellum/core';
-import type { SourceRecord, WorkCommitExtractedTextInput, WorkItem } from '@vellum/core/contracts';
+import type {
+  CommitWorkInput, EnqueueWorkInput, SourceRecord, WorkCommitExtractedTextInput, WorkItem,
+} from '@vellum/core/contracts';
 import { check, compactPages, digest, Tx } from './storage.js';
 import { MAX_FILE_BYTES } from './fileExtraction.js';
 import { makeWork } from './queueEnqueue.js';
@@ -21,6 +23,33 @@ export function enqueueExtraction(t: Tx, source: SourceRecord, why: string) {
   const { item } = makeWork(t, { type, spaceId: t.spaceId, inputRefs: [source.id], payload, why });
   t.subjects.workItemId = item.id;
   return { id: item.id, type } as const;
+}
+
+/**
+ * A commit's follow-ups, plus the fact extraction its transcribed source still needs.
+ * An extraction the worker requested for that source counts, whatever its payload.
+ */
+export function commitFollowUps(
+  parent: WorkItem,
+  requested: NonNullable<CommitWorkInput['result']['followUpWork']>,
+  transcribed?: SourceRecord,
+) {
+  const { spaceId } = parent;
+  const children: EnqueueWorkInput[] = requested.map((work) => ({ ...work, spaceId, parentWorkItemId: parent.id }));
+  if (
+    transcribed &&
+    transcribed.autoEnqueueExtract !== false &&
+    !requested.some((work) => work.type === 'extract_source' && work.inputRefs.includes(transcribed.id))
+  )
+    children.push({
+      type: 'extract_source',
+      spaceId,
+      inputRefs: [transcribed.id],
+      why: 'Extract claims from the transcribed source',
+      // A job at the maximum depth cannot have children, but its text still needs extraction.
+      parentWorkItemId: parent.depth < 2 ? parent.id : undefined,
+    });
+  return children;
 }
 
 export function extraction(tx: Tx, w: WorkItem, result: WorkCommitExtractedTextInput) {
