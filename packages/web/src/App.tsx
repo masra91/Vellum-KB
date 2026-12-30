@@ -5,6 +5,8 @@ import { useMobileViewport, useReducedMotion } from './lib/media';
 import { ServerUnreachableError, vellumClient } from './api/client';
 import type { SessionInfo } from './data/syntheticFallback';
 import { AddSourceModal } from './components/AddSourceModal';
+import { CreateSpaceModal } from './components/CreateSpaceModal';
+import { canCreateSpace } from '../../core/src/spaceCreation.js';
 import { CommandPalette } from './components/CommandPalette';
 import {
   IconAudit,
@@ -99,6 +101,7 @@ export const App: React.FC = () => {
     typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
 
   const [session, setSession] = useState<SessionInfo | null>(null);
+  const [createSpaceOpen, setCreateSpaceOpen] = useState(false);
   const [spaces, setSpaces] = useState<SpaceRecord[]>([]);
   const [spaceId, setSpaceId] = useState<string>('');
   const [loadedBundle, setBundle] = useState<Awaited<ReturnType<typeof readSpace>> | null>(null);
@@ -125,6 +128,9 @@ export const App: React.FC = () => {
   const mobileMenuBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const isAuthenticated = Boolean(session?.authenticated && session.principal);
+  const principal = session?.authenticated ? session.principal : null;
+  const showCreateSpace = Boolean(principal && (session?.mode === 'synthetic' || canCreateSpace(principal)));
+  const creatingSpace = showCreateSpace && createSpaceOpen;
   const bundle = isAuthenticated && loadedBundle?.spaceId === spaceId ? loadedBundle : null;
   const spaceReady = Boolean(bundle);
   const activeSpace = bundle?.overview.space ?? spaces.find((space) => space.spaceId === spaceId);
@@ -140,14 +146,14 @@ export const App: React.FC = () => {
     if (!isMobileViewport) setMenuOpen(false);
   }, [isMobileViewport]);
 
-  useFocusTrap(mobileNavOpen, sidebarRef);
+  useFocusTrap(mobileNavOpen && !creatingSpace, sidebarRef);
 
   const closeMobileNav = useCallback(() => {
     setMenuOpen(false);
     mobileMenuBtnRef.current?.focus();
   }, []);
 
-  useEscape(mobileNavOpen, closeMobileNav, true);
+  useEscape(mobileNavOpen && !creatingSpace, closeMobileNav, true);
 
   const loadSpaceData = useCallback(async (targetSpaceId: string) => {
     if (!targetSpaceId) return;
@@ -249,14 +255,14 @@ export const App: React.FC = () => {
   useLayoutEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        if (!spaceReady || addSourceOpen || readerSourceId || mobileNavOpen) return;
+        if (!spaceReady || addSourceOpen || creatingSpace || readerSourceId || mobileNavOpen) return;
         e.preventDefault();
         setPaletteOpen((open) => !open);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [spaceReady, addSourceOpen, readerSourceId, mobileNavOpen]);
+  }, [spaceReady, addSourceOpen, creatingSpace, readerSourceId, mobileNavOpen]);
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -294,6 +300,7 @@ export const App: React.FC = () => {
     setReaderSourceId(null);
     setPaletteOpen(false);
     setAddSourceOpen(false);
+    setCreateSpaceOpen(false);
     setSearchSeed('');
     notify(null);
   }, []);
@@ -372,6 +379,15 @@ export const App: React.FC = () => {
     navigate(view);
   }
 
+  function onSpaceCreated(space: SpaceRecord) {
+    if (sessionGenRef.current !== sessionGen) return;
+    setSpaces((current) => [...current.filter((item) => item.spaceId !== space.spaceId), space]);
+    resetSpace(space.spaceId);
+    closeMobileNav();
+    navigate('overview');
+    notify(`Created “${space.name}”.`);
+  }
+
   const ocrWork = useMemo(() => readerSourceId ? bundle?.queue.items.find((item) =>
     item.type === 'extract_text' && item.inputRefs.includes(readerSourceId) &&
     (item.status === 'queued' || item.status === 'leased')) : undefined, [bundle, readerSourceId]);
@@ -417,8 +433,8 @@ export const App: React.FC = () => {
         id="primary-navigation"
         ref={sidebarRef}
         inert={sidebarHidden}
-        role={mobileNavOpen ? 'dialog' : undefined}
-        aria-modal={mobileNavOpen || undefined}
+        role={mobileNavOpen && !creatingSpace ? 'dialog' : undefined}
+        aria-modal={(mobileNavOpen && !creatingSpace) || undefined}
         className={`sidebar column ${mobileNavOpen ? 'is-open' : ''}`}
         aria-label="Primary navigation"
         aria-hidden={sidebarHidden || undefined}
@@ -476,6 +492,11 @@ export const App: React.FC = () => {
               <IconChevronDown size={14} />
             </span>
           </div>
+          {showCreateSpace && (
+            <button type="button" className="btn btn--sm" onClick={() => setCreateSpaceOpen(true)}>
+              <IconPlus size={14} /> New space
+            </button>
+          )}
         </div>
 
         <nav className="sidebar__nav column" aria-label="Views">
@@ -697,6 +718,11 @@ export const App: React.FC = () => {
         onSelectHit={handleSelectSearchHit}
         onOpenFullSearch={openFullSearch}
       />
+
+      {creatingSpace && principal && (
+        <CreateSpaceModal key={sessionGen} maxSensitivity={principal.maxSensitivity}
+          onClose={() => setCreateSpaceOpen(false)} onSuccess={onSpaceCreated} />
+      )}
 
       <AddSourceModal
         key={`add-source:${spaceKey}`}

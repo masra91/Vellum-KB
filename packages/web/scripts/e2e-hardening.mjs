@@ -477,6 +477,35 @@ async function recoveryJourney(browser, url) {
   console.log('PASS refused 403 sign-out stays signed in on a live session and signs out an ended one');
 }
 
+async function demoSpaceJourney(page) {
+  const create = button(page, 'New space');
+  const dialog = page.getByRole('dialog', { name: 'New space' });
+  await create.click();
+  await expect(dialog.getByLabel('Space name')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(create).toBeFocused();
+  await create.click();
+  await dialog.getByLabel('Space name').fill('Personal Lab');
+  const slug = dialog.getByLabel('Slug / ID (optional)');
+  await expect(slug).toHaveValue('personal-lab');
+  await button(dialog, 'Create space').click();
+  await expect(dialog.getByRole('alert')).toContainText('Space already exists');
+  await expect(dialog.getByLabel('Space name')).toHaveValue('Personal Lab');
+  await slug.fill('empty-field-lab');
+  await button(dialog, 'Create space').click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByLabel('Active Space')).toHaveValue('empty-field-lab');
+  await expect(page.getByRole('status').filter({ hasText: 'Created “Personal Lab”.' })).toBeVisible();
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.getByRole('button', { name: /open navigation/i }).click();
+  await create.click();
+  await expect(dialog.getByLabel('Space name')).toBeFocused();
+  await assertViewerLayout(page, 'mobile new space modal');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  console.log('PASS demo space creation, duplicate correction, focus return and mobile layout');
+}
+
 const standalone = process.argv.includes('--standalone');
 const withServer = standalone ? withPreviewServer : withLocalServer;
 await withServer(async (url) => {
@@ -509,6 +538,7 @@ await withServer(async (url) => {
       await fileLayouts(page);
       await button(page, /Switch to night-study/).click();
       await fileLayouts(page);
+      await demoSpaceJourney(page);
       assert.equal(demos.length, 1);
       assert.deepEqual(errors, []);
       console.log('PASS standalone upload audit, both themes, one lazy demo request and zero console/page errors');
@@ -517,6 +547,7 @@ await withServer(async (url) => {
     await page.goto(url + '/#overview');
     await expect(page.locator('.sidebar__mode-pill')).toHaveText('Live MCP Server');
     await expect(page.locator('.kpi-grid')).toBeVisible();
+    await expect(button(page, 'New space')).toHaveCount(0);
     await assertViewerLayout(page, 'initial overview');
     await expect(page.locator('.dmk.is-working .d-out')).toHaveCSS('animation-name', 'dMeshOut');
     await checkLocalFonts(page);

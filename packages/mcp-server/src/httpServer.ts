@@ -7,6 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {
   buildSafeContentDisposition,
+  canCreateSpace,
   canPrincipalReadSensitivity,
   sanitizeAuditEntry,
   type ClaimRecord,
@@ -16,7 +17,7 @@ import {
 } from '@vellum/core';
 import { z } from 'zod';
 import {
-  AuditActionSchema, ChangeKindSchema, NonBlankWhySchema, ReviewStatusSchema, SearchKindSchema, WorkItemStatusSchema,
+  AuditActionSchema, ChangeKindSchema, CreateSpaceBodySchema, NonBlankWhySchema, ReviewStatusSchema, SearchKindSchema, WorkItemStatusSchema,
   hasReservedKey, isIsoTimestamp, passageQuerySchema, reviewFields, sourceFields,
 } from './validation.js';
 import { enforceAccess, isSpaceAllowed, type AuthResolver } from './authTypes.js';
@@ -622,7 +623,17 @@ async function handleApiRequest(
     });
   }
   if (pathname === '/api/spaces') {
-    requireMethod(method, 'GET');
+    if (method === 'POST') {
+      if (!canCreateSpace(principal)) throw new HttpError(403, 'Space creation requires tenant-wide admin access');
+      // The session resolver verifies the supplied proof against the signed cookie.
+      if (req.headers.cookie && !req.headers.authorization && (!req.headers.origin || !req.headers['x-csrf-token'])) {
+        throw new HttpError(403, 'Forbidden: cookie requests require Origin and CSRF token');
+      }
+      assertJsonContentType(req);
+      const input = await readPayload(req, maxBodyBytes, CreateSpaceBodySchema, 'space');
+      return sendJson(res, 201, { space: await store.createSpace(principal, input) });
+    }
+    requireMethod(method, 'GET', 'GET, POST');
     await requireRestAccess(store, principal, 'list_spaces', ['read']);
     const spaces = (await store.listSpaces(principal)).filter(space => isSpaceAllowed(principal, space.spaceId));
     return sendJson(res, 200, { spaces });

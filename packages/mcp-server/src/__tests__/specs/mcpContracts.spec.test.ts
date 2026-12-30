@@ -251,6 +251,28 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../../specs/behavi
       expect(w.response!.status).toBe(201);
       expect(await w.response!.json()).toMatchObject({ source: { status: 'accepted' } });
     });
+    bind('the browser requests a new space without valid CSRF proof', async w => {
+      w.response = await browserSpace(w, 'invalid-proof');
+    });
+    bind('the browser requests a new space with same-origin CSRF proof', async w => {
+      w.response = await browserSpace(w, w.csrf);
+    });
+    bind('the owner can see the new private space in the space list', async w => {
+      expect(w.response!.status).toBe(201);
+      const server = await w.browserServer();
+      const response = await fetch(server.url + '/api/spaces', { headers: { cookie: w.cookie } });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        spaces: expect.arrayContaining([expect.objectContaining({ name: 'Field notes', visibility: 'private' })]),
+      });
+    });
+    bind('the browser repeats the space creation request', async w => {
+      w.response = await browserSpace(w, w.csrf);
+    });
+    bind('the service reports that the space already exists', async w => {
+      expect(w.response!.status).toBe(409);
+      expect(await w.response!.json()).toMatchObject({ error: 'Space already exists' });
+    });
     bind('the owner has a continuation for a search with more results', async w => {
       await seedSurvey(w.lab.store, principals.alpha, 'first');
       const result = await w.lab.invoke<{ nextCursor: string }>('alpha', 'kb_search', { query: 'survey', limit: 1 });
@@ -280,5 +302,15 @@ async function browserWrite(w: ReturnType<typeof createWorld>, csrf?: string) {
     method: 'POST',
     headers: { cookie: w.cookie, origin, 'content-type': 'application/json', ...(csrf ? { 'x-csrf-token': csrf } : {}) },
     body: JSON.stringify(sourceInput),
+  });
+}
+
+
+async function browserSpace(w: ReturnType<typeof createWorld>, csrf: string) {
+  const server = await w.browserServer();
+  return fetch(server.url + '/api/spaces', {
+    method: 'POST',
+    headers: { cookie: w.cookie, origin, 'content-type': 'application/json', 'x-csrf-token': csrf },
+    body: JSON.stringify({ name: 'Field notes' }),
   });
 }

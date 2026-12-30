@@ -684,3 +684,27 @@ test('queue polls load only eligible inputs and batch distinct references', asyn
     scan.mockRestore();
   }
 });
+
+test('space creation atomically inserts the head and audit, and supports immediate writes', async () => {
+  const store = new AzureSpaceStore(clients);
+  const input = { name: 'Fresh Space', spaceId: 'fresh-space', visibility: 'shared' } as const;
+  const first = await Promise.allSettled([
+    store.createSpace(p, input),
+    store.createSpace(p, { ...input, name: 'Concurrent request' }),
+  ]);
+  const created = first.filter((result) => result.status === 'fulfilled');
+  const rejected = first.filter((result) => result.status === 'rejected');
+  expect(created).toHaveLength(1);
+  expect(rejected).toMatchObject([{ reason: { status: 409, message: 'Space already exists' } }]);
+  const space = created[0]!.value;
+  expect(space).toMatchObject({ ownerId: p.principalId, headSequence: 0, indexSequence: 0 });
+  expect(await store.getSpace(p.tenantId, input.spaceId)).toMatchObject({
+    spaceId: input.spaceId, name: space.name, visibility: 'shared', headSequence: 0,
+  });
+  expect((await store.queryAudit(p, { spaceId: input.spaceId, action: 'space.create' })).totalMatched).toBe(1);
+  expect((await store.listSources(p, input.spaceId)).sources).toEqual([]);
+  const { source } = await store.addSource(p, {
+    spaceId: input.spaceId, title: 'First record', content: 'Fresh space content.', why,
+  });
+  expect(await store.getSource(p, input.spaceId, source.id)).toMatchObject({ source: { title: 'First record' } });
+});

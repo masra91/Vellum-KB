@@ -644,3 +644,26 @@ it.each(['<title>Vellum — Study</title>', '<title>Vellum — Down for maintena
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   },
 );
+
+it('posts space creation with the browser session CSRF token and surfaces conflicts', async () => {
+  const space = { spaceId: 'new-library', name: 'New library' };
+  const fetchImpl = vi.fn(async (url: RequestInfo | URL) => {
+    if (url === '/health') return jsonResponse({ ok: true });
+    if (url === '/api/auth/session') return jsonResponse({
+      authenticated: true,
+      principal: { ...LIVE_PRINCIPAL, authMethod: 'microsoft', allowedSpaces: ['*'], scopes: ['admin'] },
+    });
+    if (url === '/auth/csrf') return jsonResponse({ csrfToken: 'fixture-proof' });
+    if (url === '/api/spaces') return jsonResponse({ space }, 201);
+    return jsonResponse({}, 404);
+  });
+  const client = new VellumApiClient({ fetchImpl });
+  await client.initSession();
+  await expect(client.createSpace({ name: space.name })).resolves.toEqual(space);
+  expect(fetchImpl).toHaveBeenCalledWith('/api/spaces', expect.objectContaining({
+    method: 'POST', credentials: 'same-origin', body: JSON.stringify({ name: space.name }),
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': 'fixture-proof' },
+  }));
+  fetchImpl.mockResolvedValueOnce(jsonResponse({ error: 'Space already exists' }, 409));
+  await expect(client.createSpace({ name: space.name })).rejects.toMatchObject({ status: 409 });
+});

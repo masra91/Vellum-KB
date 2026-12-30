@@ -33,6 +33,7 @@ const TENANT_ID = 'tenant_test';
 const SPACE_MAIN = 'space_main';
 const SPACE_PRIVATE = 'space_private';
 
+const PINNED_ADMIN_TOKEN = 'test-pinned-admin';
 const OWNER_TOKEN = 'test-owner-001';
 const READER_TOKEN = 'test-reader-002';
 const WORKER_TOKEN = 'test-worker-003';
@@ -200,6 +201,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
     const baseAuth = createStaticBearerAuthResolver(
       {
         [OWNER_TOKEN]: ownerPrincipal,
+        [PINNED_ADMIN_TOKEN]: { ...ownerPrincipal, allowedSpaces: [SPACE_MAIN] },
         [READER_TOKEN]: readerPrincipal,
         [WORKER_TOKEN]: workerPrincipal,
       },
@@ -597,6 +599,57 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       expect(readerSpaces.spaces.map((s) => s.spaceId)).toEqual([SPACE_MAIN]);
     });
 
+    it('creates a space once for tenant-wide admins and validates JSON strictly', async () => {
+      const endpoint = '/api/spaces';
+      for (const token of [READER_TOKEN, PINNED_ADMIN_TOKEN]) {
+        expect((await post(endpoint, { name: 'New library' }, {}, token)).status).toBe(403);
+      }
+      for (const bad of [{ name: ' ' }, { name: 'Library', spaceId: 'BAD' }, { name: 'Library', ownerId: 'other' }]) {
+        expect((await post(endpoint, bad)).status).toBe(400);
+      }
+      expect((await post(endpoint, { name: 'Library' }, { 'Content-Type': 'text/plain' })).status).toBe(415);
+      const created = await post(endpoint, { name: '  New library  ' });
+      expect(created.status).toBe(201);
+      expect(await created.json()).toMatchObject({
+        space: { spaceId: 'new-library', name: 'New library', ownerId: ownerPrincipal.principalId, visibility: 'private' },
+      });
+      const duplicate = await post(endpoint, { name: 'Different name', spaceId: 'new-library' });
+      expect(duplicate.status).toBe(409);
+      expect(await duplicate.json()).toMatchObject({ error: 'Space already exists' });
+      const list = await get(endpoint);
+      expect(await list.json()).toMatchObject({ spaces: expect.arrayContaining([expect.objectContaining({ spaceId: 'new-library', name: 'New library' })]) });
+    });
+
+    it('requires an Origin and CSRF header on cookie-authenticated space creation', async () => {
+      const browserStore = new StubSpaceStore([]);
+      const browser = await startVellumServer({
+        store: browserStore,
+        auth: {
+          getEnabledProviders: () => ['microsoft'],
+          resolveRequest: async () => ({ ok: true, principal: { ...ownerPrincipal, authMethod: 'microsoft' } }),
+        },
+      });
+      try {
+        const proofs: Record<string, string>[] = [
+          { Origin: browser.url },
+          { 'X-CSRF-Token': 'fixture-proof' },
+          { Origin: 'https://elsewhere.example', 'X-CSRF-Token': 'fixture-proof' },
+        ];
+        for (const proof of proofs) {
+          const response = await fetch(browser.url + '/api/spaces', {
+            method: 'POST',
+            headers: { Cookie: 'session=fixture', 'Content-Type': 'application/json', ...proof },
+            body: JSON.stringify({ name: 'New library' }),
+          });
+          expect(response.status).toBe(403);
+        }
+        expect(await browserStore.getSpace(TENANT_ID, 'new-library')).toBeNull();
+      } finally {
+        await browser.close();
+        browserStore.close();
+      }
+    });
+
     it('serves overview, search, graph, sources, entities, claims, reviews, queue, and audit routes', async () => {
       const overviewRes = await main('/overview');
       expect(overviewRes.status).toBe(200);
@@ -730,7 +783,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
 
       // 405 wrong method
       const wrongMethod = await fetch(`${server.url}/api/spaces`, {
-        method: 'POST',
+        method: 'DELETE',
         headers: authHeaders(OWNER_TOKEN),
       });
       expect(wrongMethod.status).toBe(405);

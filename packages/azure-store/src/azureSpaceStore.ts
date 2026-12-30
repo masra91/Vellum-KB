@@ -1,9 +1,11 @@
 import {
+  newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError,
   changesPage, cursorScope, entityCandidates, evidenceContext, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming,
   citationResult, entityConnections, graphView, hasScope as can, proposedDirective, uploadedSource,
 } from '@vellum/core';
 import type {
   SpaceStore,
+  CreateSpaceInput,
   ChangesOptions,
   SearchOptions,
   PassageOptions,
@@ -42,6 +44,7 @@ import {
   rank,
   retry,
   segment,
+  status,
   system,
   Tx,
   validLabel,
@@ -126,6 +129,19 @@ function submitSource(t: Tx, source: SourceRecord, why: string, autoEnqueue?: bo
 }
 export class AzureSpaceStore implements SpaceStore {
   constructor(readonly db: Storage) {}
+  async createSpace(principal: Principal, input: CreateSpaceInput) {
+    const space = newSpaceRecord(principal, input, new Date((this.db.now ?? Date.now)()).toISOString());
+    const tx = new Tx(this.db, space.tenantId, space.spaceId, principal);
+    tx.head = space;
+    try {
+      // With no loaded head, the transaction inserts both the head and its audit entry.
+      await tx.finish('space.create', SPACE_CREATED_REASON, { writeHead: true, explicit: { ts: space.createdAt } });
+    } catch (error) {
+      if (status(error) === 409) throw new SpaceCreationError(409, 'Space already exists');
+      throw error;
+    }
+    return space;
+  }
   // Contract methods without a PrincipalContext are for trusted bootstrap,
   // maintenance and server-side denial reporting only.
   async createSpaceIfMissing(space: SpaceRecord) {

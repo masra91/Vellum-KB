@@ -232,3 +232,19 @@ it('unwraps only the matching outer snippet fence for both result views', () => 
   expect(splitHighlight(text, '')).toEqual([{ text: body, match: false }]);
   expect(splitHighlight(text + ' suffix', '')[0]?.text).toBe(text + ' suffix');
 });
+
+it('creates an isolated empty demo space and rejects a duplicate slug', async () => {
+  const store = createSyntheticStore();
+  const client = new VellumApiClient({ syntheticStore: store, forceDemo: true });
+  await client.initSession();
+  const created = await client.createSpace({ name: 'Fresh Space' });
+  expect(created).toMatchObject({ spaceId: 'fresh-space', visibility: 'private', headSequence: 0, indexSequence: 0 });
+  expect(store.getOverview(created.spaceId).counts).toMatchObject({
+    sources: 0, entities: 0, claims: 0, links: 0, openReviews: 0, auditEntries: 1,
+  });
+  expect(store.listSpaces()).toContainEqual(created);
+  expect(createSyntheticStore().listSpaces()).toHaveLength(2);
+  await expect(client.createSpace({ name: 'Different name', spaceId: created.spaceId }))
+    .rejects.toMatchObject({ status: 409, message: 'Space already exists' });
+  expect(store.getOverview(created.spaceId).space.name).toBe('Fresh Space');
+});

@@ -18,10 +18,12 @@ import type {
   SensitivityLabel,
   SourceRecord,
   SpaceRecord,
+  CreateSpaceInput,
   ViewerOverviewResponse,
   WorkItem,
   WorkItemStatus,
 } from '@vellum/core';
+import { newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError } from '../../../core/src/spaceCreation.js';
 import { claimCounts } from '../lib/records';
 import { fileMime, fileProblem, isRasterImage, type UploadFileInput } from '../lib/sourceFiles';
 import { demoFiles, extractDemoText } from './demoFiles';
@@ -1366,6 +1368,21 @@ export function createSyntheticStore() {
 
     listSpaces(): SpaceRecord[] {
       return Array.from(datasets.values(), (d) => ({ ...d.space }));
+    },
+
+    async createSpace(input: CreateSpaceInput): Promise<SpaceRecord> {
+      const space = newSpaceRecord(session.principal!, input, new Date().toISOString());
+      if (datasets.has(space.spaceId)) throw new SpaceCreationError(409, 'Space already exists');
+      datasets.set(space.spaceId, {
+        space, sources: [], rawContents: Object.create(null), entities: [], claims: [], links: [],
+        reviews: [], workItems: [], withheldSources: 0, withheldEntities: 0, withheldClaims: 0,
+        audit: [{
+          tenantId: TENANT, spaceId: space.spaceId, id: 'aud-0', sequence: 0, ts: space.createdAt,
+          action: 'space.create', principalId: OWNER, connectionId: WEB, why: SPACE_CREATED_REASON,
+          subjectIds: {}, outcome: 'ok', serverSeen: {},
+        }],
+      });
+      return structuredClone(space);
     },
 
     getOverview(spaceId: string): ViewerOverviewResponse {

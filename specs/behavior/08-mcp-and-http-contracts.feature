@@ -101,3 +101,12 @@ Feature: MCP and HTTP contracts
       | interface |
       | MCP       |
       | REST      |
+
+  Scenario: An authenticated owner creates a private space
+    Given the owner has an authenticated browser session
+    When the browser requests a new space without valid CSRF proof
+    Then the write is refused
+    When the browser requests a new space with same-origin CSRF proof
+    Then the owner can see the new private space in the space list
+    When the browser repeats the space creation request
+    Then the service reports that the space already exists
