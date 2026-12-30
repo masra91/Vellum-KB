@@ -266,7 +266,9 @@
   font-size: 0.78rem;
   color: var(--ink-2);
   max-width: 220px;
+  line-height: inherit;
 }
+.topbar__space-chip:hover { border-color: var(--hair-strong); color: var(--ink); }
 
 .topbar__space-seq {
   font-family: var(--mono);

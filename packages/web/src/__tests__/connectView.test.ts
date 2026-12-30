@@ -2,7 +2,9 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
-import { ConnectView, copyText, resolveMcpEndpoint, type McpClientId } from '../views/ConnectView';
+import { SpaceChip } from '../components/SpaceChip';
+import { copyText } from '../lib/clipboard';
+import { ConnectView, resolveMcpEndpoint, type McpClientId } from '../views/ConnectView';
 
 const FALLBACK = 'https://vellum.mason-allen.dev/mcp';
 const render = (initialClient?: McpClientId) =>
@@ -81,6 +83,38 @@ describe('ConnectView', () => {
     const html = renderToStaticMarkup(createElement(App));
     expect(html).toContain('https://kb.example.test/mcp');
     expect(html).toMatch(/<button[^>]*aria-current="page"[^>]*>(?:(?!<\/button>).)*Connect MCP/);
+  });
+});
+
+describe('active space ID', () => {
+  const space = { spaceId: 'harbor-research', name: 'Harbor Research', headSequence: 7 };
+
+  it('is shown with a Copy ID button only when a space is supplied', () => {
+    const signedIn = renderToStaticMarkup(
+      createElement(ConnectView, { onNotify: () => {}, activeSpace: space }));
+    expect(signedIn).toContain('<code class="connect-space-id">harbor-research</code>');
+    expect(signedIn).toContain('aria-label="Copy ID"');
+    const signedOut = render();
+    expect(signedOut).not.toContain('Active space ID');
+    expect(signedOut).not.toContain('Copy ID');
+    expect(signedOut).not.toContain('harbor-research');
+  });
+
+  it.each([
+    [true, 'Copied space ID "harbor-research".'],
+    [false, 'Could not copy space ID "harbor-research". Copy it manually.'],
+  ])('is copied from the topbar chip (clipboard works: %s)', async (works, message) => {
+    const writeText = vi.fn(async () => {
+      if (!works) throw new Error('denied');
+    });
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const onNotify = vi.fn();
+    const chip = SpaceChip({ space, onNotify });
+    expect(chip.type).toBe('button');
+    expect(chip.props['aria-label']).toBe('Copy active space ID harbor-research (Harbor Research)');
+    await chip.props.onClick();
+    expect(writeText).toHaveBeenCalledWith('harbor-research');
+    expect(onNotify).toHaveBeenCalledWith(message);
   });
 });
 

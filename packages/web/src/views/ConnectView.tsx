@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { PageHeader } from '../components/PageHeader';
 import { TabList } from '../components/TabList';
+import { copyText } from '../lib/clipboard';
 import { IconCheck, IconCopy, IconShield } from '../components/Icons';
 
 const FALLBACK_ENDPOINT = 'https://vellum.mason-allen.dev/mcp';
@@ -12,32 +13,6 @@ export function resolveMcpEndpoint(loc?: { protocol?: string; origin?: string })
     return `${origin.replace(/\/+$/, '')}/mcp`;
   }
   return FALLBACK_ENDPOINT;
-}
-
-/** Clipboard API first, then a selection copy for insecure or restricted contexts. */
-export async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    if (typeof document === 'undefined') return false;
-    const previous = document.activeElement as HTMLElement | null;
-    const area = document.createElement('textarea');
-    area.value = text;
-    area.setAttribute('readonly', '');
-    area.style.position = 'fixed';
-    area.style.opacity = '0';
-    document.body.appendChild(area);
-    try {
-      area.select();
-      return document.execCommand('copy');
-    } catch {
-      return false;
-    } finally {
-      area.remove();
-      previous?.focus();
-    }
-  }
 }
 
 export type McpClientId = 'chatgpt' | 'claude' | 'cli' | 'clubhouse';
@@ -58,10 +33,11 @@ const TOOL_GROUPS = [
 
 type CopyHandler = (key: string, text: string, label: string) => void;
 
-function CopyButton({ copyKey, text, label, children, copied, onCopy, primary }: {
+function CopyButton({ copyKey, text, label, announceAs = label, children, copied, onCopy, primary }: {
   copyKey: string;
   text: string;
   label: string;
+  announceAs?: string;
   children: string;
   copied: string | null;
   onCopy: CopyHandler;
@@ -70,7 +46,7 @@ function CopyButton({ copyKey, text, label, children, copied, onCopy, primary }:
   const done = copied === copyKey;
   return (
     <button type="button" className={`btn btn--sm connect-copy ${primary ? 'btn--primary' : ''}`}
-      aria-label={done ? `Copied ${label}` : `Copy ${label}`} onClick={() => onCopy(copyKey, text, label)}>
+      aria-label={done ? `Copied ${label}` : `Copy ${label}`} onClick={() => onCopy(copyKey, text, announceAs)}>
       {done ? <IconCheck size={14} /> : <IconCopy size={14} />}
       {done ? 'Copied' : children}
     </button>
@@ -172,8 +148,10 @@ function ClientSteps({ client, endpoint, copied, onCopy }: {
   );
 }
 
-export const ConnectView = React.memo(function ConnectView({ onNotify, initialClient = 'chatgpt' }: {
+export const ConnectView = React.memo(function ConnectView({ onNotify, activeSpace, initialClient = 'chatgpt' }: {
   onNotify: (message: string) => void;
+  /** Supply only for a signed-in session: space IDs are private. */
+  activeSpace?: { spaceId: string; name: string } | null;
   initialClient?: McpClientId;
 }) {
   const [client, setClient] = useState<McpClientId>(initialClient);
@@ -220,6 +198,19 @@ export const ConnectView = React.memo(function ConnectView({ onNotify, initialCl
           The server scales to zero when idle. If auto-detect briefly times out on the first wake, select{' '}
           <strong>OAuth → Automatic registration (DCR)</strong>.
         </p>
+        {activeSpace && (
+          <div className="connect-space stack">
+            <h3 className="connect-snippet__title">Active space ID</h3>
+            <div className="connect-endpoint-row">
+              <code className="connect-space-id">{activeSpace.spaceId}</code>
+              <CopyButton copyKey="space-id" text={activeSpace.spaceId} label="ID" announceAs="space ID"
+                copied={copied} onCopy={onCopy}>
+                Copy ID
+              </CopyButton>
+            </div>
+            <p className="muted-note">MCP tools ask for this as <code>spaceId</code>. It names {activeSpace.name}.</p>
+          </div>
+        )}
       </section>
 
       <section className="connect-clients stack" aria-label="Client setup">

@@ -27,6 +27,7 @@ import {
 } from './components/Icons';
 import { LatticeMark } from './components/LatticeMark';
 import { SourceReaderDrawer } from './components/SourceReaderDrawer';
+import { SpaceChip } from './components/SpaceChip';
 import { ErrorBanner } from './components/Feedback';
 import { OfflineState } from './components/OfflineState';
 import { useEscape, useFocusTrap } from './lib/useFocusTrap';
@@ -589,11 +590,8 @@ export const App: React.FC = () => {
           </div>
 
           <div className="topbar__right row">
-            {activeSpace && (
-              <span className="topbar__space-chip truncate" title={`Space ID: ${activeSpace.spaceId}`}>
-                <span>{activeSpace.name}</span>
-                <span className="topbar__space-seq">#{activeSpace.headSequence}</span>
-              </span>
+            {isAuthenticated && activeSpace && (
+              <SpaceChip space={activeSpace} onNotify={notify} />
             )}
 
             <button
@@ -628,7 +626,7 @@ export const App: React.FC = () => {
           {offlineError ? (
             <OfflineState message={offlineError} onRetry={retryConnection} />
           ) : view === 'connect' ? (
-            <ConnectView onNotify={notify} />
+            <ConnectView onNotify={notify} activeSpace={isAuthenticated ? activeSpace : null} />
           ) : session && (!isAuthenticated || view === 'signin') ? (
             <SignInView session={session} onNotify={notify} onSignOut={handleSignOut} onConnect={openConnect} />
           ) : !session || !bundle ? (

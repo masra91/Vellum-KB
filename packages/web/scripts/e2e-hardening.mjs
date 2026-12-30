@@ -450,6 +450,8 @@ async function recoveryJourney(browser, url) {
   assert.ok(title && !(await expired.locator('body').innerText()).includes(title));
   await nav(expired, 'Connect MCP').click();
   await expect(expired.locator('.connect-endpoint')).toHaveText(url + '/mcp');
+  await expect(expired.locator('.connect-space-id')).toHaveCount(0);
+  await expect(button(expired, 'Copy ID')).toHaveCount(0);
   await expired.close();
   console.log('PASS expired-session 401 sign-out clears private data and returns to sign-in');
 
@@ -520,6 +522,16 @@ async function connectJourney(page) {
   await button(page, 'Copy URL').click();
   await expect(button(page, 'Copied URL')).toBeVisible();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), endpoint);
+  const spaceId = await page.getByLabel('Active Space').inputValue();
+  await expect(page.locator('.connect-space-id')).toHaveText(spaceId);
+  await button(page, 'Copy ID').click();
+  await expect(button(page, 'Copied ID')).toBeVisible();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), spaceId);
+  await page.evaluate(() => navigator.clipboard.writeText(''));
+  const chip = button(page.locator('.topbar'), new RegExp('^Copy active space ID ' + spaceId));
+  await chip.click();
+  await expect(page.locator('.toast')).toHaveText(`Copied space ID "${spaceId}".`);
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), spaceId);
   const panel = page.getByRole('tabpanel');
   await page.getByRole('tab', { name: 'ChatGPT' }).focus();
   for (const [key, name, text] of [
