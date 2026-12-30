@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { expect } from 'vitest';
 import { DEFAULT_DEV_PRINCIPAL, type AuditEntry, type ChangesPage,
   type ConnectionScope, type PrincipalContext, type SpaceStore } from '@vellum/core';
@@ -6,7 +6,7 @@ import { bindFeature } from '../../../../specs/behavior/gherkin.js';
 import { createStaticBearerAuthResolver, type StartedVellumServer,
   type VellumMcpToolName } from '../../../mcp-server/src/index.js';
 import { AzureSpaceStore, backupSpaceTablesToBlob, gcExpiredOAuthCodes, gcOrphanBlobs,
-  mintBearerToken, rebuildSpaceIndex, verifyBearerToken } from '../../src/index.js';
+  mintBearerToken, rebuildSpaceIndex, runTenantMaintenance, verifyBearerToken } from '../../src/index.js';
 import { privateSpace } from '../space.js';
 import { memoryStore, serve } from './harness.js';
 import { emulator } from '../emulator.js';
@@ -90,6 +90,7 @@ function createWorld() {
     activeToken: undefined as Token | undefined,
     orphan: undefined as ReturnType<typeof clients.container.getBlockBlobClient> | undefined,
     backupPath: '', snapshotSequence: 0,
+    maintenance: undefined as Awaited<ReturnType<typeof runTenantMaintenance>> | undefined,
     advanceClock() { clock += 90_000_000; },
     async changes(actor: Actor, transport: string, options: { limit: number; cursor?: string; kinds?: ('source' | 'entity')[]; since?: string }) {
       if (transport === 'MCP') {
@@ -121,6 +122,31 @@ async function seedAuthRows(w: World, partition: 'code' | 'session-revoked') {
     await clients.tokens.createEntity({ partitionKey: partition, rowKey, expires });
     rows.push([partition, rowKey]);
   }
+}
+
+const scheduledSpaces = ['first', 'second', 'third'];
+const laterSpace = 'new-library';
+
+function abandonedUpload(w: World, spaceId: string) {
+  return clients.container.getBlockBlobClient(w.tenantId + '/' + spaceId + '/staging/abandoned-upload');
+}
+
+async function expectBackup(w: World, spaceId: string) {
+  const prefix = w.tenantId + '/' + spaceId + '/backups/';
+  const backups = await Array.fromAsync(clients.container.listBlobsFlat({ prefix }));
+  expect(backups).toHaveLength(1);
+  const data = await clients.container.getBlobClient(backups[0]!.name).downloadToBuffer();
+  const rows = data.toString().trim().split('\n').map(line => JSON.parse(line));
+  expect(rows).toContainEqual(expect.objectContaining({ rowKey: 'head!', partitionKey: w.tenantId + '__' + spaceId }));
+}
+
+async function expectSearchSnapshot(w: World, spaceId: string) {
+  const row = await clients.table.getEntity<{ data: string }>(w.tenantId + '__' + spaceId, 'head!');
+  const { indexSequence, indexHash } = JSON.parse(row.data);
+  const path = w.tenantId + '/' + spaceId + '/index/library-' + indexSequence + '.db';
+  const bytes = await clients.container.getBlobClient(path).downloadToBuffer();
+  expect(bytes.subarray(0, 16).toString()).toBe('SQLite format 3\0');
+  expect(indexHash).toBe(createHash('sha256').update(bytes).digest('hex'));
 }
 
 bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../specs/behavior/09-audit-changes-and-maintenance.feature', import.meta.url),
@@ -331,6 +357,54 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../specs/behavior/
       expect(search.indexSequence).toBe(w.snapshotSequence);
       expect(search.hits.map(hit => hit.id)).toEqual(expect.arrayContaining([w.entityId, w.claimId, w.records[0]!.id]));
       expect(JSON.stringify(await w.get('owner', passagePath(w)))).toContain(passage);
+    });
+    bind('a tenant has three libraries with old unreferenced uploads', async w => {
+      for (const spaceId of scheduledSpaces) {
+        await w.azure.upsertSpace(privateSpace(w.owner, spaceId, spaceId, since));
+        await abandonedUpload(w, spaceId).upload('abandoned', 9);
+      }
+      w.advanceClock();
+      const otherTenant = { ...w.owner, tenantId: w.tenantId + '-other' };
+      await w.azure.upsertSpace(privateSpace(otherTenant, 'unrelated', 'Unrelated library', since));
+    });
+    bind("the second library's search snapshot cannot be replaced", async w => {
+      const head = await w.azure.getSpace(w.tenantId, 'second');
+      const path = w.tenantId + '/second/index/library-' + head!.headSequence + '.db';
+      await clients.container.getBlockBlobClient(path).upload('corrupt', 7);
+    });
+    bind('nightly maintenance runs for the tenant', async w => {
+      w.maintenance = await runTenantMaintenance({ store: w.azure, tokens: clients.tokens, tenantId: w.tenantId });
+    });
+    bind('both healthy libraries have a backup and a rebuilt search index', async w => {
+      for (const spaceId of ['first', 'third']) {
+        await expectBackup(w, spaceId);
+        await expectSearchSnapshot(w, spaceId);
+      }
+    });
+    bind("all three libraries' unreferenced uploads are gone", async w => {
+      for (const spaceId of scheduledSpaces) expect(await abandonedUpload(w, spaceId).exists()).toBe(false);
+    });
+    bind("the maintenance report identifies only the second library's index rebuild as failed", async w => {
+      expect(w.maintenance!.spaces.toSorted()).toEqual(scheduledSpaces);
+      expect(w.maintenance!.failures).toEqual([{ spaceId: 'second', step: 'index rebuild' }]);
+      await expectBackup(w, 'second');
+    });
+    bind("nightly maintenance has run for the tenant's initial library", async w => {
+      await w.azure.createSpaceIfMissing(privateSpace(w.owner, w.spaceId, 'Initial library', since));
+      const firstRun = await runTenantMaintenance({ store: w.azure, tokens: clients.tokens, tenantId: w.tenantId });
+      expect(firstRun).toEqual({ spaces: [w.spaceId], failures: [] });
+    });
+    bind('the tenant administrator creates another library', async w => {
+      await w.azure.createSpace({ ...w.owner, allowedSpaces: ['*'] }, { name: 'New library', spaceId: laterSpace });
+      await abandonedUpload(w, laterSpace).upload('abandoned', 9);
+      w.advanceClock();
+    });
+    bind('the new library has a backup and a rebuilt search index and its unreferenced upload is gone', async w => {
+      expect(w.maintenance!.spaces).toEqual(expect.arrayContaining([w.spaceId, laterSpace]));
+      expect(w.maintenance!.failures).toEqual([]);
+      await expectBackup(w, laterSpace);
+      await expectSearchSnapshot(w, laterSpace);
+      expect(await abandonedUpload(w, laterSpace).exists()).toBe(false);
     });
     return createWorld;
   });
