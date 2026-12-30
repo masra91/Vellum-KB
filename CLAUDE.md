@@ -1,59 +1,47 @@
-# KB-App
+# Vellum
 
-An AI-native **second brain** over an Obsidian/markdown vault: quick capture in,
-effortless grounded recall out, autonomous agents in between. Cross-platform desktop
-(Electron + TypeScript), minimal UI, mostly headless. The user is **the Principal**.
+Vellum stores immutable sources and maintains a rebuildable knowledge graph derived
+from them. External agents claim work from a transactional queue and submit
+proposed updates for deterministic validation and commit. The service makes zero
+LLM or other model calls.
 
-## Source of intent — read the specs first
+## Repository map
 
-`specs/` holds **living specs** — the source of truth for *what* and *why*. Code is
-downstream of them. Start at `specs/INDEX.md`. Key ones:
-- `SPEC-0000` — the living-spec system (requirements as a semantic test surface).
-- `SPEC-0002` — product principles (the KB's values). `SPEC-0003/0004` — vision + lifecycle.
-- `SPEC-0007` — data model (Sources/Entities/Outputs; git-backed). `SPEC-0010` — tech stack.
-- **`SPEC-0011` — Engineering Principles & Rules (canonical; the rules below are its summary).**
+- `packages/mcp-server` authenticates MCP and Viewer REST requests and routes them
+  to the service's space store. It also serves the built Viewer.
+- `packages/core` defines the domain and store contracts, validation, search, and
+  the local `InMemorySpaceStore`.
+- `packages/azure-store` implements `AzureSpaceStore` on Azure Table and Blob
+  Storage.
+- `packages/web` is the Human Viewer. It calls the server's REST API.
+- `packages/eval` contains the evaluation harness and exercises the service via MCP.
+- `infra/` contains local startup and Azure deployment configuration.
 
-When behavior changes, update the relevant spec in the **same** change (SPECSYS-7).
-Requirements have stable IDs (`KEY-N`) and a `Verify:` method — keep them honest.
+`InMemorySpaceStore` and `AzureSpaceStore` must behave identically. Prove parity
+with the shared Gherkin scenarios in [specs/behavior/](specs/behavior/), exercised
+by both store test suites.
 
-## Engineering rules (hard, always-on — see SPEC-0011 for detail)
+The legacy desktop app in `app/` is frozen. Issue A4 will tag it and move it out
+of `main`. Keep service work outside `app/`.
 
-**Dependencies / supply-chain (E1):**
-- Only **well-established, widely-used, reputable** packages. Treat every dep as attack surface.
-- A version MUST be **published ≥7 days ago** before adoption (active package-injection wave).
-  Shorter **only** for an important CVE, with justification.
-- **Pin** versions (exact/lockfile) so carets can't pull unreviewed/<7-day releases.
-- Check peer-dependency compatibility. Prefer **fewer** deps; justify each one.
+## Local commands
 
-**Testing (E2) — invest heavily, prevent regression:**
-- Every story has clear, addressable **requirements**; **tests trace to requirements**.
-- **Very high coverage** (target ≥90% lines on domain/core). Test volume ~1:1 with prod LOC
-  — but **never tests for their own sake**; assert real, requirement-backed behavior.
-- A story is **done only when its `must` requirements have tests** (`Verify: none-yet → test:`).
-- Every **bug fix adds a regression test**. Three levels: unit, component, e2e (Playwright +
-  packaged-app smoke).
+Use Node.js 24 and run these from the repository root in order.
 
-## Workflows (skills — use them)
+```sh
+npm install --no-package-lock
+npm run build
+npm run typecheck
+npm test
+VELLUM_LOCAL_DEV=1 HOST=127.0.0.1 PORT=8787 node infra/local-dev.mjs
+```
 
-Standard playbooks live in `.claude/skills/`. These are **not tracked in git** — Clubhouse
-materializes them (and each agent's persona/instructions) locally per worktree, so all
-(incl. parallel) agents still get the same playbooks without the repo owning that state:
-- **`/mission`** — implement a story end-to-end: branch → implement against its spec →
-  requirement-traced tests → `/validate` until green → `/kb-code-review` → open a PR.
-  (Invoking it authorizes the full commit/push/PR loop for that work.)
-- **`/validate`** — run local checks (typecheck, lint, tests/e2e when present); honest green/red.
-- **`/kb-code-review`** — review the diff for bugs, regressions, and SPEC-0011 compliance.
-- **`/merge`** — squash-merge **any** PR (by #/URL/branch) into `main` + delete the branch.
-  Works for PRs you didn't author (multi-agent: implementer ≠ tester ≠ merger).
-- **`/auto-mission`** — like `/mission` but authorized to go all the way through `/merge`.
+The local runner seeds an in-memory vault and exposes the Viewer at
+http://127.0.0.1:8787/ and Streamable HTTP MCP at http://127.0.0.1:8787/mcp.
 
-## Build / repo
+## Engineering rules
 
-- The app lives in `app/` (Electron Forge + Vite + TS). `cd app`, then: `npm start` (dev),
-  `npm run typecheck`, `npm run lint`, `npm run package` (build the `.app`).
-- **This repo is the app source, NOT a KB.** A KB is a separate user-chosen vault (its own
-  git repo). For dev, point the app at a throwaway vault **outside** this repo.
-- Bundle node deps into the Vite **main** bundle (don't externalize) or the packaged
-  `app.asar` can't find them.
-- Don't `git push`/`commit` unless the Principal asks. Commit trailer:
-  `Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>`
+- Keep dependencies few and pin their versions.
+- Add a regression test with every bug fix.
+- Update the relevant Gherkin spec in the same PR as a behavior change.
+- Use zero thick colored left-border accent stripes in the Viewer.
