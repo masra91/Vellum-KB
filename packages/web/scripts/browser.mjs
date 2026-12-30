@@ -30,15 +30,17 @@ function findFallbackChromiumExecutable() {
 }
 
 export async function launchChromium() {
+  // Headless and silent: browser checks must never open a window or make a sound.
+  const options = { headless: true, args: ['--mute-audio', '--disable-audio-output'] };
   if (process.env.VELLUM_CHROMIUM_PATH) {
-    return chromium.launch({ headless: true, executablePath: process.env.VELLUM_CHROMIUM_PATH });
+    return chromium.launch({ ...options, executablePath: process.env.VELLUM_CHROMIUM_PATH });
   }
   try {
-    return await chromium.launch({ headless: true });
+    return await chromium.launch(options);
   } catch (error) {
     const executablePath = findFallbackChromiumExecutable();
     if (!executablePath) throw error;
-    return chromium.launch({ headless: true, executablePath });
+    return chromium.launch({ ...options, executablePath });
   }
 }
 

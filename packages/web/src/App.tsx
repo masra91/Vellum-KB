@@ -17,6 +17,7 @@ import {
   IconHome,
   IconMenu,
   IconMoon,
+  IconPlug,
   IconPlus,
   IconQueue,
   IconReview,
@@ -30,6 +31,7 @@ import { ErrorBanner } from './components/Feedback';
 import { OfflineState } from './components/OfflineState';
 import { useEscape, useFocusTrap } from './lib/useFocusTrap';
 import { AuditView, AUDIT_PAGE_LIMIT } from './views/AuditView';
+import { ConnectView } from './views/ConnectView';
 import { EntitiesClaimsView, type EntitiesClaimsTab } from './views/EntitiesClaimsView';
 import { GraphView } from './views/GraphView';
 import { OverviewView } from './views/OverviewView';
@@ -68,6 +70,7 @@ const NAV_ITEMS = [
   { id: 'reviews', label: 'Review Queue', icon: <IconReview /> },
   { id: 'queue', label: 'Work Queue', icon: <IconQueue /> },
   { id: 'audit', label: 'Audit Explorer', icon: <IconAudit /> },
+  { id: 'connect', label: 'Connect MCP', icon: <IconPlug /> },
 ] as const;
 
 export type AppViewId = typeof NAV_ITEMS[number]['id'] | 'signin';
@@ -185,7 +188,8 @@ export const App: React.FC = () => {
           setSpaces([]);
           setSpaceId('');
           setBundle(null);
-          setView('signin');
+          // Setup instructions stay readable without a session.
+          setView((current) => (current === 'connect' ? current : 'signin'));
           return;
         }
 
@@ -347,6 +351,7 @@ export const App: React.FC = () => {
     const hash = entity ? `#graph?entity=${encodeURIComponent(entity)}` : '#graph';
     window.history.replaceState(null, '', hash);
   }, []);
+  const openConnect = useCallback(() => navigate('connect'), [navigate]);
   const inspectEntity = useCallback((entity: string) => navigate('graph', { entity }), [navigate]);
   const openAddSource = useCallback(() => setAddSourceOpen(true), []);
   const jumpToReviews = useCallback(() => navigate('reviews'), [navigate]);
@@ -403,9 +408,10 @@ export const App: React.FC = () => {
       if (deadLetter > 0) badge = <span className="nav-badge nav-badge--oxide">{`${deadLetter} DLQ`}</span>;
       else if (activeCount > 0) badge = <span className="nav-badge nav-badge--neutral">{activeCount}</span>;
     }
+    const enabled = isAuthenticated || item.id === 'connect';
     return (
-      <button key={item.id} type="button" className="nav-item row" disabled={!isAuthenticated}
-        aria-current={isAuthenticated && view === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}>
+      <button key={item.id} type="button" className="nav-item row" disabled={!enabled}
+        aria-current={enabled && view === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}>
         <span className="nav-item__icon">{item.icon}</span>
         <span className="nav-item__label truncate">{item.label}</span>
         {badge}
@@ -523,7 +529,7 @@ export const App: React.FC = () => {
             <button
               type="button"
               className="account-btn row"
-              aria-current={view === 'signin' || !isAuthenticated ? 'page' : undefined}
+              aria-current={view === 'signin' || (!isAuthenticated && view !== 'connect') ? 'page' : undefined}
               onClick={() => navigate('signin')}
             >
               <span className="account-avatar" aria-hidden="true">
@@ -621,8 +627,10 @@ export const App: React.FC = () => {
 
           {offlineError ? (
             <OfflineState message={offlineError} onRetry={retryConnection} />
+          ) : view === 'connect' ? (
+            <ConnectView onNotify={notify} />
           ) : session && (!isAuthenticated || view === 'signin') ? (
-            <SignInView session={session} onNotify={notify} onSignOut={handleSignOut} />
+            <SignInView session={session} onNotify={notify} onSignOut={handleSignOut} onConnect={openConnect} />
           ) : !session || !bundle ? (
             <div className="empty-state" style={{ paddingTop: 96 }}>
               <LatticeMark size={40} stroke="var(--viridian)" />

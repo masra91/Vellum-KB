@@ -307,6 +307,7 @@ const views = {
   queue: '.queue-kpi-grid',
   audit: '.audit-verify-grid',
   signin: '.signin-grid',
+  connect: '.connect-endpoint',
 };
 
 async function responsiveJourney(page, url) {
@@ -447,6 +448,8 @@ async function recoveryJourney(browser, url) {
   await expired.evaluate(() => { location.hash = '#sources'; });
   await expect(expired.locator('.source-card')).toHaveCount(0);
   assert.ok(title && !(await expired.locator('body').innerText()).includes(title));
+  await nav(expired, 'Connect MCP').click();
+  await expect(expired.locator('.connect-endpoint')).toHaveText(url + '/mcp');
   await expired.close();
   console.log('PASS expired-session 401 sign-out clears private data and returns to sign-in');
 
@@ -506,6 +509,35 @@ async function demoSpaceJourney(page) {
   console.log('PASS demo space creation, duplicate correction, focus return and mobile layout');
 }
 
+async function connectJourney(page) {
+  await page.locator('.account-btn').click();
+  await button(page, 'Connect MCP clients →').click();
+  await expect(page).toHaveURL(/#connect$/);
+  await expect(nav(page, 'Connect MCP')).toHaveAttribute('aria-current', 'page');
+  const endpoint = new URL(page.url()).origin + '/mcp';
+  await expect(page.locator('.connect-endpoint')).toHaveText(endpoint);
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await button(page, 'Copy URL').click();
+  await expect(button(page, 'Copied URL')).toBeVisible();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), endpoint);
+  const panel = page.getByRole('tabpanel');
+  await page.getByRole('tab', { name: 'ChatGPT' }).focus();
+  for (const [key, name, text] of [
+    ['ArrowRight', 'Claude', 'Connect Claude'],
+    ['ArrowRight', /CLI/, 'claude mcp add --transport http vellum ' + endpoint],
+    ['End', 'Clubhouse', 'Connect Clubhouse'],
+    ['Home', 'ChatGPT', 'Connect ChatGPT'],
+  ]) {
+    await page.keyboard.press(key);
+    const tab = page.getByRole('tab', { name, exact: typeof name === 'string' });
+    await expect(tab).toBeFocused();
+    await expect(tab).toHaveAttribute('aria-selected', 'true');
+    await expect(panel).toContainText(text);
+  }
+  await assertViewerLayout(page, 'connect');
+  console.log('PASS connect setup from account, endpoint copy and keyboard client tabs');
+}
+
 const standalone = process.argv.includes('--standalone');
 const withServer = standalone ? withPreviewServer : withLocalServer;
 await withServer(async (url) => {
@@ -538,6 +570,10 @@ await withServer(async (url) => {
       await fileLayouts(page);
       await button(page, /Switch to night-study/).click();
       await fileLayouts(page);
+      await page.setViewportSize(desktop);
+      await page.goto(url + '/?demo=1#overview');
+      await connectJourney(page);
+      await page.goto(url + '/?demo=1#sources');
       await demoSpaceJourney(page);
       assert.equal(demos.length, 1);
       assert.deepEqual(errors, []);
@@ -560,6 +596,7 @@ await withServer(async (url) => {
     await queueJourney(page);
     await isolationJourney(page);
     await graphJourney(page);
+    await connectJourney(page);
     await responsiveJourney(page, url);
     assert.ok(deniedResources <= 2);
     assert.deepEqual(demos, [], 'Live sessions must not request the fixture bundle');

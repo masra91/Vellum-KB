@@ -1,0 +1,102 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { App } from '../App';
+import { ConnectView, copyText, resolveMcpEndpoint, type McpClientId } from '../views/ConnectView';
+
+const FALLBACK = 'https://vellum.mason-allen.dev/mcp';
+const render = (initialClient?: McpClientId) =>
+  renderToStaticMarkup(createElement(ConnectView, { onNotify: () => {}, initialClient }));
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('resolveMcpEndpoint', () => {
+  it.each([
+    [{ protocol: 'https:', origin: 'https://kb.example.test' }, 'https://kb.example.test/mcp'],
+    [{ protocol: 'http:', origin: 'http://127.0.0.1:4178//' }, 'http://127.0.0.1:4178/mcp'],
+  ])('uses the serving web origin %o', (loc, expected) => {
+    expect(resolveMcpEndpoint(loc)).toBe(expected);
+  });
+
+  it.each([
+    undefined,
+    {},
+    { protocol: 'file:', origin: 'file://' },
+    { protocol: 'https:', origin: '' },
+    { protocol: 'https:', origin: 'null' },
+    { protocol: 'https:' },
+  ])('falls back to the hosted endpoint for %o', (loc) => {
+    expect(resolveMcpEndpoint(loc)).toBe(FALLBACK);
+  });
+});
+
+describe('ConnectView', () => {
+  it('shows the endpoint, the slash warning and a labelled tab panel', () => {
+    const html = render();
+    expect(html).toContain(`<code class="connect-endpoint">${FALLBACK}</code>`);
+    expect(html).toContain('no trailing slash');
+    expect(html).toContain('aria-label="Copy URL"');
+    expect(html).toContain('aria-live="polite"');
+    expect(html.match(/role="tab"/g)).toHaveLength(4);
+    expect(html.match(/aria-controls="connect-panel"/g)).toHaveLength(4);
+    expect(html).toMatch(/id="connect-panel" role="tabpanel" aria-labelledby="connect-tab-chatgpt"/);
+  });
+
+  it.each([
+    ['chatgpt', ['Connect ChatGPT', 'Streamable HTTP', 'Client Secret']],
+    ['claude', ['Connect Claude', 'claude.ai', 'Client Secret']],
+    ['cli', [
+      `claude mcp add --transport http vellum ${FALLBACK}`,
+      `codex mcp add vellum --url ${FALLBACK}`,
+      'streamable-http',
+      'Authorization: Bearer &lt;token&gt;',
+      'S256',
+    ]],
+    ['clubhouse', ['Connect Clubhouse', 'headless', 'Client Secret']],
+  ] as const)('gives %s its own steps', (client, expected) => {
+    const html = render(client);
+    expect(html).toContain(`aria-labelledby="connect-tab-${client}"`);
+    for (const text of expected) expect(html).toContain(text);
+  });
+
+  it('summarises all 22 tools and what OAuth cannot call', () => {
+    const html = render();
+    for (const group of ['Read &amp; Recall (7)', 'Ingest &amp; Review (7)', 'Work Queue (7)', 'Audit (1)']) {
+      expect(html).toContain(group);
+    }
+    expect(html).toContain('22 MCP tools');
+    expect(html).toContain('OAuth sign-in can use 19 of them');
+  });
+
+  it('is what a visitor sees at the connect address before any session exists', () => {
+    vi.stubGlobal('window', {
+      location: { hash: '#connect', protocol: 'https:', origin: 'https://kb.example.test', search: '' },
+    });
+    const html = renderToStaticMarkup(createElement(App));
+    expect(html).toContain('https://kb.example.test/mcp');
+    expect(html).toMatch(/<button[^>]*aria-current="page"[^>]*>(?:(?!<\/button>).)*Connect MCP/);
+  });
+});
+
+describe('copyText', () => {
+  it('writes through the clipboard API', async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    await expect(copyText('value')).resolves.toBe(true);
+    expect(writeText).toHaveBeenCalledWith('value');
+  });
+
+  it.each([true, false])('falls back to a selection copy that returns %s', async (copied) => {
+    vi.stubGlobal('navigator', {});
+    const area = { style: {}, setAttribute: vi.fn(), select: vi.fn(), remove: vi.fn(), value: '' };
+    vi.stubGlobal('document', {
+      activeElement: null,
+      createElement: () => area,
+      body: { appendChild: vi.fn() },
+      execCommand: () => copied,
+    });
+    await expect(copyText('value')).resolves.toBe(copied);
+    expect(area.value).toBe('value');
+    expect(area.remove).toHaveBeenCalled();
+  });
+});

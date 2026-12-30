@@ -164,6 +164,22 @@ Feature: Human viewer experience and recovery
     Then only the PDF and the picture offer a preview
     And each original downloads unchanged
 
+  Scenario: Connection setup instructions are readable before signing in
+    When a visitor opens connection setup before signing in
+    Then the address to connect to is shown without a trailing slash
+    And no secret is shown
+
+  Scenario Outline: Connection setup gives <client> its own steps
+    When a visitor chooses <client> on connection setup
+    Then the steps for <client> are shown
+
+    Examples:
+      | client                  |
+      | "ChatGPT"               |
+      | "Claude"                |
+      | "a command line client" |
+      | "Clubhouse"             |
+
   Scenario: The portal draws no heavy stripe down the left of its content
     When every portal stylesheet is inspected
     Then none draws a thick left-hand accent stripe
