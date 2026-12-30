@@ -85,6 +85,7 @@ export async function verifyBearerToken(
     tenantId: g.tenantId,
     principalId: g.principalId,
     connectionId: g.connectionId,
+    connectionName: g.label,
     allowedSpaces: g.allowedSpaces,
     scopes: g.scopes,
     ...(g.spacePermissions && { spacePermissions: g.spacePermissions }),

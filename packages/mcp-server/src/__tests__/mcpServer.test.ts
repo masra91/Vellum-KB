@@ -361,8 +361,8 @@ describe('@vellum/mcp-server live HTTP integration', () => {
     });
   });
 
-  describe('MCP Streamable HTTP protocol & all 22 tools', () => {
-    it('supports initialize and lists all 22 Vellum tools', async () => {
+  describe('MCP Streamable HTTP protocol & all 23 tools', () => {
+    it('supports initialize and lists all 23 Vellum tools', async () => {
       const init = await mcpRequest<{ serverInfo: { name: string } }>(OWNER_TOKEN, 'initialize', {
         protocolVersion: '2025-03-26',
         capabilities: {},
@@ -376,7 +376,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       const list = await mcpRequest<ListToolsResult>(OWNER_TOKEN, 'tools/list', {}, 2);
       expect(list.status).toBe(200);
       const toolNames = list.body.result?.tools.map((t) => t.name) ?? [];
-      expect(toolNames).toHaveLength(22);
+      expect(toolNames).toHaveLength(23);
       expect(new Set(toolNames)).toEqual(new Set(VELLUM_MCP_TOOL_NAMES));
       for (const tool of list.body.result!.tools) expectDescribedSchema(tool.inputSchema, tool.name);
     });
@@ -834,6 +834,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
         type: 'custom',
         inputRefs: [],
         maxAttempts: 1,
+        payload: { step: 'rest-requeue' },
         why: 'test rest requeue',
       });
       const dlqClaim = await store.claimWork(ownerPrincipal, {
@@ -933,7 +934,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       try {
         await client.connect(transport);
         const tools = await client.listTools();
-        expect(tools.tools).toHaveLength(22);
+        expect(tools.tools).toHaveLength(23);
         expect(new Set(tools.tools.map((t) => t.name))).toEqual(new Set(VELLUM_MCP_TOOL_NAMES));
 
         const searchResult = await client.callTool({
@@ -974,6 +975,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
     const why = 'Exercise the permission matrix';
     const lease = { workItemId: 'missing', leaseToken: 'missing' };
     const toolArgs: Record<VellumMcpToolName, Record<string, unknown>> = {
+      kb_start: {},
       kb_search: { query: 'x' }, kb_evidence: { query: 'x' }, kb_get_entity: { entityIdOrName: 'x' },
       kb_get_connections: { entityId: 'x' }, kb_get_source_passage: { sourceId: 'x', why },
       kb_get_source_file_ref: { sourceId: 'x' }, kb_list_changes: { since: '2026-01-01T00:00:00Z' },
@@ -1022,7 +1024,10 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       const res = await fetch(rbac.url + '/mcp', {
         method: 'POST',
         headers: { ...authHeaders(token), 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { spaceId, ...toolArgs[name] } } }),
+        body: JSON.stringify({
+          jsonrpc: '2.0', id: 1, method: 'tools/call',
+          params: { name, arguments: name === 'kb_start' ? {} : { spaceId, ...toolArgs[name] } },
+        }),
       });
       const { result, error } = await res.json() as JsonRpcResponse<McpToolCallResult>;
       expect(error).toBeUndefined();
@@ -1042,23 +1047,24 @@ describe('@vellum/mcp-server live HTTP integration', () => {
     });
 
     it.each([
-      ['space_none', 0, 'FORBIDDEN_SPACE'], ['space_new', 0, 'FORBIDDEN_SPACE'], ['space_read', 10, 'FORBIDDEN_SCOPE'],
-      ['space_write', 19, 'FORBIDDEN_SCOPE'], ['space_admin', 22, ''],
-    ] as const)('%s allows exactly %i of 22 tools', async (spaceId, count, code) => {
+      ['space_none', 1, 'FORBIDDEN_SPACE'], ['space_new', 1, 'FORBIDDEN_SPACE'], ['space_read', 11, 'FORBIDDEN_SCOPE'],
+      ['space_write', 20, 'FORBIDDEN_SCOPE'], ['space_admin', 23, ''],
+    ] as const)('%s allows exactly %i of 23 tools', async (spaceId, count, code) => {
       const tier = spaceId === 'space_new' ? 'none' : TIERS[spaceId];
       const appendAudit = vi.spyOn(rbacStore, 'appendAudit');
       try {
         const actual: Record<string, string> = {}, expected: Record<string, string> = {};
         for (const name of VELLUM_MCP_TOOL_NAMES) {
           actual[name] = await outcome(name, spaceId);
-          const permitted = tier !== 'none' &&
-            SPACE_PERMISSIONS.indexOf(tier) >= SPACE_PERMISSIONS.indexOf(MCP_TOOL_PERMISSIONS[name]);
+          // kb_start names no space, so every connection may call it.
+          const permitted = name === 'kb_start' || (tier !== 'none' &&
+            SPACE_PERMISSIONS.indexOf(tier) >= SPACE_PERMISSIONS.indexOf(MCP_TOOL_PERMISSIONS[name]));
           expected[name] = permitted ? 'allowed' : code;
         }
         expect(actual).toEqual(expected);
         expect(Object.values(actual).filter(value => value === 'allowed')).toHaveLength(count);
         const denials = appendAudit.mock.calls.map(([entry]) => entry).filter(entry => entry.action === 'auth.denied');
-        expect(denials).toHaveLength(22 - count);
+        expect(denials).toHaveLength(23 - count);
         for (const denial of denials) {
           expect(denial).toMatchObject({
             spaceId, connectionId: 'conn_agent', serverSeen: { reason: tier === 'none' ? 'space_not_allowed' : 'missing_scope' },
@@ -1144,7 +1150,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
         expect(stream.headers.get('content-type')).toContain('text/event-stream');
         expect(stream.headers.has('mcp-session-id')).toBe(false);
         const data = (await stream.text()).split('\n').find(line => line.startsWith('data:'));
-        expect(JSON.parse(data!.slice(5)).result.tools).toHaveLength(22);
+        expect(JSON.parse(data!.slice(5)).result.tools).toHaveLength(23);
       } finally {
         await devServer.close();
       }

@@ -1,6 +1,7 @@
 import {
-  CommitConflictError, sanitizeAuditEntry, sanitizeWorkError,
-  type AuditQueryFilter, type ChangesOptions, type PrincipalContext, type SpaceStore, type WorkItem, type WorkItemStatus,
+  CommitConflictError, effectiveSpacePermission, principalForSpace, sanitizeAuditEntry, sanitizeWorkError,
+  type AuditQueryFilter, type ChangesOptions, type PrincipalContext, type SpaceRecord, type SpaceStore, type WorkItem,
+  type WorkItemStatus,
 } from '@vellum/core';
 
 const INTERNAL_ERROR_SIGNATURE_RE =
@@ -137,4 +138,48 @@ export async function listChanges(
 export async function queryAudit(store: SpaceStore, principal: PrincipalContext, filter: AuditQueryFilter) {
   const result = await store.queryAudit(principal, filter);
   return { ...result, entries: result.entries.map(sanitizeAuditEntry) };
+}
+
+type OpenWork = Record<string, { queued: number; leased: number; needsReview: number }>;
+const OPEN_STATUS = { queued: 'queued', leased: 'leased', needs_review: 'needsReview' } as const;
+
+/**
+ * Counts with read authority only. A store may refuse `queue_work` to some member roles, such as
+ * editors, and record a denial, although the same member may read the queue.
+ */
+async function openWork(store: SpaceStore, principal: PrincipalContext, spaceId: string): Promise<OpenWork | undefined> {
+  const { spacePermissions: _, ...scoped } = principalForSpace(principal, spaceId);
+  if (!scoped.scopes.includes('queue_read') && !scoped.scopes.includes('queue_work')) return undefined;
+  const reader = scoped.scopes.includes('queue_read')
+    ? { ...scoped, scopes: scoped.scopes.filter(scope => scope !== 'queue_work') }
+    : scoped;
+  const counts: OpenWork = {};
+  // listWorkItems withholds items above the connection's sensitivity ceiling.
+  for (const { type, status } of await store.listWorkItems(reader, spaceId)) {
+    if (status !== 'queued' && status !== 'leased' && status !== 'needs_review') continue;
+    (counts[type] ??= { queued: 0, leased: 0, needsReview: 0 })[OPEN_STATUS[status]]++;
+  }
+  return counts;
+}
+
+/** The `kb_start` answer. `spaces` must already be limited to what the connection can reach. */
+export async function connectionOverview(store: SpaceStore, principal: PrincipalContext, spaces: SpaceRecord[]) {
+  const { principalId, connectionId, connectionName } = principal;
+  const described = await Promise.all(spaces.map(async ({ spaceId, name }) => {
+    const { scopes } = principalForSpace(principal, spaceId);
+    const tier = effectiveSpacePermission(principal, spaceId);
+    const openWorkByType = await openWork(store, principal, spaceId);
+    const openReviewCount = scopes.includes('read')
+      ? (await store.listReviews(principal, spaceId, 'open')).length : undefined;
+    // Older scope-based tokens can hold a mix that matches no tier. Their scopes say what they may do.
+    return {
+      spaceId, displayName: name, permission: tier === 'none' ? 'custom' : tier, scopes,
+      openWorkByType, openReviewCount,
+    };
+  }));
+  return {
+    agent: { principalId, connectionId, name: connectionName },
+    spaces: described,
+    spaceIdOptional: spaces.length === 1,
+  };
 }

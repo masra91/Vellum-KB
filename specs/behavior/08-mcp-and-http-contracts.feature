@@ -6,7 +6,7 @@ Feature: MCP and HTTP contracts
 
   Scenario: An authenticated agent discovers the complete capability catalog
     When the agent requests the MCP tool catalog
-    Then exactly the 22 advertised library capabilities are available
+    Then exactly the 23 advertised library capabilities are available
 
   Scenario: A connected agent uses a granted space ID in uppercase
     When the agent searches the granted space using its stored ID and again using uppercase
@@ -15,6 +15,21 @@ Feature: MCP and HTTP contracts
   Scenario: A connected agent asks for spaces outside its grant
     When the agent searches a private space outside its grant and a nonexistent space
     Then both refusals tell the agent to retry using only the granted space
+
+  Scenario: A new agent finds its way with no prior knowledge
+    Given an agent has just connected with access to one space
+    Then the server instructions tell it to start with kb_start and explain lookup and the worker loop
+    When the agent calls kb_start with no arguments
+    Then it learns its identity, its permission in that space and the open work and reviews there
+    And it can search without naming a space
+
+  Scenario: An agent with several spaces is asked to choose one
+    When an agent that can reach two spaces searches without naming one
+    Then it is told to retry with one of those two space IDs
+
+  Scenario: An agent with no reachable space learns nothing about other spaces
+    When an agent whose membership is gone calls kb_start and searches without naming a space
+    Then no space is listed or named
 
   Scenario Outline: Search refuses <input> over <interface>
     When the owner submits a search with <input> over <interface>

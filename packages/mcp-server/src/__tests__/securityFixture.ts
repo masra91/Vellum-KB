@@ -94,7 +94,9 @@ export async function startLab(options: Omit<VellumServerOptions, 'store' | 'aut
 
   function rpc(actor: Actor, name: VellumMcpToolName, args: object = {}) {
     return request(actor, '/mcp', {
-      jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { spaceId, ...args } },
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      // kb_start takes no space.
+      params: { name, arguments: name === 'kb_start' ? args : { spaceId, ...args } },
     });
   }
 
