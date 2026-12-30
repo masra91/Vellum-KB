@@ -2,7 +2,7 @@ import {
   acceptedDirectives, commitEntityIds, committedClaim, committedEntity, earlierReading, EntityMatchConflictError,
   heldClaimReview, inspectEntityCreations, isOpenWork, pinnedQuote, redirectCommitEntities, rejectEntityConflicts,
   rereadReviews, rereadSources, restatedClaim, restatedLink, supersedeClaims, supersededClaim, supersedeLinks,
-  suppressEntityMerge, validateCommitBaseline, violatedCorrection, type FactRow,
+  suppressEntityMerge, validateCommitBaseline, validateMergeReviews, violatedCorrection, type FactRow,
 } from '@vellum/core';
 import type { ClaimRecord, CommitWorkInput, CommitWorkResult, LinkRecord, WorkItem, WorkItemStatus } from '@vellum/core/contracts';
 import { check, digest, findRow, id, immutable, segment, Tx } from './storage.js';
@@ -26,6 +26,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   } = input.result;
   for (const { name, kind, derivedFrom } of input.result.entities ?? [])
     check(name.trim() && kind.trim() && derivedFrom.length, 'Missing entity fields or provenance');
+  validateMergeReviews(reviews);
   const entity = (id: string) => tx.get('entity', id);
   const { entities, links, claims: redirectedClaims, redirects } = redirectCommitEntities(input.result, entity, () => tx.all('entity'));
   check(w.type !== 'extract_text' || extractedText, 'Missing extracted text');
@@ -39,7 +40,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   }
   const fresh = new Set<string>();
   const conflictingIds: string[] = [];
-  const entityWrites = entities.map((entity) => {
+  const entityWrites = entities.map(({ entity, proposedIndex }) => {
     entity.derivedFrom.forEach(source);
     const i = segment(entity.id ?? id());
     check(!fresh.has(i) && !tx.row('source', i) && !tx.row('claim', i), 'Duplicate identifier');
@@ -52,7 +53,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
       if (row.sequence > baseline) conflictingIds.push(i);
     }
     fresh.add(i);
-    return { entity, id: i, prior };
+    return { entity, id: i, prior, proposedIndex };
   });
   rejectEntityConflicts(conflictingIds, headSequence);
   const { matches, distinctEntities } = inspectEntityCreations(entityWrites, () => tx.all('entity'), reviews);

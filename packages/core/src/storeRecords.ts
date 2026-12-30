@@ -417,11 +417,12 @@ export class EntityMatchConflictError extends CommitConflictError {
   constructor(currentSequence: number, readonly matches: EntityMatch[]) {
     super(currentSequence, [], 'Likely entity matches found. Retry under the same lease. ' +
       `Reuse existing IDs with expectedBaseSequence ${currentSequence}, confirm a distinct entity with a reason, ` +
-      'or raise an entity_merge review.');
+      'or raise an entity_merge review for each new and matching pair.');
   }
 }
 
-type EntityWrite = { entity: WorkCommitEntityInput; id: string; prior?: EntityRecord };
+/** `proposedIndex` is the write's position in the submitted `result.entities`. */
+type EntityWrite = { entity: WorkCommitEntityInput; id: string; prior?: EntityRecord; proposedIndex: number };
 
 /** Inspect the same pending writes in both stores, before either one saves results. */
 export function inspectEntityCreations(
@@ -443,7 +444,7 @@ export function inspectEntityCreations(
   const visible = new Map(activeEntities(existing()).map(({ id, name, kind, aliases, summary }) =>
     [id, { id, name, kind, aliases, summary } as EntityMatchCandidate]));
   // Match against the space as this commit would leave it, including updates to stored entities.
-  writes.forEach(({ entity, id, prior }, proposedIndex) => {
+  writes.forEach(({ entity, id, prior, proposedIndex }) => {
     const { name, kind, aliases = prior?.aliases ?? [], summary = prior?.summary ?? '' } = entity;
     visible.set(id, { id, name, kind, aliases, summary, ...(!prior && { proposedIndex }) });
   });

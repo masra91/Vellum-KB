@@ -572,7 +572,7 @@ export class AzureSpaceStore implements SpaceStore {
     return this.run(p, s, 'kb.changes.read', options.why ?? 'Browse space contents', 'read', [kind, 'claim'],
       async (t, p) => {
         const page = browsePage(p, s, options,
-          { sources: t.all('source'), entities: activeEntities(t.all('entity')), claims: t.all('claim') });
+          { sources: t.all('source'), entities: t.all('entity'), claims: t.all('claim') });
         t.seen = { browse: page.target, returned: page.items.length, totalCount: page.totalCount };
         return page;
       });
@@ -661,10 +661,6 @@ export class AzureSpaceStore implements SpaceStore {
     return this.run(p, x.spaceId, 'review.claim', x.why, 'review_answer', ['review'], async t => claimQuestion(t, x));
   }
   async resolveReview(p: Principal, x: ResolveReviewInput) {
-    if (x.optionId === 'undo') {
-      check(x.answerText === undefined, 'Invalid answerText for merge undo');
-      return this.undoEntityMerge(p, x.spaceId, x);
-    }
     const reserve = this.budget(p);
     const scope = can(principalForSpace(p, x.spaceId), 'review_answer') ? 'review_answer' : 'review_decide';
     let tx!: Tx;
@@ -677,6 +673,13 @@ export class AzureSpaceStore implements SpaceStore {
       ['review', 'source', 'directive', 'claim', 'entity', 'work'],
       async (t, scoped) => {
         tx = t;
+        // Other reviews may offer an option of their own named undo.
+        if (x.optionId === 'undo' && t.get('review', x.reviewId)?.kind === 'entity_merge') {
+          t.authorize(scoped, 'review_decide');
+          check(x.answerText === undefined, 'Invalid answerText for merge undo');
+          await t.load('entityMerge');
+          return undoEntityMerge(t, x);
+        }
         return resolveOpenReview(t, scoped, x, reviewHandlers, reserve);
       },
     );

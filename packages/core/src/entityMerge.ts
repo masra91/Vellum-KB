@@ -1,5 +1,6 @@
 import type {
-  ClaimRecord, CommitWorkInput, EntityRecord, LinkRecord, ResolveReviewInput, ReviewRecord, WorkCommitReviewInput,
+  ClaimRecord, CommitWorkInput, EntityRecord, LinkRecord, ResolveReviewInput, ReviewRecord, WorkCommitEntityInput,
+  WorkCommitReviewInput,
 } from './contracts.js';
 import { activeEntity, normalizeEntityName } from './recall.js';
 
@@ -10,10 +11,21 @@ export function approvesEntityMerge(optionId?: string) {
   return optionId === 'approve' || optionId === 'accept' || optionId === 'merge';
 }
 
+/** Whether this review's approval may still redirect one entity to another. */
+export function isActiveEntityMerge({ kind, status, resolution, mergeUndoneAt }: ReviewRecord) {
+  return kind === 'entity_merge' && status === 'resolved' && approvesEntityMerge(resolution?.optionId) && !mergeUndoneAt;
+}
+
 export function repeatsEntityMerge(review: ReviewRecord, input: ResolveReviewInput) {
   return review.kind === 'entity_merge' && approvesEntityMerge(input.optionId) &&
     review.resolution?.optionId === input.optionId &&
     review.answerText === undefined && input.answerText === undefined;
+}
+
+/** An approval merges one pair, so a review naming more entities could never be carried out. */
+export function validateMergeReviews(reviews: readonly Proposal[] = []) {
+  if (reviews.some(({ kind, subjectIds }) => kind === 'entity_merge' && subjectIds.length > 2))
+    throw new Error('Invalid entity_merge review: it pairs two entities. Raise a separate review for each pair.');
 }
 
 export function mergePair(review: Proposal, entity: EntityLookup) {
@@ -193,6 +205,33 @@ function collapsedLink(
   return from === to && (link.fromEntityId !== link.toEntityId || link.collapsedByEntityMerge) ? true : undefined;
 }
 
+/**
+ * The one write to save for a survivor, from writes that named it or entities merged into it. Lists are joined.
+ * A list sent for the survivor's own ID replaces the stored one, as in any other update, and its summary is
+ * preferred unless blank.
+ */
+function survivorWrite(
+  sent: readonly WorkCommitEntityInput[], prior: EntityRecord, inheritedAliases: () => string[],
+): WorkCommitEntityInput {
+  const direct = sent.find(({ id }) => id === prior.id);
+  const writes = direct ? [direct, ...sent.filter(entity => entity !== direct)] : sent;
+  const combined = writes.length > 1;
+  let { aliases, tags, summary } = writes[0]!;
+  if (writes.some(entity => entity.aliases) && (combined || !direct || inheritedAliases().length))
+    aliases = mergeAliases(prior.name, [
+      ...(direct?.aliases ? [] : prior.aliases), ...writes.flatMap(entity => entity.aliases ?? []), ...inheritedAliases(),
+    ]);
+  if (combined) {
+    if (writes.some(entity => entity.tags))
+      tags = [...new Set([...(direct?.tags ? [] : prior.tags), ...writes.flatMap(entity => entity.tags ?? [])])];
+    summary = writes.find(entity => entity.summary?.trim())?.summary ?? summary;
+  }
+  return {
+    ...writes[0]!, ...(!direct && { id: prior.id, name: prior.name, kind: prior.kind }), aliases, tags, summary,
+    derivedFrom: [...new Set(writes.flatMap(entity => entity.derivedFrom))],
+  };
+}
+
 export function redirectCommitEntities(
   result: CommitWorkInput['result'], lookup: EntityLookup, all: () => Iterable<EntityRecord>,
 ) {
@@ -218,20 +257,21 @@ export function redirectCommitEntities(
     }
     return inheritedBySurvivor.get(id) ?? [];
   }
-  const entities = (result.entities ?? []).map(entity => {
-    if (!entity.id) return entity;
-    const id = redirect(entity.id);
-    const prior = lookup(id);
-    if (!prior) return entity;
-    const retired = entity.id !== id;
-    let aliases = entity.aliases;
-    if (aliases !== undefined) {
-      const inherited = inheritedAliases(id);
-      if (retired || inherited.length)
-        aliases = mergeAliases(prior.name, [...(retired ? prior.aliases : []), ...aliases, ...inherited]);
-    }
-    return retired ? { ...entity, id, name: prior.name, kind: prior.kind, aliases } : { ...entity, aliases };
+  // Each group becomes one write, at the position of its first member.
+  const groups: { sent: WorkCommitEntityInput[]; prior?: EntityRecord; proposedIndex: number }[] = [];
+  const bySurvivor = new Map<string, (typeof groups)[number]>();
+  (result.entities ?? []).forEach((entity, proposedIndex) => {
+    const prior = entity.id ? lookup(redirect(entity.id)) : undefined;
+    const group = prior && bySurvivor.get(prior.id);
+    // Only different IDs are combined. The store still rejects an ID sent twice.
+    if (group && !group.sent.some(({ id }) => id === entity.id)) return void group.sent.push(entity);
+    const added = { sent: [entity], prior, proposedIndex };
+    groups.push(added);
+    if (prior && !group) bySurvivor.set(prior.id, added);
   });
+  const entities = groups.map(({ sent, prior, proposedIndex }) => ({
+    entity: prior ? survivorWrite(sent, prior, () => inheritedAliases(prior.id)) : sent[0]!, proposedIndex,
+  }));
   const claims = (result.claims ?? []).map(claim => ({
     ...claim, subjectEntityId: redirect(claim.subjectEntityId),
     relatedEntityIds: claim.relatedEntityIds?.map(redirect),

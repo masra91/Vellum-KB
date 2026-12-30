@@ -112,6 +112,7 @@ function shorten(value: string, max: number) {
 
 /**
  * Build one `browseSpace` page. Both adapters supply only rows their access checks allow.
+ * Entity rows include merged ones, so that facts naming a retired ID count towards its survivor.
  * The cursor is a keyset position, not an offset, so writes during a walk do not shift it.
  */
 export function browsePage(
@@ -144,17 +145,19 @@ export function browsePage(
   const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
   const order = (a: { createdAt: string; id: string }, b: { createdAt: string; id: string }) =>
     compare(a.createdAt, b.createdAt) || compare(a.id, b.id);
-  const all: Array<SourceRecord | EntityRecord> = target === 'sources' ? rows.sources : rows.entities;
+  const all: Array<SourceRecord | EntityRecord> = target === 'sources' ? rows.sources : activeEntities(rows.entities);
   const matched = all.filter(row => (kind === undefined || row.kind === kind) &&
     (status === undefined || ('status' in row ? row.status : row.reviewState) === status)).sort(order);
   const remaining = after ? matched.filter(row => order(row, after) > 0) : matched;
 
+  const entitiesById = new Map(rows.entities.map(entity => [entity.id, entity]));
+  const canonical = (id: string) => activeEntity(i => entitiesById.get(i), id)?.id ?? id;
   const facts = new Map<string, number>();
   for (const claim of rows.claims) {
     if (isSuperseded(claim)) continue;
     const cited = target === 'sources'
       ? [...claim.derivedFrom, ...claim.quotes.map(quote => quote.sourceId)]
-      : [claim.subjectEntityId, ...claim.relatedEntityIds];
+      : [claim.subjectEntityId, ...claim.relatedEntityIds].map(canonical);
     for (const id of new Set(cited)) facts.set(id, (facts.get(id) ?? 0) + 1);
   }
   const summarize = (row: SourceRecord | EntityRecord) => 'status' in row ? {
@@ -723,7 +726,7 @@ export class InMemorySpaceStore implements SpaceStore {
       const d = op.data;
       const page = browsePage(op.principal, spaceId, options, {
         sources: options.target === 'sources' ? Array.from(d.sources.values(), row => row.source) : [],
-        entities: options.target === 'entities' ? activeEntities(d.entities.values()) : [],
+        entities: options.target === 'entities' ? [...d.entities.values()] : [],
         claims: d.claims.values(),
       });
       op.seen = { browse: page.target, returned: page.items.length, totalCount: page.totalCount };
@@ -845,7 +848,9 @@ export class InMemorySpaceStore implements SpaceStore {
   }
 
   async resolveReview(p: PrincipalContext, i: ResolveReviewInput) {
-    if (i.optionId === 'undo') {
+    const target = this.partitions.get(partitionKey(p.tenantId, i.spaceId))?.reviews.get(i.reviewId);
+    // Other reviews may offer an option of their own named undo.
+    if (i.optionId === 'undo' && target?.kind === 'entity_merge') {
       if (i.answerText !== undefined) throw new Error('Invalid answerText for merge undo');
       return this.undoEntityMerge(p, i.spaceId, i);
     }

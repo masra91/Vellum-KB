@@ -4,7 +4,7 @@ import {
   rereadSources, restatedClaim, restatedLink, supersedeClaims, supersededClaim, supersedeLinks,
   validateCommitBaseline, violatedCorrection,
 } from './storeRecords.js';
-import { commitEntityIds, redirectCommitEntities, suppressEntityMerge } from './entityMerge.js';
+import { commitEntityIds, redirectCommitEntities, suppressEntityMerge, validateMergeReviews } from './entityMerge.js';
 import { directiveTargets } from './reviewDirective.js';
 import type { CommitWorkInput, CommitWorkResult, WorkCommitReviewInput } from './contracts.js';
 import { now, Operation } from './partition.js';
@@ -28,11 +28,12 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   // Deciding these has effects of its own, so a worker must not word the question.
   if (result.reviews?.some(({ kind }) => kind === 'directive' || kind === 'source_approval'))
     throw new Error('Reserved review kind');
+  validateMergeReviews(result.reviews);
   const entity = (id: string) => d.entities.get(id);
   const writes = redirectCommitEntities(result, entity, () => d.entities.values());
   const entityIds = new Set<string>();
   const conflictingIds: string[] = [];
-  const entityWrites = writes.entities.map((entity) => {
+  const entityWrites = writes.entities.map(({ entity, proposedIndex }) => {
     const id = entity.id ?? newUlid();
     assertText(id, 'Entity id');
     if (entityIds.has(id)) throw new Error('Duplicate entity id');
@@ -43,7 +44,7 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
       if (prior.name !== entity.name || prior.kind !== entity.kind) throw new Error('Entity merge requires review');
       if (d.entitySequence(id) > baseline) conflictingIds.push(id);
     }
-    return { entity, id, prior };
+    return { entity, id, prior, proposedIndex };
   });
   rejectEntityConflicts(conflictingIds, headSequence);
   const { matches, distinctEntities } = inspectEntityCreations(

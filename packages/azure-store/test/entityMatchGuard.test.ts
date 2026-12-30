@@ -249,9 +249,11 @@ describe.each(['memory', 'Azure'])('%s entity match guard', storage => {
     const reviewed = await f.work();
     await reviewed.save({
       entities: [reviewed.entity('jose', { id: 'qa-jose-third' })],
-      reviews: [{ ...review(['qa-jose-first', 'qa-jose-second', 'qa-jose-third']), sourceIds: [reviewed.source.id] }],
+      reviews: ['qa-jose-first', 'qa-jose-second'].map(id => ({
+        ...review([id, 'qa-jose-third']), sourceIds: [reviewed.source.id],
+      })),
     });
-    expect(await f.store.listReviews(owner, f.spaceId, 'open')).toHaveLength(1);
+    expect(await f.store.listReviews(owner, f.spaceId, 'open')).toHaveLength(2);
 
     const unrelated = await f.work();
     expect(await unrelated.save({ entities: [unrelated.entity('Juniper', { id: 'qa-juniper' })] }))

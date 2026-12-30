@@ -43,12 +43,13 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
 - A refusal returns `{ error, code: "ENTITY_MATCH_FOUND", currentSequence, matches }`. Each matching proposal has `{ proposedName, proposedKind, candidates }` in submission order. Each candidate includes `{ id, name, kind, aliases, summary }`. A candidate from the rejected batch also has a zero-based `proposedIndex` into `result.entities`, and its ID has yet to be saved. A refusal saves no work results and keeps the lease active.
 - Resolve all matches and retry under the same lease. Use a stored candidate's ID in claims or links. To update its entity record as well, use its canonical name and kind and pass `currentSequence` as `expectedBaseSequence`. Combine same-batch proposals that describe one entity.
 - To create a distinct entity, set `confirmDistinct: true` and give a non-blank `distinctReason`. The commit audit records the reason alongside the new entity ID. When the identity needs review, submit an `entity_merge` review with distinct option IDs and the relevant entity IDs in `subjectIds`. A review can reference an existing candidate and a proposed entity assigned an explicit `id` in that submission. It permits the creation only if `entity_merge` reviews in that submission pair the new `id` with every matching candidate.
+- An `entity_merge` review pairs two entities. `queue_commit` refuses one with more than two `subjectIds` and saves nothing. A new entity that matches two candidates needs two reviews, each naming the new `id` and one candidate.
 
 ### Entity merge decisions
 
 - On an `entity_merge` review, `approve`, `accept`, and `merge` keep the first subject's active entity and retire the second. Names, aliases, sources, claims, and links are available through the survivor. Old IDs follow pointers, including across later merges. Browse lists active entities. The change feed reports the retirement pointer so clients can update cached entity IDs. A link collapsed by the merge stays available by ID and is hidden from the graph until a split restores its endpoints.
-- A `queue_commit` that references a retired ID in an entity, claim, or link write uses the active survivor. The receipt includes that survivor in `savedEntityIds` and maps the old ID to it in `redirectedEntityIds`.
-- Use `kb_resolve_review` or the REST resolve-review route with `optionId: "undo"` and `why` to undo an approved merge. This requires `review_decide`. Repeating undo returns the prior result. When merges overlap, undo the later merge first. Undo restores the recorded entities and moves the original claims and links back, while new facts attached directly to the survivor stay there.
+- A `queue_commit` that references a retired ID in an entity, claim, or link write uses the active survivor. The receipt includes that survivor in `savedEntityIds` and maps the old ID to it in `redirectedEntityIds`. Writes to different IDs that now reach one survivor are saved as one update: `aliases`, `tags` and `derivedFrom` are joined, and the first non-blank `summary` is kept, starting with the write that names the survivor. Sending the same ID twice is still an error.
+- Use `kb_resolve_review` or the REST resolve-review route with `optionId: "undo"` and `why` to undo an approved merge. This requires `review_decide`. On any other kind of review, `undo` is an ordinary option ID. Repeating undo returns the prior result. When merges overlap, undo the later merge first. Undo restores the recorded entities and moves the original claims and links back, while new facts attached directly to the survivor stay there.
 - Declining preserves both records. A subsequent proposal for the same pair requires a source that the earlier declines did not already record.
 
 
@@ -66,7 +67,7 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
 
 - Source items: `id`, `title`, `kind`, `status`, `origin`, `ingestedAt`, `extractionStatus`, `factCount`. `status` filters by `accepted`, `pending_review`, `blocked` or `deleted`. A rejected source is `blocked`.
 - Entity items: `id`, `name`, `kind`, `aliases` (at most 10), `updatedAt`, `reviewState`, `factCount`. `status` filters by `reviewState`.
-- `factCount` counts claims that are not superseded and that cite the source, or name the entity as subject or related.
+- `factCount` counts claims that are not superseded and that cite the source, or name the entity as subject or related. A claim that names a merged entity counts once for its survivor.
 - Items never hold source text, previews or original bytes. Titles, names, origins and aliases are shortened with `…`. A page stays under 32 KiB, so it may hold fewer than `limit` items.
 - Order is creation time, then ID. The cursor is the last returned position, so records added or changed during a walk cause no repeats or gaps. It is valid only for the same caller, space, target and filters.
 - Each page is audited as `kb.changes.read`.

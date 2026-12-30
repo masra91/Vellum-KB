@@ -177,7 +177,7 @@ describe.each(['memory', 'Azure'])('%s entity merge', storage => {
       ...f.proposal(), kind: 'disambiguation', subjectIds: [f.first],
     }] });
     await f.resolve('approve', unrelated.raisedReviewIds[0]);
-    await expect(f.resolve('undo', unrelated.raisedReviewIds[0])).rejects.toThrow(/invalid undo/i);
+    await expect(f.resolve('undo', unrelated.raisedReviewIds[0])).rejects.toThrow(/already resolved/i);
   });
 
   test('suppresses a declined pair until either record or the proposal adds evidence', async () => {
@@ -201,6 +201,166 @@ describe.each(['memory', 'Azure'])('%s entity merge', storage => {
     const fifth = await f.add('Walkway survey');
     const added = await f.commit({ claims: [f.claim(retired, 'A new walkway record', fifth)], reviews: [f.proposal()] });
     expect(added.raisedReviewIds).toHaveLength(1);
+  });
+
+  test('combines a commit that updates several IDs of one merged entity', async () => {
+    const f = await fixture(storage);
+    const { store, spaceId } = f;
+    const third = await f.add('Third register');
+    const [survivorWrite, retiredWrite, neighborWrite] = f.entities as [typeof f.entities[0], typeof f.entities[0], typeof f.entities[0]];
+    const stored = async () => (await store.getEntity(owner, spaceId, survivor))!.entity;
+    await f.resolve('approve');
+    const version = (await stored()).version;
+    const both = await f.commit({ entities: [
+      { ...survivorWrite, aliases: ['Upper Span'], tags: ['bridge'], summary: 'Spans the river.' },
+      { ...retiredWrite, aliases: ['ÚPPER span', 'north bridge', 'Toll Road'], tags: ['bridge', 'toll'],
+        derivedFrom: [third], summary: ' ' },
+    ] });
+    expect(both).toMatchObject({ savedEntityIds: [survivor], redirectedEntityIds: { [retired]: survivor } });
+    expect(await stored()).toMatchObject({
+      name: survivorName, tags: ['bridge', 'toll'], summary: 'Spans the river.', version: version + 1,
+      aliases: ['Upper Span', 'Toll Road', retiredName, 'Ferry Road'], derivedFrom: [f.first, f.second, third],
+    });
+
+    // The order of the writes must not matter, and an omitted field keeps the stored value.
+    await f.commit({ entities: [
+      { id: retired, name: retiredName, kind: 'place', aliases: ['River Pass'], derivedFrom: [f.second], tags: ['ferry'] },
+      { id: survivor, name: survivorName, kind: 'place', derivedFrom: [f.first] },
+    ] });
+    expect(await stored()).toMatchObject({
+      name: survivorName, tags: ['bridge', 'toll', 'ferry'], summary: 'Spans the river.', version: version + 2,
+      aliases: ['Upper Span', 'Toll Road', retiredName, 'Ferry Road', 'River Pass'],
+    });
+
+    const next = await f.commit({ reviews: [f.proposal([survivor, neighbor], [third])] });
+    await f.resolve('approve', next.raisedReviewIds[0]);
+    const fourth = await f.add('Fourth register');
+    const retiredIds = await f.commit({ entities: [
+      { ...retiredWrite, aliases: ['Stone Arch'] },
+      { ...neighborWrite, aliases: ['stone arch', 'Mill Bridge'], summary: 'Beside the mill.', derivedFrom: [fourth] },
+    ] });
+    expect(retiredIds).toMatchObject({
+      savedEntityIds: [survivor], redirectedEntityIds: { [retired]: survivor, [neighbor]: survivor },
+    });
+    const entity = await stored();
+    expect(entity).toMatchObject({ name: survivorName, summary: 'Beside the mill.' });
+    expect(entity.aliases.filter(alias => /^(stone arch|mill bridge|water mill)$/i.test(alias)).sort())
+      .toEqual(['Mill Bridge', 'Stone Arch', 'Water Mill']);
+    expect(entity.derivedFrom).toEqual([f.first, f.second, third, fourth]);
+    expect((await store.listEntities(owner, spaceId)).entities).toHaveLength(1);
+  });
+
+  test('still rejects a repeated ID, a renamed survivor, and reports original batch positions', async () => {
+    const f = await fixture(storage);
+    await f.resolve('approve');
+    const [survivorWrite, retiredWrite] = f.entities as [typeof f.entities[0], typeof f.entities[0]];
+    await expect(f.commit({ entities: [survivorWrite, retiredWrite, retiredWrite] })).rejects.toThrow(/duplicate/i);
+    await expect(f.commit({ entities: [{ ...survivorWrite, name: 'South Bridge' }, retiredWrite] }))
+      .rejects.toThrow(/merge requires review/i);
+    const fresh = { kind: 'place', derivedFrom: [f.first] };
+    await expect(f.commit({ entities: [
+      survivorWrite, retiredWrite, { ...fresh, name: 'Ferry House' }, { ...fresh, name: 'FERRY house' },
+    ] })).rejects.toMatchObject({ matches: [
+      { candidates: [{ name: 'FERRY house', proposedIndex: 3 }] },
+      { candidates: [{ name: 'Ferry House', proposedIndex: 2 }] },
+    ] });
+  });
+
+  test('refuses a merge review of three entities and accepts one review for each pair', async () => {
+    const f = await fixture(storage);
+    const { store, spaceId } = f;
+    const setup = await f.commit({ entities: ['one', 'two'].map(n => ({
+      id: 'gate-' + n, name: 'Toll Gate', kind: 'place', derivedFrom: [f.first],
+      confirmDistinct: true, distinctReason: 'Two registers list a gate.',
+    })) });
+    expect(setup.savedEntityIds).toHaveLength(2);
+    const created = { id: 'gate-new', name: 'Toll Gate', kind: 'place', derivedFrom: [f.second] };
+    const openBefore = await store.listReviews(owner, spaceId, 'open');
+    const { workItem } = await f.lease();
+    const { headSequence } = (await store.getSpace(owner.tenantId, spaceId))!;
+    const submit = (reviews: Result['reviews'], key: string) => store.commitWork(owner, {
+      spaceId, workItemId: workItem.id, leaseToken: workItem.leaseToken!, idempotencyKey: key, why,
+      result: { entities: [created], reviews },
+    });
+    await expect(submit([f.proposal(['gate-new', 'gate-one', 'gate-two'])], 'three'))
+      .rejects.toThrow(/invalid entity_merge review.*two/i);
+    expect(ids((await store.listEntities(owner, spaceId)).entities)).not.toContain('gate-new');
+    expect(await store.listReviews(owner, spaceId, 'open')).toEqual(openBefore);
+    expect(await store.getSpace(owner.tenantId, spaceId)).toMatchObject({ headSequence });
+
+    const paired = await submit([f.proposal(['gate-new', 'gate-one']), f.proposal(['gate-new', 'gate-two'])], 'paired');
+    expect(paired.raisedReviewIds).toHaveLength(2);
+    for (const [i, id] of ['gate-one', 'gate-two'].entries()) {
+      await f.resolve('approve', paired.raisedReviewIds[i]);
+      expect((await store.getEntity(owner, spaceId, id))?.entity.id).toBe('gate-new');
+    }
+    expect((await store.listEntities(owner, spaceId)).entities.filter(e => e.name === 'Toll Gate')).toHaveLength(1);
+    await f.resolve('undo', paired.raisedReviewIds[1]);
+    expect((await store.getEntity(owner, spaceId, 'gate-two'))?.entity.id).toBe('gate-two');
+  });
+
+  test('counts facts that relate to a retired entity once for its survivor', async () => {
+    const f = await fixture(storage);
+    const { store, spaceId } = f;
+    await f.commit({ claims: [
+      { ...f.claim(neighbor, 'The mill faces the crossing'), relatedEntityIds: [retired] },
+      { ...f.claim(neighbor, 'The mill serves both routes'), relatedEntityIds: [survivor, retired] },
+    ] });
+    const counts = async () => Object.fromEntries((await store.browseSpace(owner, spaceId, { target: 'entities' })).items
+      .map(({ id, factCount }) => [id, factCount]));
+    const before = { [survivor]: 2, [retired]: 3, [neighbor]: 2 };
+    expect(await counts()).toEqual(before);
+    await f.resolve('approve');
+    expect(await counts()).toEqual({ [survivor]: 4, [neighbor]: 2 });
+    await f.resolve('undo');
+    expect(await counts()).toEqual(before);
+  });
+
+  test('gives a survivor job the questions answered about a retired entity, without any directives', async () => {
+    const f = await fixture(storage);
+    const question = 'Which register is the original?';
+    const asked = await f.commit({ reviews: [{
+      ...f.proposal(), kind: 'disambiguation', question, subjectIds: [retired], sourceIds: [f.second],
+      options: [{ id: 'old', label: 'The old register' }],
+    }] });
+    const reviewId = asked.raisedReviewIds[0]!;
+    await f.resolve('old', reviewId);
+    const answered = expect.arrayContaining([expect.objectContaining({ reviewId, question, chosenOptionId: 'old' })]);
+    expect((await f.lease(survivor)).answeredQuestions).not.toEqual(answered);
+    await f.resolve('approve');
+    const job = await f.lease(survivor);
+    expect(job.acceptedDirectives).toEqual([]);
+    expect(job.answeredQuestions).toEqual(answered);
+    await f.resolve('undo');
+    expect((await f.lease(survivor)).answeredQuestions).not.toEqual(answered);
+  });
+
+  test('resolves an option named undo on a review that is not a merge', async () => {
+    const f = await fixture(storage);
+    const { store, spaceId } = f;
+    const raised = await f.commit({ reviews: [{
+      ...f.proposal(), kind: 'disambiguation', question: 'What should happen to the edit?', subjectIds: [retired],
+      options: [{ id: 'undo', label: 'Undo the edit' }, { id: 'keep', label: 'Keep the edit' }],
+    }] });
+    const reviewId = raised.raisedReviewIds[0]!;
+    const companion = { ...owner, scopes: ['read', 'review_answer'] as PrincipalContext['scopes'] };
+    expect((await f.resolve('undo', reviewId, companion)).review).toMatchObject({
+      id: reviewId, status: 'resolved', resolution: { optionId: 'undo' },
+    });
+    expect((await store.getEntity(owner, spaceId, retired))?.entity.id).toBe(retired);
+    await expect(f.resolve('undo', 'missing-review')).rejects.toThrow(/review not found/i);
+    // An open merge has nothing to undo, and a merge undo takes no answer.
+    await expect(f.resolve('undo')).rejects.toThrow(/invalid undo/i);
+    await expect(store.resolveReview(owner, { spaceId, reviewId: f.reviewId, optionId: 'undo', answerText: 'Yes', why }))
+      .rejects.toThrow(/invalid answerText/i);
+  });
+
+  test('treats a dismissed merge as declined', async () => {
+    const f = await fixture(storage);
+    expect((await f.resolve('dismiss')).review).toMatchObject({
+      status: 'dismissed', declinedEntityMerge: { pair: [survivor, retired].sort() },
+    });
+    expect((await f.commit({ reviews: [f.proposal([retired, survivor], [f.second])] })).raisedReviewIds).toEqual([]);
   });
 });
 
