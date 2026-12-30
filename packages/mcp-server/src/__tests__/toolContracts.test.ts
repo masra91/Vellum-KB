@@ -5,19 +5,18 @@ import { hasReservedKey, reviewFields } from '../validation.js';
 import { principals, proof, seedSurvey, startLab, why } from './securityFixture.js';
 
 
-it('keeps a mixed citation verdict false and records the reason for traversing a link', async () => {
+it('keeps a mixed citation verdict false and audits the traversal of a link without asking why', async () => {
   const lab = await startLab();
   const { entityId, sourceId, quote } = await seedSurvey(lab.store, principals.alpha, 'Hill');
   const citations = [{ sourceId, quote }, { sourceId, quote: 'Valley' }];
   expect(await lab.invoke('alpha', 'kb_check_citations', { citations })).toMatchObject({
     allValid: false, results: [{ valid: true }, { valid: false, reason: 'Quote mismatch' }],
   });
-  const reason = 'Locate the enclosing region';
-  expect(await lab.invoke('alpha', 'kb_get_connections', { entityId, why: reason })).toMatchObject({
+  expect(await lab.invoke('alpha', 'kb_get_connections', { entityId })).toMatchObject({
     incoming: [], outgoing: [{ fromEntityId: entityId, relation: 'within' }],
   });
   expect(await lab.invoke('alpha', 'audit_query', { action: 'kb.connections.read', subjectId: entityId }))
-    .toMatchObject({ entries: [{ why: reason, subjectIds: { entityId } }] });
+    .toMatchObject({ entries: [{ principalId: 'owner', connectionId: 'lab', subjectIds: { entityId } }] });
 });
 
 it('preserves directive details and the decision note when filtering resolved reviews', async () => {
@@ -40,7 +39,7 @@ it('saves an answer in the owner’s exact words and describes each way to answe
   const lab = await startLab();
   const { sourceId } = await seedSurvey(lab.store, principals.alpha, 'Lakeside');
   await lab.invoke('alpha', 'queue_enqueue', { type: 'custom', inputRefs: [sourceId], why });
-  const { workItem } = await lab.invoke<ClaimWorkResult>('alpha', 'queue_claim', { capabilities: ['custom'] });
+  const { workItem } = await lab.invoke<ClaimWorkResult>('alpha', 'queue_claim', { capabilities: ['custom'], why });
   const { raisedReviewIds: [reviewId] } = await lab.invoke<CommitWorkResult>('alpha', 'queue_commit', {
     ...proof(workItem), idempotencyKey: 'ask', why, result: { reviews: [{
       kind: 'disambiguation', question: 'Which shore?', detail: 'Unclear', subjectIds: [], sourceIds: [sourceId],
@@ -63,14 +62,14 @@ it('leases only matching work, renews its deadline, and reports retryable failur
   const lab = await startLab();
   const { workItem } = await lab.invoke<{ workItem: WorkItem }>('alpha', 'queue_enqueue', { ...task, priority: 42 });
   expect(workItem.priority).toBe(42);
-  expect(await lab.invoke('alpha', 'queue_claim', { capabilities: ['extract_text'] }))
+  expect(await lab.invoke('alpha', 'queue_claim', { capabilities: ['extract_text'], why }))
     .toMatchObject({ claimed: false, workItem: null });
   const { workItem: leased } = await lab.invoke<ClaimWorkResult>('alpha', 'queue_claim', {
-    capabilities: ['custom'], leaseSeconds: 30,
+    capabilities: ['custom'], leaseSeconds: 30, why,
   });
-  const renewed = await lab.invoke<WorkItem>('alpha', 'queue_heartbeat', { ...proof(leased), extendSeconds: 600 });
+  const renewed = await lab.invoke<WorkItem>('alpha', 'queue_heartbeat', { ...proof(leased), extendSeconds: 600, why });
   expect(Date.parse(renewed.leaseExpiresAt!) - Date.parse(leased.leaseExpiresAt!)).toBeGreaterThanOrEqual(570_000);
-  expect(await lab.invoke('alpha', 'queue_fail', { ...proof(renewed), error: 'Busy', retryable: true }))
+  expect(await lab.invoke('alpha', 'queue_fail', { ...proof(renewed), error: 'Busy', retryable: true, why }))
     .toMatchObject({ deadLettered: false, workItem: { status: 'queued', errors: [{ retryable: true }] } });
   expect(await lab.invoke('alpha', 'queue_status', { includeItems: false })).toMatchObject({
     stats: { queued: 1, leased: 0 }, items: [],
@@ -83,11 +82,11 @@ it('leases only matching work, renews its deadline, and reports retryable failur
 it('pages one work item’s audit history through requeue and commit without unrelated actions', async () => {
   const lab = await startLab();
   await lab.invoke('alpha', 'queue_enqueue', task);
-  const { workItem } = await lab.invoke<ClaimWorkResult>('alpha', 'queue_claim');
-  await lab.invoke('alpha', 'queue_fail', { ...proof(workItem), error: 'Parser offline', retryable: false });
+  const { workItem } = await lab.invoke<ClaimWorkResult>('alpha', 'queue_claim', { why });
+  await lab.invoke('alpha', 'queue_fail', { ...proof(workItem), error: 'Parser offline', retryable: false, why });
   const reason = 'Parser repaired';
   await lab.invoke('alpha', 'queue_requeue_dead_letter', { workItemId: workItem.id, why: reason });
-  const { workItem: next } = await lab.invoke<ClaimWorkResult>('alpha', 'queue_claim');
+  const { workItem: next } = await lab.invoke<ClaimWorkResult>('alpha', 'queue_claim', { why });
   const agentMeta = { agentProgram: 'Survey', toolsUsed: ['parser'], tokensUsed: 18 };
   await lab.invoke('alpha', 'queue_commit', {
     ...proof(next), why, idempotencyKey: 'complete', result: { summary: 'Done' }, agentMeta,

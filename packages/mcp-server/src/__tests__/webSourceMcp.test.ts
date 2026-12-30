@@ -58,7 +58,7 @@ test.each(['article', 'clip'])('requires provenance for an agent %s on every MCP
   expect((JSON.parse(file.text) as AddFileSourceResult).source).toMatchObject(web);
   for (const name of ['kb_search', 'kb_get_source_passage']) {
     const sourceId = (JSON.parse(added.text) as AddSourceResult).source.id;
-    const args = name === 'kb_search' ? { query: 'water', why } : { sourceId, why };
+    const args = name === 'kb_search' ? { query: 'water' } : { sourceId };
     expect((await call(lab, name, args)).text).toContain(capturedAt);
   }
 });

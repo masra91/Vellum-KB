@@ -218,7 +218,6 @@ describe('Full-stack integration (@vellum/core + @vellum/mcp-server)', () => {
         arguments: {
           spaceId: 'harbor-research',
           query: '42-ton battery swap trailers',
-          why: 'Verify newly committed claim is immediately indexed',
         },
       });
       expect(searchRes.isError).toBeFalsy();
