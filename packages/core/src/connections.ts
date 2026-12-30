@@ -20,6 +20,7 @@ import { newUlid } from './ulid.js';
 /** The capability groups described in the MCP setup guide. */
 export const MCP_TOOL_PERMISSIONS = {
   kb_start: 'any',
+  kb_browse: 'read',
   kb_search: 'read',
   kb_evidence: 'read',
   kb_get_entity: 'read',

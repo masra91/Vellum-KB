@@ -20,6 +20,7 @@ const decision = { reviewId: 'review', optionId: 'accept', why };
 const directive = { targetId: 'site', kind: 'guidance', summary: 'Correction', why };
 const calls = {
   kb_start: [[], {}],
+  kb_browse: [read, { target: 'sources' }],
   kb_search: [read, { query: 'survey' }],
   kb_evidence: [read, { query: 'survey' }],
   kb_get_entity: [read, { entityIdOrName: 'site' }],
@@ -244,7 +245,7 @@ it('redacts before failWork and on MCP and REST reads of legacy work and audit r
   expect(legacyWork.errors[0]!.message).toBe(failure);
 });
 
-it.each(['beta', 'annex'] as const)('keeps all 23 tools isolated from real %s records and leases', async (actor) => {
+it.each(['beta', 'annex'] as const)('keeps all 24 tools isolated from real %s records and leases', async (actor) => {
   const lab = await startLab();
   const { store, invoke } = lab;
   const foreign = principals[actor];
@@ -269,6 +270,8 @@ it.each(['beta', 'annex'] as const)('keeps all 23 tools isolated from real %s re
   expect(started).toMatchObject({ spaces: [{ spaceId, openWorkByType: {}, openReviewCount: 0 }] });
   expect(JSON.stringify(started)).not.toMatch(/annex|t_beta|Orchid/);
   expect(await invoke('alpha', 'kb_search', { query: 'survey' })).toMatchObject({ hits: [] });
+  for (const target of ['sources', 'entities'])
+    expect(await invoke('alpha', 'kb_browse', { target })).toMatchObject({ items: [], totalCount: 0 });
   expect(await invoke('alpha', 'kb_evidence', { query: 'survey' })).toMatchObject({ claims: [] });
   expect(await invoke('alpha', 'kb_list_changes', { since })).toMatchObject({ sources: [], claims: [], entities: [] });
   expect(await invoke('alpha', 'kb_list_reviews')).toMatchObject({ reviews: [] });

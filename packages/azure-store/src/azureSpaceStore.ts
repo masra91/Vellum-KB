@@ -1,7 +1,7 @@
 import {
   ConnectionError, connectionReason, isGlobalAudit, normalizeSpacePermissions, principalForSpace, requireConnectionManager,
   newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError,
-  changesPage, checkedWebMetadata, cursorScope, entityCandidates, evidenceContext, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming, sourceWebFields,
+  browsePage, changesPage, checkedWebMetadata, cursorScope, entityCandidates, evidenceContext, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming, sourceWebFields,
   citationResult, entityConnections, graphView, hasScope as can, proposedDirective, uploadedSource, withoutLegacyLabels,
   withoutTextHistory, withUploadedText,
 } from '@vellum/core';
@@ -18,6 +18,7 @@ import type {
   PrincipalContext as Principal,
   AuditEntry,
   AuditQueryFilter,
+  BrowseOptions,
   ConnectionScope,
   EvidenceBundle,
   SourceRecord,
@@ -525,6 +526,16 @@ export class AzureSpaceStore implements SpaceStore {
   getGraph(p: Principal, s: string) {
     return this.run(p, s, 'kb.connections.read', 'View graph', 'read', ['entity', 'claim', 'link'], async t =>
       graphView(s, t.all('entity'), t.all('claim'), t.all('link')));
+  }
+  browseSpace(p: Principal, s: string, options: BrowseOptions) {
+    const kind = options.target === 'sources' ? 'source' : 'entity';
+    return this.run(p, s, 'kb.changes.read', options.why ?? 'Browse space contents', 'read', [kind, 'claim'],
+      async (t, p) => {
+        const page = browsePage(p, s, options,
+          { sources: t.all('source'), entities: t.all('entity'), claims: t.all('claim') });
+        t.seen = { browse: page.target, returned: page.items.length, totalCount: page.totalCount };
+        return page;
+      });
   }
   listChanges(p: Principal, s: string, since: string, options: string | ChangesOptions = {}) {
     const opts = typeof options === 'string' ? { why: options } : options;

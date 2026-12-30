@@ -895,6 +895,53 @@ export interface ChangesPage {
   nextCursor?: string;
 }
 
+export type BrowseTarget = 'sources' | 'entities';
+
+export interface BrowseOptions {
+  target: BrowseTarget;
+  /** Source kind or entity kind. */
+  kind?: string;
+  /** Source status or entity reviewState. */
+  status?: string;
+  /** 1 to 50, default 25. A page may hold fewer items to stay within its byte budget. */
+  limit?: number;
+  /** Opaque position after the last returned item. */
+  cursor?: string;
+  why?: string;
+}
+
+/** Listing metadata only. Never source text, previews or original bytes. Long values are shortened. */
+export interface SourceBrowseItem {
+  id: string;
+  title: string;
+  kind: SourceKind;
+  status: SourceStatus;
+  origin: string;
+  ingestedAt: string;
+  extractionStatus: ExtractionStatus;
+  /** Claims not superseded that cite this source. */
+  factCount: number;
+}
+
+export interface EntityBrowseItem {
+  id: string;
+  name: string;
+  kind: string;
+  aliases: string[];
+  updatedAt: string;
+  reviewState: EntityRecord['reviewState'];
+  /** Claims not superseded that name this entity as subject or related. */
+  factCount: number;
+}
+
+export interface BrowsePage {
+  target: BrowseTarget;
+  items: Array<SourceBrowseItem | EntityBrowseItem>;
+  totalCount: number;
+  hasMore: boolean;
+  nextCursor?: string;
+}
+
 export interface GraphNodeDTO {
   id: string;
   kind: string;
@@ -1052,6 +1099,8 @@ export interface SpaceStore {
   listClaims(principal: PrincipalContext, spaceId: SpaceId, opts?: { entityId?: string; reviewState?: ClaimRecord['reviewState'] }): Promise<{ claims: ClaimRecord[] }>;
   getConnections(principal: PrincipalContext, spaceId: SpaceId, entityId: string, why?: string): Promise<{ incoming: LinkRecord[]; outgoing: LinkRecord[] }>;
   getGraph(principal: PrincipalContext, spaceId: SpaceId): Promise<GraphResponse>;
+  /** Oldest first by creation time then ID, so a walk neither repeats nor skips records. */
+  browseSpace(principal: PrincipalContext, spaceId: SpaceId, options: BrowseOptions): Promise<BrowsePage>;
   listChanges(principal: PrincipalContext, spaceId: SpaceId, since: string, options?: string | ChangesOptions): Promise<ChangesPage>;
   checkCitations(principal: PrincipalContext, spaceId: SpaceId, citations: CitationRef[], why?: string): Promise<CitationCheckResult[]>;
 

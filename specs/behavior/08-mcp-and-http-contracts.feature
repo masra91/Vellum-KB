@@ -6,7 +6,15 @@ Feature: MCP and HTTP contracts
 
   Scenario: A legacy admin agent discovers the complete capability catalog
     When the agent requests the MCP tool catalog
-    Then exactly the 23 advertised library capabilities are available
+    Then exactly the 24 advertised library capabilities are available
+
+  Scenario: A read-only agent takes stock of a library without search words
+    Given the library holds several sources
+    When a read-only agent browses the sources one page at a time without naming a space
+    Then every source is listed exactly once without its text
+    And the browsing is recorded in the audit trail
+    When the agent browses a space outside its grant
+    Then the browse is refused
 
   Scenario: Tool discovery combines the roles of reachable spaces
     Given an agent has the worker role in one library and the companion role in another

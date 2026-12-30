@@ -18,7 +18,7 @@ const spaceToolArgs: Record<Exclude<VellumMcpToolName, 'kb_start'>, Record<strin
   kb_search: { query: 'x' }, kb_evidence: { query: 'x' }, kb_get_entity: { entityIdOrName: 'x' },
   kb_get_connections: { entityId: 'x' }, kb_get_source_passage: { sourceId: 'x', why },
   kb_get_source_file_ref: { sourceId: 'x' }, kb_list_changes: { since: at },
-  kb_check_citations: { citations: [{ sourceId: 'x', quote: 'x' }] }, kb_list_reviews: {}, queue_status: {},
+  kb_browse: { target: 'sources' }, kb_check_citations: { citations: [{ sourceId: 'x', quote: 'x' }] }, kb_list_reviews: {}, queue_status: {},
   kb_add_source: { title: 'x', content: 'x', why }, kb_request_upload: {},
   kb_add_file_source: { filename: 'x.txt', mimeType: 'text/plain', contentBase64: 'eA==', why },
   kb_add_directive: { kind: 'guidance', targetId: 'x', summary: 'x', why },
@@ -246,7 +246,7 @@ export function startHereScenarios(createStore: () => SpaceStore) {
       abilities[name].some(required => role === required || role === 'worker+companion')));
 
   test.each([
-    ['none', 1], ['read', 11], ['worker', 16], ['companion', 16], ['worker+companion', 21], ['admin', 23],
+    ['none', 1], ['read', 12], ['worker', 17], ['companion', 17], ['worker+companion', 22], ['admin', 24],
   ] as const)('lists and authorizes the %s catalog with %i tools', async (permission, count) => {
     const { agent, connect } = await world();
     const spaceId = 'field-notes';
@@ -345,12 +345,12 @@ export function startHereScenarios(createStore: () => SpaceStore) {
     }
   });
 
-  test('lists 23 described tools, none of which requires spaceId', async () => {
+  test('lists 24 described tools, none of which requires spaceId', async () => {
     const { agent, connect } = await world();
     const { client } = await connect(agent({ 'field-notes': 'admin' }));
     const { tools } = await client.listTools();
     expect(tools.map(tool => tool.name)).toEqual([...VELLUM_MCP_TOOL_NAMES]);
-    expect(tools).toHaveLength(23);
+    expect(tools).toHaveLength(24);
     for (const tool of tools) {
       expectDescribedSchema(tool.inputSchema, tool.name);
       expect(tool.inputSchema.additionalProperties, tool.name).toBe(false);

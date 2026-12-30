@@ -17,7 +17,7 @@ const combined = [...worker, 'add_source', 'suggest', 'review_answer'];
 
 describe('space permissions', () => {
   test('worker and companion grant independent scopes', () => {
-    expect(Object.values(MCP_TOOL_PERMISSIONS)).toHaveLength(23);
+    expect(Object.values(MCP_TOOL_PERMISSIONS)).toHaveLength(24);
     expect(scopesForSpacePermission('none')).toEqual([]);
     expect(scopesForSpacePermission('read')).toEqual(read);
     expect(scopesForSpacePermission('worker')).toEqual(worker);
