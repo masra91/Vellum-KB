@@ -470,9 +470,10 @@ test('keeps alias routing, homonyms and claim framing across snapshots and delta
   const { store, lease, spaceId, tenantId, source } = await fixture();
   const job = await lease();
   const base = job.result.entities![0]!;
+  const homonym = { ...base, confirmDistinct: true, distinctReason: 'A collective and a job share a label' };
   job.result.entities = [
-    { ...base, id: 'fruit', name: 'Winter Fruit Collective', aliases: ['Crisp'], tags: ['pippin'] },
-    { ...base, id: 'job', name: 'Crisp', aliases: ['Picker'] },
+    { ...homonym, id: 'fruit', name: 'Winter Fruit Collective', aliases: ['Crisp'], tags: ['pippin'] },
+    { ...homonym, id: 'job', name: 'Crisp', aliases: ['Picker'] },
   ];
   await store.commitWork(p, job);
   for (const mode of ['delta', 'snapshot']) {

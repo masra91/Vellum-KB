@@ -255,13 +255,13 @@ describe('lease transactions', () => {
     const b = await lease();
     const update = buildCommit(a);
     const { commitSequence } = await store.commitWork(p, update);
-    await expect(store.commitWork(p, {
-      ...buildCommit(b),
-      result: {
-        entities: [{ ...update.result.entities![0]!, id: 'second-fleet' }],
-        claims: update.result.claims,
-      },
-    })).resolves.toMatchObject({ commitSequence: commitSequence + 1, savedEntityIds: ['second-fleet'] });
+    const homonym = { ...update.result.entities![0]!, id: 'second-fleet' };
+    const separate = (entity: typeof homonym) =>
+      ({ ...buildCommit(b), result: { entities: [entity], claims: update.result.claims } });
+    await expect(store.commitWork(p, separate(homonym))).rejects.toThrow(/likely entity matches/i);
+    await expect(store.commitWork(p, separate({
+      ...homonym, confirmDistinct: true, distinctReason: 'A second fleet with the same name',
+    }))).resolves.toMatchObject({ commitSequence: commitSequence + 1, savedEntityIds: ['second-fleet'] });
   });
   it('holds review work for owner resolution and bounds recursion to two generations', async () => {
     const w = await enqueueAndLease(),

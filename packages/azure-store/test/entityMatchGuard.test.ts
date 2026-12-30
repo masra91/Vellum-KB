@@ -119,11 +119,12 @@ describe.each(['memory', 'Azure'])('%s entity match guard', storage => {
   test('reports every name and alias match in one atomic refusal and permits a single retry', async () => {
     const f = await fixture(storage);
     const seed = await f.work();
+    const sharedCafe = { confirmDistinct: true, distinctReason: 'Each library has its own cafe' };
     await seed.save({ entities: [
       seed.entity('Ada Example', { id: 'ada', aliases: ['A. Example'], summary: 'A researcher' }),
       seed.entity('José García', { id: 'jose' }),
-      seed.entity('Central Library', { id: 'library', kind: 'place', aliases: ['Café'] }),
-      seed.entity('East Library', { id: 'east', kind: 'place', aliases: ['Cafe'] }),
+      seed.entity('Central Library', { id: 'library', kind: 'place', aliases: ['Café'], ...sharedCafe }),
+      seed.entity('East Library', { id: 'east', kind: 'place', aliases: ['Cafe'], ...sharedCafe }),
       seed.entity('Train Station', { id: 'station', kind: 'place' }),
       seed.entity('Codebook', { id: 'Reference' }),
     ] });
