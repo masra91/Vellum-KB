@@ -49,5 +49,12 @@ The focused command checks the Gherkin parser and scenario bindings. The full
 suite exercises shared scenarios from [specs/behavior/](specs/behavior/) against
 both the in-memory store and the Azure store running on Azurite.
 
-The legacy desktop app in `app/` is frozen and scheduled to be tagged and moved
-out of `main` in Issue A4.
+## Legacy desktop app
+
+The previous desktop app, its workflows and its specs are no longer on `main`.
+They are archived at the git tag `desktop-app-final`. To browse them, check out
+the tag.
+
+```sh
+git checkout desktop-app-final
+```

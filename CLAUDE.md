@@ -21,8 +21,8 @@ LLM or other model calls.
 with the shared Gherkin scenarios in [specs/behavior/](specs/behavior/), exercised
 by both store test suites.
 
-The legacy desktop app in `app/` is frozen. Issue A4 will tag it and move it out
-of `main`. Keep service work outside `app/`.
+The legacy desktop app, its workflows and its specs are no longer on `main`. They
+are archived at the git tag `desktop-app-final`.
 
 ## Local commands
 

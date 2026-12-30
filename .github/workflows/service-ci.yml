@@ -1,4 +1,5 @@
-# Service CI: the checks for everything under `packages/`.
+# Service CI: the checks for everything under `packages/`, plus the repository-wide
+# secret scan.
 #
 # Runs on every pull request and every push to `main`, and is reused by
 # `publish-vellum-image.yml` so an image is only built from a commit that passes.
@@ -51,3 +52,21 @@ jobs:
 
       - name: Test all workspaces
         run: npm test
+
+  # Secret scan: block any newly committed credential. gitleaks scans the working tree
+  # with the repo-root `.gitleaks.toml`, which uses the full default rule set.
+  secrets:
+    name: secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install gitleaks
+        working-directory: ${{ github.workspace }}
+        run: |
+          VERSION=8.30.1
+          curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz" | tar -xz gitleaks
+          sudo install gitleaks /usr/local/bin/gitleaks
+          gitleaks version
+      - name: Scan the working tree for committed secrets (no new credentials)
+        working-directory: ${{ github.workspace }}
+        run: gitleaks dir . --config .gitleaks.toml --redact --no-banner
