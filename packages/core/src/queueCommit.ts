@@ -1,9 +1,11 @@
 import {
-  committedClaim, committedEntity, earlierReading, EntityMatchConflictError, inspectEntityCreations, pinnedQuote,
-  rejectEntityConflicts, rereadReviews, rereadSources, restatedClaim, restatedLink, supersedeClaims, supersedeLinks,
-  validateCommitBaseline,
+  acceptedDirectives, committedClaim, committedEntity, earlierReading, EntityMatchConflictError,
+  heldClaimReview, inspectEntityCreations, isSuperseded, pinnedQuote, rejectEntityConflicts, rereadReviews,
+  rereadSources, restatedClaim, restatedLink, supersedeClaims, supersededClaim, supersedeLinks,
+  validateCommitBaseline, violatedCorrection,
 } from './storeRecords.js';
-import type { CommitWorkInput, CommitWorkResult } from './contracts.js';
+import { directiveTargets } from './reviewDirective.js';
+import type { CommitWorkInput, CommitWorkResult, WorkCommitReviewInput } from './contracts.js';
 import { now, Operation } from './partition.js';
 import { newUlid } from './ulid.js';
 import { assertText } from './validators.js';
@@ -22,6 +24,9 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   if (item.type === 'extract_text' && !extracted) throw new Error('An extractedText result is required');
   if (extracted && !item.inputRefs.includes(extracted.sourceId)) throw new Error('Invalid extraction input reference');
   validateVersionedResult(d, result, item.depth);
+  // Deciding these has effects of its own, so a worker must not word the question.
+  if (result.reviews?.some(({ kind }) => kind === 'directive' || kind === 'source_approval'))
+    throw new Error('Reserved review kind');
   const entityIds = new Set<string>();
   const conflictingIds: string[] = [];
   const entityWrites = (result.entities ?? []).map((entity) => {
@@ -55,6 +60,10 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
     d.saveEntity(committedEntity(entity, prior, { ...d.key, id, updatedAt: ts }));
     return id;
   });
+  const targets = directiveTargets(d);
+  const accepted = acceptedDirectives(d.directives.values(), targets);
+  const recorded = accepted.length ? [...d.claims.values()] : [];
+  const heldReviews: WorkCommitReviewInput[] = [];
   const newClaimIds: string[] = [];
   const savedClaimIds = (result.claims ?? []).map((claim) => {
     const relatedEntityIds = claim.relatedEntityIds ?? [];
@@ -62,12 +71,17 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
     entities.forEach(requireEntity);
     const conflicts = claim.contradictsClaimIds ?? [];
     if (conflicts.some((cid) => !d.claims.has(cid))) throw new Error('Missing conflicting claim');
-    const restated = restatedClaim(claim, earlierClaims.kept);
-    if (restated) return restated.id;
     const id = newUlid();
     // Any extracted text is already saved, so this pins to the version just checked.
     const quotes = claim.quotes.map((quote) => pinnedQuote(quote, d.sources.get(quote.sourceId)!.source));
-    d.saveClaim(committedClaim({ ...claim, quotes }, { ...d.key, id, updatedAt: ts }, item.id, connection));
+    const saved = committedClaim({ ...claim, quotes }, { ...d.key, id, updatedAt: ts }, item.id, connection);
+    const correction = violatedCorrection(saved, accepted, recorded, targets);
+    if (!correction) {
+      const restated = restatedClaim(saved, earlierClaims.kept);
+      if (restated) return restated.id;
+    }
+    if (correction) heldReviews.push(heldClaimReview(saved, correction));
+    d.saveClaim(correction ? supersededClaim(saved, correction.id, ts) : saved);
     newClaimIds.push(id);
     return id;
   });
@@ -92,11 +106,12 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
     .forEach(link => d.saveLink(link));
   const reviews = [
     ...(result.reviews ?? []),
+    ...heldReviews,
     ...rereadReviews(earlierClaims.kept, earlierLinks.kept, reread, d.reviews.values()),
   ];
   for (const id of newClaimIds) {
     const claim = d.claims.get(id)!;
-    if (!claim.contradictsClaimIds?.length) continue;
+    if (!claim.contradictsClaimIds?.length || isSuperseded(claim)) continue;
     reviews.push({
       kind: 'contradiction',
       question: 'How should these conflicting accounts be reconciled?',

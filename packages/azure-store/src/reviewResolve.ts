@@ -23,7 +23,7 @@ export async function resolveOpenReview(
   t.subjects.reviewId = reviewId;
   const r = t.get('review', reviewId);
   check(r, 'Review not found');
-  if (reviewResolutionScope(r.kind) === 'review_decide') t.authorize(p, 'review_decide');
+  if (reviewResolutionScope(r.kind, r.options) === 'review_decide') t.authorize(p, 'review_decide');
   t.require('review', reviewId);
   if (r.status !== 'open') {
     check(repeatsAnswer(r, x), 'Review already resolved');

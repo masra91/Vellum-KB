@@ -2,7 +2,8 @@ import {
   ConnectionError, connectionReason, isGlobalAudit, normalizeSpacePermissions, principalForSpace, requireConnectionManager,
   newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError,
   browsePage, changesPage, checkedWebMetadata, cursorScope, entityCandidates, evidenceContext, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming, sourceWebFields,
-  citationResult, entityConnections, graphView, hasScope as can, isSuperseded, matchesClaim, proposedDirective, uploadedSource, withoutLegacyLabels,
+  citationResult, entityConnections, entityKnowledge, graphView, hasScope as can, isSuperseded, matchesClaim,
+  proposedDirective, uploadedSource, withoutLegacyLabels,
   withoutTextHistory, withUploadedText,
 } from '@vellum/core';
 import type {
@@ -75,7 +76,7 @@ import {
 import { enqueueExtraction } from './queueExtract.js';
 import { resolveOpenReview, type ReviewHandlers } from './reviewResolve.js';
 import { resolveSourceApproval } from './reviewSourceApproval.js';
-import { resolveDirective } from './reviewDirective.js';
+import { directiveTargets, resolveDirective, resolveHeldClaim } from './reviewDirective.js';
 import { resolveContradiction } from './reviewContradiction.js';
 import { resolveEntityMerge } from './reviewEntityMerge.js';
 
@@ -83,6 +84,7 @@ const reviewHandlers: ReviewHandlers = new Map([
   ['source_approval', resolveSourceApproval],
   ['directive', resolveDirective],
   ['contradiction', resolveContradiction],
+  ['disambiguation', resolveHeldClaim],
   ['entity_merge', resolveEntityMerge],
 ]);
 
@@ -522,14 +524,14 @@ export class AzureSpaceStore implements SpaceStore {
     });
   }
   getEntity(p: Principal, s: string, i: string, reason = 'Read entity') {
-    return this.run(p, s, 'kb.entity.read', reason, 'read', ['entity', 'claim', 'link'], async (t) => {
+    return this.run(p, s, 'kb.entity.read', reason, 'read', ['entity', 'claim', 'link', 'directive'], async (t) => {
       const candidates = entityCandidates(t.all('entity'), i);
       const entity = candidates[0]?.entity;
       if (!entity) return null;
       t.subjects.entityId = entity.id;
       return {
         entity, candidates, ambiguous: candidates.length > 1,
-        claims: t.all('claim').filter((c) => matchesClaim(c, { entityId: entity.id })),
+        ...entityKnowledge(entity, t.all('claim'), t.all('directive'), directiveTargets(t)),
         links: t.all('link').filter((l) => !isSuperseded(l) && [l.fromEntityId, l.toEntityId].includes(entity.id)),
       };
     });
@@ -599,13 +601,13 @@ export class AzureSpaceStore implements SpaceStore {
           t.row('entity', targetId) ? 'entity' : t.row('claim', targetId) ? 'claim' : 'source',
           targetId,
         );
-        const directive = proposedDirective(t.head, p, x, id(), t.now);
+        const directive = proposedDirective(t.head, p, x, id(), t.now, directiveTargets(t));
         await reserve();
         t.put('directive', directive.id, directive);
         const reviewId = review(t, {
           kind: 'directive',
           subjectIds: [directive.id, targetId],
-          sourceIds: [],
+          sourceIds: directive.targetSourceIds ?? [],
           question: 'Accept this directive?',
           detail: summary,
           options: [
@@ -632,7 +634,7 @@ export class AzureSpaceStore implements SpaceStore {
       'review.resolve',
       x.why,
       scope,
-      ['review', 'source', 'directive', 'claim', 'work'],
+      ['review', 'source', 'directive', 'claim', 'entity', 'work'],
       async (t, scoped) => resolveOpenReview(t, scoped, x, reviewHandlers, reserve),
     );
   }
@@ -675,7 +677,7 @@ export class AzureSpaceStore implements SpaceStore {
     if (x.result.extractedText) x = structuredClone(x);
     const reserve = this.budget(p, x.result.followUpWork?.length ?? 0);
     let tx!: Tx;
-    const result = await this.run(p, x.spaceId, 'queue.commit', x.why, 'queue_work', ['work', ...knowledge], async (t) => {
+    const result = await this.run(p, x.spaceId, 'queue.commit', x.why, 'queue_work', ['work', 'directive', ...knowledge], async (t) => {
       tx = t;
       t.subjects.workItemId = x.workItemId;
       check(x.idempotencyKey, 'Missing idempotency key');

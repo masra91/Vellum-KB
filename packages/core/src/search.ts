@@ -88,7 +88,10 @@ export function* readFts(
   const current = request.limit === undefined || !kinds.includes('claim') || metadata && table === 'docs' ? ''
     : table === 'docs' ? "AND NOT (kind = 'claim' AND json_extract(metadata, '$.reviewState') = 'superseded')"
       : `AND NOT (kind = 'claim' AND EXISTS (SELECT 1 FROM claims WHERE claims.id = fts_bodies.id AND
-          (json_extract(data, '$.reviewState') = 'superseded' OR json_extract(data, '$.supersededAt') IS NOT NULL)))`;
+          (json_extract(data, '$.reviewState') = 'superseded'
+            OR COALESCE(json_extract(data, '$.supersededAt'), '') <> ''
+            OR COALESCE(json_extract(data, '$.supersededByWorkItemId'), '') <> ''
+            OR COALESCE(json_extract(data, '$.supersededByDirectiveId'), '') <> '')))`;
   const excerpt = expression ? `snippet(${table},3,'[',']',' … ',24)` : 'body';
   const defer = request.deferSnippets && expression && kinds.includes('source') && !sourceIds && !checkTerms.length;
   const snippet = `substr(${excerpt},1,1600) AS snippet`;
