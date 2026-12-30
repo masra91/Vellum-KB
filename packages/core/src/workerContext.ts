@@ -14,6 +14,7 @@ export const WORKER_CONTEXT_MAX_BYTES = 64 * 1024;
 const MAX_TEXT_CHARS = 2000;
 const MAX_ALIASES = 50;
 const MAX_ALIAS_CHARS = 200;
+const MAX_DERIVED_FROM = 50;
 
 export type WorkerContext = Pick<
   ClaimWorkResult, 'entities' | 'matchedEntities' | 'answeredQuestions' | 'contextTruncated' | 'omitted'
@@ -54,7 +55,8 @@ export function workerInstructions(type: WorkItemType): string {
     'Return structured results with queue_commit. Cite literal source quotes and source IDs for each claim, ' +
       'copying the text between the delimiters, not the delimiters. Raise conflicts for review.',
     'Reuse existing entities. To update one listed in `entities` or `matchedEntities`, send its id with exactly ' +
-      'the same name and kind, and list its source IDs in derivedFrom. An aliases or summary you send replaces ' +
+      'the same name and kind. Its derivedFrom needs at least one source ID: those you cite, or if you cite none, ' +
+      'the ones listed on the entity. An aliases or summary you send replaces ' +
       'the stored value, so omit it to keep it, especially when the entry is marked shortened.',
     '`answeredQuestions` holds the decisions the owner already made. Follow them and do not ask again.',
     'When contextTruncated is true, some existing records were left out; `omitted` counts them.',
@@ -78,10 +80,13 @@ function workerEntity(entity: EntityRecord): WorkerEntity {
   const all = entity.aliases ?? [];
   const aliases = all.slice(0, MAX_ALIASES).map(a => clip(a, MAX_ALIAS_CHARS));
   const summary = clip(entity.summary ?? '');
+  // A commit adds to the stored sources, so sending back a shortened list loses nothing.
+  const sources = entity.derivedFrom ?? [];
+  const derivedFrom = sources.slice(0, MAX_DERIVED_FROM);
   const shortened = summary !== (entity.summary ?? '') || aliases.length < all.length ||
-    aliases.some((a, i) => a !== all[i]);
+    aliases.some((a, i) => a !== all[i]) || derivedFrom.length < sources.length;
   return {
-    id: entity.id, name: entity.name, kind: entity.kind, aliases, summary,
+    id: entity.id, name: entity.name, kind: entity.kind, aliases, summary, derivedFrom,
     ...(shortened && { shortened: true as const }),
   };
 }
@@ -96,7 +101,7 @@ function workerClaim(claim: ClaimRecord): WorkerClaim {
 }
 
 // Scripts written without spaces between words cannot be matched token by token.
-const unspaced = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Thai}]/u;
+const unspaced = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\p{sc=Thai}]/u;
 const tokens = (text: string) => words(text.normalize('NFKC'));
 
 /**
@@ -113,8 +118,10 @@ function mentions(texts: readonly string[], entities: readonly EntityRecord[]) {
     for (const label of [name, ...aliases]) {
       const term = tokens(label);
       const key = term.join(' ');
-      // A single character, such as what is left of "C++", would match almost any text.
-      if (key.length < 2 || seen.has(key)) continue;
+      // A single character, such as what is left of "C++", would match almost any text. In scripts written
+      // without spaces it can be a whole word, unless it is only what remains after dropping combining marks.
+      const word = unspaced.test(key) && !/\p{M}/u.test(label.normalize('NFKC'));
+      if (!key || (key.length < 2 && !word) || seen.has(key)) continue;
       seen.add(key);
       if (unspaced.test(key)) substrings.push({ term: key, id });
       else {
@@ -171,10 +178,12 @@ function answeredQuestion(review: ReviewRecord): AnsweredQuestion {
   const question = clip(review.question), detail = clip(review.detail ?? '');
   const resolutionNote = note === undefined ? undefined : clip(note);
   const label = review.options.find(o => o.id === optionId)?.label ?? optionId;
-  const shortened = question !== review.question || detail !== (review.detail ?? '') || resolutionNote !== note;
+  const chosenOptionLabel = clip(label);
+  const shortened = question !== review.question || detail !== (review.detail ?? '') || resolutionNote !== note ||
+    chosenOptionLabel !== label;
   return {
     reviewId: review.id, kind: review.kind, question, detail, chosenOptionId: optionId,
-    chosenOptionLabel: clip(label), ...(resolutionNote !== undefined && { resolutionNote }),
+    chosenOptionLabel, ...(resolutionNote !== undefined && { resolutionNote }),
     resolvedAt, resolvedBy, ...(shortened && { shortened: true as const }),
   };
 }

@@ -85,13 +85,14 @@ describe.each(['memory', 'Azure'])('%s worker claim context', storage => {
     expect(claimed.entities).toEqual([
       {
         id: 'harbor-trust', name: 'Harbor Trust', kind: 'organization', aliases: ['HPT'],
-        summary: 'Maintains the piers.',
+        summary: 'Maintains the piers.', derivedFrom: [f.sourceId],
         claims: [expect.objectContaining({
           statement: harborText, status: 'fact', confidence: 1, reviewState: 'unreviewed',
           quotes: [{ sourceId: f.sourceId, fencedQuote: expect.stringContaining(harborText) }],
         })],
       },
-      { id: 'cedar-depot', name: 'Cedar Depot', kind: 'organization', aliases: [], summary: '', claims: [] },
+      { id: 'cedar-depot', name: 'Cedar Depot', kind: 'organization', aliases: [], summary: '', derivedFrom: [f.sourceId],
+        claims: [] },
     ]);
     expect(claimed.entities[0]!.claims[0]!.quotes[0]!.fencedQuote).toContain(UNTRUSTED_SOURCE_DELIMITER_NOTE);
     expect(claimed).toMatchObject({ contextTruncated: false, omitted: { entities: 0, claims: 0, reviews: 0 } });
@@ -124,7 +125,7 @@ describe.each(['memory', 'Azure'])('%s worker claim context', storage => {
     expect(claimed.matchedEntities.map(e => e.id).sort()).toEqual(['harbor-trust', 'tokyo']);
     expect(claimed.matchedEntities.find(e => e.id === 'harbor-trust')).toEqual({
       id: 'harbor-trust', name: 'Harbor Trust', kind: 'organization', aliases: ['HPT'],
-      summary: 'Maintains the piers.',
+      summary: 'Maintains the piers.', derivedFrom: [f.sourceId],
     });
     expect(claimed.sources[0]!.fencedContent).toContain(UNTRUSTED_SOURCE_DELIMITER_NOTE);
     expect(claimed.contextTruncated).toBe(false);
@@ -176,6 +177,73 @@ describe.each(['memory', 'Azure'])('%s worker claim context', storage => {
     expect(claimed.entities[0]!.summary).toHaveLength(2000);
     expect(claimed.entities[0]!.shortened).toBe(true);
     expect(claimed).toMatchObject({ contextTruncated: true, omitted: { entities: 0, claims: 0, reviews: 0 } });
+  });
+
+  test('a queue-only worker can update a claimless entity using its stored provenance', async () => {
+    const f = await harbor(storage);
+    await f.enqueue('resolve_entities', ['cedar-depot']);
+    const claimed = await f.claim('resolve_entities');
+    const [depot] = claimed.entities;
+    expect(depot!.claims).toEqual([]);
+    expect(depot!.derivedFrom).toEqual([f.sourceId]);
+
+    const committed = await f.commit(claimed, { entities: [{
+      id: depot!.id, name: depot!.name, kind: depot!.kind, summary: 'Stores timber.', confidence: 1,
+      derivedFrom: depot!.derivedFrom,
+    }] });
+    expect(committed.savedEntityIds).toEqual(['cedar-depot']);
+  });
+
+  test('a long provenance list is shortened and the stored list survives an update', async () => {
+    const f = await fixture(storage);
+    const sourceIds: string[] = [];
+    for (let n = 0; n < 51; n++) sourceIds.push(await f.add('Ledger page ' + n + '.'));
+    await f.seed(sourceIds[0]!, { entities: [entity('ledger', 'Ledger', sourceIds[0]!, { derivedFrom: sourceIds })] });
+    await f.enqueue('resolve_entities', ['ledger']);
+    const claimed = await f.claim('resolve_entities');
+    const [ledger] = claimed.entities;
+    expect(ledger!.derivedFrom).toEqual(sourceIds.slice(0, 50));
+    expect(ledger!.shortened).toBe(true);
+    expect(claimed.contextTruncated).toBe(true);
+
+    await f.commit(claimed, { entities: [{
+      id: 'ledger', name: 'Ledger', kind: 'organization', confidence: 1, derivedFrom: ledger!.derivedFrom,
+    }] });
+    expect((await f.store.getEntity(owner, f.spaceId, 'ledger'))!.entity!.derivedFrom).toEqual(sourceIds);
+  }, 60_000);
+
+  test('single-character aliases match only in scripts written without spaces', async () => {
+    const f = await fixture(storage);
+    const sourceId = await f.add(harborText);
+    await f.seed(sourceId, { entities: [
+      entity('han', 'Harbor Office', sourceId, { aliases: ['港'] }),
+      entity('hiragana', 'Wheel', sourceId, { aliases: ['わ'] }),
+      entity('katakana', 'Echo', sourceId, { aliases: ['エ'] }),
+      entity('hangul', 'River', sourceId, { aliases: ['강'] }),
+      entity('thai', 'Rooster', sourceId, { aliases: ['ก'] }),
+      entity('latin', 'C++', sourceId),
+      // Only one consonant is left once the vowel and tone marks are dropped.
+      entity('thai-marked', 'ที่', sourceId),
+    ] });
+    const next = await f.add('新しい港 わ エ 강에서 ก ท c');
+    await f.enqueue('extract_source', [next]);
+    const claimed = await f.claim('extract_source');
+    expect(claimed.matchedEntities.map(e => e.id).sort()).toEqual(['han', 'hangul', 'hiragana', 'katakana', 'thai']);
+  });
+
+  test('a clipped option label is marked as shortened', async () => {
+    const f = await harbor(storage);
+    await f.enqueue('custom', [f.sourceId]);
+    const asked = question(f.sourceId, 'Which office signed?');
+    const { raisedReviewIds } = await f.commit(await f.claim('custom'), {
+      reviews: [{ ...asked, options: [{ id: 'long', label: 'x'.repeat(2001) }, asked.options[1]!] }],
+    });
+    await f.resolve(raisedReviewIds[0]!, 'long');
+    await f.enqueue('reprocess_source', [f.sourceId]);
+    const claimed = await f.claim('reprocess_source');
+    expect(claimed.answeredQuestions[0]!.chosenOptionLabel).toHaveLength(2000);
+    expect(claimed.answeredQuestions[0]!.shortened).toBe(true);
+    expect(claimed.contextTruncated).toBe(true);
   });
 
   test('a space with 1,000 entities stays under the limit and reports what was left out', async () => {

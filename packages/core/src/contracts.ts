@@ -485,7 +485,9 @@ export interface WorkerEntity {
   kind: string;
   aliases: string[];
   summary: string;
-  /** Set when the summary or alias list was shortened to fit. Do not write a shortened value back. */
+  /** IDs of the sources the stored entity came from. A commit adds to the stored list. */
+  derivedFrom: string[];
+  /** Set when the summary, alias list or source list was shortened to fit. Do not write a shortened value back. */
   shortened?: true;
 }
 
@@ -514,7 +516,7 @@ export interface AnsweredQuestion {
   resolutionNote?: string;
   resolvedAt: string;
   resolvedBy: PrincipalId;
-  /** Set when the question, detail or note was shortened to fit. */
+  /** Set when the question, detail, chosen option label or note was shortened to fit. */
   shortened?: true;
 }
 
