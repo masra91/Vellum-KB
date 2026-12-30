@@ -25,6 +25,8 @@ const spaceToolArgs: Record<Exclude<VellumMcpToolName, 'kb_start'>, Record<strin
   queue_enqueue: { type: 'custom', inputRefs: [], why }, queue_claim: {}, queue_heartbeat: lease,
   queue_commit: { ...lease, idempotencyKey: 'x', why, result: {} },
   queue_fail: { ...lease, error: 'x', retryable: true },
+  kb_ask_question: { kind: 'clarification', question: 'What should the revised date be?', why },
+  kb_claim_question: { reviewId: 'x' },
   kb_resolve_review: { reviewId: 'x', optionId: 'x', why },
   queue_requeue_dead_letter: { workItemId: 'x', why }, audit_query: {},
 };
@@ -237,6 +239,7 @@ export function startHereScenarios(createStore: () => SpaceStore) {
   const abilities: Partial<Record<VellumMcpToolName, readonly string[]>> = {
     kb_add_source: ['companion'], kb_request_upload: ['companion'], kb_add_file_source: ['companion'],
     kb_add_directive: ['companion'], kb_resolve_review: ['companion'],
+    kb_ask_question: ['companion'], kb_claim_question: ['companion'],
     queue_enqueue: ['worker'], queue_claim: ['worker'], queue_heartbeat: ['worker'],
     queue_commit: ['worker'], queue_fail: ['worker'],
     queue_requeue_dead_letter: [], audit_query: [],
@@ -246,7 +249,7 @@ export function startHereScenarios(createStore: () => SpaceStore) {
       abilities[name].some(required => role === required || role === 'worker+companion')));
 
   test.each([
-    ['none', 1], ['read', 12], ['worker', 17], ['companion', 17], ['worker+companion', 22], ['admin', 24],
+    ['none', 1], ['read', 12], ['worker', 17], ['companion', 19], ['worker+companion', 24], ['admin', 26],
   ] as const)('lists and authorizes the %s catalog with %i tools', async (permission, count) => {
     const { agent, connect } = await world();
     const spaceId = 'field-notes';
@@ -345,12 +348,12 @@ export function startHereScenarios(createStore: () => SpaceStore) {
     }
   });
 
-  test('lists 24 described tools, none of which requires spaceId', async () => {
+  test('lists 26 described tools, none of which requires spaceId', async () => {
     const { agent, connect } = await world();
     const { client } = await connect(agent({ 'field-notes': 'admin' }));
     const { tools } = await client.listTools();
     expect(tools.map(tool => tool.name)).toEqual([...VELLUM_MCP_TOOL_NAMES]);
-    expect(tools).toHaveLength(24);
+    expect(tools).toHaveLength(26);
     for (const tool of tools) {
       expectDescribedSchema(tool.inputSchema, tool.name);
       expect(tool.inputSchema.additionalProperties, tool.name).toBe(false);

@@ -32,8 +32,8 @@ const TOOL_ROLES = [
   { capability: 'any', name: 'All connections', detail: 'Shows the spaces you can reach and your role in each.' },
   { capability: 'read', name: 'Read only', detail: 'Available with every space grant.' },
   { capability: 'worker', name: 'Worker', detail: 'Process jobs and enqueue work.' },
-  { capability: 'companion', name: 'Companion', detail: 'Add sources, suggest changes and answer review questions.' },
-  { capability: 'owner', name: 'Owner only', detail: 'Approve or reject sources and directives with kb_resolve_review. Existing Admin (legacy) grants retain these capabilities.' },
+  { capability: 'companion', name: 'Companion', detail: 'Add sources, suggest changes, and ask, claim or answer questions.' },
+  { capability: 'owner', name: 'Owner only', detail: 'Dismiss questions and decide source approvals, directives and claim restores with kb_resolve_review. Existing Admin (legacy) grants retain these capabilities.' },
 ].map((group) => ({
   ...group,
   tools: TOOLS.filter(([, capability]) => capability === group.capability).map(([tool]) => tool),

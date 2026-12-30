@@ -83,3 +83,16 @@ Feature: Directives, reviews and contradictions
       | Azure   | agent   |
       | memory  | viewer  |
       | Azure   | viewer  |
+
+  Scenario Outline: An owner dismisses a question a companion has claimed
+    Given a private library backed by <storage>
+    When a companion asks a standalone question and claims it
+    Then a second companion cannot see or claim that open question
+    When the owner dismisses the claimed question in the Viewer
+    Then the question is dismissed with the owner's rationale and no answer source
+    And a repeat question resurfaces only with confirmed new evidence
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |

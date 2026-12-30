@@ -58,6 +58,8 @@ const AuditActionValues = [
   'kb.source.file_ref',
   'kb.source.extract_text',
   'kb.directive.add',
+  'review.ask',
+  'review.claim',
   'review.resolve',
   'queue.enqueue',
   'queue.claim',
@@ -126,11 +128,11 @@ export const UpdateConnectionBodySchema = z.object({
 }).strict();
 export const RevokeConnectionBodySchema = z.object({ why: ConnectionReasonSchema }).strict();
 export const reviewFields = {
-  optionId: nonBlank('Use the ID of the selected option from the review item. Required for source_approval and directive reviews. For other reviews give this, answerText, or both.').optional(),
+  optionId: nonBlank('Use the ID of an offered option. Approval and directive reviews require it. For questions give this, answerText, or both. Owners can use dismiss without answerText.').optional(),
   // No trim here: the owner's words are saved exactly as given.
   answerText: z.string().max(MAX_ANSWER_CHARS)
     .refine(value => value.trim() !== '', { message: 'Provide a non-blank answer.' }).optional()
-    .describe('Give the owner’s answer to a question in their exact words, up to 10,000 characters. Do not reword or summarize it. It is saved as an accepted source that can be searched and cited. Not accepted for source_approval or directive reviews.'),
+    .describe('Give the owner’s answer to a question in their exact words, up to 10,000 characters. It is saved as an accepted source that can be searched and cited. Use optionId alone for a fixed decision or dismissal.'),
   note: z.string().optional().describe('Add a comment on the decision. It is not saved as a source, so put the owner’s answer in answerText.'),
   why: whySchema(),
 };

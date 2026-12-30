@@ -6,7 +6,7 @@ Feature: MCP and HTTP contracts
 
   Scenario: A legacy admin agent discovers the complete capability catalog
     When the agent requests the MCP tool catalog
-    Then exactly the 24 advertised library capabilities are available
+    Then exactly the 26 advertised library capabilities are available
 
   Scenario: A read-only agent takes stock of a library without search words
     Given the library holds several sources
@@ -21,6 +21,11 @@ Feature: MCP and HTTP contracts
     When the agent requests its tool list
     Then the list contains both role sets and omits owner-only capabilities
     And each role can be used only in the library that granted it
+
+  Scenario: A standalone question can be asked and claimed in a companion library
+    Given an agent has the worker role in one library and the companion role in another
+    When the agent asks and claims a question through MCP
+    Then both operations succeed only in the companion library
 
   Scenario: A connected agent uses a granted space ID in uppercase
     When the agent searches the granted space using its stored ID and again using uppercase

@@ -154,14 +154,13 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../../specs/behavi
       }
     });
     bind('the agent requests the MCP tool catalog', async w => {
-      w.response = await w.lab.request('alpha', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+      await connectAgent(w, { ...principals.alpha, spacePermissions: { [spaceId]: 'admin' } });
+      w.toolCatalog = (await w.agent!.listTools()).tools;
     });
-    bind('exactly the 24 advertised library capabilities are available', async w => {
-      expect(w.response!.status).toBe(200);
-      const { result } = await w.response!.json() as { result: ListToolsResult };
-      expect(result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual([...VELLUM_MCP_TOOL_NAMES].sort());
-      expect(result.tools).toHaveLength(24);
-      for (const tool of result.tools) expect(tool.inputSchema.additionalProperties, tool.name).toBe(false);
+    bind('exactly the 26 advertised library capabilities are available', w => {
+      expect(w.toolCatalog.map(tool => tool.name)).toEqual([...VELLUM_MCP_TOOL_NAMES]);
+      expect(w.toolCatalog).toHaveLength(26);
+      for (const tool of w.toolCatalog) expect(tool.inputSchema.additionalProperties, tool.name).toBe(false);
     });
     bind('the library holds several sources', async w => {
       for (const marker of ['one', 'two', 'three']) await seedSurvey(w.lab.store, principals.alpha, marker);
@@ -209,6 +208,22 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../../specs/behavi
       expect((await claim(otherSpace)).data.code).toBe('FORBIDDEN_SCOPE');
       expect((await add(spaceId)).data.code).toBe('FORBIDDEN_SCOPE');
       expect((await add(otherSpace)).data.source.spaceId).toBe(otherSpace);
+    });
+    bind('the agent asks and claims a question through MCP', async w => {
+      const question = { kind: 'explore_suggestion', question: 'Should we survey the western shore?', why };
+      const ask = (spaceId: string) => agentCall(w, 'kb_ask_question', { ...question, spaceId });
+      await ask(spaceId);
+      const { data } = await ask(otherSpace);
+      const claim = (spaceId: string) => agentCall(w, 'kb_claim_question', { spaceId, reviewId: data.review.id });
+      await claim(spaceId);
+      await claim(otherSpace);
+    });
+    bind('both operations succeed only in the companion library', async w => {
+      const [deniedAsk, asked, deniedClaim, claimed] = w.toolReplies.map(reply => reply.data);
+      expect(deniedAsk.code).toBe('FORBIDDEN_SCOPE');
+      expect(asked).toMatchObject({ status: 'created', review: { kind: 'explore_suggestion', spaceId: otherSpace } });
+      expect(deniedClaim.code).toBe('FORBIDDEN_SCOPE');
+      expect(claimed).toMatchObject({ review: { id: asked.review.id, claimedByConnectionId: principals.alpha.connectionId } });
     });
     bind('an agent has just connected with access to one space', async w => {
       await seedSurvey(w.lab.store, principals.alpha, 'case-study');

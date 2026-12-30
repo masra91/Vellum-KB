@@ -77,7 +77,7 @@ describe('ConnectView', () => {
     for (const tool of Object.keys(MCP_TOOL_PERMISSIONS)) {
       expect(html).toContain(`<code>${tool}</code>`);
     }
-    expect(html).toContain('24 MCP tools');
+    expect(html).toContain('26 MCP tools');
     expect(html).toContain('OAuth additions wait for your approval');
     expect(html).toContain('Existing Admin (legacy) grants retain these capabilities.');
   });

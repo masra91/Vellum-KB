@@ -29,7 +29,7 @@ import type {
 import {
   ConnectionError, connectionReason, newConnectionRecord, updatedConnection,
 } from '../../../core/src/connections.js';
-import { answerExtraction, answerSource, repeatsAnswer, validateResolution } from '../../../core/src/reviewAnswer.js';
+import { answerExtraction, answerSource, repeatsAnswer, takesAnswer, validateResolution } from '../../../core/src/reviewAnswer.js';
 import { newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError } from '../../../core/src/spaceCreation.js';
 import { webSourceMetadata } from '../../../core/src/webSource.js';
 import { claimCounts } from '../lib/records';
@@ -1676,12 +1676,16 @@ export function createSyntheticStore() {
         });
         return { review: { ...target }, auditEntryId, idempotentReplay: true };
       }
-      if (payload.optionId !== undefined && !target.options.some((o) => o.id === payload.optionId)) {
+      const dismiss = payload.optionId === 'dismiss';
+      if (payload.optionId !== undefined && !(dismiss && takesAnswer(target.kind)) &&
+          !target.options.some(option => option.id === payload.optionId))
         throw new Error('Unknown review option');
-      }
       validateResolution(target, payload);
       const now = new Date().toISOString();
-      target.status = 'resolved';
+      target.status = dismiss ? 'dismissed' : 'resolved';
+      delete target.claimedByPrincipalId;
+      delete target.claimedByConnectionId;
+      delete target.claimExpiresAt;
       target.resolution = {
         optionId: payload.optionId,
         note: payload.note?.trim() || undefined,
@@ -1713,7 +1717,7 @@ export function createSyntheticStore() {
           wrk.status = payload.optionId === 'block-source' ? 'cancelled' : 'queued';
           wrk.updatedAt = now;
         }
-      } else if ((target.kind === 'contradiction' && payload.optionId && payload.optionId !== 'keep-disputed') ||
+      } else if ((target.kind === 'contradiction' && payload.optionId && !dismiss && payload.optionId !== 'keep-disputed') ||
                  (target.kind === 'directive' && payload.optionId === 'accept-both')) {
         for (const c of ds.claims) {
           if (target.subjectIds.includes(c.id)) {

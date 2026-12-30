@@ -24,6 +24,17 @@ describe('Review Queue controls', () => {
   it.each(['source_approval', 'directive'] as const)('keeps a %s a choice between its options', kind => {
     const html = only(kind);
     expect(html).not.toContain('answer-rev');
+    expect(html).not.toContain('>Dismiss</button>');
     expect(html.match(/aria-pressed="true"/g)).toHaveLength(1);
+  });
+
+  it('lets the owner answer or dismiss a question with an active companion claim', () => {
+    const html = render([{
+      ...open[0]!, kind: 'missing_info', options: [], claimedByConnectionId: 'companion',
+      claimedByPrincipalId: 'member', claimExpiresAt: '2099-01-01T00:00:00.000Z',
+    }]);
+    expect(html).toContain('>Dismiss</button>');
+    expect(html).toContain('Your answer, in your own words');
+    expect(html).not.toContain('disabled=');
   });
 });

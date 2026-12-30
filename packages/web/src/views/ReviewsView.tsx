@@ -46,9 +46,10 @@ export const ReviewsView = React.memo(function ReviewsView({
 
   async function handleResolve({ id, kind }: ReviewRecord, optionId: string) {
     const draft = drafts[id];
-    const why = draft?.why?.trim();
+    const dismissal = optionId === 'dismiss';
+    const why = draft?.why?.trim() || (dismissal ? 'Owner dismissed this question in the Viewer.' : undefined);
     // Sent exactly as typed. The server saves it word for word.
-    const answerText = takesAnswer(kind) && draft?.answer?.trim() ? draft.answer : undefined;
+    const answerText = !dismissal && takesAnswer(kind) && draft?.answer?.trim() ? draft.answer : undefined;
     if (!optionId && !answerText) {
       update(id, { error: takesAnswer(kind) ? 'Please write an answer, choose an option, or do both.' : 'Please choose an option.' });
       return;
@@ -62,10 +63,10 @@ export const ReviewsView = React.memo(function ReviewsView({
     update(id, { error: '' });
     try {
       const res = await vellumClient.resolveReview(spaceId, id, {
-        optionId: optionId || undefined, answerText, note: draft.note?.trim() || undefined, why,
+        optionId: optionId || undefined, answerText, note: draft?.note?.trim() || undefined, why,
       });
       update(id, { answer: '', why: '', note: '' });
-      onSuccess(`Decision recorded & logged to Audit Explorer (${res.auditEntryId}).`);
+      onSuccess(`${dismissal ? 'Question dismissed' : 'Decision recorded'} & logged to Audit Explorer (${res.auditEntryId}).`);
     } catch (err) {
       const msg = errorMessage(err, 'Unable to resolve review.');
       // Preserve user draft rationale & note on error
@@ -112,7 +113,9 @@ export const ReviewsView = React.memo(function ReviewsView({
                     {rev.status === 'open' ? (
                       <span className="pill pill--ember decision-pulse">Needs your decision</span>
                     ) : (
-                      <span className="pill pill--sprout">Resolved</span>
+                      <span className={`pill ${rev.status === 'dismissed' ? 'pill--stone' : 'pill--sprout'}`}>
+                        {rev.status === 'dismissed' ? 'Dismissed' : 'Resolved'}
+                      </span>
                     )}
                     <ReviewKindPill kind={rev.kind} />
                     <span className="pill pill--mono pill--stone">{rev.id}</span>
@@ -141,7 +144,7 @@ export const ReviewsView = React.memo(function ReviewsView({
                 {rev.status === 'open' ? (
                   <>
                     <div className="review-options" role="group" aria-label={`Decision options for ${rev.id}`}>
-                      {rev.options.map((opt) => (
+                      {rev.options.filter(opt => !question || opt.id !== 'dismiss').map((opt) => (
                         <button
                           key={opt.id}
                           type="button"
@@ -193,6 +196,8 @@ export const ReviewsView = React.memo(function ReviewsView({
                     {draft?.error && <ErrorBanner>{draft.error}</ErrorBanner>}
 
                     <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+                      {question && <button type="button" className="btn" disabled={busyId === rev.id}
+                        onClick={() => void handleResolve(rev, 'dismiss')}>Dismiss</button>}
                       <button
                         type="button"
                         className="btn btn--ember"
@@ -211,7 +216,7 @@ export const ReviewsView = React.memo(function ReviewsView({
                     >
                       <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8 }}>
                         <span className="pill pill--viridian">
-                          {rev.resolution.optionId === undefined ? 'Answered in words' : <>
+                          {rev.status === 'dismissed' ? 'Closed by owner' : rev.resolution.optionId === undefined ? 'Answered in words' : <>
                             Chosen:{' '}
                             {rev.options.find((o) => o.id === rev.resolution?.optionId)?.label ??
                               rev.resolution.optionId}

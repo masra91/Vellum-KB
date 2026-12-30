@@ -291,8 +291,8 @@ describe('transfer and agent OCR through real HTTP, MCP, FTS and store', () => {
 });
 
 describe('file transport boundaries', () => {
-  it('lists the 24 additive tools and limits inline base64 on decoded bytes, including padding', async ({ lab }) => {
-    expect(new Set(VELLUM_MCP_TOOL_NAMES).size).toBe(24);
+  it('lists the 26 tools and limits inline base64 on decoded bytes, including padding', async ({ lab }) => {
+    expect(new Set(VELLUM_MCP_TOOL_NAMES).size).toBe(26);
     const encoded = (size: number) => Buffer.alloc(size, 65).toString('base64');
     const atCap = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', {
       ...file,
