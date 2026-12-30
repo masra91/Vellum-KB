@@ -1,4 +1,4 @@
-import { hasScope } from '@vellum/core';
+import { hasScope, spaceMemberAllowsScope } from '@vellum/core';
 import type { ConnectionScope, PrincipalContext, SpaceRecord } from '@vellum/core/contracts';
 import { check } from './storage.js';
 
@@ -20,14 +20,5 @@ export function authorize(head: SpaceRecord, p: PrincipalContext, scope: Connect
         (scope === 'queue_read' && p.scopes.includes('queue_work'))),
     'Access denied',
   );
-  const grants = {
-    reader: ['read', 'read_sources', 'queue_read'],
-    editor: ['read', 'read_sources', 'queue_read', 'suggest', 'add_source'],
-    worker: ['read', 'read_sources', 'queue_read', 'queue_work'],
-    owner: null,
-  };
-  check(
-    Object.hasOwn(grants, m.role) && (m.role === 'owner' || grants[m.role]?.includes(scope)),
-    'Access denied',
-  );
+  check(spaceMemberAllowsScope(m.role, scope), 'Access denied');
 }

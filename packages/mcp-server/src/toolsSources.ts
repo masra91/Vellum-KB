@@ -2,14 +2,19 @@ import {
   ALLOWED_FILE_MIMES,
   MAX_MCP_INLINE_FILE_BYTES,
   describeFileUpload,
+  isAgentPrincipal,
+  requireWebMetadata,
   sourceTiming,
   validateFileUpload,
+  webSourceMetadata,
   type PrincipalContext,
+  type SourceKind,
+  type WebSourceMetadata,
 } from '@vellum/core';
 import { z } from 'zod';
-import { nonBlank, sourceFields } from './validation.js';
+import { SourceKindSchema, capturedAt, nonBlank, sourceFields, webUrl } from './validation.js';
 import { rejectedUpload } from './fileUpload.js';
-import { canReadFile, filePrincipal } from './fileTokens.js';
+import { canReadFile, filePrincipal, type UploadSource } from './fileTokens.js';
 import { READ, WRITE, defineTool, nonEmpty, optionalWhy, sourceSubject, type ToolContext } from './toolShared.js';
 
 function decodeInline(content: string, maxBytes: number) {
@@ -23,6 +28,12 @@ function decodeInline(content: string, maxBytes: number) {
   return bytes;
 }
 
+// MCP callers are always agents. The stores apply the same rule to every token principal and audit the
+// rejection, so only the principals they exempt (local dev) need checking here.
+function requireAgentProvenance(principal: PrincipalContext, kind: SourceKind, input: WebSourceMetadata) {
+  if (!isAgentPrincipal(principal)) requireWebMetadata(kind, webSourceMetadata(input));
+}
+
 function fileRefAudit({ tenantId, principalId, connectionId }: PrincipalContext, spaceId: string, why: string) {
   return { tenantId, spaceId, principalId, connectionId, action: 'kb.source.file_ref' as const, why };
 }
@@ -30,11 +41,12 @@ function fileRefAudit({ tenantId, principalId, connectionId }: PrincipalContext,
 /** One upload grant, whether it was requested up front or offered for an oversized inline file. */
 async function uploadGrant(
   { store, transfers, spaceUrl, maxBytes }: ToolContext, principal: PrincipalContext, spaceId: string, why: string,
+  source?: UploadSource,
 ) {
   if (!store.addFileSource) throw new Error('File uploads not supported by this store');
   const target = { kind: 'upload', spaceId } as const;
   const p = await filePrincipal(store, principal, target);
-  const { token: uploadToken, expiresAt } = transfers.issue(p, target);
+  const { token: uploadToken, expiresAt } = transfers.issue(p, target, source);
   await store.appendAudit({
     ...fileRefAudit(p, spaceId, why),
     subjectIds: {},
@@ -87,7 +99,12 @@ async function addFile(args: AddArgs, context: ToolContext) {
       throw new Error('Invalid file: contentBase64 is required up to ' + inlineLimitBytes + ' bytes');
     // Refuse an impossible effective range before handing out a link.
     sourceTiming({ effectiveAt: input.effectiveAt, effectiveUntil: input.effectiveUntil }, () => undefined);
-    file = { ...described, bytes: size > inlineLimitBytes ? undefined : bytes };
+    const inline = size <= inlineLimitBytes;
+    const web = webSourceMetadata(input), kind = input.kind ?? 'document';
+    // The store applies the article and clip rule to an inline file. A link is issued without the store.
+    if (inline) requireAgentProvenance(p, kind, input);
+    else requireWebMetadata(kind, web);
+    file = { ...described, bytes: inline ? bytes : undefined, source: { kind: input.kind, ...web } };
   } catch (error) {
     await rejectedUpload(store, p, args.spaceId, 'mcp', args.why);
     throw error;
@@ -96,7 +113,7 @@ async function addFile(args: AddArgs, context: ToolContext) {
     return store.addFileSource(p, {
       ...input, filename: originalFilename, mimeType, bytes: file.bytes, autoEnqueue: autoEnqueueExtract,
     });
-  const grant = await uploadGrant(context, p, args.spaceId, args.why);
+  const grant = await uploadGrant(context, p, args.spaceId, args.why, file.source);
   const { spaceId: _space, ...metadata } = { ...input, autoEnqueueExtract };
   return {
     uploadRequired: true,
@@ -132,6 +149,7 @@ export const sourceTools = [
       if (isFile) throw new Error('Invalid input: send content or a file, not both');
       const { title } = input;
       if (title === undefined) throw new Error('Invalid input: title is required for text');
+      requireAgentProvenance(context.principal, input.kind ?? 'note', input);
       const added = await context.store.addSource(context.principal, { ...input, title, content });
       return { ...added, ...(added.workItemId && { workItemType: 'extract_source' as const }) };
     },
@@ -140,10 +158,18 @@ export const sourceTools = [
   defineTool('kb_request_upload', ['add_source'], WRITE, {
     title: 'Request File Upload',
     description:
-      'For a file known to be large. POST raw bytes or multipart file and why to uploadUrl with X-Vellum-Upload-Token. For raw bytes send Content-Type, X-Vellum-Filename and X-Vellum-Why.',
-    fields: { why: optionalWhy() },
-    run: ({ spaceId, why }, context) =>
-      uploadGrant(context, context.principal, spaceId, why ?? 'Request scoped file upload'),
+      'For a file known to be large. POST raw bytes or multipart file and why to uploadUrl with X-Vellum-Upload-Token. For raw bytes send Content-Type, X-Vellum-Filename and X-Vellum-Why. For an article or clip, pass kind, url and capturedAt here.',
+    fields: {
+      kind: SourceKindSchema.optional().describe('Choose the category of the file you will upload.'),
+      url: webUrl().optional(),
+      capturedAt: capturedAt().optional(),
+      why: optionalWhy(),
+    },
+    run: async ({ spaceId, kind, url, capturedAt, why }, context) => {
+      const web = webSourceMetadata({ url, capturedAt });
+      requireWebMetadata(kind ?? 'document', web);
+      return uploadGrant(context, context.principal, spaceId, why ?? 'Request scoped file upload', { kind, ...web });
+    },
   }),
 
   defineTool('kb_get_source_file_ref', ['read_sources'], READ, {

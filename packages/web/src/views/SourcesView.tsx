@@ -7,6 +7,7 @@ import { formatBytes, formatShortDate } from '../lib/format';
 import { EXTRACTION_LABELS, isFileSource } from '../lib/sourceFiles';
 import { IconPlus } from '../components/Icons';
 import { SourcePills } from '../components/Pills';
+import { WebSourceLine } from '../components/WebSource';
 
 interface SourcesViewProps {
   sources: SourceRecord[];
@@ -31,7 +32,7 @@ export const SourcesView = React.memo(function SourcesView({
       if (extraction !== 'all' && (!isFileSource(s) || s.extractionStatus !== extraction)) return false;
       if (kindFilter !== 'all' && s.kind !== kindFilter) return false;
       if (statusFilter !== 'all' && s.status !== statusFilter) return false;
-      return !q || `${s.title} ${s.preview} ${s.origin} ${s.originalFilename ?? ''} ${s.connectionId}`.toLowerCase().includes(q);
+      return !q || `${s.title} ${s.preview} ${s.origin} ${s.url ?? ''} ${s.originalFilename ?? ''} ${s.connectionId}`.toLowerCase().includes(q);
     });
   }, [newestFirst, search, kindFilter, statusFilter, extraction]);
 
@@ -79,33 +80,35 @@ export const SourcesView = React.memo(function SourcesView({
       ) : (
         <div className="sources-grid paired-grid">
           {filtered.map((src) => (
-            <button
-              key={src.id}
-              type="button"
-              className="vellum-card vellum-card--lift source-card stack"
-              onClick={() => onOpenSource(src.id)}
-            >
-              <div className="split-row wrap" style={{ gap: 6 }}>
-                <div className="tag-list" style={{ gap: 6 }}>
-                  <SourcePills source={src} showFileType />
+            <div key={src.id} className="web-record">
+              <button
+                type="button"
+                className="vellum-card vellum-card--lift source-card stack"
+                onClick={() => onOpenSource(src.id)}
+              >
+                <div className="split-row wrap" style={{ gap: 6 }}>
+                  <div className="tag-list" style={{ gap: 6 }}>
+                    <SourcePills source={src} showFileType />
+                  </div>
+                  <span className="font-mono mono-caption">
+                    {src.id}
+                  </span>
                 </div>
-                <span className="font-mono mono-caption">
-                  {src.id}
-                </span>
-              </div>
 
-              <h2 className="source-card__title">{src.title}</h2>
-              <p className="source-card__preview">{src.preview || src.originalFilename}</p>
+                <h2 className="source-card__title">{src.title}</h2>
+                <p className="source-card__preview">{src.preview || src.originalFilename}</p>
 
-              <div className="source-card__meta">
-                <span className="font-mono">{formatBytes(src.byteLength)}</span>
-                {src.pageCount != null && <span>· {src.pageCount} {src.pageCount === 1 ? 'page' : 'pages'}</span>}
-                <span>·</span>
-                <span className="font-mono">{src.connectionId}</span>
-                <span>·</span>
-                <span>{formatShortDate(src.createdAt)}</span>
-              </div>
-            </button>
+                <div className="source-card__meta">
+                  <span className="font-mono">{formatBytes(src.byteLength)}</span>
+                  {src.pageCount != null && <span>· {src.pageCount} {src.pageCount === 1 ? 'page' : 'pages'}</span>}
+                  <span>·</span>
+                  <span className="font-mono">{src.connectionId}</span>
+                  <span>·</span>
+                  <span>{formatShortDate(src.createdAt)}</span>
+                </div>
+              </button>
+              <WebSourceLine url={src.url} capturedAt={src.capturedAt} />
+            </div>
           ))}
         </div>
       )}

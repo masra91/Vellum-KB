@@ -1,4 +1,5 @@
-import { queueStats } from './storeRecords.js';
+import { createHash } from 'node:crypto';
+import { citedTextVersions, currentTextVersion, queueStats, withUploadedText } from './storeRecords.js';
 import type {
   AddFileSourceInput,
   SourceRecord,
@@ -18,10 +19,14 @@ import { sourceTiming } from './recall.js';
 import { SqliteFtsIndex } from './ftsIndex.js';
 import { sanitizeAuditEntry } from './workErrors.js';
 import { newUlid } from './ulid.js';
-import { assertText, payloadSha256, type SourceContent } from './validators.js';
+import { assertText, payloadSha256, verifyQuoteInSource, type SourceContent } from './validators.js';
 
 export type AuditInput = Omit<AuditEntry, 'id' | 'sequence' | 'ts'> & { ts?: string };
 export const now = () => new Date().toISOString();
+
+export function textSha256(text: string) {
+  return createHash('sha256').update(text).digest('hex');
+}
 
 export function auditFacts({ serverSeen, connectionId, principalId }: AuditInput) {
   return { ...serverSeen, connectionId, principalId };
@@ -53,6 +58,8 @@ export class Partition {
   private readonly journal: Journal = {};
   readonly index = new SqliteFtsIndex();
   readonly sources = new Rows<SourceContent>(this.journal);
+  /** File text that a newer version has replaced. The current text stays with its source. */
+  private readonly earlierTexts = new Rows<string>(this.journal);
   readonly replacements = new Rows<SourceRecord>(this.journal);
   readonly originals = new Rows<Uint8Array>(this.journal);
   readonly skipExtraction = new Rows<true>(this.journal);
@@ -136,6 +143,28 @@ export class Partition {
       this.replacements.set(row.source.id, row.source);
     else this.replacements.delete(row.source.id);
   }
+  /** Keep the current text readable by its version before a new one replaces it. */
+  archiveText({ source, rawContent }: SourceContent) {
+    const version = currentTextVersion(source);
+    if (version !== undefined) this.earlierTexts.set(JSON.stringify([source.id, version]), rawContent);
+  }
+  /** Defaults to the current text. Undefined when the source has no such version. */
+  textAt(sourceId: string, version?: number) {
+    const row = this.sources.get(sourceId);
+    if (!row || version === undefined || version === currentTextVersion(row.source)) return row?.rawContent;
+    return this.earlierTexts.get(JSON.stringify([sourceId, version]));
+  }
+  /** The first cited version that holds the quote, or else the first one. */
+  citedText(
+    source: SourceRecord, citation: { sourceId: string; quote?: string; textVersion?: number }, claim?: ClaimRecord,
+  ) {
+    const [first, ...others] = citedTextVersions(source, citation, claim);
+    const text = this.textAt(source.id, first);
+    if (!others.length) return text;
+    const holdsQuote = (t?: string) => t !== undefined && verifyQuoteInSource(t, citation.quote!).matched;
+    if (holdsQuote(text)) return text;
+    return others.map(version => this.textAt(source.id, version)).find(holdsQuote) ?? text;
+  }
   /** Takes ownership of the validated private byte snapshot. */
   insertFile(
     principal: PrincipalContext,
@@ -147,12 +176,12 @@ export class Partition {
     if (this.sources.has(id) || this.originals.has(id)) throw new Error('Duplicate source id');
     const extracted = extract();
     const prefix = [this.space.tenantId, this.space.spaceId, 'sources', id].map(encodeURIComponent).join('/');
-    const source = uploadedSource(principal, input, file, extracted, {
+    const source = withUploadedText(uploadedSource(principal, input, file, extracted, {
       ...sourceTiming(input, ref => this.sources.get(ref)?.source),
       ...this.key, id, createdAt, title: input.title ?? file.filename,
       authoredByAgent: input.authoredByAgent ?? input.kind === 'agent-note',
       blobRef: prefix + '/original', textBlobRef: prefix + '/text.txt', preview: extracted.text.slice(0, 240),
-    });
+    }), extracted.text, textSha256(extracted.text));
     this.originals.set(id, bytes);
     this.saveSource({ source, rawContent: extracted.text });
     return source;

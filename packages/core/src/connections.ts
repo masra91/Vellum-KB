@@ -8,16 +8,19 @@ import {
   type PermissionGrantSource,
   type PrincipalContext,
   type ReconnectConnectionInput,
+  type ReviewRecord,
   type SpacePermission,
+  type SpacePermissionSet,
+  type SpaceRole,
   type UpdateConnectionGrantsInput,
 } from './contracts.js';
 import { canCreateSpace } from './spaceCreation.js';
 import { newUlid } from './ulid.js';
 
-/** The lowest tier that may call each MCP tool. Every higher tier includes it. */
+/** The capability groups described in the MCP setup guide. */
 export const MCP_TOOL_PERMISSIONS = {
-  // Any authenticated connection may call it, even one with no space. It reports only what that connection can reach.
-  kb_start: 'read',
+  kb_start: 'any',
+  kb_browse: 'read',
   kb_search: 'read',
   kb_evidence: 'read',
   kb_get_entity: 'read',
@@ -28,27 +31,52 @@ export const MCP_TOOL_PERMISSIONS = {
   kb_check_citations: 'read',
   kb_list_reviews: 'read',
   queue_status: 'read',
-  kb_add_source: 'write',
-  kb_request_upload: 'write',
-  kb_add_directive: 'write',
-  queue_enqueue: 'write',
-  queue_claim: 'write',
-  queue_heartbeat: 'write',
-  queue_commit: 'write',
-  queue_fail: 'write',
-  kb_resolve_review: 'admin',
-  queue_requeue_dead_letter: 'admin',
-  audit_query: 'admin',
-} as const satisfies Record<string, Exclude<SpacePermission, 'none'>>;
+  kb_add_source: 'companion',
+  kb_request_upload: 'companion',
+  kb_add_directive: 'companion',
+  queue_enqueue: 'worker',
+  queue_claim: 'worker',
+  queue_heartbeat: 'worker',
+  queue_commit: 'worker',
+  queue_fail: 'worker',
+  kb_resolve_review: 'companion',
+  queue_requeue_dead_letter: 'owner',
+  audit_query: 'owner',
+} as const;
 
 const readScopes: readonly ConnectionScope[] = ['read', 'read_sources', 'queue_read'];
-const writeScopes: readonly ConnectionScope[] = [...readScopes, 'add_source', 'suggest', 'queue_work'];
-const tierScopes: Readonly<Record<SpacePermission, readonly ConnectionScope[]>> = {
+const workerScopes: readonly ConnectionScope[] = ['queue_work'];
+const companionScopes: readonly ConnectionScope[] = ['add_source', 'suggest', 'review_answer'];
+const combinedScopes = [...readScopes, ...workerScopes, ...companionScopes];
+const roleScopes: Readonly<Record<SpacePermissionSet, readonly ConnectionScope[]>> = {
   none: [],
   read: readScopes,
-  write: writeScopes,
-  admin: [...writeScopes, 'review_decide', 'queue_admin', 'audit_read', 'admin'],
+  worker: [...readScopes, ...workerScopes],
+  companion: [...readScopes, ...companionScopes],
+  'worker+companion': combinedScopes,
+  admin: [...combinedScopes, 'review_decide', 'queue_admin', 'audit_read', 'admin'],
 };
+
+const memberScopes: Readonly<Record<Exclude<SpaceRole, 'owner'>, readonly ConnectionScope[]>> = {
+  reader: readScopes,
+  editor: [...readScopes, ...companionScopes],
+  worker: [...readScopes, ...workerScopes],
+};
+
+export function spaceMemberAllowsScope(role: SpaceRole | undefined, scope: ConnectionScope): boolean {
+  return role === 'owner' || (role !== undefined && Object.hasOwn(memberScopes, role) && memberScopes[role].includes(scope));
+}
+
+export function reviewResolutionScope(kind: ReviewRecord['kind']): 'review_answer' | 'review_decide' {
+  switch (kind) {
+    case 'contradiction':
+    case 'disambiguation':
+    case 'entity_merge':
+      return 'review_answer';
+    default:
+      return 'review_decide';
+  }
+}
 
 export class ConnectionError extends Error {
   constructor(readonly status: 400 | 403 | 404 | 409, message: string) {
@@ -57,11 +85,17 @@ export class ConnectionError extends Error {
 }
 
 export function isSpacePermission(value: unknown): value is SpacePermission {
-  return SPACE_PERMISSIONS.some(tier => tier === value);
+  return SPACE_PERMISSIONS.some(permission => permission === value);
 }
 
-export function scopesForSpacePermission(tier: SpacePermission): ConnectionScope[] {
-  return isSpacePermission(tier) ? [...tierScopes[tier]] : [];
+/** Unknown values have no authority. The legacy write grant held both sets of capabilities. */
+export function canonicalSpacePermission(value: unknown): SpacePermissionSet {
+  if (!isSpacePermission(value)) return 'none';
+  return value === 'write' ? 'worker+companion' : value;
+}
+
+export function scopesForSpacePermission(permission: SpacePermission): ConnectionScope[] {
+  return [...roleScopes[canonicalSpacePermission(permission)]];
 }
 
 /** Matches the storage identifier rules. Wildcards and Object.prototype names are never grantable. */
@@ -71,21 +105,22 @@ export function isGrantableSpaceId(spaceId: unknown): spaceId is string {
 }
 
 /** Validates untrusted input and drops `none`, so absence is the only representation of no access. */
-export function normalizeSpacePermissions(input: unknown): Record<string, SpacePermission> {
+export function normalizeSpacePermissions(input: unknown): Record<string, SpacePermissionSet> {
   if (!input || typeof input !== 'object' || Array.isArray(input))
     throw new ConnectionError(400, 'Invalid space permissions');
-  const result: Record<string, SpacePermission> = Object.create(null);
-  for (const [spaceId, tier] of Object.entries(input)) {
+  const result: Record<string, SpacePermissionSet> = Object.create(null);
+  for (const [spaceId, value] of Object.entries(input)) {
     if (!isGrantableSpaceId(spaceId)) throw new ConnectionError(400, 'Invalid space in permissions');
-    if (!isSpacePermission(tier)) throw new ConnectionError(400, 'Invalid space permission');
-    if (tier !== 'none') result[spaceId] = tier;
+    if (!isSpacePermission(value)) throw new ConnectionError(400, 'Invalid space permission');
+    const permission = canonicalSpacePermission(value);
+    if (permission !== 'none') result[spaceId] = permission;
   }
   return result;
 }
 
 /**
  * One source per granted space. A missing source means the owner, who was the only grantor before
- * sources were recorded. An unknown source is refused, like an unknown tier.
+ * sources were recorded. An unknown source is refused, like an unknown permission.
  */
 export function normalizePermissionSources(
   spacePermissions: Readonly<Record<string, SpacePermission>>, input: unknown = {},
@@ -119,38 +154,41 @@ export function normalizeConnectionRecord(record: McpConnectionRecord): McpConne
 }
 
 export function allowedSpacesFromPermissions(map: Readonly<Record<string, SpacePermission>>): string[] {
-  return Object.keys(map).filter(spaceId => isSpacePermission(map[spaceId]) && map[spaceId] !== 'none').sort();
+  return Object.keys(map).filter(spaceId => canonicalSpacePermission(map[spaceId]) !== 'none').sort();
 }
 
 /** Scopes held in at least one space. Useful for display, never as authority in a given space. */
 export function unionScopesFromPermissions(map: Readonly<Record<string, SpacePermission>>): ConnectionScope[] {
-  // Tiers are cumulative, so the union is the scopes of the highest one.
-  const highest = Math.max(0, ...Object.values(map).map(tier => SPACE_PERMISSIONS.indexOf(tier)));
-  return scopesForSpacePermission(SPACE_PERMISSIONS[highest]!);
+  const scopes = new Set(Object.values(map).flatMap(scopesForSpacePermission));
+  return roleScopes.admin.filter(scope => scopes.has(scope));
 }
 
 export function effectiveSpacePermission(
   principal: Pick<PrincipalContext, 'spacePermissions' | 'allowedSpaces' | 'scopes'>, spaceId: string,
-): SpacePermission {
+): SpacePermissionSet {
   const map = principal.spacePermissions;
-  if (map !== undefined) {
-    const tier = map && Object.hasOwn(map, spaceId) ? map[spaceId] : 'none';
-    return isSpacePermission(tier) ? tier : 'none';
-  }
-  // Scope-based principals: the highest tier they hold in full.
+  if (map !== undefined) return canonicalSpacePermission(map && Object.hasOwn(map, spaceId) ? map[spaceId] : undefined);
   if (!principal.allowedSpaces.includes('*') && !principal.allowedSpaces.includes(spaceId)) return 'none';
-  return [...SPACE_PERMISSIONS].reverse()
-    .find(tier => tierScopes[tier].every(scope => principal.scopes.includes(scope))) ?? 'none';
+
+  const holds = (scopes: readonly ConnectionScope[]) => scopes.every(scope => principal.scopes.includes(scope));
+  if (!holds(readScopes)) return 'none';
+  if (holds(roleScopes.admin.filter(scope => scope !== 'review_answer'))) return 'admin';
+  const worker = holds(workerScopes);
+  const companion = holds(companionScopes) ||
+    (principal.scopes.includes('review_decide') && holds(['add_source', 'suggest']));
+  if (worker && companion) return 'worker+companion';
+  if (worker) return 'worker';
+  return companion ? 'companion' : 'read';
 }
 
-/**
- * Narrow a managed connection to its authority in one space. Without this, the union of scopes
- * would let `admin` in one space unlock scope-dependent data in a space where it may only read.
- */
+/** Narrow a managed connection to the grants for the requested space. */
 export function principalForSpace<P extends PrincipalContext>(principal: P, spaceId: string): P {
   if (principal.spacePermissions === undefined) return principal;
-  const tier = effectiveSpacePermission(principal, spaceId);
-  return { ...principal, allowedSpaces: tier === 'none' ? [] : [spaceId], scopes: scopesForSpacePermission(tier) };
+  const permission = effectiveSpacePermission(principal, spaceId);
+  const spacePermissions = permission === 'none' ? {} : { [spaceId]: permission };
+  return {
+    ...principal, spacePermissions, allowedSpaces: Object.keys(spacePermissions), scopes: scopesForSpacePermission(permission),
+  };
 }
 
 export const GLOBAL_AUDIT_SPACE = '_global';
@@ -220,6 +258,12 @@ export function updatedConnection(
   if (!isConnectionActive(record, Date.parse(now)))
     throw new ConnectionError(409, 'Connection is revoked or expired. Connect the client again.');
   const spacePermissions = normalizeSpacePermissions(input.spacePermissions);
+  for (const [spaceId, permission] of Object.entries(spacePermissions)) {
+    if (permission === 'admin' &&
+      (!Object.hasOwn(record.spacePermissions, spaceId) || record.spacePermissions[spaceId] !== 'admin')) {
+      throw new ConnectionError(400, 'Admin (legacy) can only be retained for an existing admin grant');
+    }
+  }
   return {
     ...record, updatedAt: now,
     name: input.name === undefined ? record.name : connectionName(input.name),

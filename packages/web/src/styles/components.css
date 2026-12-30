@@ -722,3 +722,21 @@ mark.search-hl {
   .selected-file .icon-btn { grid-area: 1 / 3 / 3 / 4; }
   .selected-file .pill { justify-self: start; }
 }
+
+/* Web provenance. Long addresses wrap instead of widening their card. */
+.web-source {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-width: 0;
+  font-size: 0.75rem;
+  color: var(--stone);
+}
+.web-source__link { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+a.web-source__link { color: var(--slate-ink); text-decoration: underline; }
+a.web-source__link:hover { color: var(--viridian-ink); }
+.web-record { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.web-record > button { width: 100%; flex: 1; }
+.web-record > .web-source { padding: 0 6px; }
+.source-details > .is-wide { grid-column: 1 / -1; }
+.source-details dd { min-width: 0; overflow-wrap: anywhere; }

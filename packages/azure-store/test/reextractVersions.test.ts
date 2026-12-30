@@ -1,0 +1,398 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { describe, expect, test, vi } from 'vitest';
+import { berthSpec, wiringScan } from '../../core/src/syntheticFiles.js';
+import type {
+  CommitWorkInput, EnqueueWorkInput, InMemorySpaceStore, PrincipalContext, SourceRecord, WorkItem,
+} from '@vellum/core';
+import { AzureSpaceStore } from '../src/azureSpaceStore.js';
+import { backupSpace, gcOrphanBlobs, rebuildSpaceIndex, restoreSpaceFromBackup } from '../src/maintenance.js';
+import { emulator } from './emulator.js';
+import { privateSpace } from './space.js';
+import { memoryStore } from './specs/harness.js';
+
+const clients = emulator();
+const recovery = emulator();
+const backup = emulator();
+const why = 'Read the scan again with a better model';
+const tenantId = 'tenant';
+const owner: PrincipalContext = {
+  tenantId, principalId: 'owner', connectionId: 'agent-one', displayName: 'Owner', authMethod: 'api_token',
+  scopes: ['read', 'read_sources', 'add_source', 'queue_work', 'queue_admin', 'review_decide', 'audit_read'],
+  allowedSpaces: ['*'], trustedDirectAdd: true,
+};
+const first = 'Vermilion circuit rated 43 V';
+const second = 'Vermillion circuit rated 48 V\nInspected in October';
+const third = 'Circuit rated 48 V, inspected in November';
+const image = { filename: 'scan.png', mimeType: 'image/png', bytes: wiringScan() };
+const pdf = { filename: 'berth.pdf', mimeType: 'application/pdf', bytes: berthSpec() };
+const hash = (data: string | Uint8Array) => createHash('sha256').update(data).digest('hex');
+const DAY = 86_400_000;
+
+type StoredRow = { partitionKey: string; rowKey: string; data: string; textHash?: string; textStage?: string };
+
+async function fixture(storage: string) {
+  let time = Date.now();
+  const store = storage === 'Azure' ? new AzureSpaceStore({ ...clients, now: () => time }) : memoryStore();
+  const spaceId = randomUUID();
+  await store.upsertSpace(privateSpace(owner, spaceId, 'Scans'));
+  const upload = async (file = image, autoEnqueue?: boolean) =>
+    (await store.addFileSource(owner, { ...file, spaceId, why, autoEnqueue })).source;
+  const enqueue = async (input: Partial<EnqueueWorkInput> & Pick<EnqueueWorkInput, 'type' | 'inputRefs'>) =>
+    (await store.enqueueWork(owner, { spaceId, why, ...input })).workItem;
+  const claim = async (type: WorkItem['type'] = 'extract_text') =>
+    (await store.claimWork(owner, { spaceId, capabilities: [type] }))!;
+  const submission = (w: WorkItem, result: CommitWorkInput['result']): CommitWorkInput => ({
+    spaceId, workItemId: w.id, leaseToken: w.leaseToken!, why, idempotencyKey: randomUUID(), result,
+  });
+  const commit = async (type: WorkItem['type'], result: CommitWorkInput['result']) =>
+    store.commitWork(owner, submission((await claim(type)).workItem, result));
+  const extract = async (sourceId: string, text: string, result: CommitWorkInput['result'] = {}) =>
+    commit('extract_text', { ...result, extractedText: { sourceId, text, ...result.extractedText } });
+  /** Request and commit another reading of a source which already has text. */
+  const reextract = async (sourceId: string, text: string, result?: CommitWorkInput['result']) => {
+    await enqueue({ type: 'extract_text', inputRefs: [sourceId] });
+    return extract(sourceId, text, result);
+  };
+  const circuit = (sourceId: string, quote: string, textVersion?: number): CommitWorkInput['result'] => ({
+    entities: [{ id: 'circuit', name: 'Circuit', kind: 'asset', confidence: 1, derivedFrom: [sourceId] }],
+    claims: [{
+      subjectEntityId: 'circuit', statement: 'The circuit has a rated voltage', status: 'fact', confidence: 1,
+      quotes: [{ sourceId, quote, textVersion }],
+    }],
+  });
+  const source = async (id: string) => (await store.getSource(owner, spaceId, id))!;
+  const passage = (sourceId: string, textVersion?: number, quote?: string) =>
+    store.getSourcePassage(owner, spaceId, sourceId, { textVersion, quote }, why);
+  const valid = async (citation: Parameters<typeof store.checkCitations>[2][number]) =>
+    (await store.checkCitations(owner, spaceId, [citation]))[0]!.valid;
+  const found = async (query: string) =>
+    (await store.search(owner, spaceId, query, { kinds: ['source'] })).hits.map(hit => hit.id);
+  const jobs = async (type: WorkItem['type']) =>
+    (await store.listWorkItems(owner, spaceId)).filter(w => w.type === type);
+  const original = async (id: string) => hash((await store.getSourceFile(owner, spaceId, id))!.bytes);
+  return {
+    store, spaceId, upload, enqueue, claim, submission, commit, extract, reextract, circuit, source, passage, valid,
+    found, jobs, original, tick: () => { time += 2 * DAY; },
+  };
+}
+
+/** Rewrite a stored source as it was before text versions were recorded. */
+async function makeLegacy(f: Awaited<ReturnType<typeof fixture>>, id: string) {
+  const strip = ({ extractionVersion, textVersions, ...source }: SourceRecord): SourceRecord => source;
+  if (f.store instanceof AzureSpaceStore) {
+    const row = await clients.table.getEntity<StoredRow>(tenantId + '__' + f.spaceId, 'source!' + id);
+    await clients.table.updateEntity({
+      partitionKey: row.partitionKey, rowKey: row.rowKey, data: JSON.stringify(strip(JSON.parse(row.data))),
+    }, 'Merge');
+  } else {
+    const { partitions } = f.store as unknown as {
+      partitions: Map<string, { sources: Map<string, { source: SourceRecord; rawContent: string }> }>;
+    } & InMemorySpaceStore;
+    const { sources } = partitions.get(JSON.stringify([tenantId, f.spaceId]))!;
+    const row = sources.get(id)!;
+    sources.set(id, { ...row, source: strip(row.source) });
+  }
+  const { source } = await f.source(id);
+  expect([source.extractionVersion, source.textVersions]).toEqual([undefined, undefined]);
+}
+
+describe.each(['memory', 'Azure'])('%s text versions', storage => {
+  test('a second reading replaces the searchable text and keeps the first for its citations', async () => {
+    const f = await fixture(storage);
+    const { id, originalBlobRef } = await f.upload();
+    await f.extract(id, first);
+    const { savedClaimIds: [claimId] } = await f.commit('extract_source', f.circuit(id, 'rated 43 V'));
+    expect(await f.jobs('reprocess_source')).toEqual([]);
+
+    const saved = await f.reextract(id, second);
+    expect(await f.jobs('extract_source')).toHaveLength(1);
+    expect(await f.jobs('reprocess_source')).toMatchObject([
+      { id: saved.enqueuedWorkIds[0], status: 'queued', inputRefs: [id], payload: { textVersion: 2 } },
+    ]);
+
+    const { source, rawContent } = await f.source(id);
+    const base = originalBlobRef!.replace(/original$/, '');
+    expect(rawContent).toBe(second);
+    expect(source).toMatchObject({
+      extractionStatus: 'ready', extractionVersion: 2, textBlobRef: base + 'text-v2.txt', preview: second, originalBlobRef,
+      textVersions: [
+        { version: 1, blobRef: base + 'text.txt', sha256: hash(first), method: 'agent_ocr' },
+        {
+          version: 2, blobRef: base + 'text-v2.txt', sha256: hash(second), method: 'agent_ocr', workItemId: saved.workItemId,
+          extractedByPrincipalId: owner.principalId, extractedByConnectionId: owner.connectionId,
+          extractedAt: expect.any(String),
+        },
+      ],
+    });
+
+    expect(await f.found('October')).toEqual([id]);
+    expect(await f.found('vermilion')).toEqual([]);
+    expect((await f.passage(id))!.passage).toContain(second);
+    expect((await f.passage(id, 2))!.passage).toContain(second);
+    expect((await f.passage(id, 1))!.passage).toContain(first);
+    for (const version of [0, 1.5, 3]) expect(await f.passage(id, version)).toBeNull();
+
+    const { claims: [claim] } = await f.store.listClaims(owner, f.spaceId);
+    expect(claim!.quotes).toMatchObject([{ sourceId: id, quote: 'rated 43 V', textVersion: 1 }]);
+    const quote = 'rated 43 V';
+    expect(await f.valid({ sourceId: id, quote, textVersion: 1 })).toBe(true);
+    expect(await f.valid({ sourceId: id, quote, claimId })).toBe(true);
+    expect(await f.valid({ sourceId: id, quote })).toBe(true);
+    expect(await f.valid({ sourceId: id, quote, textVersion: 2 })).toBe(false);
+    expect(await f.valid({ sourceId: id, quote, textVersion: 3 })).toBe(false);
+    expect(await f.valid({ sourceId: id, quote: 'rated 48 V' })).toBe(true);
+    expect(await f.valid({ sourceId: id, quote: 'rated 48 V', textVersion: 1 })).toBe(false);
+    expect(await f.valid({ sourceId: id, quote: 'rated 50 V' })).toBe(false);
+    expect(await f.passage(id, undefined, quote)).toMatchObject({ matched: true });
+    const evidence = await f.store.evidence(owner, f.spaceId, 'circuit rated voltage');
+    expect(evidence.claims[0]!.quotes[0]!.fencedContext).toContain(first);
+
+    expect(await f.original(id)).toBe(hash(image.bytes));
+  });
+
+  test('a PDF read from its text layer can be read again', async () => {
+    const f = await fixture(storage);
+    const uploaded = await f.upload(pdf);
+    const { id } = uploaded;
+    expect(uploaded).toMatchObject({
+      extractionMethod: 'pdf_text_layer', extractionVersion: 1,
+      textVersions: [{ version: 1, method: 'pdf_text_layer', extractedByPrincipalId: 'owner', pageCount: 2 }],
+    });
+    const before = (await f.source(id)).rawContent;
+    // Anchors are offsets into the text of their own version.
+    expect(uploaded.textVersions![0]!.pages!.map(p => before.slice(p.startOffset, p.endOffset)))
+      .toEqual(uploaded.pages!.map(p => p.text));
+    await f.commit('extract_source', f.circuit(id, '48 V control circuit'));
+    const pages = [{ page: 1, text: 'Deck load 18 kN' }, { page: 2, text: 'Zircon bollard 220 kN' }];
+    const text = pages.map(p => p.text).join('\n');
+    await f.enqueue({ type: 'extract_text', inputRefs: [id] });
+    const { workItem } = await f.claim();
+    await expect(f.store.commitWork(owner, f.submission(workItem, {
+      extractedText: { sourceId: id, text, pages: [...pages.slice(0, 1), { page: 3, text: 'Zircon' }] },
+    }))).rejects.toThrow(/page/);
+    await f.store.commitWork(owner, f.submission(workItem, { extractedText: { sourceId: id, text, pages, confidence: 0.99 } }));
+    const { source } = await f.source(id);
+    expect(source).toMatchObject({
+      extractionMethod: 'agent_ocr', extractionVersion: 2, extractionConfidence: 0.99, pages, pageCount: 2,
+      textVersions: [uploaded.textVersions![0], { version: 2, confidence: 0.99 }],
+    });
+    expect(await f.found('zircon')).toEqual([id]);
+    expect(await f.found('mooring')).toEqual([]);
+    expect((await f.passage(id, 1))!.passage).toContain('Mooring and shore power');
+    expect(await f.valid({ sourceId: id, quote: '48 V control circuit', textVersion: 1 })).toBe(true);
+    expect(await f.jobs('reprocess_source')).toHaveLength(1);
+    expect(await f.original(id)).toBe(hash(pdf.bytes));
+  });
+
+  test('a file saved before versions were recorded keeps its text as version 1', async () => {
+    const f = await fixture(storage);
+    const { id: scan } = await f.upload();
+    const firstPages = [{ page: 1, text: first }];
+    await f.extract(scan, first, { extractedText: { sourceId: scan, text: first, pages: firstPages } });
+    const { id: report, textBlobRef } = await f.upload(pdf);
+    for (const id of [scan, report]) {
+      await makeLegacy(f, id);
+      const before = (await f.source(id)).rawContent;
+      const quote = before.slice(0, 20);
+      expect((await f.passage(id, 1))!.passage).toContain(quote);
+      expect(await f.passage(id, 2)).toBeNull();
+      expect(await f.valid({ sourceId: id, quote, textVersion: 1 })).toBe(true);
+      // The better reading finds a page the first one missed.
+      const pages = [{ page: 1, text: 'Lapis' }, { page: 2, text: 'relay' }];
+      await f.reextract(id, 'Lapis relay', { extractedText: { sourceId: id, text: 'Lapis relay', pages } });
+      expect(await f.source(id)).toMatchObject({
+        rawContent: 'Lapis relay',
+        source: { extractionVersion: 2, pageCount: 2, textVersions: [{ version: 1, sha256: hash(before) }, { version: 2 }] },
+      });
+      expect((await f.passage(id, 1))!.passage).toContain(quote);
+      expect(await f.valid({ sourceId: id, quote })).toBe(true);
+    }
+    const [reportRow, scanRow] = [(await f.source(report)).source, (await f.source(scan)).source];
+    expect(reportRow.textVersions![0]).toMatchObject({ blobRef: textBlobRef, extractedByPrincipalId: 'owner' });
+    // The record never said who transcribed the scan, so the history must not guess.
+    expect(scanRow.textVersions![0]!.extractedByPrincipalId).toBeUndefined();
+    expect(scanRow.textVersions![0]!.pages).toMatchObject([{ page: 1, startOffset: 0, endOffset: first.length }]);
+  });
+
+  test('quotes are pinned to the version they were checked against', async () => {
+    const f = await fixture(storage);
+    const { id } = await f.upload();
+    await f.extract(id, first);
+    await f.enqueue({ type: 'extract_text', inputRefs: [id] });
+    const { workItem } = await f.claim();
+    const both = f.circuit(id, 'rated 48 V');
+    both.claims![0]!.quotes.push({ sourceId: id, quote: 'rated 43 V', textVersion: 1 });
+    const extractedText = { sourceId: id, text: second };
+    const attempt = (quote: string, version?: number) =>
+      f.store.commitWork(owner, f.submission(workItem, { ...f.circuit(id, quote, version), extractedText }));
+    await expect(attempt('rated 43 V')).rejects.toThrow(/quote/i);
+    await expect(attempt('rated 43 V', 2)).rejects.toThrow(/quote/i);
+    await expect(attempt('rated 48 V', 1)).rejects.toThrow(/quote/i);
+    await expect(attempt('rated 48 V', 9)).rejects.toThrow(/version/);
+    expect((await f.source(id)).source.extractionVersion).toBe(1);
+    await f.store.commitWork(owner, f.submission(workItem, { ...both, extractedText }));
+    const { claims } = await f.store.listClaims(owner, f.spaceId);
+    expect(claims.map(c => c.quotes)).toMatchObject([[
+      { quote: 'rated 48 V', textVersion: 2 }, { quote: 'rated 43 V', textVersion: 1 },
+    ]]);
+  });
+
+  test('quotes from notes are not versioned', async () => {
+    const f = await fixture(storage);
+    const { source } = await f.store.addSource(owner, { spaceId: f.spaceId, title: 'Note', content: first, why });
+    await f.commit('extract_source', f.circuit(source.id, 'rated 43 V'));
+    const { claims: [claim] } = await f.store.listClaims(owner, f.spaceId);
+    expect(claim!.quotes[0]!.textVersion).toBeUndefined();
+    await f.enqueue({ type: 'extract_text', inputRefs: [source.id] });
+    await expect(f.extract(source.id, second)).rejects.toThrow(/file/i);
+    expect((await f.source(source.id)).rawContent).toBe(first);
+  });
+
+  test('each new version gets its own reprocessing job, unless the worker or the owner says otherwise', async () => {
+    const f = await fixture(storage);
+    const { id } = await f.upload();
+    await f.extract(id, first);
+    const followUpWork = [{ type: 'reprocess_source' as const, inputRefs: [id], payload: { careful: true }, why }];
+    expect((await f.reextract(id, second, { followUpWork })).enqueuedWorkIds).toHaveLength(1);
+    expect(await f.jobs('reprocess_source')).toMatchObject([{ payload: { careful: true } }]);
+    // An agent already working from version 3 must not absorb the job for version 4.
+    await f.reextract(id, third);
+    await f.reextract(id, first);
+    expect((await f.jobs('reprocess_source')).map(w => w.payload)).toEqual(expect.arrayContaining([
+      { careful: true }, { textVersion: 3 }, { textVersion: 4 },
+    ]));
+    expect((await f.source(id)).source.textVersions!.map(v => v.version)).toEqual([1, 2, 3, 4]);
+    expect((await f.passage(id, 3))!.passage).toContain(third);
+
+    const { id: quiet } = await f.upload(pdf, false);
+    expect((await f.reextract(quiet, second)).enqueuedWorkIds).toEqual([]);
+  });
+
+  test('a replay adds no version, even after a newer one', async () => {
+    const f = await fixture(storage);
+    const { id } = await f.upload();
+    const input = f.submission((await f.claim()).workItem, { extractedText: { sourceId: id, text: first } });
+    await f.store.commitWork(owner, input);
+    await f.reextract(id, second);
+    expect(await f.store.commitWork(owner, input)).toMatchObject({ idempotentReplay: true });
+    expect(await f.source(id)).toMatchObject({ rawContent: second, source: { extractionVersion: 2 } });
+  });
+
+  test('a failed commit leaves the current version and its history alone', async () => {
+    const f = await fixture(storage);
+    const { id } = await f.upload();
+    await f.extract(id, first);
+    const before = await f.source(id);
+    await expect(f.reextract(id, second, { followUpWork: [{ type: 'custom', inputRefs: ['absent'], why }] }))
+      .rejects.toThrow();
+    expect(await f.source(id)).toEqual(before);
+    expect(await f.passage(id, 2)).toBeNull();
+    expect(await f.found('vermilion')).toEqual([id]);
+  });
+
+  test('summaries without source access omit the history', async () => {
+    const f = await fixture(storage);
+    const { id } = await f.upload();
+    const pages = [{ page: 1, text: first, section: 'Confidential heading' }];
+    await f.extract(id, first, { extractedText: { sourceId: id, text: first, pages } });
+    const reader = { ...owner, scopes: ['read' as const] };
+    const listed = [
+      ...(await f.store.listSources(reader, f.spaceId)).sources,
+      ...(await f.store.listChanges(reader, f.spaceId, '2000-01-01')).sources,
+    ];
+    expect(listed).toHaveLength(2);
+    for (const source of listed) expect(source).toMatchObject({ id, extractionVersion: 1 });
+    expect(JSON.stringify(listed)).not.toMatch(/textVersions|Confidential/);
+  });
+});
+
+async function blobs(container = clients.container) {
+  return (await Array.fromAsync(container.listBlobsFlat())).map(b => b.name).filter(name => name.includes('/sources/')).sort();
+}
+
+test('nightly cleanup keeps the original and every version, and still collects orphans', async () => {
+  const f = await fixture('Azure');
+  const store = f.store as AzureSpaceStore;
+  const { id, originalBlobRef } = await f.upload();
+  await f.extract(id, first);
+  await makeLegacy(f, id);
+  await f.reextract(id, second);
+  await f.reextract(id, third);
+  const base = originalBlobRef!.replace(/original$/, '');
+  const live = ['original', 'text-v2.txt', 'text-v3.txt', 'text.txt'].map(name => base + name);
+  const lost = tenantId + '/' + f.spaceId + '/sources/lost/';
+  const orphans = [base + 'text-v9.txt', ...['original', 'text.txt', 'text-v2.txt'].map(name => lost + name)];
+  for (const path of orphans) await clients.container.getBlockBlobClient(path).upload('x', 1);
+  await gcOrphanBlobs(store, tenantId, f.spaceId, DAY);
+  expect(await blobs()).toEqual([...live, ...orphans].sort());
+  f.tick();
+  await gcOrphanBlobs(store, tenantId, f.spaceId, DAY);
+  expect(await blobs()).toEqual(live);
+  for (const [version, text] of [first, second, third].entries())
+    expect((await f.passage(id, version + 1))!.passage).toContain(text);
+  expect(await f.original(id)).toBe(hash(image.bytes));
+  // The index is rebuilt from the current text alone.
+  await rebuildSpaceIndex(store, tenantId, f.spaceId);
+  expect(await f.found('November')).toEqual([id]);
+  expect(await f.found('October')).toEqual([]);
+});
+
+test('a backup carries every version to a restored space', async () => {
+  const f = await fixture('Azure');
+  const { id } = await f.upload();
+  await f.extract(id, first);
+  await f.reextract(id, second);
+  await backupSpace(f.store as AzureSpaceStore, tenantId, f.spaceId, backup.container);
+  expect(await blobs(backup.container)).toEqual(await blobs());
+  const store = new AzureSpaceStore({ table: recovery.table, container: recovery.container });
+  await restoreSpaceFromBackup(store, backup.container, tenantId, f.spaceId);
+  for (const [textVersion, text] of [[1, first], [2, second]] as const)
+    expect((await store.getSourcePassage(owner, f.spaceId, id, { textVersion }, why))!.passage).toContain(text);
+  expect(await store.checkCitations(owner, f.spaceId, [{ sourceId: id, quote: first, textVersion: 1 }]))
+    .toMatchObject([{ valid: true }]);
+});
+
+test.each([false, true])('text left unpublished by a crash survives a newer version (legacy record %s)', async legacy => {
+  const f = await fixture('Azure');
+  const { id } = await f.upload();
+  // Lease both jobs up front. Claiming the second one later would read, and so repair, the first text.
+  await f.enqueue({ type: 'extract_text', inputRefs: [id], payload: { again: true } });
+  const input = f.submission((await f.claim()).workItem, { extractedText: { sourceId: id, text: first } });
+  const newer = f.submission((await f.claim()).workItem, { extractedText: { sourceId: id, text: second } });
+  const open = clients.container.getBlockBlobClient.bind(clients.container);
+  const crash = vi.spyOn(clients.container, 'getBlockBlobClient').mockImplementation(name => {
+    if (name.endsWith('/text.txt')) throw Error('interrupted publication');
+    return open(name);
+  });
+  await expect(f.store.commitWork(owner, input)).rejects.toThrow('interrupted publication');
+  crash.mockRestore();
+  expect((await blobs()).some(name => name.endsWith('/text.txt'))).toBe(false);
+  if (legacy) {
+    const key = [tenantId + '__' + f.spaceId, 'source!' + id] as const;
+    const row = await clients.table.getEntity<StoredRow>(...key);
+    const { extractionVersion, textVersions, ...source } = JSON.parse(row.data);
+    await clients.table.updateEntity({ partitionKey: key[0], rowKey: key[1], data: JSON.stringify(source) }, 'Merge');
+  }
+  await f.store.commitWork(owner, newer);
+  expect((await f.passage(id, 1))!.passage).toContain(first);
+  f.tick();
+  await gcOrphanBlobs(f.store as AzureSpaceStore, tenantId, f.spaceId, DAY);
+  expect((await f.passage(id, 1))!.passage).toContain(first);
+  expect((await f.passage(id, 2))!.passage).toContain(second);
+  expect(await f.store.commitWork(owner, input)).toMatchObject({ idempotentReplay: true });
+});
+
+test('a long history with many page anchors still fits its row', async () => {
+  const f = await fixture('Azure');
+  const { id } = await f.upload();
+  const pages = Array.from({ length: 400 }, (_, i) => ({ page: i + 1, text: `Panel ${i + 1} is rated for 48 volts` }));
+  const text = pages.map(p => p.text).join('\n');
+  await f.extract(id, text, { extractedText: { sourceId: id, text, pages } });
+  for (let version = 2; version <= 6; version++)
+    await f.reextract(id, text + version, { extractedText: { sourceId: id, text: text + version, pages } });
+  const { source, rawContent } = await f.source(id);
+  expect(rawContent).toBe(text + 6);
+  expect(source.pages).toEqual(pages);
+  expect(source.textVersions).toHaveLength(6);
+  expect((await f.passage(id, 1, 'Panel 400 is rated'))).toMatchObject({ matched: true });
+});
