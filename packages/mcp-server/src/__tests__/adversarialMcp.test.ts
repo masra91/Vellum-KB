@@ -33,6 +33,8 @@ const calls = {
   kb_get_source_file_ref: [['read_sources'], { sourceId: 'source' }],
   kb_add_directive: [['suggest'], directive],
   kb_list_reviews: [read, {}],
+  kb_ask_question: [['suggest'], { kind: 'clarification', question: 'Which site needs a new survey?', why }],
+  kb_claim_question: [['review_answer'], { reviewId: 'review', why }],
   kb_resolve_review: [['review_answer', 'review_decide'], decision],
   queue_enqueue: [['queue_work', 'queue_admin'], task],
   queue_claim: [['queue_work'], { why }],
@@ -244,7 +246,7 @@ it('redacts before failWork and on MCP and REST reads of legacy work and audit r
   expect(legacyWork.errors[0]!.message).toBe(failure);
 });
 
-it.each(['beta', 'annex'] as const)('keeps all 23 tools isolated from real %s records and leases', async (actor) => {
+it.each(['beta', 'annex'] as const)('keeps all 25 tools isolated from real %s records and leases', async (actor) => {
   const lab = await startLab();
   const { store, invoke } = lab;
   const foreign = principals[actor];
@@ -288,6 +290,8 @@ it.each(['beta', 'annex'] as const)('keeps all 23 tools isolated from real %s re
   for (const [name, args] of [
     ['kb_add_directive', { ...directive, targetId: row.sourceId }],
     ['kb_resolve_review', { ...decision, reviewId: row.reviewId }],
+    ['kb_claim_question', { reviewId: row.reviewId, why }],
+    ['kb_ask_question', { kind: 'clarification', question: 'What changed?', sourceIds: [row.sourceId], why }],
     ['queue_enqueue', { ...task, inputRefs: [row.sourceId] }],
     ['queue_heartbeat', { ...proof(active), why }],
     ['queue_fail', { ...proof(active), error: 'rejected', retryable: false, why }],

@@ -73,7 +73,7 @@ describe('Full-stack integration (@vellum/core + @vellum/mcp-server)', () => {
     try {
       await client.connect(transport);
       const tools = await client.listTools();
-      expect(tools.tools.length).toBe(23);
+      expect(tools.tools.length).toBe(25);
 
       // 1. Add a brand-new immutable source with autoEnqueueExtract
       const addRes = await client.callTool({

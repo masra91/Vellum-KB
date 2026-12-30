@@ -13,7 +13,7 @@ const READS = [
   'kb_get_source_file_ref', 'kb_list_changes', 'kb_check_citations', 'kb_list_reviews', 'queue_status', 'audit_query',
 ] as const satisfies readonly VellumMcpToolName[];
 const WRITES = [
-  'kb_add_source', 'kb_request_upload', 'kb_add_directive', 'kb_resolve_review',
+  'kb_add_source', 'kb_request_upload', 'kb_add_directive', 'kb_ask_question', 'kb_claim_question', 'kb_resolve_review',
   'queue_enqueue', 'queue_claim', 'queue_heartbeat', 'queue_commit', 'queue_fail', 'queue_requeue_dead_letter',
 ] as const satisfies readonly VellumMcpToolName[];
 
@@ -86,6 +86,8 @@ export async function startWhyContract(store: SpaceStore) {
     kb_add_source: { title: 'Another survey', content: 'Text' },
     kb_request_upload: {},
     kb_add_directive: { kind: 'guidance', targetId: sourceId, summary: 'Keep the spelling' },
+    kb_ask_question: { kind: 'clarification', question: 'Which bank is the north marker on?' },
+    kb_claim_question: { reviewId: 'absent' },
     kb_resolve_review: { reviewId: 'absent', optionId: 'accept' },
     queue_enqueue: { type: 'custom', inputRefs: [] },
     queue_claim: {},

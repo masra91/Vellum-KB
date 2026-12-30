@@ -1,4 +1,7 @@
-import { answerExtraction, answerSource, repeatsAnswer, reviewResolutionScope, validateResolution } from '@vellum/core';
+import {
+  answerExtraction, answerSource, claimedByOther, clearQuestionClaim, hasScope,
+  repeatsAnswer, reviewResolutionScope, validateResolution,
+} from '@vellum/core';
 import type {
   PrincipalContext, ResolveReviewInput, ResolveReviewResult, ReviewRecord,
 } from '@vellum/core/contracts';
@@ -21,9 +24,13 @@ export async function resolveOpenReview(
 ): Promise<ResolveReviewResult> {
   const { reviewId, optionId, answerText, note, why } = x;
   t.subjects.reviewId = reviewId;
-  const r = t.get('review', reviewId);
-  check(r, 'Review not found');
-  if (reviewResolutionScope(r.kind, r.options) === 'review_decide') t.authorize(p, 'review_decide');
+  const previous = t.get('review', reviewId);
+  check(previous, 'Review not found');
+  const dismiss = optionId === 'dismiss';
+  if (reviewResolutionScope(previous.kind, previous.options) === 'review_decide' || dismiss) t.authorize(p, 'review_decide');
+  const owner = t.head.ownerId === p.principalId && hasScope(p, 'review_decide');
+  check(owner || !claimedByOther(previous, p, t.now), 'Question conflict: claimed by another companion');
+  const r = clearQuestionClaim(previous);
   t.require('review', reviewId);
   if (r.status !== 'open') {
     check(repeatsAnswer(r, x), 'Review already resolved');
@@ -34,7 +41,7 @@ export async function resolveOpenReview(
   validateResolution(r, x);
   t.bump();
   const i = r.subjectIds[0]!;
-  r.status = 'resolved';
+  r.status = dismiss ? 'dismissed' : 'resolved';
   r.resolution = { optionId, note, why, resolvedBy: p.principalId, resolvedAt: t.now };
   if (answerText !== undefined) {
     // The review and head etags let only one answer commit. Each attempt needs a new ID, because
@@ -53,7 +60,7 @@ export async function resolveOpenReview(
     await immutable(t.db.container, source.blobRef, Buffer.from(answerText));
   }
   t.put('review', r.id, r);
-  handlers.get(r.kind)?.({ tx: t, principal: p, input: x, review: r, subjectId: i });
+  if (!dismiss) handlers.get(r.kind)?.({ tx: t, principal: p, input: x, review: r, subjectId: i });
   if (
     r.workItemId &&
     !t.all('review').some((other) => other.workItemId === r.workItemId && other.status === 'open')

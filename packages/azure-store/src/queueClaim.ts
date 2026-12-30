@@ -1,12 +1,12 @@
 import {
-  fenceUntrustedSource, newUlid, scansForEntities, workerContext, workerInstructions, workOrder,
+  fenceUntrustedSource, newUlid, scansForEntities, waitingWorkBlockedBy, workerContext, workerInstructions, workOrder,
 } from '@vellum/core';
 import type { ClaimWorkInput, WorkItem } from '@vellum/core/contracts';
 import { id, Tx } from './storage.js';
 import { deadline, loadKnowledge, loadWorkInputs, transition } from './queueShared.js';
 
 export async function claim(tx: Tx, input: ClaimWorkInput) {
-  const candidates = tx
+  const ready = tx
     .all('work')
     .filter(
       (w) =>
@@ -14,9 +14,26 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
           (w.status === 'leased' && w.leaseExpiresAt! <= tx.now)) &&
         (!input.capabilities?.length || input.capabilities.includes(w.type)) &&
         w.dependsOn.every((d) => tx.get('work', d)?.status === 'done'),
-    )
-    .sort(workOrder);
-  await loadWorkInputs(tx, candidates);
+    );
+  if (!ready.length) return null;
+  // Reviews decide which jobs are waiting on an owner, so one context read covers every ready job.
+  // Claims matter only for entity inputs, and the other entities only for jobs that scan source text.
+  // Raw source bytes are only read for the job we can lease.
+  await loadWorkInputs(tx, ready);
+  const hasEntityInput = ready.some(w => w.inputRefs.some(ref => tx.visible('entity', ref)));
+  const hasScannedSource = ready.some(w => scansForEntities(w.type) && w.inputRefs.some(ref => tx.visible('source', ref)));
+  // loadKnowledge hides facts that a committed reading replaced but has not rewritten yet.
+  await loadKnowledge(
+    tx,
+    undefined,
+    'review',
+    'directive',
+    ...(hasEntityInput ? (['claim'] as const) : []),
+    ...(hasScannedSource ? (['entity'] as const) : []),
+  );
+  const reviews = tx.all('review');
+  const blocked = waitingWorkBlockedBy(reviews);
+  const candidates = ready.filter(w => !blocked.has(w.id)).sort(workOrder);
   let expired = 0;
   for (const w of candidates) {
     if (w.inputRefs.some((ref) => !tx.visible('entity', ref) && tx.get('source', ref)?.status !== 'accepted'))
@@ -63,18 +80,6 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
       sourceTexts.push(text);
       sources.push({ id: s.id, title: s.title, fencedContent: fenceUntrustedSource(text, s.id) });
     }
-    // Read only what this job's context can use. Claims matter only for entity inputs,
-    // and the other entities only when there is source text to match them against.
-    const hasEntityInput = w.inputRefs.some((ref) => tx.visible('entity', ref));
-    // loadKnowledge hides facts that a committed reading replaced but has not rewritten yet.
-    await loadKnowledge(
-      tx,
-      undefined,
-      'review',
-      'directive',
-      ...(hasEntityInput ? (['claim'] as const) : []),
-      ...(scansForEntities(w.type) && sourceTexts.some(Boolean) ? (['entity'] as const) : []),
-    );
     // Directives follow their target by name after a rebuild, and those saved without an anchor need the target itself.
     const accepted = tx.all('directive').filter((d) => d.status === 'accepted');
     if (accepted.length) await tx.load('entity');
@@ -105,7 +110,7 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
       ...workerContext(workItem, sourceTexts, {
         entities: tx.all('entity'),
         claims: tx.all('claim'),
-        reviews: tx.all('review'),
+        reviews,
         directives: accepted,
       }),
     };

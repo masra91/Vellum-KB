@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { STANDALONE_QUESTION_KINDS } from '@vellum/core';
 import { WorkItemStatusSchema, idempotencyKey, nonBlank, whySchema } from './validation.js';
 import { queueStatus, redactSensitiveText, sanitizeWorkItem, withSafeWorkItem } from './responses.js';
 import {
@@ -14,6 +15,7 @@ const ReviewKindSchema = z.enum([
   'directive',
   'source_approval',
   'disambiguation',
+  ...STANDALONE_QUESTION_KINDS,
 ]);
 const WorkItemTypeSchema = z.enum([
   'extract_source',

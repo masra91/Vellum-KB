@@ -6,13 +6,16 @@ import { now, Operation } from './partition.js';
 import { newUlid } from './ulid.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
 import { workerContext, workerInstructions } from './workerContext.js';
+import { waitingWorkBlockedBy } from './questions.js';
 import { after, describeLease, requireLease, transition } from './queueShared.js';
 
 export function claim(op: Operation, input: ClaimWorkInput): ClaimWorkResult | null {
   const d = op.data;
   const time = Date.now();
+  const blocked = waitingWorkBlockedBy(d.reviews.values());
   const ready = [...d.work.values()].filter(
     (item) =>
+      !blocked.has(item.id) &&
       (!input.capabilities || input.capabilities.includes(item.type)) &&
       item.dependsOn.every((id) => d.work.get(id)?.status === 'done') &&
       ((item.status === 'queued' && Date.parse(item.availableAt) <= time) ||
