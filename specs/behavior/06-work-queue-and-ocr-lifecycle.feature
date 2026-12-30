@@ -93,9 +93,35 @@ Feature: Work queue and OCR lifecycle
     And the worker can download the original for transcription
     And the transcription is absent from search
     When the worker submits the transcription
-    Then the task is complete and is no longer claimable
+    Then text extraction is complete and one fact extraction task is queued
     And readers can find the image by its transcription
     And the original download still matches the upload
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
+  Scenario Outline: A worker's own request for fact extraction is not duplicated
+    Given a private library backed by <storage>
+    When the owner uploads a scanned image
+    Then a worker can claim text extraction for the image
+    When the worker submits the transcription and asks for fact extraction
+    Then text extraction is complete and one fact extraction task is queued
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
+  Scenario Outline: Transcription respects an upload with automatic extraction off
+    Given a private library backed by <storage>
+    When the owner uploads a scanned image with automatic extraction off
+    And the owner queues text extraction for the image
+    Then a worker can claim text extraction for the image
+    When the worker submits the transcription
+    Then the task is complete and is no longer claimable
+    And readers can find the image by its transcription
 
     Examples:
       | storage |

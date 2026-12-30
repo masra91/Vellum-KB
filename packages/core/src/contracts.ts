@@ -245,6 +245,8 @@ export interface SourceRecord extends SourceTiming {
   /** Optional page/section anchors for derived text. */
   pages?: ExtractedPageAnchor[];
   idempotencyKey?: string;
+  /** False when a file was added with automatic extraction off. Absent means on. */
+  autoEnqueueExtract?: boolean;
   createdAt: string;
 }
 

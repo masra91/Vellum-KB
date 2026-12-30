@@ -5,7 +5,7 @@ import {
 import type { CommitWorkInput, CommitWorkResult, WorkItem, WorkItemStatus } from '@vellum/core/contracts';
 import { check, digest, id, immutable, segment, Tx } from './storage.js';
 import { makeWork } from './queueEnqueue.js';
-import { extraction, saveExtraction } from './queueExtract.js';
+import { commitFollowUps, extraction, saveExtraction } from './queueExtract.js';
 import { leased, review, transition } from './queueShared.js';
 
 export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWorkResult> {
@@ -24,8 +24,10 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   } = input.result;
   check(w.type !== 'extract_text' || extractedText, 'Missing extracted text');
   const updated = extractedText && extraction(tx, w, extractedText);
+  const children = commitFollowUps(w, followUpWork, updated);
   // Reserve work, receipt, audit and head, plus source and extraction audit for OCR.
-  const items = entities.length + claims.length + links.length + reviews.length + followUpWork.length;
+  // Children include the extraction queued automatically for transcribed text.
+  const items = entities.length + claims.length + links.length + reviews.length + children.length;
   check(items <= (updated ? 94 : 96), 'EGT exceeds 100 entities');
   function source(ref: string) {
     tx.require('source', ref);
@@ -140,12 +142,12 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   });
   const outcome: WorkItemStatus = raisedReviewIds.length ? 'needs_review' : 'done';
   // This job's row still says leased. Match follow-ups against the status it is about to have.
-  const open = followUpWork.length
+  const open = children.length
     ? tx.all('work').map((item) => (item.id === w.id ? { ...item, status: outcome } : item)).filter(isOpenWork)
     : [];
   const alreadyOpenWorkIds: string[] = [];
-  const enqueuedWorkIds = followUpWork.map((f) => {
-    const { item, alreadyOpen } = makeWork(tx, { ...f, spaceId, parentWorkItemId: w.id }, open);
+  const enqueuedWorkIds = children.map((child) => {
+    const { item, alreadyOpen } = makeWork(tx, child, open);
     if (alreadyOpen) alreadyOpenWorkIds.push(item.id);
     else open.push(item);
     return item.id;
