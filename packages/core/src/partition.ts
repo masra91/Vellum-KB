@@ -14,6 +14,7 @@ import type {
   SpaceRecord,
   WorkItem,
 } from './contracts.js';
+import type { EntityMergeHistory, EntityMergeSnapshot } from './entityMerge.js';
 import { uploadedSource, type prepareFileUpload } from './fileSources.js';
 import { sourceTiming } from './recall.js';
 import { SqliteFtsIndex } from './ftsIndex.js';
@@ -67,6 +68,7 @@ export class Partition {
   private readonly entitySequences = new Rows<number>(this.journal);
   readonly claims = new Rows<ClaimRecord>(this.journal);
   readonly links = new Rows<LinkRecord>(this.journal);
+  readonly entityMerges = new Rows<EntityMergeHistory & { snapshot: EntityMergeSnapshot }>(this.journal);
   readonly reviews = new Rows<ReviewRecord>(this.journal);
   readonly directives = new Rows<DirectiveRecord>(this.journal);
   readonly work = new Rows<WorkItem>(this.journal);

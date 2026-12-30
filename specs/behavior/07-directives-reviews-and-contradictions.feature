@@ -124,3 +124,34 @@ Feature: Directives, reviews and contradictions
       | Azure   | agent   |
       | memory  | viewer  |
       | Azure   | viewer  |
+
+  Scenario Outline: Approving a merge makes both records retrievable through one entity
+    Given a private library backed by <storage>
+    And a worker asks to merge two entities with separate quoted facts
+    When the owner approves the entity merge
+    Then the old name and ID find the survivor and both sets of evidence
+    And browsing lists only the survivor
+    When a worker updates the retired ID
+    Then the commit returns the survivor ID and the redirection
+    When the owner undoes the approved entity merge
+    Then both entities and their original claims are independently visible
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
+  Scenario Outline: A declined entity merge requires new evidence to propose again
+    Given a private library backed by <storage>
+    And a worker asks to merge two entities with separate quoted facts
+    When the owner declines the entity merge
+    Then both entities and their original claims are independently visible
+    When a worker proposes the reversed pair with the same evidence
+    Then no new merge review is raised
+    When the worker proposes the pair with a new source
+    Then an open merge review is raised
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |

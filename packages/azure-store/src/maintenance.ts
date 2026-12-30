@@ -8,10 +8,17 @@ import {
 } from './storage.js';
 import { buildSnapshot, indexPath } from './sqliteSnapshot.js';
 import { publish } from './queue.js';
+import { loadKnowledge, settleReplacements } from './queueShared.js';
+import { mergeSnapshotPath } from './entityMergeSettlement.js';
 
 async function consistent(t: Tx) {
   const row = await findRow(t.db.table, t.pk, 'head!');
-  if (!row || decode<'head'>(row).headSequence !== t.head.headSequence)
+  const head = row && decode<'head'>(row);
+  // Leases may change the ETag without changing knowledge. When a projection clears at
+  // the same sequence, restart so a backup cannot lose the marker for rows it read earlier.
+  if (!head || head.headSequence !== t.head.headSequence ||
+      Boolean(head.pendingEntityMerge) !== Boolean(t.head.pendingEntityMerge) ||
+      (head.pendingReadings?.length ?? 0) !== (t.head.pendingReadings?.length ?? 0))
     throw Object.assign(new Error('Space changed'), { statusCode: 412 });
 }
 function maintain<T>(
@@ -33,7 +40,7 @@ function maintain<T>(
 }
 export function rebuildSpaceIndex(store: AzureSpaceStore, tenantId: string, spaceId: string) {
   return maintain(store, tenantId, spaceId, 'Rebuild search index', async (t) => {
-    await t.load('source', 'entity', 'claim', 'link');
+    await loadKnowledge(t, undefined, 'source', 'entity', 'claim', 'link');
     await consistent(t);
     return buildSnapshot(t);
   });
@@ -100,7 +107,7 @@ type StoredFile = { size: number; type: string; hash?: string };
 const backupPrefix = (t: Tx) => t.prefix + 'backups/';
 async function listFiles(container: ContainerClient, t: Tx) {
   const files = new Map<string, StoredFile>();
-  for (const directory of ['sources/', 'artifacts/']) {
+  for (const directory of ['sources/', 'artifacts/', 'entity-merges/']) {
     for await (const b of container.listBlobsFlat({ prefix: t.prefix + directory, includeMetadata: true }))
       files.set(b.name, {
         size: b.properties.contentLength ?? 0,
@@ -137,6 +144,10 @@ function expectedFiles(t: Tx) {
   for (const w of t.all('work')) {
     const { resultArtifactRef: path, artifactHash: hash } = w as typeof w & { artifactHash?: string };
     if (path && hash) files.set(path, { path, hash, artifact: true });
+  }
+  for (const { snapshotHash: hash } of t.all('entityMerge')) {
+    const path = mergeSnapshotPath(t, hash);
+    files.set(path, { path, hash });
   }
   return [...files.values()];
 }
@@ -376,7 +387,7 @@ export async function gcExpiredOAuthCodes(tokens: TableClient) {
 
 type MaintenanceFailure = (
   | { step: 'authentication cleanup' | 'space discovery' }
-  | { spaceId: string; step: 'backup' | 'index rebuild' | 'orphan blob cleanup' }
+  | { spaceId: string; step: 'fact settlement' | 'backup' | 'index rebuild' | 'orphan blob cleanup' }
 ) & {
   /** Every affected file is counted. Only the first 20 are listed, to bound the log entry. */
   fileCount?: number;
@@ -415,6 +426,7 @@ export async function runTenantMaintenance(
       // Identify spaces by partition key so a corrupt head payload cannot interrupt discovery.
       const spaceId = head.partitionKey!.slice(prefix.length);
       spaces.push(spaceId);
+      await run({ spaceId, step: 'fact settlement' }, () => settleReplacements(store.db, tenantId, spaceId));
       await run({ spaceId, step: 'backup' }, async () => {
         const { path, ...counts } = await backupSpace(store, tenantId, spaceId, backupContainer);
         backups.push({ spaceId, ...counts });

@@ -114,7 +114,7 @@ export class SqliteFtsIndex {
     this.replaceBody(
       'entity',
       record.id,
-      record,
+      record.mergedIntoEntityId ? undefined : record,
       record.name,
       [record.summary, ...record.aliases, ...record.tags].join(' '),
     );
@@ -132,7 +132,8 @@ export class SqliteFtsIndex {
     this.replaceBody('source', record.id, record, record.title, rawContent);
   }
   upsertLink(record: LinkRecord) {
-    this.statement('INSERT OR REPLACE INTO links VALUES (?, ?)').run(record.id, JSON.stringify(record));
+    if (record.collapsedByEntityMerge) this.statement('DELETE FROM links WHERE id = ?').run(record.id);
+    else this.statement('INSERT OR REPLACE INTO links VALUES (?, ?)').run(record.id, JSON.stringify(record));
   }
   deleteSource(id: string) {
     this.replaceBody('source', id);

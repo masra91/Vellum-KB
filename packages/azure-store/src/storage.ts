@@ -1,3 +1,6 @@
+import type { EntityMergeHistory } from '@vellum/core';
+import type { PendingEntityMerge } from './entityMergeSettlement.js';
+import type { PendingReading } from './queueShared.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { TableTransaction, type TableClient } from '@azure/data-tables';
@@ -123,11 +126,17 @@ type Records = {
   claim: ClaimRecord;
   link: LinkRecord;
   review: ReviewRecord;
+  entityMerge: EntityMergeHistory & { snapshotHash: string };
   directive: DirectiveRecord;
   work: WorkItem;
   audit: AuditEntry;
   receipt: { hash: string; result: unknown };
-  head: SpaceRecord & { auditSequence?: number; indexHash?: string };
+  head: SpaceRecord & {
+    auditSequence?: number;
+    indexHash?: string;
+    pendingEntityMerge?: PendingEntityMerge;
+    pendingReadings?: PendingReading[];
+  };
 };
 type Kind = keyof Records;
 export type Stored = {
@@ -164,7 +173,7 @@ export async function findRow<T extends object = Stored>(table: TableClient, pk:
   }
 }
 export function publicSpace(h: Records['head']): SpaceRecord {
-  const { auditSequence, indexHash, ...space } = h;
+  const { auditSequence, indexHash, pendingEntityMerge, pendingReadings, ...space } = h;
   return space;
 }
 
@@ -215,7 +224,7 @@ export class Tx {
   async load(...kinds: Kind[]) {
     return this.loadSince(undefined, ...kinds);
   }
-  async loadPoint(kind: 'source' | 'claim' | 'entity' | 'work', id: string) {
+  async loadPoint(kind: 'source' | 'claim' | 'entity' | 'entityMerge' | 'work', id: string) {
     // Out-of-domain IDs cannot be stored. Match the old scan's missing result.
     if (!validSegment(id)) return;
     const row = await findRow(this.db.table, this.pk, key(kind, id));

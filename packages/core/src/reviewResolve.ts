@@ -6,6 +6,7 @@ import { now, Operation } from './partition.js';
 import * as queue from './queue.js';
 import { answerExtraction, answerSource, repeatsAnswer, validateResolution } from './reviewAnswer.js';
 import { newUlid } from './ulid.js';
+import { repeatsEntityMerge } from './entityMerge.js';
 
 export interface ReviewDecision {
   op: Operation;
@@ -36,7 +37,8 @@ export function resolveOpenReview(
       throw new ReviewDecisionAccessError();
   }
   if (prev.status !== 'open') {
-    if (!repeatsAnswer(prev, i)) throw new Error('Review already resolved');
+    const repeatsMerge = d.entityMerges.has(prev.id) && repeatsEntityMerge(prev, i);
+    if (!repeatsAnswer(prev, i) && !repeatsMerge) throw new Error('Review already resolved');
     op.outcome = 'idempotent_replay';
     op.subjects = { ...op.subjects, sourceId: prev.answerSourceId };
     return { review: prev, auditEntryId: op.auditId, idempotentReplay: true };
@@ -81,5 +83,5 @@ export function resolveOpenReview(
     op.subjects.workItemId = work.id;
   }
   op.seen.optionId = i.optionId;
-  return { review, auditEntryId: op.auditId };
+  return { review: d.reviews.get(review.id)!, auditEntryId: op.auditId };
 }

@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { isSuperseded, readFts, searchKnowledge, searchMetadata, type FtsRequest, type SearchContext } from '@vellum/core';
 import type { SearchOptions, SearchResponse } from '@vellum/core/contracts';
-import { applyPendingReadings, loadKnowledge } from './queueShared.js';
+import { loadKnowledge } from './queueShared.js';
 import { Tx, check, digest, id, immutable } from './storage.js';
 
 const root = '/tmp/vellum-index';
@@ -38,7 +38,7 @@ async function populate(db: DatabaseSync, tx: Tx, since: number) {
   if (claims.some(c => !tx.row('entity', c.subjectEntityId))) await tx.load('entity');
   const entities = new Map(tx.all('entity').map(e => [e.id, e]));
   for (const e of entities.values()) {
-    if (tx.row('entity', e.id)!.sequence <= since) continue;
+    if (e.mergedIntoEntityId || tx.row('entity', e.id)!.sequence <= since) continue;
     check(e.tenantId === tx.tenantId && e.spaceId === tx.spaceId, 'Invalid entity partition');
     const { name, aliases, tags, derivedFrom } = e;
     route.run('entity', e.id, JSON.stringify({ name, aliases, tags, derivedFrom }));
@@ -55,7 +55,6 @@ async function populate(db: DatabaseSync, tx: Tx, since: number) {
 export async function buildSnapshot(tx: Tx) {
   const seq = tx.head.headSequence;
   if (tx.head.indexHash && tx.head.indexSequence === seq) return seq;
-  applyPendingReadings(tx);
   const dir = await mkdtemp((await cacheDir()) + '/build-');
   try {
     const path = dir + '/library.db';
@@ -141,7 +140,7 @@ export async function searchIndex(
           for (const row of tx.all(kind)) {
             legacy.set(kind + ':' + row.id, searchMetadata(row));
             if (replaced(kind, row.id)) continue;
-            if ('aliases' in row) visibleEntities.push(row);
+            if ('aliases' in row && !row.mergedIntoEntityId) visibleEntities.push(row);
             if ('supersedesSourceId' in row && row.status === 'accepted' && row.supersedesSourceId)
               superseded.add(row.supersedesSourceId);
           }

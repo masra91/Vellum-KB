@@ -263,3 +263,28 @@ test('the second account is optional, and cannot be the primary account', () => 
   for (const account of ['primary', 'evil.example/'])
     expect(() => backupStorage({ VELLUM_STORAGE_ACCOUNT: 'primary', VELLUM_BACKUP_STORAGE_ACCOUNT: account })).toThrow();
 });
+
+test('a restored backup retains the immutable snapshot needed to undo an entity merge', async () => {
+  const f = await fixture();
+  await f.store.enqueueWork(owner, { ...f.add, type: 'custom', inputRefs: [f.text.id] });
+  const { workItem } = (await f.store.claimWork(owner, { spaceId: f.spaceId }))!;
+  const receipt = await f.store.commitWork(owner, {
+    ...f.add, workItemId: workItem.id, leaseToken: workItem.leaseToken!, idempotencyKey: workItem.id, result: {
+      entities: [{ id: 'summer-fruit', name: 'Summer fruit plot', kind: 'farm', derivedFrom: [f.text.id] }],
+      claims: [{ subjectEntityId: 'summer-fruit', statement: note, status: 'fact',
+        quotes: [{ sourceId: f.text.id, quote: note }] }],
+      reviews: [{ kind: 'entity_merge', question: 'Are the plots the same?', detail: 'Compare the survey notes.',
+        subjectIds: ['orchard', 'summer-fruit'], sourceIds: [f.text.id], options: [{ id: 'merge', label: 'Merge' }] }],
+    },
+  });
+  const reviewId = receipt.raisedReviewIds[0]!;
+  await f.store.resolveReview(owner, { ...f.add, reviewId, optionId: 'merge' });
+  await f.run();
+  const restored = f.recovered();
+  await restoreSpaceFromBackup(restored, backup.container, tenantId, f.spaceId);
+  expect((await restored.getEntity(owner, f.spaceId, 'summer-fruit'))!.entity.id).toBe('orchard');
+  await restored.undoEntityMerge(owner, f.spaceId, { reviewId, why });
+  expect((await restored.getEntity(owner, f.spaceId, 'summer-fruit'))!.entity.id).toBe('summer-fruit');
+  expect(await restored.getClaim(owner, f.spaceId, receipt.savedClaimIds[0]!))
+    .toMatchObject({ subjectEntityId: 'summer-fruit' });
+});

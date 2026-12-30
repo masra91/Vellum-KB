@@ -4,6 +4,7 @@ import {
   rereadSources, restatedClaim, restatedLink, supersedeClaims, supersededClaim, supersedeLinks,
   validateCommitBaseline, violatedCorrection,
 } from './storeRecords.js';
+import { commitEntityIds, redirectCommitEntities, suppressEntityMerge } from './entityMerge.js';
 import { directiveTargets } from './reviewDirective.js';
 import type { CommitWorkInput, CommitWorkResult, WorkCommitReviewInput } from './contracts.js';
 import { now, Operation } from './partition.js';
@@ -27,9 +28,11 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   // Deciding these has effects of its own, so a worker must not word the question.
   if (result.reviews?.some(({ kind }) => kind === 'directive' || kind === 'source_approval'))
     throw new Error('Reserved review kind');
+  const entity = (id: string) => d.entities.get(id);
+  const writes = redirectCommitEntities(result, entity, () => d.entities.values());
   const entityIds = new Set<string>();
   const conflictingIds: string[] = [];
-  const entityWrites = (result.entities ?? []).map((entity) => {
+  const entityWrites = writes.entities.map((entity) => {
     const id = entity.id ?? newUlid();
     assertText(id, 'Entity id');
     if (entityIds.has(id)) throw new Error('Duplicate entity id');
@@ -52,7 +55,7 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   function requireEntity(id: string) {
     if (!d.entities.has(id)) throw new Error('Missing entity reference');
   }
-  const reread = rereadSources(item, result.claims ?? [], result.links ?? []);
+  const reread = rereadSources(item, writes.claims, writes.links);
   const earlierClaims = earlierReading(d.claims.values(), reread);
   const earlierLinks = earlierReading(d.links.values(), reread);
   const commitSequence = d.advance();
@@ -65,7 +68,7 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   const recorded = accepted.length ? [...d.claims.values()] : [];
   const heldReviews: WorkCommitReviewInput[] = [];
   const newClaimIds: string[] = [];
-  const savedClaimIds = (result.claims ?? []).map((claim) => {
+  const savedClaimIds = writes.claims.map((claim) => {
     const relatedEntityIds = claim.relatedEntityIds ?? [];
     const entities = [claim.subjectEntityId, ...relatedEntityIds];
     entities.forEach(requireEntity);
@@ -86,15 +89,16 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
     return id;
   });
   const newLinkIds: string[] = [];
-  const savedLinkIds = (result.links ?? []).map((link) => {
+  const savedLinkIds = writes.links.map((link) => {
     requireEntity(link.fromEntityId);
     requireEntity(link.toEntityId);
     const restated = restatedLink(link, earlierLinks.kept);
     if (restated) return restated.id;
     const id = newUlid();
-    const { fromEntityId, toEntityId, relation, reason, sourceIds } = link;
+    const { fromEntityId, toEntityId, relation, reason, sourceIds, collapsedByEntityMerge } = link;
     d.saveLink({
       ...d.key, id, fromEntityId, toEntityId, relation, reason, sourceIds, reviewState: 'unreviewed', createdAt: ts,
+      ...(collapsedByEntityMerge && { collapsedByEntityMerge }),
     });
     newLinkIds.push(id);
     return id;
@@ -124,9 +128,12 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
       ],
     });
   }
-  const raisedReviewIds = reviews.map((review) => {
-    const id = newUlid();
+  const raisedReviewIds = reviews.flatMap((review) => {
     review.subjectIds.forEach((ref) => op.requireRecord(ref));
+    if (suppressEntityMerge(review, entity, d.reviews.values(), () => ({
+      claims: d.claims.values(), links: d.links.values(),
+    }))) return [];
+    const id = newUlid();
     d.saveReview({
       ...review,
       ...d.key,
@@ -153,7 +160,7 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   return {
     workItemId: item.id,
     commitSequence,
-    savedEntityIds,
+    ...commitEntityIds(savedEntityIds, writes.redirects),
     savedClaimIds,
     savedLinkIds,
     raisedReviewIds,

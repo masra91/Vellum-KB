@@ -75,6 +75,7 @@ export function claim(op: Operation, input: ClaimWorkInput): ClaimWorkResult | n
       ...workerContext(workItem, sourceTexts, {
         entities: d.entities.values(),
         claims: d.claims.values(),
+        links: d.links.values(),
         reviews: d.reviews.values(),
         directives: d.directives.values(),
       }),

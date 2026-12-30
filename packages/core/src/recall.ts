@@ -23,12 +23,30 @@ export function sourceTiming(
   return { effectiveAt, effectiveUntil, supersedesSourceId, supersededBySourceId };
 }
 
-function normalizeEntityName(name: string) {
+export function normalizeEntityName(name: string) {
   return name.normalize('NFKD').replace(/\p{Diacritic}/gu, '').normalize('NFKC')
     .toLowerCase().trim().replace(/\s+/gu, ' ');
 }
 
-type EntityMatchFields = Pick<EntityRecord, 'id' | 'name' | 'aliases'>;
+type EntityMatchFields = Pick<EntityRecord, 'id' | 'name' | 'aliases' | 'mergedIntoEntityId'>;
+
+export function activeEntity<T extends Pick<EntityRecord, 'mergedIntoEntityId'>>(
+  lookup: (id: string) => T | undefined, id: string,
+): T | undefined {
+  const visited = new Set<string>();
+  let entity = lookup(id);
+  while (entity?.mergedIntoEntityId) {
+    if (visited.has(id)) return undefined;
+    visited.add(id);
+    id = entity.mergedIntoEntityId;
+    entity = lookup(id);
+  }
+  return entity;
+}
+
+export function activeEntities<T extends Pick<EntityRecord, 'mergedIntoEntityId'>>(entities: Iterable<T>) {
+  return Array.from(entities).filter(entity => !entity.mergedIntoEntityId);
+}
 
 /** A lookup accepts IDs and partial matches. A list of proposed names and aliases requires equality. */
 export function entityCandidates<T extends EntityMatchFields>(visible: Iterable<T>, input: string | readonly string[]) {
@@ -37,8 +55,11 @@ export function entityCandidates<T extends EntityMatchFields>(visible: Iterable<
   const candidates: (Omit<NonNullable<EntityLookup['candidates']>[number], 'entity'> & { entity: T })[] = [];
   if (!names.size) return candidates;
   const needle = lookup === undefined ? undefined : normalizeEntityName(lookup);
-  for (const entity of visible) {
-    if (entity.id === lookup) {
+  const entities = [...visible];
+  const byId = new Map(entities.map(entity => [entity.id, entity]));
+  const exact = lookup === undefined ? undefined : activeEntity(id => byId.get(id), lookup);
+  for (const entity of activeEntities(entities)) {
+    if (entity.id === exact?.id) {
       candidates.push({ entity, matchType: 'id', score: 1 });
       continue;
     }

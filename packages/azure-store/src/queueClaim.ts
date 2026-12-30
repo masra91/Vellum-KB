@@ -72,7 +72,7 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
       undefined,
       'review',
       'directive',
-      ...(hasEntityInput ? (['claim'] as const) : []),
+      ...(hasEntityInput ? (['claim', 'link'] as const) : []),
       ...(scansForEntities(w.type) && sourceTexts.some(Boolean) ? (['entity'] as const) : []),
     );
     // Directives follow their target by name after a rebuild, and those saved without an anchor need the target itself.
@@ -105,6 +105,7 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
       ...workerContext(workItem, sourceTexts, {
         entities: tx.all('entity'),
         claims: tx.all('claim'),
+        links: tx.all('link'),
         reviews: tx.all('review'),
         directives: accepted,
       }),

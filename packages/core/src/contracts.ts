@@ -322,6 +322,10 @@ export interface EntityRecord {
   createdAt: string;
   updatedAt: string;
   version: number;
+  /** Retired IDs forward through this pointer until the merge that retired them is undone. */
+  mergedIntoEntityId?: string;
+  mergedAt?: string;
+  mergedByReviewId?: string;
 }
 
 export type ClaimStatus = 'fact' | 'interpretation' | 'hypothesis';
@@ -375,6 +379,8 @@ export interface LinkRecord extends Supersession {
   reviewState: 'unreviewed' | 'reviewed' | 'superseded';
   /** Links that now record this relation. Empty when the new reading has no counterpart. */
   replacedByLinkIds?: string[];
+  /** A relationship between records that now name the same entity. Kept by ID for provenance and undo. */
+  collapsedByEntityMerge?: true;
   createdAt: string;
 }
 
@@ -442,6 +448,10 @@ export interface ReviewRecord {
   /** The owner's exact words, also saved as the source `answerSourceId`. Never set on approvals. */
   answerText?: string;
   answerSourceId?: string;
+  /** The pair and evidence present when a merge was declined. */
+  declinedEntityMerge?: { pair: [string, string]; sourceIds: string[] };
+  /** The timestamp of an undo. The original decision remains in resolution. */
+  mergeUndoneAt?: string;
   resolution?: {
     /** Absent when a question was answered only in words. */
     optionId?: string;
@@ -593,6 +603,7 @@ export interface WorkerClaim {
 
 export interface WorkerInputEntity extends WorkerEntity {
   claims: WorkerClaim[];
+  links?: Pick<LinkRecord, 'id' | 'fromEntityId' | 'toEntityId' | 'relation' | 'reason' | 'sourceIds'>[];
 }
 
 /** A review the owner has decided, relevant to the claimed job. */
@@ -638,7 +649,7 @@ export interface ClaimWorkResult {
     title: string;
     fencedContent: string;
   }>;
-  /** Entities named in `workItem.inputRefs`, with their active claims. */
+  /** Entities named in `workItem.inputRefs`, with their active claims and links. */
   entities: WorkerInputEntity[];
   /** Other existing entities whose name or alias appears in the source text. */
   matchedEntities: WorkerEntity[];
@@ -648,7 +659,7 @@ export interface ClaimWorkResult {
   /** True when anything above was left out or shortened to stay within the size limit. */
   contextTruncated: boolean;
   /** Number of relevant records left out entirely. */
-  omitted: { entities: number; claims: number; reviews: number; directives: number };
+  omitted: { entities: number; claims: number; reviews: number; directives: number; links?: number };
 }
 
 export interface HeartbeatWorkInput {
@@ -729,6 +740,8 @@ export interface CommitWorkResult {
   commitSequence: number;
   idempotentReplay: boolean;
   savedEntityIds: string[];
+  /** Retired IDs used in entity, claim or link writes, mapped to their active survivor. */
+  redirectedEntityIds?: Record<string, string>;
   savedClaimIds: string[];
   savedLinkIds: string[];
   raisedReviewIds: string[];
@@ -1110,12 +1123,18 @@ export interface AddDirectiveResult {
 export interface ResolveReviewInput {
   spaceId: SpaceId;
   reviewId: string;
-  /** Required for `source_approval` and `directive`. Questions take this, `answerText`, or both. */
+  /** Required for `source_approval` and `directive`. Questions take this, `answerText`, or both.
+   * Use `undo` with review_decide on a resolved, approved entity merge. */
   optionId?: string;
   /** The owner's answer to a question, saved verbatim as an accepted source. */
   answerText?: string;
   /** A comment on the decision. It is not saved as a source. */
   note?: string;
+  why: string;
+}
+
+export interface UndoEntityMergeInput {
+  reviewId: string;
   why: string;
 }
 
@@ -1182,6 +1201,7 @@ export interface SpaceStore {
   addDirective(principal: PrincipalContext, input: AddDirectiveInput): Promise<AddDirectiveResult>;
   listReviews(principal: PrincipalContext, spaceId: SpaceId, status?: ReviewRecord['status']): Promise<ReviewRecord[]>;
   resolveReview(principal: PrincipalContext, input: ResolveReviewInput): Promise<ResolveReviewResult>;
+  undoEntityMerge(principal: PrincipalContext, spaceId: string, input: UndoEntityMergeInput): Promise<ResolveReviewResult>;
 
   // Transactional Work Queue
   enqueueWork(principal: PrincipalContext, input: EnqueueWorkInput): Promise<EnqueueWorkResult>;
