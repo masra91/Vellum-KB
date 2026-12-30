@@ -1,5 +1,6 @@
 import {
-  CommitConflictError, effectiveSpacePermission, principalForSpace, sanitizeAuditEntry, sanitizeWorkError,
+  CommitConflictError, effectiveSpacePermission, EntityMatchConflictError, principalForSpace, sanitizeAuditEntry,
+  sanitizeWorkError,
   type AuditQueryFilter, type ChangesOptions, type PrincipalContext, type SpaceRecord, type SpaceStore, type WorkItem,
   type WorkItemStatus,
 } from '@vellum/core';
@@ -106,10 +107,15 @@ export function mcpErrorMessage(err: unknown): string {
 }
 
 /**
- * Builds the client payload for a commit conflict. It bypasses the signature and length checks in
- * `sanitizeErrorMessage`: the IDs come from the caller's own request and must stay whole for a retry.
+ * Builds a commit conflict payload before generic error sanitization. IDs and entity data
+ * must stay whole so a worker can use them on its retry.
  */
-export function commitConflictPayload({ currentSequence, conflictingEntityIds }: CommitConflictError) {
+export function commitConflictPayload(conflict: CommitConflictError) {
+  if (conflict instanceof EntityMatchConflictError) {
+    const { message, currentSequence, matches } = conflict;
+    return { error: message, code: 'ENTITY_MATCH_FOUND', currentSequence, matches };
+  }
+  const { currentSequence, conflictingEntityIds } = conflict;
   const ids = conflictingEntityIds.map((id) => id.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, ''));
   const { message } = new CommitConflictError(currentSequence, ids);
   return { error: message, code: 'COMMIT_CONFLICT', currentSequence, conflictingEntityIds: ids };

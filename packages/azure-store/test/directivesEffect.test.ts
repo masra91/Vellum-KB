@@ -375,7 +375,12 @@ describe.each(['memory', 'Azure'])('%s accepted directives', storage => {
     for (const [entityId, kind] of [['namesake', 'place'], ['song', 'song']] as const) {
       const source = await f.add(kind + ' notes: ' + wrong);
       const { savedClaimIds, raisedReviewIds } = await f.reprocess(source, {
-        entities: [f.entity(entityId, source, 'Juniper bridge', kind)], claims: [f.fact(wrong, source, wrong, entityId)],
+        entities: [{
+          ...f.entity(entityId, source, 'Juniper bridge', kind),
+          confirmDistinct: true,
+          distinctReason: 'This entity shares a name with the original bridge but refers to a different subject.',
+        }],
+        claims: [f.fact(wrong, source, wrong, entityId)],
       });
       expect(raisedReviewIds).toEqual([]);
       expect(await f.claim(savedClaimIds[0]!)).toMatchObject({ reviewState: 'unreviewed' });
@@ -384,7 +389,12 @@ describe.each(['memory', 'Azure'])('%s accepted directives', storage => {
     await removeEntity(f, bridge);
     const rebuilt = await f.add('Rebuilt: ' + wrong);
     const { savedClaimIds, raisedReviewIds } = await f.reprocess(rebuilt, {
-      entities: [f.entity('rebuilt', rebuilt)], claims: [f.fact(wrong, rebuilt, wrong, 'rebuilt')],
+      entities: [{
+        ...f.entity('rebuilt', rebuilt),
+        confirmDistinct: true,
+        distinctReason: 'This restores the original bridge, which is distinct from the remaining namesakes.',
+      }],
+      claims: [f.fact(wrong, rebuilt, wrong, 'rebuilt')],
     });
     expect(raisedReviewIds).toHaveLength(1);
     expect(await f.claim(savedClaimIds[0]!)).toMatchObject({ reviewState: 'superseded', supersededByDirectiveId: id });

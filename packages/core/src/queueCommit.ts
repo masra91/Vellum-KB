@@ -1,7 +1,8 @@
 import {
-  acceptedDirectives, committedClaim, committedEntity, earlierReading, heldClaimReview, isSuperseded, pinnedQuote,
-  rejectEntityConflicts, rereadReviews, rereadSources, restatedClaim, restatedLink, supersedeClaims, supersedeLinks,
-  supersededClaim, validateCommitBaseline, violatedCorrection,
+  acceptedDirectives, committedClaim, committedEntity, earlierReading, EntityMatchConflictError,
+  heldClaimReview, inspectEntityCreations, isSuperseded, pinnedQuote, rejectEntityConflicts, rereadReviews,
+  rereadSources, restatedClaim, restatedLink, supersedeClaims, supersededClaim, supersedeLinks,
+  validateCommitBaseline, violatedCorrection,
 } from './storeRecords.js';
 import { directiveTargets } from './reviewDirective.js';
 import type { CommitWorkInput, CommitWorkResult, WorkCommitReviewInput } from './contracts.js';
@@ -42,6 +43,9 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
     return { entity, id, prior };
   });
   rejectEntityConflicts(conflictingIds, headSequence);
+  const { matches, distinctEntities } = inspectEntityCreations(
+    entityWrites, () => d.entities.values(), result.reviews);
+  if (matches.length) throw new EntityMatchConflictError(headSequence, matches);
   const ts = now();
   const connection = op.principal.connectionId;
   if (extracted) saveExtraction(op, item, extracted, input.why);
@@ -143,6 +147,7 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   op.seen.leaseToken = item.leaseToken;
   op.seen.checksPassed = ['lease', 'baseSequence', 'quotes', 'references', 'depth'];
   op.seen.commitSequence = commitSequence;
+  if (distinctEntities.length) op.seen.distinctEntities = distinctEntities;
   const supersededCount = earlierClaims.retired.length + earlierLinks.retired.length;
   if (supersededCount) op.seen.supersededCount = supersededCount;
   return {

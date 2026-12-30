@@ -48,10 +48,13 @@ const ExtractedTextSchema = strict({
   method: z.enum(['agent_ocr', 'backend_parser']).optional().describe('Identify the method used to extract the text.'),
 });
 const WorkCommitEntitySchema = strict({
-  id: nonEmpty('Supply an entity ID when updating an existing entity.').optional(),
+  id: nonEmpty('Supply the existing entity ID when updating it, or assign an ID to a new entity referenced by this result.').optional(),
   kind: nonEmpty('Give the entity type, such as person or project.'),
   name: nonEmpty('Give the canonical name of the entity.'),
   aliases: z.array(z.string()).optional().describe('List other names for the same entity.'),
+  confirmDistinct: z.boolean().optional()
+    .describe('Set this to true when creating an entity that is distinct from its name or alias matches. Supply distinctReason.'),
+  distinctReason: nonBlank('Explain how the proposed entity differs from its matches. Required when confirmDistinct is true.').optional(),
   summary: z.string().optional().describe('Summarize what the sources say about the entity.'),
   tags: z.array(z.string()).optional().describe('List tags that help categorize the entity.'),
   derivedFrom: references('List the IDs of sources that support the entity.'),
@@ -149,7 +152,7 @@ export const queueTools = [
 
   defineTool('queue_commit', ['queue_work'], WRITE, {
     title: 'Commit Work Item Results',
-    description: 'Atomically validate and commit OCR text, extracted entities, claims, links, reviews, and follow-up work.',
+    description: 'Atomically commit OCR text, entities, claims, links, reviews, and follow-up work. If a proposed entity has likely matches, resolve them and retry under the same lease.',
     fields: {
       ...leaseFields(),
       idempotencyKey: idempotencyKey(),
