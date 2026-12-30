@@ -12,6 +12,8 @@ import type {
   SpacePermission,
   PrincipalContext,
   QueueStats,
+  ResolveReviewInput,
+  ResolveReviewResult,
   ReviewRecord,
   SearchResponse,
   SourceRecord,
@@ -545,8 +547,8 @@ export class VellumApiClient {
   async resolveReview(
     spaceId: string,
     reviewId: string,
-    payload: { optionId: string; note?: string; why: string },
-  ): Promise<{ review: ReviewRecord; auditEntryId: string }> {
+    payload: Omit<ResolveReviewInput, 'spaceId' | 'reviewId'>,
+  ): Promise<ResolveReviewResult> {
     if (this.mode === 'live') {
       return this.post(spaceUrl(spaceId, `reviews/${encodeURIComponent(reviewId)}/resolve`), payload);
     }

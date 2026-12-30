@@ -127,6 +127,34 @@ describe('Synthetic Study Store & Mutations', () => {
     expect(audit.entries[0]?.why).toContain('1.9 MW grid limit');
   });
 
+  it('saves a written answer once, word for word, and refuses one on an approval', () => {
+    const store = createSyntheticStore();
+    const space = 'personal-lab';
+    const answerText = '  Keep both ratings:\n1.9 MW until the quokka transformer arrives. ';
+    const { review } = store.resolveReview(space, 'rev-01', { answerText, why: 'Known plan.' });
+    expect(review).toMatchObject({ status: 'resolved', answerText });
+    expect(review.resolution?.optionId).toBeUndefined();
+    const saved = store.getSource(space, review.answerSourceId!)!;
+    expect(saved.rawContent).toBe(answerText);
+    expect(saved.source).toMatchObject({ status: 'accepted', answerToReviewId: 'rev-01', byteLength: new TextEncoder().encode(answerText).length });
+    expect(store.search(space, 'quokka').hits.map(h => h.id)).toEqual([review.answerSourceId]);
+    // Words alone decide nothing about the disputed claims.
+    expect(store.listClaims(space).claims.find(c => c.id === 'clm-04')?.reviewState).toBe('disputed');
+
+    const again = store.resolveReview(space, 'rev-01', { answerText: answerText.trim(), why: 'Passed on twice.' });
+    expect(again).toMatchObject({ idempotentReplay: true, review: { answerSourceId: review.answerSourceId } });
+    expect(() => store.resolveReview(space, 'rev-01', { answerText: 'Something else.', why: 'No.' })).toThrow(/already resolved/);
+    const { items } = store.getQueue(space);
+    expect(items.filter(w => w.inputRefs.includes(review.answerSourceId!))).toMatchObject([{
+      type: 'extract_source', payload: { reviewId: 'rev-01', question: review.question, answerText, answerSourceId: review.answerSourceId },
+    }]);
+
+    expect(() => store.resolveReview(space, 'rev-02', { why: 'Nothing said.' })).toThrow(/choose an option/);
+    for (const id of ['rev-03', 'rev-04']) {
+      expect(() => store.resolveReview(space, id, { answerText, why: 'No.' })).toThrow(/Invalid answerText/);
+    }
+  });
+
   it('adds an immutable source, auto-enqueues extraction, and logs to audit', () => {
     const store = createSyntheticStore();
     const beforeSources = store.listSources('personal-lab').sources.length;

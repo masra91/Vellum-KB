@@ -37,7 +37,9 @@ export const reviewTools = [
 
   defineTool('kb_resolve_review', ['review_decide'], WRITE, {
     title: 'Resolve Review Item',
-    description: 'Record a human or authorized decision resolving an open review item.',
+    description: 'Record the owner’s decision on an open review item. Approvals need one of the offered options. ' +
+      'Questions also accept a free-text answer in the owner’s own words, with or without an option. ' +
+      'Sending the same answer again returns the saved one.',
     fields: { reviewId: nonBlank('Use the ID of the open review item to resolve.'), ...reviewFields },
     run: (args, { store, principal }) => store.resolveReview(principal, args),
     subjects: (args) => ({ reviewId: args.reviewId }),

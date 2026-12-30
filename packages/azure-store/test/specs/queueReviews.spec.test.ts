@@ -13,6 +13,7 @@ import {
   type QueueStats,
   type ReviewRecord,
   type SearchResponse,
+  type SourceRecord,
   type SpaceRecord,
   type SpaceRole,
   type WorkCommitEntityInput,
@@ -580,6 +581,7 @@ type ReviewWorld = {
   resolution: ReviewRecord;
   option: string;
   rejected: Response;
+  channel: string;
 };
 
 bindFeature<ReviewWorld>(new URL('../../../../specs/behavior/07-directives-reviews-and-contradictions.feature', import.meta.url), bind => {
@@ -738,6 +740,79 @@ bindFeature<ReviewWorld>(new URL('../../../../specs/behavior/07-directives-revie
   bind('a collaborator without review permission cannot decide the review', async w => {
     expect((await resolve(w, 'accept', 'collaborator')).status).toBe(403);
     await listGuidance(w, 'owner');
+  });
+
+  const question = 'Which span was surveyed?';
+  const answerText = '  The "eastern" span,\nnot the western one. ';
+  type Answered = { review: ReviewRecord; idempotentReplay?: true };
+  async function answer(w: ReviewWorld, text = answerText): Promise<Answered> {
+    if (w.channel === 'agent')
+      return w.library.tool('owner', 'kb_resolve_review', { reviewId: w.reviewId, answerText: text, why });
+    return json(await w.library.request('/reviews/' + w.reviewId + '/resolve', post({ answerText: text, why })));
+  }
+  const answerTasks = async (w: ReviewWorld) =>
+    (await w.library.queue()).items.filter(item => item.type === 'extract_source');
+  bind('a worker has asked the owner a question and queued a follow-up that waits for the answer', async w => {
+    const sourceIds = [(await w.library.addSource('One span was surveyed.')).source.id];
+    await w.library.enqueue(sourceIds);
+    const work = (await w.library.take()).workItem;
+    const committed = await w.library.tool<CommitWorkResult>('worker-one', 'queue_commit', submission(work, {
+      reviews: [{
+        kind: 'disambiguation', question, detail: 'The notes do not say.', subjectIds: [], sourceIds,
+        options: [{ id: 'east', label: 'The eastern span' }],
+      }],
+      followUpWork: [{ type: 'verify_claims', inputRefs: sourceIds, dependsOn: [work.id], why }],
+    }));
+    w.reviewId = committed.raisedReviewIds[0]!;
+    w.workId = committed.enqueuedWorkIds[0]!;
+    expect(await w.library.claim()).toBeNull();
+  });
+  bind('the owner answers in their own words through the {channel} without choosing an option', async (w, _, channel) => {
+    expect(['agent', 'viewer']).toContain(channel);
+    w.channel = channel;
+    w.resolution = (await answer(w)).review;
+    expect(w.resolution).toMatchObject({ status: 'resolved', answerText, answerSourceId: expect.any(String) });
+  });
+  bind("the owner's exact words are found in search and can be cited", async w => {
+    const sourceId = w.resolution.answerSourceId!;
+    const found = await w.library.tool<SearchResponse>('reader', 'kb_search', { query: 'eastern', kinds: ['source'] });
+    expect(found.hits.map(hit => hit.id)).toEqual([sourceId]);
+    const saved = await json<{ rawContent: string }>(await w.library.request('/sources/' + sourceId, {}, 'reader'));
+    expect(saved.rawContent).toBe(answerText);
+    expect(await w.library.tool('reader', 'kb_check_citations', { citations: [{ sourceId, quote: answerText }] }))
+      .toMatchObject({ allValid: true });
+  });
+  bind("the waiting follow-up receives the question and the owner's exact words", async w => {
+    const { workItem, answeredQuestions } = await w.library.take('worker-two');
+    expect(workItem.id).toBe(w.workId);
+    expect(answeredQuestions).toEqual([expect.objectContaining({
+      reviewId: w.reviewId, question, answerText, answerSourceId: w.resolution.answerSourceId,
+    })]);
+  });
+  bind('one task is queued to add the answer to the library', async w => {
+    const answerSourceId = w.resolution.answerSourceId!;
+    expect(await answerTasks(w)).toMatchObject([{
+      status: 'queued', inputRefs: [answerSourceId],
+      payload: { reviewId: w.reviewId, question, answerText, answerSourceId },
+    }]);
+  });
+  bind('two agents pass on the same answer again', async w => {
+    for (const { review, idempotentReplay } of await Promise.all([answer(w), answer(w)])) {
+      expect(idempotentReplay).toBe(true);
+      expect(review).toEqual(w.resolution);
+    }
+  });
+  bind('the library still holds one copy of the answer and one task for it', async w => {
+    const { sources } = await json<{ sources: SourceRecord[] }>(await w.library.request('/sources'));
+    expect(sources.filter(source => source.answerToReviewId === w.reviewId)).toHaveLength(1);
+    expect(await answerTasks(w)).toHaveLength(1);
+  });
+  bind('a different answer to the same question is refused', async w => {
+    const other = { answerText: 'The western span.', why };
+    expect(await w.library.denied('owner', 'kb_resolve_review', { reviewId: w.reviewId, ...other }))
+      .toMatch(/already resolved/i);
+    expect((await w.library.request('/reviews/' + w.reviewId + '/resolve', post(other))).status).toBe(409);
+    expect(await w.library.reviews('resolved')).toEqual([w.resolution]);
   });
   return () => ({ claimIds: [] } as unknown as ReviewWorld);
 });
