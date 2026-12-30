@@ -33,6 +33,7 @@ async function populate(db: DatabaseSync, tx: Tx, since: number) {
     if (!s.originalBlobRef || s.textBlobRef)
       add.run('source', s.id, s.title, await tx.indexContent(s), JSON.stringify(searchMetadata(s)));
   }
+  // An older snapshot's copy of a superseded claim is masked by the newer row.
   const claims = tx.all('claim').filter(c => tx.row('claim', c.id)!.sequence > since && !isSuperseded(c));
   if (claims.some(c => !tx.row('entity', c.subjectEntityId))) await tx.load('entity');
   const entities = new Map(tx.all('entity').map(e => [e.id, e]));

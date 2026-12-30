@@ -71,9 +71,14 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
       tx,
       undefined,
       'review',
+      'directive',
       ...(hasEntityInput ? (['claim'] as const) : []),
       ...(scansForEntities(w.type) && sourceTexts.some(Boolean) ? (['entity'] as const) : []),
     );
+    // Directives follow their target by name after a rebuild, and those saved without an anchor need the target itself.
+    const accepted = tx.all('directive').filter((d) => d.status === 'accepted');
+    if (accepted.length) await tx.load('entity');
+    if (!hasEntityInput && accepted.some((d) => !d.targetIds)) await loadKnowledge(tx, undefined, 'claim');
     const workItem: WorkItem = {
       ...w,
       status: 'leased',
@@ -101,6 +106,7 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
         entities: tx.all('entity'),
         claims: tx.all('claim'),
         reviews: tx.all('review'),
+        directives: accepted,
       }),
     };
   }

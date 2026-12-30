@@ -1,6 +1,7 @@
 import {
-  committedClaim, committedEntity, earlierReading, isOpenWork, pinnedQuote, rejectEntityConflicts, rereadReviews, rereadSources,
-  restatedClaim, restatedLink, supersedeClaims, supersedeLinks, validateCommitBaseline,
+  acceptedDirectives, committedClaim, committedEntity, earlierReading, heldClaimReview, isOpenWork, pinnedQuote,
+  rejectEntityConflicts, rereadReviews, rereadSources, restatedClaim, restatedLink, supersedeClaims, supersedeLinks,
+  supersededClaim, validateCommitBaseline, violatedCorrection,
 } from '@vellum/core';
 import type { ClaimRecord, CommitWorkInput, CommitWorkResult, LinkRecord, WorkItem, WorkItemStatus } from '@vellum/core/contracts';
 import { check, digest, id, immutable, segment, Tx } from './storage.js';
@@ -10,6 +11,7 @@ import {
   leased, loadKnowledge, maxBatchBytes, pendingReadings, putSuperseded, review, rowBytes, setPendingReadings, transition,
   type SupersededRow,
 } from './queueShared.js';
+import { directiveTargets } from './reviewDirective.js';
 
 export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWorkResult> {
   const w = leased(tx, input);
@@ -114,16 +116,24 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     tx.put('entity', i, committedEntity(e, previous, { tenantId, spaceId, id: i, updatedAt: now }));
   });
   const raisedReviewIds = [...reviews, ...questions].map((r) => review(tx, r, w.id));
+  const targets = directiveTargets(tx);
+  const accepted = acceptedDirectives(tx.all('directive'), targets);
+  const recorded = accepted.length ? tx.all('claim') : [];
   const newClaims: ClaimRecord[] = [];
   const savedClaimIds = claims.map((c) => {
-    const restated = restatedClaim(c, earlierClaims.kept);
-    if (restated) return restated.id;
     const i = id();
     const stamp = { tenantId, spaceId, id: i, updatedAt: now };
     const claim = committedClaim(c, stamp, w.id, tx.actor.connectionId);
-    tx.put('claim', i, claim);
-    newClaims.push(claim);
-    if (c.contradictsClaimIds?.length)
+    const correction = violatedCorrection(claim, accepted, recorded, targets);
+    if (!correction) {
+      const restated = restatedClaim(claim, earlierClaims.kept);
+      if (restated) return restated.id;
+    }
+    const saved = correction ? supersededClaim(claim, correction.id, now) : claim;
+    tx.put('claim', i, saved);
+    newClaims.push(saved);
+    if (correction) raisedReviewIds.push(review(tx, heldClaimReview(claim, correction), w.id));
+    else if (c.contradictsClaimIds?.length)
       raisedReviewIds.push(
         review(
           tx,
