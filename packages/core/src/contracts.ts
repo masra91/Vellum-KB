@@ -636,6 +636,8 @@ export interface WorkCommitEntityInput {
   kind: string;
   name: string;
   aliases?: string[];
+  confirmDistinct?: boolean;
+  distinctReason?: string;
   summary?: string;
   tags?: string[];
   confidence: number;

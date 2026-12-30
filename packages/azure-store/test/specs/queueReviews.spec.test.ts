@@ -170,6 +170,7 @@ type QueueWorld = {
   revision: number;
   requests: EnqueueWorkResult[];
   readings: CommitWorkResult[];
+  parallelCommits: { actor: string; workItem: WorkItem; result: Awaited<ReturnType<Library['call']>> }[];
 };
 
 bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-ocr-lifecycle.feature', import.meta.url), bind => {
@@ -300,6 +301,63 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
     const { items } = await w.library.queue();
     for (const work of [w.first, w.current]) expect(items.find(item => item.id === work.id)?.status).toBe('done');
     expect(await readEntity(w, 'owner', w.entity.id!)).toMatchObject({ entity: { summary: secondUpdate, version: 3 } });
+  });
+
+  const personName = 'Ada Example';
+  const personEntity = (sourceId: string, id?: string): WorkCommitEntityInput => ({
+    id, name: personName, kind: 'person', confidence: 1, derivedFrom: [sourceId],
+  });
+  bind('two workers have claimed separate notes naming the same person', async w => {
+    const first = await w.library.addSource(`${personName} inspected the eastern span.`);
+    const second = await w.library.addSource(`${personName} inspected the western span.`);
+    await w.library.enqueue([first.source.id]);
+    await w.library.enqueue([second.source.id]);
+    w.first = (await w.library.take('worker-one')).workItem;
+    w.current = (await w.library.take('worker-two')).workItem;
+    expect(w.first.inputRefs).not.toEqual(w.current.inputRefs);
+  });
+  bind('the workers submit the person as a new entity in parallel', async w => {
+    w.parallelCommits = await Promise.all([w.first, w.current].map(async (workItem, index) => {
+      const actor = workers[index]!;
+      const result = await w.library.call(actor, 'queue_commit', submission(workItem, {
+        entities: [personEntity(workItem.inputRefs[0]!)],
+      }));
+      return { actor, workItem, result };
+    }));
+  });
+  bind('one submission succeeds and the other reports the saved entity as a likely match', async w => {
+    const accepted = w.parallelCommits.filter(({ result }) => !result.isError);
+    const rejected = w.parallelCommits.filter(({ result }) => result.isError);
+    expect(accepted).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    const [{ text: success }] = accepted[0]!.result.content as [{ text: string }];
+    const [{ text: conflict }] = rejected[0]!.result.content as [{ text: string }];
+    const { savedEntityIds: [id], commitSequence } = JSON.parse(success) as CommitWorkResult;
+    expect(JSON.parse(conflict)).toMatchObject({
+      code: 'ENTITY_MATCH_FOUND', currentSequence: commitSequence, matches: [
+        { proposedName: personName, proposedKind: 'person', candidates: [{ id, name: personName }] },
+      ],
+    });
+    w.entity = personEntity(rejected[0]!.workItem.inputRefs[0]!, id);
+    w.revision = commitSequence;
+    expect((await w.library.queue()).items.find(item => item.id === rejected[0]!.workItem.id))
+      .toMatchObject({ status: 'leased', attempt: rejected[0]!.workItem.attempt });
+  });
+  bind('the second submission is retried using the reported entity ID and its original lease', async w => {
+    const { actor, workItem } = w.parallelCommits.find(({ result }) => result.isError)!;
+    expect(await w.library.tool<CommitWorkResult>(actor, 'queue_commit', {
+      ...submission(workItem, { entities: [w.entity] }), expectedBaseSequence: w.revision,
+    })).toMatchObject({ savedEntityIds: [w.entity.id] });
+  });
+  bind('both tasks are complete and the library has one entity for the person', async w => {
+    const { items } = await w.library.queue();
+    for (const { workItem } of w.parallelCommits)
+      expect(items.find(item => item.id === workItem.id)?.status).toBe('done');
+    expect(await readEntity(w, 'owner', personName)).toMatchObject({
+      ambiguous: false, candidates: [{ entity: {
+        id: w.entity.id, derivedFrom: expect.arrayContaining([...w.first.inputRefs, ...w.current.inputRefs]),
+      } }],
+    });
   });
 
   bind('a worker has claimed a task with a source', async w => {

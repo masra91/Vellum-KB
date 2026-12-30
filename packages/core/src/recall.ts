@@ -23,17 +23,31 @@ export function sourceTiming(
   return { effectiveAt, effectiveUntil, supersedesSourceId, supersededBySourceId };
 }
 
-export function entityCandidates(visible: Iterable<EntityRecord>, input: string) {
-  const needle = input.trim().toLowerCase();
-  const candidates: NonNullable<EntityLookup['candidates']> = [];
-  if (!needle) return candidates;
+function normalizeEntityName(name: string) {
+  return name.normalize('NFKD').replace(/\p{Diacritic}/gu, '').normalize('NFKC')
+    .toLowerCase().trim().replace(/\s+/gu, ' ');
+}
+
+type EntityMatchFields = Pick<EntityRecord, 'id' | 'name' | 'aliases'>;
+
+/** A lookup accepts IDs and partial matches. A list of proposed names and aliases requires equality. */
+export function entityCandidates<T extends EntityMatchFields>(visible: Iterable<T>, input: string | readonly string[]) {
+  const lookup = typeof input === 'string' ? input : undefined;
+  const names = new Set((typeof input === 'string' ? [input] : input).map(normalizeEntityName).filter(Boolean));
+  const candidates: (Omit<NonNullable<EntityLookup['candidates']>[number], 'entity'> & { entity: T })[] = [];
+  if (!names.size) return candidates;
+  const needle = lookup === undefined ? undefined : normalizeEntityName(lookup);
   for (const entity of visible) {
-    const name = entity.name.toLowerCase();
-    const aliases = entity.aliases.map(a => a.toLowerCase());
-    if (entity.id === input) candidates.push({ entity, matchType: 'id', score: 1 });
-    else if (name === needle) candidates.push({ entity, matchType: 'exact_name', score: 0.95 });
-    else if (aliases.includes(needle)) candidates.push({ entity, matchType: 'alias', score: 0.85 });
-    else if ([name, ...aliases].some(n => n.includes(needle))) candidates.push({ entity, matchType: 'partial', score: 0.5 });
+    if (entity.id === lookup) {
+      candidates.push({ entity, matchType: 'id', score: 1 });
+      continue;
+    }
+    const name = normalizeEntityName(entity.name);
+    const aliases = entity.aliases.map(normalizeEntityName);
+    if (names.has(name)) candidates.push({ entity, matchType: 'exact_name', score: 0.95 });
+    else if (aliases.some(alias => names.has(alias))) candidates.push({ entity, matchType: 'alias', score: 0.85 });
+    else if (needle && [name, ...aliases].some(label => label.includes(needle)))
+      candidates.push({ entity, matchType: 'partial', score: 0.5 });
   }
   return candidates.sort((a, b) => b.score - a.score || a.entity.id.localeCompare(b.entity.id));
 }

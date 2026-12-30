@@ -5,6 +5,7 @@ import type {
   SourceTextVersion, SpaceRecord, Supersession,
   WorkCommitClaimInput, WorkCommitEntityInput, WorkCommitLinkInput, WorkCommitReviewInput, WorkItem, WorkItemStatus,
 } from './contracts.js';
+import { entityCandidates } from './recall.js';
 import { payloadSha256, verifyQuoteInSource } from './validators.js';
 
 export function hasScope(p: PrincipalContext, scope: ConnectionScope) {
@@ -219,19 +220,70 @@ export function validateCommitBaseline(baseline: number, headSequence: number) {
     throw new Error(`Invalid baseSequence. Use a nonnegative integer at or below headSequence ${headSequence}.`);
 }
 
-/** A commit would overwrite entities written after its baseline. The lease stays valid for a retry. */
+/** A retryable commit conflict. The lease stays valid. */
 export class CommitConflictError extends Error {
-  override readonly name = 'CommitConflictError';
+  override readonly name: string = 'CommitConflictError';
 
-  constructor(readonly currentSequence: number, readonly conflictingEntityIds: readonly string[]) {
-    super(`Entity update conflict at headSequence ${currentSequence}. ` +
+  constructor(readonly currentSequence: number, readonly conflictingEntityIds: readonly string[], message?: string) {
+    super(message ?? (`Entity update conflict at headSequence ${currentSequence}. ` +
       `Reread the conflicting entities and retry with expectedBaseSequence ${currentSequence}. ` +
-      `Conflicting entity IDs ${JSON.stringify(conflictingEntityIds)}.`);
+      `Conflicting entity IDs ${JSON.stringify(conflictingEntityIds)}.`));
   }
 }
 
 export function rejectEntityConflicts(ids: readonly string[], headSequence: number) {
   if (ids.length) throw new CommitConflictError(headSequence, ids);
+}
+
+type EntityMatchCandidate = Pick<EntityRecord, 'id' | 'name' | 'kind' | 'aliases' | 'summary'> & {
+  proposedIndex?: number;
+};
+
+type EntityMatch = {
+  proposedName: string;
+  proposedKind: string;
+  candidates: EntityMatchCandidate[];
+};
+
+/** A commit proposed a new entity matching a stored entity or another proposal in the batch. */
+export class EntityMatchConflictError extends CommitConflictError {
+  override readonly name = 'EntityMatchConflictError';
+
+  constructor(currentSequence: number, readonly matches: EntityMatch[]) {
+    super(currentSequence, [], 'Likely entity matches found. Retry under the same lease. ' +
+      `Reuse existing IDs with expectedBaseSequence ${currentSequence}, confirm a distinct entity with a reason, ` +
+      'or raise an entity_merge review.');
+  }
+}
+
+type EntityWrite = { entity: WorkCommitEntityInput; id: string; prior?: EntityRecord };
+
+/** Inspect the same pending writes in both stores, before either one saves results. */
+export function inspectEntityCreations(writes: readonly EntityWrite[], existing: () => Iterable<EntityRecord>) {
+  const matches: EntityMatch[] = [];
+  const distinctEntities: { id: string; reason: string }[] = [];
+  const unchecked = writes.filter(({ entity, id, prior }) => {
+    if (!entity.confirmDistinct) return entity.id === undefined;
+    const reason = entity.distinctReason?.trim();
+    if (!reason) throw new Error('A non-blank distinctReason is required when confirmDistinct is true');
+    if (!prior) distinctEntities.push({ id, reason });
+    return false;
+  });
+  if (!unchecked.length) return { matches, distinctEntities };
+
+  const visible: EntityMatchCandidate[] = Array.from(existing(), ({ id, name, kind, aliases, summary }) =>
+    ({ id, name, kind, aliases, summary }));
+  writes.forEach(({ entity, id, prior }, proposedIndex) => {
+    if (prior) return;
+    const { name, kind, aliases = [], summary = '' } = entity;
+    visible.push({ id, name, kind, aliases, summary, proposedIndex });
+  });
+  for (const { entity: { name, kind, aliases = [] }, id } of unchecked) {
+    const candidates = entityCandidates(visible, [name, ...aliases])
+      .filter(match => match.entity.id !== id).map(match => match.entity);
+    if (candidates.length) matches.push({ proposedName: name, proposedKind: kind, candidates });
+  }
+  return { matches, distinctEntities };
 }
 
 type CommitStamp = Pick<EntityRecord, 'tenantId' | 'spaceId' | 'id' | 'updatedAt'>;

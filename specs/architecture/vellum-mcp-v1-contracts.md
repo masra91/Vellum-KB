@@ -32,6 +32,13 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
 | **Transactional Queue (7)** | `queue_enqueue`, `queue_claim`, `queue_heartbeat`, `queue_commit`, `queue_fail`, `queue_status`, `queue_requeue_dead_letter` |
 | **Mandatory Audit (1)** | `audit_query` |
 
+### Matching entities during queue commits
+
+- For each entity in `result.entities` submitted without an `id`, `queue_commit` compares the proposed name and aliases with stored names and aliases and with other creations in the same batch. A match requires equality after ignoring case and diacritics and collapsing whitespace. The check shares the transaction with the entity writes, so concurrent commits searching the same space cannot both create an unconfirmed match.
+- A refusal returns `{ error, code: "ENTITY_MATCH_FOUND", currentSequence, matches }`. Each matching proposal has `{ proposedName, proposedKind, candidates }` in submission order. Each candidate includes `{ id, name, kind, aliases, summary }`. A candidate from the rejected batch also has a zero-based `proposedIndex` into `result.entities`, and its ID has yet to be saved. A refusal saves no work results and keeps the lease active.
+- Resolve all matches and retry under the same lease. Use a stored candidate's ID in claims or links. To update its entity record as well, use its canonical name and kind and pass `currentSequence` as `expectedBaseSequence`. Combine same-batch proposals that describe one entity.
+- To create a distinct entity, set `confirmDistinct: true` and give a non-blank `distinctReason`. The commit audit records the reason alongside the new entity ID. When the identity needs review, submit an `entity_merge` review with distinct option IDs and the relevant entity IDs in `subjectIds`. A review can reference an existing candidate and a proposed entity assigned an explicit `id` in that submission.
+
 ### Adding a source (`kb_add_source`)
 
 - **One tool for text and files.** Send `content` (with `title`), or a file as `contentBase64`, `mimeType` and `originalFilename`. Both or neither is rejected.

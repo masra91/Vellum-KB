@@ -1,6 +1,7 @@
 import {
-  committedClaim, committedEntity, earlierReading, pinnedQuote, rejectEntityConflicts, rereadReviews, rereadSources,
-  restatedClaim, restatedLink, supersedeClaims, supersedeLinks, validateCommitBaseline,
+  committedClaim, committedEntity, earlierReading, EntityMatchConflictError, inspectEntityCreations, pinnedQuote,
+  rejectEntityConflicts, rereadReviews, rereadSources, restatedClaim, restatedLink, supersedeClaims, supersedeLinks,
+  validateCommitBaseline,
 } from './storeRecords.js';
 import type { CommitWorkInput, CommitWorkResult } from './contracts.js';
 import { now, Operation } from './partition.js';
@@ -37,6 +38,8 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
     return { entity, id, prior };
   });
   rejectEntityConflicts(conflictingIds, headSequence);
+  const { matches, distinctEntities } = inspectEntityCreations(entityWrites, () => d.entities.values());
+  if (matches.length) throw new EntityMatchConflictError(headSequence, matches);
   const ts = now();
   const connection = op.principal.connectionId;
   if (extracted) saveExtraction(op, item, extracted, input.why);
@@ -125,6 +128,7 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   op.seen.leaseToken = item.leaseToken;
   op.seen.checksPassed = ['lease', 'baseSequence', 'quotes', 'references', 'depth'];
   op.seen.commitSequence = commitSequence;
+  if (distinctEntities.length) op.seen.distinctEntities = distinctEntities;
   const supersededCount = earlierClaims.retired.length + earlierLinks.retired.length;
   if (supersededCount) op.seen.supersededCount = supersededCount;
   return {
