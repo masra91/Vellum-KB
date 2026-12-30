@@ -31,8 +31,8 @@ async function fixture(storage: string, entityIds: string[]) {
     const content = result.content as { text: string }[];
     return { isError: result.isError === true, body: JSON.parse(content[0]!.text) as unknown };
   }
-  async function enqueue() {
-    await store.enqueueWork(owner, { spaceId, type: 'custom', inputRefs: [source.id], why });
+  async function enqueue(pass = 1) {
+    await store.enqueueWork(owner, { spaceId, type: 'custom', inputRefs: [source.id], payload: { pass }, why });
   }
   async function claim() {
     const { isError, body } = await call('queue_claim', {});
@@ -62,7 +62,7 @@ test.each([
   await f.enqueue();
   await f.commit(f.submission(await f.claim()));
   await f.enqueue();
-  await f.enqueue();
+  await f.enqueue(2);
   const first = await f.claim();
   const second = await f.claim();
   const { commitSequence } = await f.commit(f.submission(first));

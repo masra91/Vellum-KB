@@ -454,6 +454,14 @@ export interface EnqueueWorkInput {
   why: string;
 }
 
+export interface EnqueueWorkResult {
+  workItem: WorkItem;
+  /** An identical job was already open. It is returned as is, and no new job was created. */
+  alreadyOpen?: true;
+  idempotentReplay: boolean;
+  auditEntryId: string;
+}
+
 export interface ClaimWorkInput {
   spaceId: SpaceId;
   capabilities?: WorkItemType[];
@@ -555,7 +563,10 @@ export interface CommitWorkResult {
   savedClaimIds: string[];
   savedLinkIds: string[];
   raisedReviewIds: string[];
+  /** One ID per requested follow-up, in order. */
   enqueuedWorkIds: string[];
+  /** The follow-up IDs that were already open, so no new job was created for them. */
+  alreadyOpenWorkIds?: string[];
   auditEntryId: string;
 }
 
@@ -937,7 +948,7 @@ export interface SpaceStore {
   resolveReview(principal: PrincipalContext, input: ResolveReviewInput): Promise<{ review: ReviewRecord; auditEntryId: string }>;
 
   // Transactional Work Queue
-  enqueueWork(principal: PrincipalContext, input: EnqueueWorkInput): Promise<{ workItem: WorkItem; idempotentReplay: boolean; auditEntryId: string }>;
+  enqueueWork(principal: PrincipalContext, input: EnqueueWorkInput): Promise<EnqueueWorkResult>;
   claimWork(principal: PrincipalContext, input: ClaimWorkInput): Promise<ClaimWorkResult | null>;
   heartbeatWork(principal: PrincipalContext, input: HeartbeatWorkInput): Promise<WorkItem>;
   commitWork(principal: PrincipalContext, input: CommitWorkInput): Promise<CommitWorkResult>;
