@@ -82,3 +82,27 @@ Feature: Audit, changes and maintenance
     When the tenant administrator creates another library
     And nightly maintenance runs for the tenant
     Then the new library has a backup and a rebuilt search index and its unreferenced upload is gone
+
+  Scenario: Nightly maintenance copies only new source files to the backup account
+    Given a private library in Azure contains an internal and a confidential source
+    And the library holds an uploaded image
+    When nightly maintenance runs with a separate backup account
+    Then the report gives the number and total size of the source files copied
+    When nightly maintenance runs with a separate backup account
+    Then the report shows that no source file was copied again
+
+  Scenario: A library is restored from the backup account alone
+    Given a private library in Azure contains an internal and a confidential source
+    And the library has indexed an entity and a claim
+    And the library holds an uploaded image
+    And nightly maintenance runs with a separate backup account
+    When the operator restores the library into empty storage
+    Then every restored record matches the backup
+    And every restored source file matches its recorded hash
+    And the restored library can be searched and its original passage can be read
+
+  Scenario: A missing source file fails the nightly backup
+    Given a private library in Azure contains an internal and a confidential source
+    And an original source file has disappeared from the library's storage
+    When nightly maintenance runs with a separate backup account
+    Then the maintenance report names the missing source file and marks the backup as failed

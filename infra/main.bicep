@@ -14,6 +14,8 @@ param allowedPrincipals string = ''
 param tenantId string = 'personal'
 param spaceId string = 'library'
 param maintenanceEnabled bool = true
+@description('Region of the backup storage account. Must differ from location. Override to keep data in a required geography.')
+param backupLocation string = toLower(replace(location, ' ', '')) == 'eastus2' ? 'centralus' : 'eastus2'
 param ghcrUser string = ''
 @secure()
 param ghcrToken string = ''
@@ -117,6 +119,63 @@ resource table 'Microsoft.Storage/storageAccounts/tableServices/tables@2023-05-0
   parent: tables
   name: name
 }]
+// A second copy of the row backups and source files, in another region.
+resource backupStorage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
+  name: 'vellumbak${suffix}'
+  location: backupLocation
+  kind: 'StorageV2'
+  sku: { name: 'Standard_LRS' }
+  properties: {
+    accessTier: 'Cool'
+    supportsHttpsTrafficOnly: true
+    minimumTlsVersion: 'TLS1_2'
+    allowBlobPublicAccess: false
+    allowSharedKeyAccess: false
+    defaultToOAuthAuthentication: true
+  }
+}
+resource backupBlobs 'Microsoft.Storage/storageAccounts/blobServices@2023-05-01' = {
+  parent: backupStorage
+  name: 'default'
+  properties: {
+    isVersioningEnabled: true
+    deleteRetentionPolicy: {
+      enabled: true
+      days: 30
+    }
+    containerDeleteRetentionPolicy: {
+      enabled: true
+      days: 30
+    }
+  }
+}
+resource backupContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = {
+  parent: backupBlobs
+  name: 'vellum'
+  properties: { publicAccess: 'None' }
+}
+// No built-in role can add blobs without also deleting them. The add action
+// creates new blobs only. Overwriting needs the write action, also left out.
+resource backupRole 'Microsoft.Authorization/roleDefinitions@2022-04-01' = {
+  name: guid(resourceGroup().id, 'vellum-backup-add-only')
+  properties: {
+    roleName: 'Vellum backup add-only ${suffix}'
+    description: 'Read blobs and add new ones. Cannot overwrite or delete.'
+    type: 'CustomRole'
+    assignableScopes: [resourceGroup().id]
+    permissions: [
+      {
+        actions: []
+        notActions: []
+        dataActions: [
+          'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read'
+          'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action'
+        ]
+        notDataActions: []
+      }
+    ]
+  }
+}
 resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
   name: 'vellum-logs-${suffix}'
   location: location
@@ -220,7 +279,9 @@ resource maintenance 'Microsoft.App/jobs@2024-03-01' = if (maintenanceEnabled) {
           image: image
           resources: resources
           command: ['node', 'infra/maintenance.mjs']
-          env: storageEnv
+          env: concat(storageEnv, [
+            { name: 'VELLUM_BACKUP_STORAGE_ACCOUNT', value: backupStorage.name }
+          ])
         }
       ]
     }
@@ -235,4 +296,15 @@ resource jobRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for rol
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', role)
   }
 }]
+// The job's only access to the backup account. The app has none.
+resource jobBackupRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (maintenanceEnabled) {
+  scope: backupContainer
+  name: guid(backupContainer.id, maintenance.id, backupRole.id)
+  properties: {
+    principalType: 'ServicePrincipal'
+    principalId: maintenance!.identity.principalId
+    roleDefinitionId: backupRole.id
+  }
+}
 output host string = app.properties.configuration.ingress.fqdn
+output backupAccount string = backupStorage.name
