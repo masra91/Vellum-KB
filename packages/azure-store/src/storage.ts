@@ -50,6 +50,11 @@ export function highest(...labels: SensitivityLabel[]) {
 export function status(e: unknown) {
   return (e as { statusCode?: number })?.statusCode;
 }
+export function isMissingEntity(error: unknown) {
+  const storageError = error as { code?: string; details?: { odataError?: { code?: string } } };
+  const code = storageError?.details?.odataError?.code ?? storageError?.code;
+  return status(error) === 404 && code === 'ResourceNotFound';
+}
 export async function retry<T>(fn: () => Promise<T>) {
   for (let n = 0; ; n++)
     try {

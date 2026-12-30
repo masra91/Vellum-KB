@@ -1,4 +1,4 @@
-import { test, expect, vi } from 'vitest';
+import { test, expect, vi, type TestContext } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage } from 'node:http';
 import { once } from 'node:events';
@@ -38,7 +38,7 @@ const identity = {
 const principalId = principalIdFor(identity);
 const allowed = allowlist(principalId);
 const client = { clientId: 'client', clientSecret: randomBytes(32).toString('hex') };
-function resolver(allowedPrincipals = principalId) {
+function resolver(allowedPrincipals = principalId, appendAudit = vi.fn()) {
   return createAzureAuthResolver({
     origin,
     signingKey: key,
@@ -47,11 +47,42 @@ function resolver(allowedPrincipals = principalId) {
     tenantId: 'tenant',
     spaceId: 'space',
     allowedPrincipals,
-    audit: { appendAudit: vi.fn() },
+    audit: { appendAudit },
   });
 }
 function req(headers: IncomingMessage['headers'], method = 'GET', url = '/api/spaces') {
   return { headers, method, url } as IncomingMessage;
+}
+async function authServer(context: TestContext, r = resolver()) {
+  const server = createServer((req, res) => { void r.handleAuthRoute(req, res); });
+  context.onTestFinished(async () => {
+    const closed = once(server, 'close');
+    server.close();
+    server.closeAllConnections();
+    await closed;
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
+  return (path: string, init?: RequestInit) => fetch(base + path, init);
+}
+const audience = origin + '/mcp';
+const chatgptRedirect = 'https://chatgpt.com/connector_platform_oauth_redirect';
+const claudeRedirect = 'https://claude.ai/api/mcp/auth_callback';
+const claudeComRedirect = 'https://claude.com/api/mcp/auth_callback';
+const grants = ['authorization_code', 'refresh_token'];
+const opaque = () => randomBytes(32).toString('base64url');
+function register(request: Awaited<ReturnType<typeof authServer>>, data: unknown, type = 'application/json') {
+  return request('/oauth/register', {
+    method: 'POST', headers: { 'content-type': type }, body: JSON.stringify(data),
+  });
+}
+async function expectOAuthError(response: Response, error: string, status = 400) {
+  expect(response.status).toBe(status);
+  expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+  const data: unknown = await response.json();
+  expect(data).toEqual({ error, error_description: expect.any(String) });
+  return data;
 }
 test('empty allowlist denies all, provider issuer and subject each bind identity', () => {
   expect(allowlist('')(principalId)).toBe(false);
@@ -188,7 +219,7 @@ test('burns authorization codes on failed PKCE and allows one exchange of a fres
   ]) {
     expect(() => oauth.register({ redirect_uris: [uri] })).toThrow();
   }
-  const redirect_uri = 'https://claude.ai/api/mcp/auth_callback';
+  const redirect_uri = 'http://localhost:8080/oauth/callback';
   const { client_id } = oauth.register({ redirect_uris: [redirect_uri] });
   const code_verifier = randomBytes(32).toString('base64url');
   const common = { resource: origin + '/mcp', client_id, redirect_uri };
@@ -203,10 +234,16 @@ test('burns authorization codes on failed PKCE and allows one exchange of a fres
   );
   const code = new URL(await oauth.authorize(binding, principalId)).searchParams.get('code')!;
   const form = new URLSearchParams({ ...common, code, code_verifier, grant_type: 'authorization_code' });
+  const otherPort = new URLSearchParams(form);
+  otherPort.set('redirect_uri', 'http://localhost:8999/oauth/callback');
+  await expect(oauth.exchange(otherPort)).rejects.toMatchObject({ code: 'invalid_grant' });
+  const otherClient = new URLSearchParams(form);
+  otherClient.set('client_id', oauth.register({ redirect_uris: [redirect_uri] }).client_id);
+  await expect(oauth.exchange(otherClient)).rejects.toMatchObject({ code: 'invalid_grant' });
   const incorrect = new URLSearchParams(form);
-  incorrect.set('code_verifier', randomBytes(32).toString('base64url'));
-  await expect(oauth.exchange(incorrect)).rejects.toThrow();
-  await expect(oauth.exchange(form)).rejects.toThrow();
+  incorrect.set('code_verifier', opaque());
+  await expect(oauth.exchange(incorrect)).rejects.toMatchObject({ code: 'invalid_grant' });
+  await expect(oauth.exchange(form)).rejects.toMatchObject({ code: 'invalid_grant' });
   form.set('code', new URL(await oauth.authorize(binding, principalId)).searchParams.get('code')!);
   const results = await Promise.allSettled([oauth.exchange(form), oauth.exchange(form)]);
   expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
@@ -217,67 +254,312 @@ test('burns authorization codes on failed PKCE and allows one exchange of a fres
       expect((await resolver('').resolveRequest(req(auth, 'POST', '/mcp'))).ok).toBe(false);
     }
 });
-test.each([
-  'https://chatgpt.com/connector_platform_oauth_redirect',
-  'https://claude.ai/api/mcp/auth_callback',
-  'http://localhost:5301/oauth/callback',
-])('consent CSP permits only self and the validated callback origin for %s', async (redirect_uri) => {
-  const r = resolver();
-  const server = createServer((req, res) => {
-    void r.handleAuthRoute(req, res);
+test.for([
+  ['ChatGPT', chatgptRedirect, 'Application/JSON; charset=utf-8'],
+  ['Claude', claudeRedirect, 'application/json ; charset=utf-8'],
+  ['Claude', claudeComRedirect, 'application/json'],
+] as const)('registers %s at %s using public-client metadata', async ([name, redirect, type], context) => {
+  const request = await authServer(context);
+  const issuedAt = Math.floor(Date.now() / 1000);
+  const response = await register(request, {
+    redirect_uris: [redirect],
+    grant_types: grants,
+    response_types: ['code'],
+    token_endpoint_auth_method: 'none',
+    scope: '',
+    client_name: name,
+    client_uri: 'https://client.example/',
+    logo_uri: 'https://client.example/logo.png',
+    contacts: ['support@client.example'],
+    software_id: 'mcp-connector',
+    software_version: '1.0',
+    application_type: 'web',
+  }, type);
+  expect(response.status).toBe(201);
+  expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+  const data = await response.json() as { client_id_issued_at: number };
+  expect(data).toEqual({
+    client_id: expect.stringMatching(/^[\w-]{43}\.[\w-]{43}$/),
+    client_id_issued_at: expect.any(Number),
+    redirect_uris: [redirect],
+    token_endpoint_auth_method: 'none',
+    grant_types: grants,
+    response_types: ['code'],
+    scope: 'vellum',
+    client_name: name,
   });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const base = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
-  try {
-    const resource = await fetch(base + '/.well-known/oauth-protected-resource/mcp');
-    expect(((await resource.json()) as { resource: string }).resource).toBe(origin + '/mcp');
-    const meta = await fetch(base + '/.well-known/oauth-authorization-server');
-    expect(
-      ((await meta.json()) as { code_challenge_methods_supported: string[] })
-        .code_challenge_methods_supported,
-    ).toEqual(['S256']);
-    const recovery = await fetch(base + '/auth/callback/microsoft');
-    expect(recovery.headers.get('content-security-policy')).toContain("default-src 'none'");
-    const dcr = await fetch(base + '/oauth/register', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ redirect_uris: [redirect_uri] }),
+  expect(data.client_id_issued_at).toBeGreaterThanOrEqual(issuedAt);
+  expect(data.client_id_issued_at).toBeLessThanOrEqual(Math.floor(Date.now() / 1000));
+});
+
+test('advertises discovery metadata at both protected-resource URLs and the issuer', async (context) => {
+  const request = await authServer(context);
+  for (const suffix of ['', '/mcp']) {
+    const response = await request('/.well-known/oauth-protected-resource' + suffix);
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(await response.json()).toMatchObject({
+      resource: audience,
+      resource_name: 'Vellum Knowledge Base',
+      authorization_servers: [origin],
+      scopes_supported: ['vellum'],
+      bearer_methods_supported: ['header'],
     });
-    expect(dcr.status).toBe(201);
-    const { client_id } = (await dcr.json()) as { client_id: string };
-    const cookie = (await issueSession(jwt, identity, 'Tester')).cookie.split(';')[0]!;
-    const query = new URLSearchParams({
-      client_id,
-      redirect_uri,
-      state: 'state',
-      resource: origin + '/mcp',
-      response_type: 'code',
-      code_challenge_method: 'S256',
-      code_challenge: challenge('unused'),
-    });
-    const target = base + '/oauth/authorize?' + query;
-    const consent = await fetch(target, { headers: { cookie } });
-    const csp = consent.headers.get('content-security-policy')!;
-    expect(csp).not.toContain('*');
-    expect(csp.split(';').map((part) => part.trim())).toContain(
-      "form-action 'self' " + new URL(redirect_uri).origin,
-    );
-    const proof = /name="proof" value="([^"]+)"/.exec(await consent.text())?.[1]!;
-    const result = await fetch(target, {
-      headers: { cookie, origin },
-      method: 'POST',
-      redirect: 'manual',
-      body: new URLSearchParams({ proof, approve: 'yes' }),
-    });
-    expect(result.status).toBe(303);
-    expect(result.headers.get('location')?.startsWith(redirect_uri + '?')).toBe(true);
-  } finally {
-    const closed = once(server, 'close');
-    server.close();
-    server.closeAllConnections();
-    await closed;
   }
+  const discovery = await request('/.well-known/oauth-authorization-server');
+  expect(discovery.headers.get('x-content-type-options')).toBe('nosniff');
+  expect(await discovery.json()).toMatchObject({
+    grant_types_supported: grants,
+    authorization_response_iss_parameter_supported: true,
+    token_endpoint_auth_methods_supported: ['none'],
+    response_types_supported: ['code'],
+    code_challenge_methods_supported: ['S256'],
+    scopes_supported: ['vellum'],
+  });
+});
+
+test('returns typed registration errors and applies defaults for omitted metadata', async (context) => {
+  const request = await authServer(context);
+  for (const input of [null, false, 'metadata', []])
+    await expectOAuthError(await register(request, input), 'invalid_client_metadata');
+  for (const redirect_uris of [undefined, 'https://untrusted.example', [], [1], [claudeRedirect, claudeComRedirect],
+    [chatgptRedirect + '?x=1'], [chatgptRedirect + '\n'], ['http://localhost:0/callback'],
+    ['https://claude.com/api/mcp/auth_callback/'], ['https://chatgpt.com.evil.test/connector_platform_oauth_redirect']])
+    await expectOAuthError(await register(request, { redirect_uris }), 'invalid_redirect_uri');
+  for (const fields of [
+    { token_endpoint_auth_method: 'client_secret_basic' }, { token_endpoint_auth_method: 'private_key_jwt' },
+    { token_endpoint_auth_method: '' }, { grant_types: [] }, { grant_types: ['refresh_token'] },
+    { grant_types: ['authorization_code', 'password'] }, { grant_types: ['authorization_code', 1] },
+    { grant_types: 'authorization_code' }, { response_types: ['code', 'token'] }, { response_types: [] },
+    { scope: 'vellum other' }, { scope: null },
+  ]) await expectOAuthError(await register(request, { redirect_uris: [claudeRedirect], ...fields }), 'invalid_client_metadata');
+  const minimal = await register(request, { redirect_uris: [claudeRedirect], client_name: 'x'.repeat(201) });
+  expect(minimal.status).toBe(201);
+  const data = await minimal.json();
+  expect(data).toMatchObject({ grant_types: grants, response_types: ['code'], scope: 'vellum' });
+  expect(data).not.toHaveProperty('client_name');
+});
+
+function oauthFlow() {
+  const oauth = createMcpOAuth(origin, key, jwt, clients.tokens, allowed);
+  const redirect_uri = claudeRedirect;
+  const { client_id } = oauth.register({ redirect_uris: [redirect_uri] });
+  const code_verifier = opaque();
+  const query = new URLSearchParams({
+    client_id, redirect_uri, resource: audience, state: 'state', response_type: 'code',
+    code_challenge_method: 'S256', code_challenge: challenge(code_verifier),
+  });
+  async function codeForm(params = query) {
+    const location = new URL(await oauth.authorize(oauth.binding(params), principalId));
+    expect(location.searchParams.get('iss')).toBe(origin);
+    const common = new URLSearchParams({
+      grant_type: 'authorization_code', client_id, redirect_uri, code_verifier, code: location.searchParams.get('code')!,
+    });
+    for (const name of ['resource', 'scope']) if (params.has(name)) common.set(name, params.get(name)!);
+    return common;
+  }
+  const refreshForm = (refresh_token: string, extra: Record<string, string> = {}) => new URLSearchParams({
+    grant_type: 'refresh_token', client_id, refresh_token, ...extra,
+  });
+  return { oauth, query, client_id, codeForm, refreshForm };
+}
+
+test('defaults omitted or empty scope and omitted resource and canonicalizes the MCP trailing slash', async (context) => {
+  const request = await authServer(context);
+  const { query, codeForm } = oauthFlow();
+  const token = (body: URLSearchParams) => request('/oauth/token', {
+    method: 'POST', headers: { 'content-type': 'Application/X-WWW-Form-Urlencoded ; charset=utf-8' }, body,
+  });
+  query.delete('resource');
+  expect((await token(await codeForm())).status).toBe(200);
+  query.set('resource', audience + '/');
+  query.set('scope', '');
+  const result = await token(await codeForm());
+  expect(result.status).toBe(200);
+  expect(await result.json()).toMatchObject({ scope: 'vellum' });
+  for (const resource of ['https://untrusted.example/mcp', audience + '//', audience + '?x=1', '']) {
+    const form = await codeForm();
+    form.set('resource', resource);
+    const foreign = new URLSearchParams(query);
+    foreign.set('resource', resource);
+    await expectOAuthError(await token(form), 'invalid_target');
+    await expectOAuthError(await request('/oauth/authorize?' + foreign), 'invalid_target');
+  }
+  const form = await codeForm();
+  form.set('scope', 'other');
+  query.set('scope', 'other');
+  await expectOAuthError(await token(form), 'invalid_scope');
+  await expectOAuthError(await request('/oauth/authorize?' + query), 'invalid_scope');
+  await expectOAuthError(await token(new URLSearchParams({ grant_type: 'password' })), 'unsupported_grant_type');
+});
+
+test('rotates an opaque refresh token and revokes the family on reuse without leaking credentials', async (context) => {
+  const appendAudit = vi.fn();
+  const request = await authServer(context, resolver(principalId, appendAudit));
+  const { codeForm, refreshForm, client_id } = oauthFlow();
+  const form = await codeForm();
+  const token = (body: URLSearchParams, headers?: HeadersInit) => request('/oauth/token', {
+    method: 'POST', body, headers,
+  });
+  const start = Date.now();
+  const exchange = await token(form);
+  expect(exchange.status).toBe(200);
+  type Issued = { access_token: string; refresh_token: string };
+  const first = await exchange.json() as Issued;
+  expect(first).toEqual({
+    access_token: expect.any(String), refresh_token: expect.stringMatching(/^[\w-]{43}$/),
+    token_type: 'Bearer', expires_in: 900, scope: 'vellum',
+  });
+  type Row = { familyId: string; familyExpires: number; expires: number; used: boolean };
+  const key = digest(first.refresh_token);
+  const row = await clients.tokens.getEntity<Row>('refresh', key);
+  expect(row).toMatchObject({ partitionKey: 'refresh', rowKey: key, clientId: client_id, principalId, used: false });
+  expect(JSON.stringify(row)).not.toContain(first.refresh_token);
+  expect(row.familyExpires).toBeGreaterThanOrEqual(start + 30 * 86400_000);
+  expect(row.familyExpires).toBeLessThanOrEqual(Date.now() + 30 * 86400_000);
+  expect(row.expires).toBe(row.familyExpires);
+
+  const rotated = await token(refreshForm(first.refresh_token, { resource: audience + '/', scope: '' }));
+  expect(rotated.status).toBe(200);
+  const next = await rotated.json() as Issued;
+  expect(next.access_token).not.toBe(first.access_token);
+  expect(next.refresh_token).not.toBe(first.refresh_token);
+  await expect(jwt.verify(audience, next.access_token)).resolves.toMatchObject({ sub: principalId, client_id, scope: 'vellum' });
+  await expect(clients.tokens.getEntity('refresh', key)).resolves.toMatchObject({ used: true });
+  await expect(clients.tokens.getEntity('refresh', digest(next.refresh_token))).resolves.toMatchObject({
+    familyId: row.familyId, familyExpires: row.familyExpires, expires: row.expires, used: false,
+  });
+  const replay = await expectOAuthError(await token(refreshForm(first.refresh_token), {
+    authorization: 'Bearer ' + client.clientSecret,
+  }), 'invalid_grant');
+  await expect(clients.tokens.getEntity('refresh-revoked', row.familyId)).resolves.toMatchObject({ expires: row.familyExpires });
+  expect(await expectOAuthError(await token(refreshForm(next.refresh_token)), 'invalid_grant')).toEqual(replay);
+  expect(appendAudit).toHaveBeenCalledTimes(2);
+  expect(appendAudit).toHaveBeenNthCalledWith(1, expect.objectContaining({
+    action: 'auth.denied', why: 'oauth_refresh_reuse_detected', serverSeen: { reason: 'oauth_refresh_reuse_detected' },
+  }));
+  const diagnostics = JSON.stringify([replay, appendAudit.mock.calls]);
+  for (const value of [first.refresh_token, next.refresh_token, first.access_token, next.access_token,
+    client_id, form.get('code')!, form.get('code_verifier')!, client.clientSecret]) expect(diagnostics).not.toContain(value);
+});
+
+test('refresh rejects other clients, foreign resources, invalid scopes, missing grants, expiration and removed principals', async () => {
+  const { oauth, codeForm, refreshForm } = oauthFlow();
+  const { refresh_token } = await oauth.exchange(await codeForm());
+  const { client_id } = oauth.register({ redirect_uris: [claudeRedirect] });
+  await expect(oauth.exchange(refreshForm(refresh_token, { client_id }))).rejects.toMatchObject({ code: 'invalid_grant' });
+  await expect(oauth.exchange(refreshForm(refresh_token, { client_id: '' }))).rejects.toMatchObject({ code: 'invalid_grant' });
+  await expect(oauth.exchange(refreshForm('invalid'))).rejects.toMatchObject({ code: 'invalid_grant' });
+  await expect(oauth.exchange(refreshForm(refresh_token, { resource: 'https://untrusted.example/mcp' }))).rejects.toMatchObject({ code: 'invalid_target' });
+  await expect(oauth.exchange(refreshForm(refresh_token, { scope: 'other' }))).rejects.toMatchObject({ code: 'invalid_scope' });
+  await expect(oauth.exchange(refreshForm(opaque()))).rejects.toMatchObject({ code: 'invalid_grant' });
+  const removed = createMcpOAuth(origin, key, jwt, clients.tokens, allowlist(''));
+  await expect(removed.exchange(refreshForm(refresh_token))).rejects.toMatchObject({ code: 'invalid_grant' });
+  const row = { partitionKey: 'refresh', rowKey: digest(refresh_token) };
+  await expect(clients.tokens.getEntity(row.partitionKey, row.rowKey)).resolves.toMatchObject({ used: false });
+  await clients.tokens.updateEntity({ ...row, expires: Date.now() - 1 }, 'Merge');
+  await expect(oauth.exchange(refreshForm(refresh_token))).rejects.toMatchObject({ code: 'invalid_grant' });
+  await clients.tokens.updateEntity({ ...row, expires: Date.now() + 60000, familyExpires: Date.now() - 1 }, 'Merge');
+  await expect(oauth.exchange(refreshForm(refresh_token))).rejects.toMatchObject({ code: 'invalid_grant' });
+});
+
+test('refresh races at the ETag update allow only one winner and revoke the family', async () => {
+  const { tokens } = clients;
+  const { oauth, codeForm, refreshForm } = oauthFlow();
+  const { refresh_token } = await oauth.exchange(await codeForm());
+  const rotate = tokens.updateEntity.bind(tokens);
+  const contenders = Promise.withResolvers<void>();
+  const update = vi.spyOn(tokens, 'updateEntity').mockImplementation(async (...args) => {
+    if (update.mock.calls.length === 2) contenders.resolve();
+    await contenders.promise;
+    return rotate(...args);
+  });
+  try {
+    const refresh = refreshForm(refresh_token);
+    const results = await Promise.allSettled([oauth.exchange(refresh), oauth.exchange(refresh)]);
+    const winners = results.filter(result => result.status === 'fulfilled');
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(winners).toHaveLength(1);
+    expect(results.find(result => result.status === 'rejected')?.reason).toMatchObject({ code: 'invalid_grant' });
+    await expect(oauth.exchange(refreshForm(winners[0]!.value.refresh_token))).rejects.toMatchObject({ code: 'invalid_grant' });
+  } finally {
+    update.mockRestore();
+  }
+});
+
+test('refresh fails closed when the Azurite table disappears after reading the grant', async (context) => {
+  const { tokens } = clients;
+  const { oauth, codeForm, refreshForm } = oauthFlow();
+  const { refresh_token } = await oauth.exchange(await codeForm());
+  const get = tokens.getEntity.bind(tokens);
+  const read = vi.spyOn(tokens, 'getEntity').mockImplementation(async (...args) => {
+    if (args[0] === 'refresh-revoked') await tokens.deleteTable();
+    return get(...args);
+  });
+  const update = vi.spyOn(tokens, 'updateEntity');
+  try {
+    const request = await authServer(context);
+    await expectOAuthError(await request('/oauth/token', {
+      method: 'POST', body: refreshForm(refresh_token),
+    }), 'server_error', 500);
+    expect(read).toHaveBeenCalledWith('refresh-revoked', expect.any(String));
+    expect(update).not.toHaveBeenCalled();
+  } finally {
+    read.mockRestore();
+    update.mockRestore();
+    await tokens.createTable();
+  }
+});
+
+test.for([
+  chatgptRedirect,
+  claudeRedirect,
+  claudeComRedirect,
+  'http://localhost:5301/oauth/callback',
+])('consent CSP permits only self and the validated callback origin for %s', async (redirect_uri, context) => {
+  const request = await authServer(context);
+  const recovery = await request('/auth/callback/microsoft');
+  expect(recovery.headers.get('content-security-policy')).toContain("default-src 'none'");
+  expect(recovery.headers.get('x-content-type-options')).toBe('nosniff');
+  const dcr = await register(request, { redirect_uris: [redirect_uri] });
+  expect(dcr.status).toBe(201);
+  const { client_id } = (await dcr.json()) as { client_id: string };
+  const cookie = (await issueSession(jwt, identity, 'Tester')).cookie.split(';')[0]!;
+  const code_verifier = opaque();
+  const query = new URLSearchParams({
+    client_id,
+    redirect_uri,
+    state: 'state',
+    resource: audience,
+    response_type: 'code',
+    code_challenge_method: 'S256',
+    code_challenge: challenge(code_verifier),
+  });
+  const target = '/oauth/authorize?' + query;
+  const consent = await request(target, { headers: { cookie } });
+  const csp = consent.headers.get('content-security-policy')!;
+  expect(csp).not.toContain('*');
+  expect(csp.split(';').map((part) => part.trim())).toContain(
+    "form-action 'self' " + new URL(redirect_uri).origin,
+  );
+  expect(consent.headers.get('referrer-policy')).toBe('strict-origin');
+  const html = await consent.text();
+  expect(html).toContain('renew access for up to 30 days');
+  const proof = /name="proof" value="([^"]+)"/.exec(html)?.[1]!;
+  const result = await request(target, {
+    headers: { cookie, origin },
+    method: 'POST',
+    redirect: 'manual',
+    body: new URLSearchParams({ proof, approve: 'yes' }),
+  });
+  expect(result.status).toBe(303);
+  const location = result.headers.get('location')!;
+  expect(location.startsWith(redirect_uri + '?')).toBe(true);
+  const code = new URL(location).searchParams.get('code')!;
+  const exchange = await request('/oauth/token', {
+    method: 'POST', body: new URLSearchParams({ grant_type: 'authorization_code', client_id, redirect_uri, code_verifier, code }),
+  });
+  expect(exchange.status).toBe(200);
+  expect(await exchange.json()).toMatchObject({ refresh_token: expect.stringMatching(/^[\w-]{43}$/) });
 });
 test('optional identity links require an explicit enabled row scoped to the tenant', async () => {
   const other = { ...identity, provider: 'google' as const, issuer: providers.google.issuer };
@@ -303,23 +585,21 @@ test('federated login allows only local continuations', async () => {
 test('maintenance removes expired authentication records and preserves active rows', async () => {
   const { tokens } = clients;
   const expires = Date.now() - 1000;
-  await tokens.createEntity({ partitionKey: 'code', rowKey: 'expired', expires });
-  await tokens.createEntity({ partitionKey: 'code', rowKey: 'live', expires: Date.now() + 90000 });
-  await tokens.createEntity({ partitionKey: 'session-revoked', rowKey: 'expired', expires });
-  await tokens.createEntity({ partitionKey: 'session-revoked', rowKey: 'live', expires: Date.now() + 90000 });
+  const partitions = ['code', 'session-revoked', 'refresh', 'refresh-revoked'];
+  for (const partitionKey of partitions) {
+    await tokens.createEntity({ partitionKey, rowKey: 'expired', expires });
+    await tokens.createEntity({ partitionKey, rowKey: 'live', expires: Date.now() + 90000 });
+  }
   await tokens.createEntity({ partitionKey: 'pat', rowKey: 'expired', expires });
   await gcExpiredOAuthCodes(tokens);
-  await expect(tokens.getEntity('code', 'expired')).rejects.toMatchObject({ statusCode: 404 });
-  expect(await tokens.getEntity('code', 'live')).toBeDefined();
+  for (const partitionKey of partitions) {
+    await expect(tokens.getEntity(partitionKey, 'expired')).rejects.toMatchObject({
+      statusCode: 404,
+      details: { odataError: { code: 'ResourceNotFound' } },
+    });
+    await expect(tokens.getEntity(partitionKey, 'live')).resolves.toMatchObject({ partitionKey, rowKey: 'live' });
+  }
   expect(await tokens.getEntity('pat', 'expired')).toBeDefined();
-  await expect(tokens.getEntity('session-revoked', 'expired')).rejects.toMatchObject({
-    statusCode: 404,
-    details: { odataError: { code: 'ResourceNotFound' } },
-  });
-  await expect(tokens.getEntity('session-revoked', 'live')).resolves.toMatchObject({
-    partitionKey: 'session-revoked',
-    rowKey: 'live',
-  });
 });
 
 test('session verification fails closed when the Azurite tokens table is missing', async () => {
