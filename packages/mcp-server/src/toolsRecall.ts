@@ -40,6 +40,20 @@ const textVersion = (description: string) => z.number().int().positive().optiona
 
 export const recallTools = [
   // Query and recall
+  defineTool('kb_browse', ['read'], READ, {
+    title: 'Browse Space Contents',
+    description: 'List every source or entity in a space, oldest first, without search words. Returns summaries, never source text. A page may hold fewer items than limit; continue with nextCursor until hasMore is false.',
+    fields: {
+      target: z.enum(['sources', 'entities']).describe('Choose what to list.'),
+      kind: nonBlank('Filter by exact kind. Sources: note, article, meeting, clip, document or agent-note. Entities: the kind shown on each entity, such as person.').optional(),
+      status: nonBlank('Filter sources by status (accepted, pending_review, blocked, deleted) or entities by review state (unreviewed, reviewed, disputed).').optional(),
+      limit: z.number().int().min(1).max(50).optional().describe('Set the maximum items on this page, from 1 to 50. Default 25.'),
+      cursor: nonBlank('Copy the returned nextCursor unchanged and keep the same target and filters.').max(2048).optional(),
+      why: optionalWhy(),
+    },
+    run: ({ spaceId, ...options }, { store, principal }) => store.browseSpace(principal, spaceId, options),
+  }),
+
   defineTool('kb_search', ['read'], READ, {
     title: 'Search Knowledge Base',
     description: 'Search visible knowledge. Check abstentionRecommended and missingQueryTerms before answering. Use nextCursor with the same filters.',

@@ -14,6 +14,8 @@ import type {
   UpdateConnectionGrantsInput,
   PrincipalContext,
   QueueStats,
+  ResolveReviewInput,
+  ResolveReviewResult,
   ReviewRecord,
   SearchHitItem,
   SearchResponse,
@@ -27,6 +29,7 @@ import type {
 import {
   ConnectionError, connectionReason, newConnectionRecord, updatedConnection,
 } from '../../../core/src/connections.js';
+import { answerExtraction, answerSource, repeatsAnswer, validateResolution } from '../../../core/src/reviewAnswer.js';
 import { newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError } from '../../../core/src/spaceCreation.js';
 import { webSourceMetadata } from '../../../core/src/webSource.js';
 import { claimCounts } from '../lib/records';
@@ -1657,14 +1660,26 @@ export function createSyntheticStore() {
     resolveReview(
       spaceId: string,
       reviewId: string,
-      payload: { optionId: string; note?: string; why: string },
-    ): { review: ReviewRecord; auditEntryId: string } {
+      payload: Omit<ResolveReviewInput, 'spaceId' | 'reviewId'>,
+    ): ResolveReviewResult {
       const ds = getDataset(spaceId);
       const target = ds.reviews.find((r) => r.id === reviewId);
       if (!target) throw new Error(`Review not found: ${reviewId}`);
       // Match the server: a decision is final and must be one that was offered.
-      if (target.status !== 'open') throw new Error('Review unavailable or already resolved');
-      if (!target.options.some((o) => o.id === payload.optionId)) throw new Error('Unknown review option');
+      if (target.status !== 'open') {
+        if (!repeatsAnswer(target, payload)) throw new Error('Review unavailable or already resolved');
+        const auditEntryId = appendAudit(ds, {
+          action: 'review.resolve',
+          why: payload.why.trim(),
+          subjectIds: { reviewId: target.id, sourceId: target.answerSourceId },
+          serverSeen: { reviewId: target.id, idempotentReplay: true },
+        });
+        return { review: { ...target }, auditEntryId, idempotentReplay: true };
+      }
+      if (payload.optionId !== undefined && !target.options.some((o) => o.id === payload.optionId)) {
+        throw new Error('Unknown review option');
+      }
+      validateResolution(target, payload);
       const now = new Date().toISOString();
       target.status = 'resolved';
       target.resolution = {
@@ -1674,6 +1689,18 @@ export function createSyntheticStore() {
         resolvedBy: OWNER,
         resolvedAt: now,
       };
+      const { answerText } = payload;
+      if (answerText !== undefined) {
+        const id = `src-${++idCounter}`;
+        const source = answerSource(target, answerText, { principalId: OWNER, connectionId: WEB }, {
+          id, blobRef: `blobs/${ds.space.spaceId}/${id}.txt`, contentHash: `sha256:${idCounter.toString(16)}a94e`,
+          createdAt: now,
+        });
+        target.answerText = answerText;
+        target.answerSourceId = id;
+        const workItemId = recordSource(ds, source, answerText, 'extract_source');
+        ds.workItems.find((w) => w.id === workItemId)!.payload = answerExtraction(target, answerText, id).payload!;
+      }
 
       // Propagate intuitive state updates into synthetic claims/sources/entities
       if (target.kind === 'source_approval') {
@@ -1686,7 +1713,7 @@ export function createSyntheticStore() {
           wrk.status = payload.optionId === 'block-source' ? 'cancelled' : 'queued';
           wrk.updatedAt = now;
         }
-      } else if ((target.kind === 'contradiction' && payload.optionId !== 'keep-disputed') ||
+      } else if ((target.kind === 'contradiction' && payload.optionId && payload.optionId !== 'keep-disputed') ||
                  (target.kind === 'directive' && payload.optionId === 'accept-both')) {
         for (const c of ds.claims) {
           if (target.subjectIds.includes(c.id)) {
@@ -1708,7 +1735,10 @@ export function createSyntheticStore() {
       const auditEntryId = appendAudit(ds, {
         action: 'review.resolve',
         why: payload.why.trim(),
-        subjectIds: { reviewId: target.id, entityId: target.subjectIds.find((id) => id.startsWith('ent-')) },
+        subjectIds: {
+          reviewId: target.id, sourceId: target.answerSourceId,
+          entityId: target.subjectIds.find((id) => id.startsWith('ent-')),
+        },
         serverSeen: {
           reviewId: target.id,
           kind: target.kind,

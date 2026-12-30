@@ -97,16 +97,22 @@ interface Upload {
   maxBytes?: number;
 }
 
+/** The filename and MIME checks that need no bytes, for grants issued before an upload. */
+export function describeFileUpload(rawFilename: string, rawMimeType: string) {
+  const filename = sanitizeUploadFilename(rawFilename);
+  if (/\.(?:svgz?|[cm]?js|jsx|exe|dll|com|bat|cmd|msi|vbs|sh|ps1|jar|zip|gz|7z|rar)$/i.test(filename))
+    throw new Error('Invalid executable, script or archive filename');
+  const mimeType = rawMimeType?.trim().toLowerCase();
+  if (!ALLOWED_FILE_MIMES.some((type) => type === mimeType)) throw new Error('Invalid or unsupported file MIME type');
+  return { filename, mimeType };
+}
+
 function inspectUpload(input: Upload) {
   const { bytes, maxBytes = MAX_FILE_UPLOAD_BYTES } = input;
   if (!(bytes instanceof Uint8Array) || !bytes.byteLength) throw new Error('Invalid empty file upload');
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 || bytes.byteLength > maxBytes)
     throw new Error('Invalid file upload size limit exceeded');
-  const filename = sanitizeUploadFilename(input.filename);
-  if (/\.(?:svgz?|[cm]?js|jsx|exe|dll|com|bat|cmd|msi|vbs|sh|ps1|jar|zip|gz|7z|rar)$/i.test(filename))
-    throw new Error('Invalid executable, script or archive filename');
-  const mimeType = input.mimeType?.trim().toLowerCase();
-  if (!ALLOWED_FILE_MIMES.some((type) => type === mimeType)) throw new Error('Invalid or unsupported file MIME type');
+  const { filename, mimeType } = describeFileUpload(input.filename, input.mimeType);
   const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const matches = signatures[mimeType];
   if (matches && !matches(data)) throw new Error('Invalid file signature for MIME type');
@@ -134,11 +140,12 @@ export function uploadedSource(
   principal: PrincipalContext, input: Omit<AddFileSourceInput, 'bytes'>,
   file: ReturnType<typeof validateFileUpload>, extracted: FileExtraction,
   fields: Pick<SourceRecord, 'tenantId' | 'spaceId' | 'id' | 'title' | 'authoredByAgent'
-    | 'blobRef' | 'textBlobRef' | 'preview' | 'createdAt'>,
+    | 'blobRef' | 'textBlobRef' | 'preview' | 'createdAt'
+    | 'effectiveAt' | 'effectiveUntil' | 'supersedesSourceId' | 'supersededBySourceId'>,
 ): SourceRecord {
   const kind = input.kind ?? 'document';
   return {
-    ...fields, ...checkedWebMetadata(principal, kind, input), kind, origin: input.origin ?? 'upload',
+    ...fields, ...checkedWebMetadata(principal, kind, input), kind, origin: input.origin ?? 'upload', tags: input.tags,
     status: principal.trustedDirectAdd === true ? 'accepted' : 'pending_review',
     addedBy: principal.principalId, connectionId: principal.connectionId, idempotencyKey: input.idempotencyKey,
     contentHash: file.sha256, byteLength: file.byteLength, mimeType: file.mimeType, originalFilename: file.filename,

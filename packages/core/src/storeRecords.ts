@@ -195,7 +195,7 @@ export function heldClaimReview({ id, statement, derivedFrom }: ClaimRecord, cor
 /** The claim to save when the owner restores it. Only the job that recorded the claim can have raised its review. */
 export function restoredClaim(
   claim: ClaimRecord | undefined, { subjectIds, workItemId }: Pick<ReviewRecord, 'subjectIds' | 'workItemId'>,
-  optionId: string, updatedAt: string,
+  optionId: string | undefined, updatedAt: string,
 ): ClaimRecord | undefined {
   if (optionId !== RESTORE_CLAIM || !claim || claim.reviewState !== 'superseded' || !workItemId ||
       claim.workItemId !== workItemId || !claim.supersededByDirectiveId ||

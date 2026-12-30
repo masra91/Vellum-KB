@@ -106,3 +106,21 @@ Feature: Directives, reviews and contradictions
       | storage |
       | memory  |
       | Azure   |
+
+  Scenario Outline: The owner answers a question in their own words
+    Given a private library backed by <storage>
+    And a worker has asked the owner a question and queued a follow-up that waits for the answer
+    When the owner answers in their own words through the <channel> without choosing an option
+    Then the owner's exact words are found in search and can be cited
+    And the waiting follow-up receives the question and the owner's exact words
+    And one task is queued to add the answer to the library
+    When two agents pass on the same answer again
+    Then the library still holds one copy of the answer and one task for it
+    And a different answer to the same question is refused
+
+    Examples:
+      | storage | channel |
+      | memory  | agent   |
+      | Azure   | agent   |
+      | memory  | viewer  |
+      | Azure   | viewer  |

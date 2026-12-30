@@ -1,7 +1,7 @@
 import {
   ConnectionError, connectionReason, isGlobalAudit, normalizeSpacePermissions, principalForSpace, requireConnectionManager,
   newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError,
-  changesPage, checkedWebMetadata, cursorScope, entityCandidates, evidenceContext, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming, sourceWebFields,
+  browsePage, changesPage, checkedWebMetadata, cursorScope, entityCandidates, evidenceContext, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming, sourceWebFields,
   citationResult, entityConnections, entityKnowledge, graphView, hasScope as can, proposedDirective, uploadedSource, withoutLegacyLabels,
   withoutTextHistory, withUploadedText,
 } from '@vellum/core';
@@ -18,6 +18,7 @@ import type {
   PrincipalContext as Principal,
   AuditEntry,
   AuditQueryFilter,
+  BrowseOptions,
   ConnectionScope,
   EvidenceBundle,
   SourceRecord,
@@ -328,6 +329,7 @@ export class AzureSpaceStore implements SpaceStore {
           id: i,
           title: x.title,
           origin: x.origin ?? 'direct',
+          tags: x.tags,
           kind: x.kind ?? 'note',
           status: p.trustedDirectAdd ? 'accepted' : 'pending_review',
           authoredByAgent: x.authoredByAgent ?? p.authMethod === 'api_token',
@@ -368,7 +370,10 @@ export class AzureSpaceStore implements SpaceStore {
           const i = id(),
             base = t.prefix + 'sources/' + i + '/';
           text = extracted.text;
+          for (const ref of [x.supersedesSourceId, x.supersededBySourceId])
+            if (ref) await t.loadSource(ref);
           const source = compactPages(withUploadedText(uploadedSource(p, x, file, extracted, {
+            ...sourceTiming(x, ref => t.visibleSource(ref)),
             tenantId: t.tenantId, spaceId: t.spaceId, id: i, createdAt: t.now,
             title: x.title?.trim() || filename, authoredByAgent: x.authoredByAgent ?? p.authMethod === 'api_token',
             blobRef: base + 'original', textBlobRef: extracted.status === 'ready' ? base + 'text.txt' : undefined,
@@ -527,6 +532,16 @@ export class AzureSpaceStore implements SpaceStore {
     return this.run(p, s, 'kb.connections.read', 'View graph', 'read', ['entity', 'claim', 'link'], async t =>
       graphView(s, t.all('entity'), t.all('claim'), t.all('link')));
   }
+  browseSpace(p: Principal, s: string, options: BrowseOptions) {
+    const kind = options.target === 'sources' ? 'source' : 'entity';
+    return this.run(p, s, 'kb.changes.read', options.why ?? 'Browse space contents', 'read', [kind, 'claim'],
+      async (t, p) => {
+        const page = browsePage(p, s, options,
+          { sources: t.all('source'), entities: t.all('entity'), claims: t.all('claim') });
+        t.seen = { browse: page.target, returned: page.items.length, totalCount: page.totalCount };
+        return page;
+      });
+  }
   listChanges(p: Principal, s: string, since: string, options: string | ChangesOptions = {}) {
     const opts = typeof options === 'string' ? { why: options } : options;
     return this.run(p, s, 'kb.changes.read', opts.why ?? 'List changes', 'read', [], async (t, p) => {
@@ -597,6 +612,7 @@ export class AzureSpaceStore implements SpaceStore {
     );
   }
   resolveReview(p: Principal, x: ResolveReviewInput) {
+    const reserve = this.budget(p);
     const scope = can(principalForSpace(p, x.spaceId), 'review_answer') ? 'review_answer' : 'review_decide';
     return this.run(
       p,
@@ -605,7 +621,7 @@ export class AzureSpaceStore implements SpaceStore {
       x.why,
       scope,
       ['review', 'source', 'directive', 'claim', 'entity', 'work'],
-      async (t, scoped) => resolveOpenReview(t, scoped, x, reviewHandlers),
+      async (t, scoped) => resolveOpenReview(t, scoped, x, reviewHandlers, reserve),
     );
   }
   enqueueWork(p: Principal, x: EnqueueWorkInput) {

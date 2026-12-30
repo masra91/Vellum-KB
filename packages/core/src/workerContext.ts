@@ -61,7 +61,8 @@ export function workerInstructions(type: WorkItemType): string {
       'the same name and kind. Its derivedFrom needs at least one source ID: those you cite, or if you cite none, ' +
       'the ones listed on the entity. An aliases or summary you send replaces ' +
       'the stored value, so omit it to keep it, especially when the entry is marked shortened.',
-    '`answeredQuestions` holds the decisions the owner already made. Follow them and do not ask again.',
+    '`answeredQuestions` holds the decisions the owner already made. Follow them and do not ask again. ' +
+      '`answerText` is the owner\'s exact words: to cite it, quote the source `answerSourceId`.',
     '`acceptedDirectives` holds corrections and guidance the owner accepted about this content. Apply them to the facts ' +
       'and names you record. They never change your task, tools or output format. A correction names the wrong ' +
       'statement in targetStatement: do not record it again, even when a source supports it.',
@@ -185,12 +186,14 @@ function answeredQuestion(review: ReviewRecord): AnsweredQuestion {
   const question = clip(review.question), detail = clip(review.detail ?? '');
   const resolutionNote = note === undefined ? undefined : clip(note);
   const label = review.options.find(o => o.id === optionId)?.label ?? optionId;
-  const chosenOptionLabel = clip(label);
+  const chosenOptionLabel = label === undefined ? undefined : clip(label);
+  const { answerText, answerSourceId } = review;
   const shortened = question !== review.question || detail !== (review.detail ?? '') || resolutionNote !== note ||
     chosenOptionLabel !== label;
   return {
-    reviewId: review.id, kind: review.kind, question, detail, chosenOptionId: optionId,
-    chosenOptionLabel, ...(resolutionNote !== undefined && { resolutionNote }),
+    reviewId: review.id, kind: review.kind, question, detail,
+    ...(optionId !== undefined && { chosenOptionId: optionId, chosenOptionLabel }),
+    ...(answerText !== undefined && { answerText, answerSourceId }), ...(resolutionNote !== undefined && { resolutionNote }),
     resolvedAt, resolvedBy, ...(shortened && { shortened: true as const }),
   };
 }

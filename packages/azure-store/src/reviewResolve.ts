@@ -1,7 +1,9 @@
-import { reviewResolutionScope } from '@vellum/core';
-import type { PrincipalContext, ResolveReviewInput, ReviewRecord } from '@vellum/core/contracts';
-import { check, Tx } from './storage.js';
-import { transition } from './queue.js';
+import { answerExtraction, answerSource, repeatsAnswer, reviewResolutionScope, validateResolution } from '@vellum/core';
+import type {
+  PrincipalContext, ResolveReviewInput, ResolveReviewResult, ReviewRecord,
+} from '@vellum/core/contracts';
+import { check, digest, id, immutable, Tx } from './storage.js';
+import { makeWork, transition } from './queue.js';
 
 export interface ReviewDecision {
   tx: Tx;
@@ -14,19 +16,42 @@ export interface ReviewDecision {
 /** The effect of a decision on one kind of review. Kinds without a handler only record the decision. */
 export type ReviewHandlers = ReadonlyMap<ReviewRecord['kind'], (decision: ReviewDecision) => void>;
 
-export function resolveOpenReview(t: Tx, p: PrincipalContext, x: ResolveReviewInput, handlers: ReviewHandlers) {
-  const { reviewId, optionId, note, why } = x;
+export async function resolveOpenReview(
+  t: Tx, p: PrincipalContext, x: ResolveReviewInput, handlers: ReviewHandlers, reserve: () => Promise<void>,
+): Promise<ResolveReviewResult> {
+  const { reviewId, optionId, answerText, note, why } = x;
   t.subjects.reviewId = reviewId;
   const r = t.get('review', reviewId);
   check(r, 'Review not found');
   if (reviewResolutionScope(r.kind, r.options) === 'review_decide') t.authorize(p, 'review_decide');
   t.require('review', reviewId);
-  check(r.status === 'open', 'Review already resolved');
-  check(r.options.some((o) => o.id === optionId), 'Invalid review option');
+  if (r.status !== 'open') {
+    check(repeatsAnswer(r, x), 'Review already resolved');
+    t.outcome = 'idempotent_replay';
+    t.subjects.sourceId = r.answerSourceId;
+    return { review: r, auditEntryId: t.auditId, idempotentReplay: true };
+  }
+  validateResolution(r, x);
   t.bump();
   const i = r.subjectIds[0]!;
   r.status = 'resolved';
   r.resolution = { optionId, note, why, resolvedBy: p.principalId, resolvedAt: t.now };
+  if (answerText !== undefined) {
+    // The review and head etags let only one answer commit. Each attempt needs a new ID, because
+    // orphan cleanup may delete a file left at the path of an attempt that failed.
+    const sourceId = id();
+    const source = answerSource(r, answerText, p, {
+      id: sourceId, blobRef: t.prefix + 'sources/' + sourceId + '/raw.txt', contentHash: digest(answerText),
+      createdAt: t.now,
+    });
+    r.answerText = answerText;
+    r.answerSourceId = sourceId;
+    t.subjects.sourceId = sourceId;
+    t.put('source', sourceId, source);
+    t.seen.answerWorkItemId = makeWork(t, answerExtraction(r, answerText, sourceId)).item.id;
+    await reserve();
+    await immutable(t.db.container, source.blobRef, Buffer.from(answerText));
+  }
   t.put('review', r.id, r);
   handlers.get(r.kind)?.({ tx: t, principal: p, input: x, review: r, subjectId: i });
   if (
