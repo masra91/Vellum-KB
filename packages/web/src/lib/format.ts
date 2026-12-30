@@ -184,3 +184,18 @@ export function splitSnippet(hit: Pick<SearchHitItem, 'kind' | 'id' | 'sourceIds
   const sourceId = hit.kind === 'claim' ? hit.sourceIds?.[0] ?? hit.id : hit.id;
   return splitHighlight(hit.snippet, query, hit.kind === 'entity' ? null : sourceId);
 }
+
+const capturedDate = new Intl.DateTimeFormat('en-US', {
+  year: 'numeric',
+  month: 'short',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  timeZoneName: 'short',
+});
+
+export function formatCapturedAt(iso: string): string {
+  const date = new Date(iso);
+  // A bare date has no time of day. Converting it from UTC would show the previous day in the Americas.
+  return iso.length === 10 || Number.isNaN(date.getTime()) ? iso : capturedDate.format(date);
+}

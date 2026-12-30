@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import type { ClaimRecord, SourceRecord } from '@vellum/core';
+import { WebSourceLine } from './WebSource';
 
 export function ClaimQuotes({ claim, sources, onOpenSource, children }: {
   claim: ClaimRecord;
@@ -16,6 +17,7 @@ export function ClaimQuotes({ claim, sources, onOpenSource, children }: {
           {sources.get(sourceId)?.title ?? sourceId} →
         </button>
       </div>
+      <WebSourceLine url={sources.get(sourceId)?.url} capturedAt={sources.get(sourceId)?.capturedAt} />
     </div>
   ));
 }

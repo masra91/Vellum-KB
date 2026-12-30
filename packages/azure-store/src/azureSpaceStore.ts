@@ -1,7 +1,7 @@
 import {
   ConnectionError, connectionReason, isGlobalAudit, normalizeSpacePermissions, principalForSpace, requireConnectionManager,
   newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError,
-  changesPage, cursorScope, entityCandidates, evidenceContext, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming,
+  changesPage, checkedWebMetadata, cursorScope, entityCandidates, evidenceContext, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming, sourceWebFields,
   citationResult, entityConnections, graphView, hasScope as can, proposedDirective, uploadedSource, withoutLegacyLabels,
 } from '@vellum/core';
 import type {
@@ -320,6 +320,7 @@ export class AzureSpaceStore implements SpaceStore {
           if (ref) await t.loadSource(ref);
         const source: SourceRecord = {
           ...sourceTiming(x, ref => t.visibleSource(ref)),
+          ...checkedWebMetadata(p, x.kind ?? 'note', x),
           tenantId: p.tenantId,
           spaceId: x.spaceId,
           id: i,
@@ -442,7 +443,7 @@ export class AzureSpaceStore implements SpaceStore {
       if (!source) return null;
       const { start, length, ...passage } = sourcePassage(await t.raw(source), i, q);
       t.seen = { start, length };
-      return { sourceId: i, title: source.title, ...passage };
+      return { sourceId: i, title: source.title, ...sourceWebFields(source), ...passage };
     });
   }
   search(p: Principal, s: string, q: string, o: SearchOptions = {}) {
@@ -470,7 +471,7 @@ export class AzureSpaceStore implements SpaceStore {
           const fencedContext = canReadSources
             ? evidenceContext(await t.raw(source), sourceId, quote, citation.startOffset, citation.endOffset)
             : fenceUntrustedSource(quote, sourceId);
-          quotes.push({ ...citation, sourceTitle: source.title, fencedContext });
+          quotes.push({ ...citation, sourceTitle: source.title, ...sourceWebFields(source), fencedContext });
         }
         claims.push({
           claim,
