@@ -90,6 +90,19 @@ export function releaseLease(item: WorkItem, status: WorkItemStatus, updatedAt: 
   return { ...rest, status, updatedAt, etag };
 }
 
+export function validateCommitBaseline(baseline: number, headSequence: number) {
+  if (!Number.isSafeInteger(baseline) || baseline < 0 || baseline > headSequence)
+    throw new Error(`Invalid baseSequence. Use a nonnegative integer at or below headSequence ${headSequence}.`);
+}
+
+export function rejectEntityConflicts(ids: string[], headSequence: number) {
+  if (ids.length) {
+    throw new Error(`Entity update conflict at headSequence ${headSequence}. ` +
+      `Reread the conflicting entities and retry with expectedBaseSequence ${headSequence}. ` +
+      `Conflicting entity IDs ${JSON.stringify(ids)}.`);
+  }
+}
+
 type CommitStamp = Pick<EntityRecord, 'tenantId' | 'spaceId' | 'id' | 'sensitivity' | 'updatedAt'>;
 
 export function committedEntity(

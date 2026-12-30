@@ -63,13 +63,16 @@ test('EGT validates quotes, base sequence, batch size and replay hashes', async 
   const bad = structuredClone(x);
   bad.result.claims![0]!.quotes[0]!.quote = 'fake';
   await expect(store.commitWork(p, bad)).rejects.toThrow(/Quote/);
-  await expect(store.commitWork(p, { ...x, expectedBaseSequence: 0 })).rejects.toThrow(/baseSequence/);
+  for (const expectedBaseSequence of [-1, 0.5, x.expectedBaseSequence! + 1]) {
+    await expect(store.commitWork(p, { ...x, expectedBaseSequence })).rejects.toThrow(/Invalid baseSequence/);
+  }
   await expect(
     store.commitWork(p, { ...x, result: { entities: Array(100).fill(x.result.entities![0]) } }),
   ).rejects.toThrow(/100/);
   expect((await store.listEntities(p, spaceId)).entities).toHaveLength(0);
-  const result = await store.commitWork(p, x);
-  expect((await store.commitWork(p, x)).idempotentReplay).toBe(true);
+  const commit = { ...x, expectedBaseSequence: 0 };
+  const result = await store.commitWork(p, commit);
+  expect((await store.commitWork(p, commit)).idempotentReplay).toBe(true);
   await expect(store.commitWork(p, bad)).rejects.toThrow(/hash conflict/);
   expect((await store.getEntity(p, spaceId, 'Apple'))?.claims).toHaveLength(1);
   const w = (await store.listWorkItems(p, spaceId))[0]!;
@@ -220,12 +223,15 @@ test('source approval and directives wait for an owner and preserve sensitivity 
   expect(decision.review.status).toBe('resolved');
   expect((await store.getOverview(p, spaceId)).counts.openReviews).toBe(0);
 });
-test('unrelated head advance makes a live work lease stale, no partial writes', async () => {
+test('a live lease can create an entity and claim after an unrelated source is added', async () => {
   const { store, input, spaceId, lease } = await fixture();
   const x = await lease();
   await store.addSource(p, { ...input, content: 'Another text.' });
-  await expect(store.commitWork(p, x)).rejects.toThrow(/Stale/);
-  expect((await store.listEntities(p, spaceId)).entities).toHaveLength(0);
+  await expect(store.commitWork(p, x)).resolves.toMatchObject({
+    commitSequence: x.expectedBaseSequence! + 2,
+    savedEntityIds: ['fruit'],
+  });
+  expect((await store.getEntity(p, spaceId, 'fruit'))?.claims).toHaveLength(1);
 });
 test('tenant partition enumeration and pre-bootstrap denial audits remain isolated', async () => {
   const { store, spaceId } = await fixture();

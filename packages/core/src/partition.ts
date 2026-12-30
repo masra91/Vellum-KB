@@ -58,6 +58,7 @@ export class Partition {
   readonly originals = new Rows<Uint8Array>(this.journal);
   readonly skipExtraction = new Rows<true>(this.journal);
   readonly entities = new Rows<EntityRecord>(this.journal);
+  private readonly entitySequences = new Rows<number>(this.journal);
   readonly claims = new Rows<ClaimRecord>(this.journal);
   readonly links = new Rows<LinkRecord>(this.journal);
   readonly reviews = new Rows<ReviewRecord>(this.journal);
@@ -128,6 +129,10 @@ export class Partition {
   saveEntity(entity: EntityRecord) {
     this.index.upsertEntity(entity);
     this.entities.set(entity.id, entity);
+    this.entitySequences.set(entity.id, this.space.headSequence);
+  }
+  entitySequence(id: string) {
+    return this.entitySequences.get(id)!;
   }
   saveClaim(claim: ClaimRecord) {
     this.index.upsertClaim(claim, this.entities.get(claim.subjectEntityId)?.name);

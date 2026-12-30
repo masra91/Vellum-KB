@@ -3,6 +3,56 @@ Feature: Work queue and OCR lifecycle
   Operators can track failures and recover stalled work.
   Readers can search transcribed documents while retaining the original file.
 
+  Scenario Outline: Four workers can submit updates from separate sources in parallel
+    Given a private library backed by <storage>
+    And the owner queues four updates from separate sources
+    When four workers claim and submit those updates in parallel
+    Then all four updates are recorded and all four tasks are complete
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
+  Scenario Outline: Adding a source does not interrupt a leased update
+    Given a private library backed by <storage>
+    And a worker has claimed an update to an existing entity
+    When the owner adds an unrelated source
+    Then the worker can submit the update under the same lease
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
+  Scenario Outline: Workers recover from overlapping entity updates
+    Given a private library backed by <storage>
+    And two workers claim updates to the same existing entity
+    When the first worker submits an update
+    Then the second worker's submission reports the changed entity and current library revision
+    When the second worker rereads the entity and resubmits against that revision using the same lease
+    Then both tasks are complete and the second update is recorded
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
+  Scenario Outline: A submission still needs a valid lease and verifiable evidence
+    Given a private library backed by <storage>
+    And a worker has claimed a task with a source
+    Then the worker cannot submit with the wrong lease token
+    And the worker cannot submit a quotation missing from the source
+    And the worker cannot submit a claim for an unknown entity
+    When the lease expires
+    Then the worker cannot submit valid results with the expired lease
+    And no results from the rejected submissions are recorded
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
   Scenario Outline: A worker renews a lease and another worker recovers it after expiry
     Given a private library backed by <storage>
     And the owner queues a task

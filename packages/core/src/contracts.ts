@@ -530,6 +530,7 @@ export interface CommitWorkInput {
   workItemId: string;
   leaseToken: string;
   idempotencyKey: string;
+  /** Revision used to check entity updates. Defaults to the revision at claim time. */
   expectedBaseSequence?: number;
   why: string;
   result: {
