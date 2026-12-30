@@ -293,6 +293,31 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       expect(badTokRes.status).toBe(401);
     });
 
+    it('forwards a resolver-supplied WWW-Authenticate challenge on MCP 401s and defaults to Bearer', async () => {
+      const challenge = 'Bearer resource_metadata="https://vellum.example/.well-known/oauth-protected-resource/mcp", scope="vellum"';
+      let wwwAuthenticate: string | undefined = challenge;
+      const custom = await startVellumServer({
+        store,
+        auth: {
+          getEnabledProviders: () => [],
+          resolveRequest: async () => ({
+            ok: false, status: 401, error: 'Authentication required', ...(wwwAuthenticate && { wwwAuthenticate }),
+          }),
+        },
+      });
+      try {
+        for (const expected of [challenge, 'Bearer']) {
+          wwwAuthenticate = expected === 'Bearer' ? undefined : expected;
+          for (const method of ['POST', 'GET']) {
+            const res = await fetch(`${custom.url}/mcp`, { method });
+            expect([method, res.status, res.headers.get('www-authenticate')]).toEqual([method, 401, expected]);
+          }
+        }
+      } finally {
+        await custom.close();
+      }
+    });
+
     it('returns 413 when body exceeds maxBodyBytes and 400 on malformed JSON', async () => {
       const hugePayload = JSON.stringify({ title: 'big', content: 'x'.repeat(5000), why: 'test' });
 

@@ -133,8 +133,9 @@ function provider(value: string) {
   if (!selected) throw Error('Unexpected provider: ' + value);
   return selected;
 }
-async function expectAuthentication(response: Response) {
-  expect([response.status, response.headers.get('www-authenticate')]).toEqual([401, 'Bearer']);
+const mcpChallenge = 'Bearer resource_metadata="' + origin + '/.well-known/oauth-protected-resource/mcp", scope="vellum"';
+async function expectAuthentication(response: Response, expectedWwwAuth = 'Bearer') {
+  expect([response.status, response.headers.get('www-authenticate')]).toEqual([401, expectedWwwAuth]);
   expect(await response.json()).toEqual({ error: 'Authentication required' });
 }
 
@@ -192,7 +193,7 @@ bindFeature<ReturnType<typeof createWorld>>(
         : await w.request('/api/spaces');
     });
     bind('the caller is asked to authenticate and receives no library contents', async w => {
-      await expectAuthentication(w.response!);
+      await expectAuthentication(w.response!, new URL(w.response!.url).pathname === '/mcp' ? mcpChallenge : 'Bearer');
     });
     bind('the owner\'s library uses {storage}', async (w, _, storage) => { await w.selectStore(storage); });
     bind('{visitor} has signed in', async (w, _, visitor) => {
