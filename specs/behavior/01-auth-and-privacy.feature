@@ -138,6 +138,16 @@ Feature: Auth, identity and privacy
     And the client cannot renew its access
     And the owner sees the client listed as revoked
 
+  Scenario: A recently used connection stays active and an idle connection expires
+    Given the owner signs in with Microsoft
+    And a connected client may read in the library
+    When the client renews its access every 15 days for 45 days
+    Then the client can still read the library
+    And the owner sees the connection end date move forward
+    When the client goes unused for another 31 days
+    Then the client must authorize again on its next request
+    And the client cannot renew its access
+
   Scenario: Only the owner's signed-in session manages connected clients
     Given the owner signs in with Microsoft
     And a connected client may write in the library

@@ -265,7 +265,7 @@ ${spaces.length ? `<ul>\n${spaces.map(spaceRow).join('\n')}\n</ul>` : '<p class=
 <dl>
 ${meanings}
 </dl>
-<p class="note">Spaces you leave unselected, and spaces you create later, default to <strong>None</strong>. You can change or revoke these permissions at any time in <strong>Connect MCP</strong>, and changes apply immediately. The connection can renew access for up to 30 days.</p>
+<p class="note">Spaces you leave unselected, and spaces you create later, default to <strong>None</strong>. You can change or revoke these permissions at any time in <strong>Connect MCP</strong>, and changes apply immediately. The connection stays active while used and expires after 30 days without use.</p>
 <div class="actions">
 <button type="submit" name="approve" value="yes">Allow access</button>
 <a href="/">Cancel</a>

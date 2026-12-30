@@ -1,8 +1,9 @@
-import { MCP_TOOL_PERMISSIONS } from '@vellum/core';
+import { MCP_TOOL_PERMISSIONS, type McpConnectionRecord } from '@vellum/core';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
+import { ConnectionCard } from '../components/ConnectionsManager';
 import { SpaceChip } from '../components/SpaceChip';
 import { copyText } from '../lib/clipboard';
 import { ConnectView, resolveMcpEndpoint, type McpClientId } from '../views/ConnectView';
@@ -11,7 +12,7 @@ const FALLBACK = 'https://vellum.mason-allen.dev/mcp';
 const render = (initialClient?: McpClientId) =>
   renderToStaticMarkup(createElement(ConnectView, { onNotify: () => {}, initialClient }));
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('resolveMcpEndpoint', () => {
   it.each([
@@ -88,6 +89,39 @@ describe('ConnectView', () => {
     }));
     expect(html).toContain('Connections Manager');
     expect(html).toContain('Loading connections…');
+  });
+
+  it('explains that OAuth connections expire after 30 days without use', () => {
+    expect(render('chatgpt')).toContain('Sign in again after 30 days without use.');
+    expect(render()).toContain('Connections expire after 30 days without use.');
+  });
+
+  it('shows last use and the inactivity deadline and marks an idle connection expired', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const day = 86400_000;
+    const used = Date.now();
+    const lastUsedAt = new Date(used).toISOString();
+    const expiresAt = new Date(used + 30 * day).toISOString();
+    const connection: McpConnectionRecord = {
+      connectionId: 'conn_research', tenantId: 'tenant', principalId: 'owner',
+      kind: 'oauth', status: 'active', name: 'Research client', clientLabel: 'Claude',
+      clientOrigin: 'https://claude.ai', spacePermissions: {}, createdAt: lastUsedAt,
+      updatedAt: lastUsedAt, lastUsedAt, expiresAt,
+    };
+    const card = () => renderToStaticMarkup(createElement(ConnectionCard, {
+      connection, spaces: [], onNotify: () => {}, onUpdate: () => {},
+    }));
+
+    const active = card();
+    expect(active).toContain('>Active</span>');
+    expect(active).toContain(`<dt>Last used</dt><dd><time dateTime="${lastUsedAt}">just now</time>`);
+    expect(active).toContain(`<dt>Ends if unused by</dt><dd><time dateTime="${expiresAt}">in 30d</time>`);
+
+    vi.setSystemTime(used + 31 * day);
+    const expired = card();
+    expect(expired).toContain('>Expired</span>');
+    expect(expired).toContain(`<time dateTime="${lastUsedAt}">31d ago</time>`);
+    expect(expired).not.toContain('Space permissions');
   });
 
   it('is what a visitor sees at the connect address before any session exists', () => {
