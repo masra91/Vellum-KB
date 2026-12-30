@@ -216,6 +216,7 @@ test('Azurite stores only a PAT digest, enforces policy, daily quota and revocat
   expect(await verifyBearerToken(clients.tokens, token, allowlist(''))).toBeNull();
   const principal = await verifyBearerToken(clients.tokens, token, allowed);
   expect(principal?.scopes).toEqual(['read']);
+  expect(principal?.connectionName).toBe('Connector');
   const results = await Promise.allSettled([1, 2].map(() => reserveItems(clients.tokens, principal!, 1)));
   expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
   expect(results.find((r) => r.status === 'rejected')?.reason).toMatchObject({ statusCode: 429 });
@@ -874,7 +875,10 @@ test('consent lists the owner spaces in order and records exactly the approved p
   const { html } = await w.consent();
   expect([...html.matchAll(/name="space_([^"]+)"/g)].map(match => match[1])).toEqual(['alpha', 'beta', 'delta', 'gamma']);
   expect(html.match(/<option value="none" selected>/g)).toHaveLength(4);
-  const { connection: record } = await w.connect({ alpha: 'read', beta: 'write', gamma: 'none' }, '  Research helper ');
+  const { access_token, connection: record } = await w.connect({ alpha: 'read', beta: 'write', gamma: 'none' }, '  Research helper ');
+  const started = await (await w.mcp(access_token, 'kb_start', {})).json() as { result: { content: { text: string }[] } };
+  expect(JSON.parse(started.result.content[0]!.text).agent).toEqual(
+    { principalId, connectionId: record.connectionId, name: 'Research helper' });
   expect(record).toMatchObject({
     connectionId: expect.stringMatching(/^conn_[\w-]{24}$/), tenantId: w.tenantId, principalId, kind: 'oauth', status: 'active',
     name: 'Research helper', clientOrigin: 'https://claude.ai', clientLabel: 'Claude',

@@ -217,7 +217,8 @@ export const ConnectView = React.memo(function ConnectView({
                 Copy ID
               </CopyButton>
             </div>
-            <p className="muted-note">MCP tools ask for <code>spaceId</code>. This ID names {activeSpace.name}. You choose per-space permissions
+            <p className="muted-note">MCP tools take <code>spaceId</code>, which a connection with only one space can leave out.
+              This ID names {activeSpace.name}. You choose per-space permissions
               during OAuth consent{canManageConnections ? ' or in Connections Manager below' : ''}.</p>
           </div>
         )}

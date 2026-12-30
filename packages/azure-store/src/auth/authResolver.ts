@@ -180,6 +180,7 @@ export function createAzureAuthResolver(options: AuthOptions) {
                 tenantId,
                 principalId,
                 connectionId,
+                connectionName: name,
                 displayName: name,
                 authMethod: 'api_token',
                 spacePermissions,

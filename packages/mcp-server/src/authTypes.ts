@@ -8,6 +8,7 @@ import type {
   AuthProvider,
   ConnectionScope,
   PrincipalContext,
+  SpaceRecord,
   SpaceStore,
 } from '@vellum/core';
 
@@ -253,52 +254,63 @@ export async function enforceAccess(
 }
 
 /** Explicit grants outlive removal from a space, so only advertise grants the store still lists. */
-async function reachableSpaces(store: SpaceStore, principal: PrincipalContext): Promise<string[]> {
+export async function reachableSpaces(store: SpaceStore, principal: PrincipalContext): Promise<SpaceRecord[]> {
   // Listing needs `read`. A write-only token must still discover the spaces it belongs to.
   const discovery: PrincipalContext = principal.spacePermissions === undefined
     ? { ...principal, scopes: [...principal.scopes, 'read'] } : principal;
   return (await store.listSpaces(discovery))
-    .map(space => space.spaceId)
-    .filter(spaceId => isSpaceAllowed(principal, spaceId))
-    .sort();
+    .filter(space => isSpaceAllowed(principal, space.spaceId))
+    .sort((a, b) => (a.spaceId < b.spaceId ? -1 : 1));
 }
 
+const NO_SPACES =
+  'Forbidden: this connection currently has access to no spaces. Ask the owner to grant access in Connect MCP.';
+
 /** Resolve MCP space arguments from the connection's grants before checking tool scopes. */
-export async function enforceMcpAccess(
-  store: SpaceStore,
-  principal: PrincipalContext,
-  opts: AccessCheckOptions & { spaceId: string },
-) {
+export async function enforceMcpAccess(store: SpaceStore, principal: PrincipalContext, opts: AccessCheckOptions) {
+  const requested = opts.spaceId;
   // An exact granted ID needs no listing: the store checks membership when the tool runs.
-  const exactGrant = principal.spacePermissions !== undefined
-    ? effectiveSpacePermission(principal, opts.spaceId) !== 'none'
-    : !principal.allowedSpaces.includes('*') && principal.allowedSpaces.includes(opts.spaceId);
-  let spaceId: string | undefined = exactGrant ? opts.spaceId : undefined;
+  const exactGrant = requested !== undefined && (principal.spacePermissions !== undefined
+    ? effectiveSpacePermission(principal, requested) !== 'none'
+    : !principal.allowedSpaces.includes('*') && principal.allowedSpaces.includes(requested));
+  let spaceId = exactGrant ? requested : undefined;
   let reachable: string[] = [];
   if (!exactGrant) {
-    reachable = await reachableSpaces(store, principal);
-    const requested = opts.spaceId.toLowerCase();
-    spaceId = reachable.includes(opts.spaceId)
-      ? opts.spaceId
-      : reachable.find(id => id.toLowerCase() === requested);
+    reachable = (await reachableSpaces(store, principal)).map(space => space.spaceId);
+    if (requested === undefined) spaceId = reachable.length === 1 ? reachable[0] : undefined;
+    else {
+      const folded = requested.toLowerCase();
+      spaceId = reachable.includes(requested) ? requested : reachable.find(id => id.toLowerCase() === folded);
+    }
   }
 
   if (spaceId === undefined) {
+    // A missing choice among granted spaces is an input error, not a denial.
+    if (requested === undefined && reachable.length) {
+      return {
+        ok: false,
+        code: 'INVALID_INPUT',
+        error: `spaceId is required because this connection can reach several spaces. Retry with one of: ${reachable.join(', ')}.`,
+      } as const;
+    }
     // Preserve space-local denial auditing with the supplied ID, independent of the refusal text.
+    const auditSpace = requested ?? GLOBAL_AUDIT_SPACE;
     await recordDeniedAudit(store, {
       tenantId: principal.tenantId,
-      spaceId: opts.spaceId,
+      spaceId: auditSpace,
       action: 'auth.denied',
       principalId: principal.principalId,
       connectionId: principal.connectionId,
-      why: `Denied ${opts.actionLabel}: requested space is outside the connection grants`,
+      why: requested === undefined
+        ? `Denied ${opts.actionLabel}: the connection can reach no space`
+        : `Denied ${opts.actionLabel}: requested space is outside the connection grants`,
       subjectIds: opts.subjectIds ?? {},
       outcome: 'rejected',
-      serverSeen: { reason: 'space_not_allowed', action: opts.actionLabel, spaceId: opts.spaceId },
+      serverSeen: { reason: 'space_not_allowed', action: opts.actionLabel, spaceId: auditSpace },
     });
     const error = reachable.length
       ? `Forbidden: retry with one of these granted spaces: ${reachable.join(', ')}.`
-      : 'Forbidden: this connection currently has access to no spaces. Ask the owner to grant access in Connect MCP.';
+      : NO_SPACES;
     return { ok: false, code: 'FORBIDDEN_SPACE', error } as const;
   }
 

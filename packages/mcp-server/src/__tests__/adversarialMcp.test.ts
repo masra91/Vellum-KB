@@ -20,6 +20,7 @@ const task = { type: 'custom', inputRefs: [], why };
 const decision = { reviewId: 'review', optionId: 'accept', why };
 const directive = { targetId: 'site', kind: 'guidance', summary: 'Correction', why };
 const calls = {
+  kb_start: [[], {}],
   kb_search: [read, { query: 'survey' }],
   kb_evidence: [read, { query: 'survey' }],
   kb_get_entity: [read, { entityIdOrName: 'site' }],
@@ -49,7 +50,8 @@ afterEach(() => { vi.restoreAllMocks(); });
 describe.each(VELLUM_MCP_TOOL_NAMES)('%s', (name) => {
   const [scopes, args] = calls[name];
 
-  it('enforces each scope and exact space before dispatch, with one denial per refusal', async () => {
+  // kb_start needs no scope and names no space; what it reveals is covered below and in startHereScenarios.
+  it.skipIf(name === 'kb_start')('enforces each scope and exact space before dispatch, with one denial per refusal', async () => {
     const lab = await startLab();
     const expected: Record<string, unknown>[] = [];
     for (const actor of ['writer', 'reader'] as const) {
@@ -136,6 +138,7 @@ it('validates nested records on a direct SDK transport without the HTTP parser',
 it('records every tool in order, with server-owned facts, immutable history and no live lease in the audit', async () => {
   const lab = await startLab();
   const call = lab.invoke;
+  await call('reader', 'kb_start');
   const added = await call<AddSourceResult>('writer', 'kb_add_source', { ...source, autoEnqueueExtract: false });
   const sourceId = added.source.id;
   const proposal = await call<AddDirectiveResult>('alpha', 'kb_add_directive', { ...directive, targetId: sourceId });
@@ -169,7 +172,8 @@ it('records every tool in order, with server-owned facts, immutable history and 
   const log = await call<AuditQueryResult>('alpha', 'audit_query');
   const entries = log.entries.reverse();
   expect(entries.map((e) => e.action)).toEqual([
-    'kb.source.add', 'kb.directive.add', 'kb.changes.read', 'review.resolve', 'queue.enqueue',
+    // kb_start: one listing and one review count. A read-only caller gets no queue count.
+    'kb.changes.read', 'kb.changes.read', 'kb.source.add', 'kb.directive.add', 'kb.changes.read', 'review.resolve', 'queue.enqueue',
     'queue.claim', 'queue.heartbeat', 'audit.query', 'queue.fail', 'queue.dead_letter', 'queue.requeue',
     'queue.claim', 'queue.commit', 'queue.commit', 'kb.changes.read', 'kb.changes.read', 'kb.search',
     'kb.evidence', 'kb.entity.read', 'kb.connections.read', 'kb.source.read_passage', 'kb.citations.check',
@@ -241,7 +245,7 @@ it('redacts before failWork and on MCP and REST reads of legacy work and audit r
   expect(legacyWork.errors[0]!.message).toBe(failure);
 });
 
-it.each(['beta', 'annex'] as const)('keeps all 22 tools isolated from real %s records and leases', async (actor) => {
+it.each(['beta', 'annex'] as const)('keeps all 23 tools isolated from real %s records and leases', async (actor) => {
   const lab = await startLab();
   const { store, invoke } = lab;
   const foreign = principals[actor];
@@ -262,6 +266,9 @@ it.each(['beta', 'annex'] as const)('keeps all 22 tools isolated from real %s re
   expect(await invoke(actor, 'kb_get_source_passage', { ...stamp, sourceId: row.sourceId, why }))
     .toMatchObject({ passage: expect.stringContaining(row.quote) });
 
+  const started = await invoke('alpha', 'kb_start');
+  expect(started).toMatchObject({ spaces: [{ spaceId, openWorkByType: {}, openReviewCount: 0 }] });
+  expect(JSON.stringify(started)).not.toMatch(/annex|t_beta|Orchid/);
   expect(await invoke('alpha', 'kb_search', { query: 'survey' })).toMatchObject({ hits: [], withheldCount: 0 });
   expect(await invoke('alpha', 'kb_evidence', { query: 'survey' })).toMatchObject({ claims: [], withheldCount: 0 });
   expect(await invoke('alpha', 'kb_list_changes', { since })).toMatchObject({ sources: [], claims: [], entities: [] });

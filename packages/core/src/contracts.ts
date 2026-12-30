@@ -57,6 +57,8 @@ export interface PrincipalContext {
   authMethod: AuthProvider;
   /** Stable identifier of the agent/client connection (never agent-self-asserted). */
   connectionId: string;
+  /** Owner-chosen name of the connection, when it has one. For display only. */
+  connectionName?: string;
   /** Verified provider issuer + subject when authenticated via OIDC/session. */
   federated?: {
     provider: Exclude<AuthProvider, 'api_token'>;

@@ -1,5 +1,8 @@
+import type { PrincipalContext } from '@vellum/core';
 import type { CallToolResult, ListToolsResult } from '@modelcontextprotocol/sdk/types.js';
-import { randomBytes } from 'node:crypto';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { bindFeature } from '../../../../../specs/behavior/gherkin.js';
 import { createAzureAuthResolver } from '../../../../azure-store/src/auth/authResolver.js';
@@ -52,8 +55,32 @@ function createWorld() {
     grantRequested: { from: 0, to: 0 },
     grant: undefined as { downloadUrl: string; fileToken: string; expiresAt: string } | undefined,
     cookie: '', csrf: '', cursor: '',
+    agent: undefined as Client | undefined,
+    toolReplies: [] as Array<{ text: string; data: any }>,
     storeCalls: [] as Array<{ mockClear(): unknown }>,
   };
+}
+
+async function connectAgent(w: ReturnType<typeof createWorld>, principal: PrincipalContext) {
+  const token = randomUUID();
+  const server = await startVellumServer({
+    mode: 'synthetic', store: w.lab.store, auth: createStaticBearerAuthResolver({ [token]: principal }),
+  });
+  onTestFinished(server.close);
+  const client = new Client({ name: 'newcomer', version: '1.0.0' });
+  await client.connect(new StreamableHTTPClientTransport(new URL('/mcp', server.url), {
+    requestInit: { headers: { authorization: 'Bearer ' + token } },
+  }));
+  onTestFinished(() => client.close());
+  w.agent = client;
+}
+
+async function agentCall(w: ReturnType<typeof createWorld>, name: string, args?: Record<string, unknown>) {
+  const result = await w.agent!.callTool({ name, arguments: args });
+  const [content] = result.content as Array<{ text: string }>;
+  const reply = { text: content!.text, data: JSON.parse(content!.text) };
+  w.toolReplies.push(reply);
+  return reply;
 }
 
 const searchPath = (params: Record<string, string>, space = spaceId) =>
@@ -128,12 +155,58 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../../specs/behavi
     bind('the agent requests the MCP tool catalog', async w => {
       w.response = await w.lab.request('alpha', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' });
     });
-    bind('exactly the 22 advertised library capabilities are available', async w => {
+    bind('exactly the 23 advertised library capabilities are available', async w => {
       expect(w.response!.status).toBe(200);
       const { result } = await w.response!.json() as { result: ListToolsResult };
       expect(result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual([...VELLUM_MCP_TOOL_NAMES].sort());
-      expect(result.tools).toHaveLength(22);
+      expect(result.tools).toHaveLength(23);
       for (const tool of result.tools) expect(tool.inputSchema.additionalProperties, tool.name).toBe(false);
+    });
+    bind('an agent has just connected with access to one space', async w => {
+      await seedSurvey(w.lab.store, principals.alpha, 'case-study');
+      await connectAgent(w, principals.alpha);
+    });
+    bind('the server instructions tell it to start with kb_start and explain lookup and the worker loop', w => {
+      const instructions = w.agent!.getInstructions();
+      for (const term of ['kb_start', 'kb_search', 'kb_evidence', 'kb_check_citations', 'queue_claim', 'queue_commit',
+        'queue_fail', 'queue_heartbeat']) expect(instructions).toContain(term);
+    });
+    bind('the agent calls kb_start with no arguments', async w => { await agentCall(w, 'kb_start'); });
+    bind('it learns its identity, its permission in that space and the open work and reviews there', w => {
+      expect(w.toolReplies[0]!.data).toMatchObject({
+        agent: { principalId: 'owner', connectionId: 'lab' },
+        spaces: [{
+          spaceId, displayName: 't_alpha ' + spaceId, permission: 'write',
+          openWorkByType: { custom: { queued: 1, leased: 0, needsReview: 0 } }, openReviewCount: 1,
+        }],
+      });
+    });
+    bind('it can search without naming a space', async w => {
+      const { data } = await agentCall(w, 'kb_search', { query: 'survey' });
+      expect(data.spaceId).toBe(spaceId);
+      expect(data.hits.length).toBeGreaterThan(0);
+    });
+    bind('an agent that can reach two spaces searches without naming one', async w => {
+      await connectAgent(w, { ...principals.alpha, allowedSpaces: [spaceId, otherSpace] });
+      await agentCall(w, 'kb_search', { query: 'survey' });
+    });
+    bind('it is told to retry with one of those two space IDs', w => {
+      expect(w.toolReplies[0]!.data).toEqual({
+        code: 'INVALID_INPUT',
+        error: `spaceId is required because this connection can reach several spaces. Retry with one of: ${otherSpace}, ${spaceId}.`,
+      });
+    });
+    bind('an agent whose membership is gone calls kb_start and searches without naming a space', async w => {
+      await connectAgent(w, principals.outsider);
+      await agentCall(w, 'kb_start');
+      await agentCall(w, 'kb_search', { query: 'survey' });
+    });
+    bind('no space is listed or named', w => {
+      const [started, search] = w.toolReplies;
+      expect(started!.data.spaces).toEqual([]);
+      expect(search!.data.code).toBe('FORBIDDEN_SPACE');
+      for (const { text } of w.toolReplies) expect(text).not.toContain(spaceId);
+      for (const { text } of w.toolReplies) expect(text).not.toContain(otherSpace);
     });
     bind('the agent searches the granted space using its stored ID and again using uppercase', async w => {
       await seedSurvey(w.lab.store, principals.alpha, 'case-study');
