@@ -397,7 +397,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       });
     });
 
-    it('explains how to recover from a stale commit, expired lease, or invalid cursor', async () => {
+    it('explains how to recover from a bad baseline, expired lease, or invalid cursor', async () => {
       const why = 'Exercise MCP recovery instructions';
       await callMcpTool(WORKER_TOKEN, 'queue_enqueue', { type: 'custom', inputRefs: [], why });
       const claim = await callMcpTool<ClaimWorkResult>(WORKER_TOKEN, 'queue_claim', {
@@ -408,8 +408,9 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       const stale = await callMcpTool<ToolError>(WORKER_TOKEN, 'queue_commit', {
         ...lease, idempotencyKey: 'recovery-example', expectedBaseSequence: item.baseSequence + 1, why, result: {},
       });
-      expect(stale.data).toMatchObject({ code: 'TOOL_ERROR', error: expect.stringContaining('Check the sequence from your claim') });
-      expect(stale.data.error).toContain('then claim again');
+      expect(stale.data).toMatchObject({
+        code: 'TOOL_ERROR', error: expect.stringContaining('Use a nonnegative integer at or below headSequence'),
+      });
 
       const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(item.leaseExpiresAt!) + 1);
       try {

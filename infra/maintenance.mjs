@@ -1,17 +1,18 @@
-import {
-  azureStorage,
-  backupSpaceTablesToBlob,
-  gcExpiredOAuthCodes,
-  gcOrphanBlobs,
-  rebuildSpaceIndex,
-} from '@vellum/azure-store';
+import { azureStorage, backupStorage, runTenantMaintenance } from '@vellum/azure-store';
+
 try {
-  const { store, tokens, tenantId, spaceId } = azureStorage();
-  await gcExpiredOAuthCodes(tokens);
-  await backupSpaceTablesToBlob(store, tenantId, spaceId);
-  await rebuildSpaceIndex(store, tenantId, spaceId);
-  await gcOrphanBlobs(store, tenantId, spaceId, 24 * 3600 * 1000);
+  const { spaces, failures, backups } = await runTenantMaintenance({
+    ...azureStorage(),
+    // Without VELLUM_BACKUP_STORAGE_ACCOUNT, only the row backup in the primary account is written.
+    backupContainer: backupStorage(),
+  });
+  // Counts and byte sizes of the source files copied and skipped, per space.
+  console.log(JSON.stringify({ event: 'maintenance.backup', backups }));
+  if (failures.length) {
+    console.error(JSON.stringify({ event: 'maintenance.failed', spacesAttempted: spaces.length, failures }));
+    process.exitCode = 1;
+  }
 } catch {
-  console.error('Vellum maintenance failed. Check the configured space, managed identity and storage.');
+  console.error(JSON.stringify({ event: 'maintenance.failed', failures: [{ step: 'initialization' }] }));
   process.exitCode = 1;
 }

@@ -1,5 +1,5 @@
 import {
-  sanitizeAuditEntry, sanitizeWorkError,
+  CommitConflictError, sanitizeAuditEntry, sanitizeWorkError,
   type AuditQueryFilter, type ChangesOptions, type PrincipalContext, type SpaceStore, type WorkItem, type WorkItemStatus,
 } from '@vellum/core';
 
@@ -77,6 +77,11 @@ export function sanitizeErrorMessage(err: unknown, maxLen = 300): string {
 /** Add recovery instructions to known store failures after redacting their details. */
 export function mcpErrorMessage(err: unknown): string {
   const message = sanitizeErrorMessage(err);
+  // A hint is dropped rather than letting the reply exceed the sanitizer's 300-character bound.
+  const withHint = (hint: string) => {
+    const full = `${message.replace(/\.$/, '')}. ${hint}`;
+    return full.length <= 300 ? full : message;
+  };
   if (/^stale baseSequence\b/i.test(message)) {
     return 'Stale baseSequence. Check the sequence from your claim. If the space changed, report a retryable failure with queue_fail, then claim again and rebuild from the fresh inputs.';
   }
@@ -88,15 +93,25 @@ export function mcpErrorMessage(err: unknown): string {
     return 'Invalid cursor for this query or space revision. Repeat the request without a cursor and use the new continuation with the same filters.';
   }
   if (/^idempotency\b.*\bconflict\b/i.test(message)) {
-    return `${message}. Reuse the original payload for a retry or use a new idempotency key for different work.`;
+    return withHint('Reuse the original payload for a retry or use a new idempotency key for different work.');
   }
   if (/^duplicate\b/i.test(message)) {
-    return `${message}. Remove duplicate entries and use a unique ID for each new record before retrying.`;
+    return withHint('Remove duplicate entries and use a unique ID for each new record before retrying.');
   }
   if (/^invalid\b|\bmust be\b|\bis required\b/i.test(message)) {
-    return `${message}. Check the tool’s parameter descriptions and correct the input before retrying.`;
+    return withHint('Check the tool’s parameter descriptions and correct the input before retrying.');
   }
   return message;
+}
+
+/**
+ * Builds the client payload for a commit conflict. It bypasses the signature and length checks in
+ * `sanitizeErrorMessage`: the IDs come from the caller's own request and must stay whole for a retry.
+ */
+export function commitConflictPayload({ currentSequence, conflictingEntityIds }: CommitConflictError) {
+  const ids = conflictingEntityIds.map((id) => id.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, ''));
+  const { message } = new CommitConflictError(currentSequence, ids);
+  return { error: message, code: 'COMMIT_CONFLICT', currentSequence, conflictingEntityIds: ids };
 }
 
 export function withSafeWorkItem<T extends { workItem: WorkItem }>(result: T): T {

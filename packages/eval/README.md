@@ -7,7 +7,7 @@ A deterministic retrieval benchmark and an optional headless-agent runner. The [
 Use Node 24 with built-in SQLite and FTS5. Run from the workspace root. There are no new external dependencies. No account, Azure resource, pre-existing database, corpus download or model is needed.
 
 ```sh
-npm install --no-audit --no-fund --prefer-offline --package-lock=false
+npm install --no-audit --no-fund --prefer-offline
 npm run build --workspace=@vellum/core
 npm run build --workspace=@vellum/mcp-server
 npm run typecheck --workspace=@vellum/eval

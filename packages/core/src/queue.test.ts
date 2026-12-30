@@ -220,14 +220,46 @@ describe('lease transactions', () => {
     await expect(store.commitWork(p, fabricated)).rejects.toThrow(/quote/i);
     expect((await store.commitWork(p, buildCommit(w))).commitSequence).toBe(w.baseSequence + 1);
   });
-  it('rejects a wrong expected base and a stale leased base even if the caller omits the check', async () => {
+  it('rejects invalid baselines and reports every changed entity without consuming the lease', async () => {
+    const seed = buildCommit(await enqueueAndLease());
+    await store.commitWork(p, { ...seed, result: { entities: seed.result.entities } });
     await enqueue();
     await enqueue();
     const a = await lease(),
       b = await lease();
-    await expect(store.commitWork(p, { ...buildCommit(a), expectedBaseSequence: 99 })).rejects.toThrow(/stale/i);
-    await store.commitWork(p, buildCommit(a));
-    await expect(store.commitWork(p, { ...buildCommit(b), expectedBaseSequence: undefined })).rejects.toThrow(/stale/i);
+    const first = buildCommit(a);
+    for (const expectedBaseSequence of [-1, 0.5, a.baseSequence + 1]) {
+      await expect(store.commitWork(p, { ...first, expectedBaseSequence })).rejects.toThrow(/Invalid baseSequence/);
+    }
+    await expect(store.commitWork(p, {
+      ...first,
+      result: { ...first.result, followUpWork: [{ type: 'custom', inputRefs: ['missing'], why }] },
+    })).rejects.toThrow(/missing/i);
+    const { commitSequence } = await store.commitWork(p, first);
+    const second = { ...buildCommit(b), expectedBaseSequence: undefined };
+    await expect(store.commitWork(p, second))
+      .rejects.toThrow(`Entity update conflict at headSequence ${commitSequence}`);
+    await expect(store.commitWork(p, second)).rejects.toThrow('Conflicting entity IDs ["fleet","terminal"]');
+    expect(await store.listWorkItems(p, spaceId, 'leased')).toMatchObject([{ id: b.id, leaseToken: b.leaseToken }]);
+    await expect(store.commitWork(p, { ...second, expectedBaseSequence: commitSequence }))
+      .resolves.toMatchObject({ commitSequence: commitSequence + 1 });
+  });
+  it('accepts references to changed entities and treats matching names with distinct IDs as separate records', async () => {
+    const seed = buildCommit(await enqueueAndLease());
+    await store.commitWork(p, { ...seed, result: { entities: seed.result.entities } });
+    await enqueue();
+    await enqueue();
+    const a = await lease();
+    const b = await lease();
+    const update = buildCommit(a);
+    const { commitSequence } = await store.commitWork(p, update);
+    await expect(store.commitWork(p, {
+      ...buildCommit(b),
+      result: {
+        entities: [{ ...update.result.entities![0]!, id: 'second-fleet' }],
+        claims: update.result.claims,
+      },
+    })).resolves.toMatchObject({ commitSequence: commitSequence + 1, savedEntityIds: ['second-fleet'] });
   });
   it('holds review work for owner resolution and bounds recursion to two generations', async () => {
     const w = await enqueueAndLease(),

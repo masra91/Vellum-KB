@@ -76,6 +76,20 @@ export function connectionStore(
       const record = typeof connectionId === 'string' ? (await read(owner, connectionId))?.record : undefined;
       return record && isConnectionActive(record, clock()) ? record : null;
     },
+    /** Extend a live OAuth connection without overwriting concurrent changes. */
+    async renew(owner: Owner, connectionId: string, now: number, expires: number) {
+      return retry(async () => {
+        const row = await read(owner, connectionId);
+        if (!row || row.record.kind !== 'oauth' || !isConnectionActive(row.record, clock())) return false;
+        const { record, etag } = row;
+        check(etag, 'Missing connection version');
+        // An overlapping renewal or request may already have recorded a later time.
+        const expiresAt = new Date(Math.max(expires, Date.parse(record.expiresAt ?? '') || 0)).toISOString();
+        const lastUsedAt = new Date(Math.max(now, Date.parse(record.lastUsedAt ?? '') || 0)).toISOString();
+        await table.updateEntity(encode({ ...record, expiresAt, lastUsedAt }), 'Replace', { etag });
+        return true;
+      });
+    },
     async create(actor: Actor, input: CreateConnectionInput) {
       const why = connectionReason(input.why, 'Connect a new client');
       const record = newConnectionRecord(actor, input, timestamp());

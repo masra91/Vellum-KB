@@ -14,8 +14,15 @@ permissions:
   packages: write
 
 jobs:
+  verify:
+    name: Verify service checks
+    permissions:
+      contents: read
+    uses: ./.github/workflows/service-ci.yml
+
   publish:
     name: Build & Push linux/amd64 to GHCR
+    needs: verify
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

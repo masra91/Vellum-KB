@@ -58,6 +58,8 @@ function resolver(allowedPrincipals = principalId, appendAudit = vi.fn()) {
 }
 const connections = () => connectionStore(clients.tokens, { appendAudit: vi.fn() });
 const liveConnection = (principalId: string, id: unknown) => connections().live({ tenantId: 'tenant', principalId }, id);
+const renewConnection = (principalId: string, id: string, now: number, expires: number) =>
+  connections().renew({ tenantId: 'tenant', principalId }, id, now, expires);
 async function connection(spacePermissions: Record<string, SpacePermission> = { space: 'write' }) {
   return (await connections().create({ tenantId: 'tenant', principalId, connectionId: 'viewer' }, {
     kind: 'oauth', name: 'Test client', clientOrigin: 'https://claude.ai', clientLabel: 'Claude', spacePermissions,
@@ -222,7 +224,7 @@ test('Azurite stores only a PAT digest, enforces policy, daily quota and revocat
   expect(await verifyBearerToken(clients.tokens, token, allowed)).toBeNull();
 });
 test('burns authorization codes on failed PKCE and allows one exchange of a fresh code', async () => {
-  const oauth = createMcpOAuth(origin, key, jwt, clients.tokens, allowed, liveConnection);
+  const oauth = createMcpOAuth(origin, key, jwt, clients.tokens, allowed, liveConnection, renewConnection);
   for (const host of ['localhost', '127.0.0.1', '[::1]'])
     expect(!!callback('http://' + host + ':8080/oauth/callback')).toBe(true);
   for (const uri of [
@@ -354,7 +356,7 @@ test('returns typed registration errors and applies defaults for omitted metadat
 });
 
 function oauthFlow() {
-  const oauth = createMcpOAuth(origin, key, jwt, clients.tokens, allowed, liveConnection);
+  const oauth = createMcpOAuth(origin, key, jwt, clients.tokens, allowed, liveConnection, renewConnection);
   const redirect_uri = claudeRedirect;
   const { client_id } = oauth.register({ redirect_uris: [redirect_uri] });
   const code_verifier = opaque();
@@ -439,13 +441,14 @@ test('rotates an opaque refresh token and revokes the family on reuse without le
   expect(next.refresh_token).not.toBe(first.refresh_token);
   await expect(jwt.verify(audience, next.access_token)).resolves.toMatchObject({ sub: principalId, client_id, scope: 'vellum' });
   await expect(clients.tokens.getEntity('refresh', key)).resolves.toMatchObject({ used: true });
-  await expect(clients.tokens.getEntity('refresh', digest(next.refresh_token))).resolves.toMatchObject({
-    familyId: row.familyId, familyExpires: row.familyExpires, expires: row.expires, used: false,
-  });
+  const nextRow = await clients.tokens.getEntity<Row>('refresh', digest(next.refresh_token));
+  expect(nextRow).toMatchObject({ familyId: row.familyId, used: false, expires: nextRow.familyExpires });
+  expect(nextRow.expires).toBeGreaterThanOrEqual(row.expires);
   const replay = await expectOAuthError(await token(refreshForm(first.refresh_token), {
     authorization: 'Bearer ' + client.clientSecret,
   }), 'invalid_grant');
-  await expect(clients.tokens.getEntity('refresh-revoked', row.familyId)).resolves.toMatchObject({ expires: row.familyExpires });
+  const marker = await clients.tokens.getEntity<{ expires: number }>('refresh-revoked', row.familyId);
+  expect(marker.expires).toBeGreaterThanOrEqual(nextRow.expires);
   expect(await expectOAuthError(await token(refreshForm(next.refresh_token)), 'invalid_grant')).toEqual(replay);
   expect(appendAudit).toHaveBeenCalledTimes(2);
   expect(appendAudit).toHaveBeenNthCalledWith(1, expect.objectContaining({
@@ -506,7 +509,7 @@ test('refresh rejects other clients, foreign resources, invalid scopes, missing 
   await expect(oauth.exchange(refreshForm(refresh_token, { resource: 'https://untrusted.example/mcp' }))).rejects.toMatchObject({ code: 'invalid_target' });
   await expect(oauth.exchange(refreshForm(refresh_token, { scope: 'other' }))).rejects.toMatchObject({ code: 'invalid_scope' });
   await expect(oauth.exchange(refreshForm(opaque()))).rejects.toMatchObject({ code: 'invalid_grant' });
-  const removed = createMcpOAuth(origin, key, jwt, clients.tokens, allowlist(''), liveConnection);
+  const removed = createMcpOAuth(origin, key, jwt, clients.tokens, allowlist(''), liveConnection, renewConnection);
   await expect(removed.exchange(refreshForm(refresh_token))).rejects.toMatchObject({ code: 'invalid_grant' });
   const row = { partitionKey: 'refresh', rowKey: digest(refresh_token) };
   await expect(clients.tokens.getEntity(row.partitionKey, row.rowKey)).resolves.toMatchObject({ used: false });
@@ -531,7 +534,7 @@ test('refresh races at the ETag update allow only one winner and revoke the fami
     const refresh = refreshForm(refresh_token);
     const results = await Promise.allSettled([oauth.exchange(refresh), oauth.exchange(refresh)]);
     const winners = results.filter(result => result.status === 'fulfilled');
-    expect(update).toHaveBeenCalledTimes(2);
+    expect(update.mock.calls.filter(([entity]) => entity.partitionKey === 'refresh')).toHaveLength(2);
     expect(winners).toHaveLength(1);
     expect(results.find(result => result.status === 'rejected')?.reason).toMatchObject({ code: 'invalid_grant' });
     await expect(oauth.exchange(refreshForm(winners[0]!.value.refresh_token))).rejects.toMatchObject({ code: 'invalid_grant' });
@@ -597,7 +600,7 @@ test.for([
   );
   expect(consent.headers.get('referrer-policy')).toBe('strict-origin');
   const html = await consent.text();
-  expect(html).toContain('renew access for up to 30 days');
+  expect(html).toContain('stays active while used and expires after 30 days without use');
   const proof = /name="proof" value="([^"]+)"/.exec(html)?.[1]!;
   const result = await request(target, {
     headers: { cookie, origin },
@@ -650,7 +653,7 @@ test('consent page is styled only by its hashed stylesheet and keeps the guarded
   expect(html).toContain('>https://claude.ai</');
   expect(html).toContain('>' + claudeRedirect + '</code>');
   expect(html).toContain('<code>space</code>');
-  expect(html).toContain('renew access for up to 30 days');
+  expect(html).toContain('stays active while used and expires after 30 days without use');
   expect(html).toMatch(/<select id="space-0" name="space_space"><option value="none" selected>None<\/option><option value="read">Read<\/option><option value="write">Write<\/option><option value="admin">Admin<\/option><\/select>/);
   expect(html).toContain('name="connection_name" type="text" maxlength="80" value="Claude"');
   expect(html).toMatch(/default to <strong>None<\/strong>/);
@@ -841,7 +844,8 @@ async function managed(context: TestContext) {
     const exchanged = await token({ grant_type: 'authorization_code', client_id, redirect_uri: claudeRedirect, code_verifier, code });
     expect(exchanged.status).toBe(200);
     const tokens = await exchanged.json() as { access_token: string; refresh_token: string };
-    return { ...tokens, client_id, connection: (await list())[0]! };
+    const claims = await jwt.verify(audience, tokens.access_token);
+    return { ...tokens, client_id, connection: (await list()).find(record => record.connectionId === claims.cid)! };
   }
   const mcp = (access: string, name: string, args: Record<string, unknown>) => request('/mcp', {
     method: 'POST',
@@ -1082,6 +1086,70 @@ test('refresh keeps the connection, and a missing, foreign, expired or unreadabl
     read.mockRestore();
     update.mockRestore();
     await tokens.createTable();
+  }
+});
+
+test('regular renewals keep a connection active through day 45 while 31 days idle ends access', async (context) => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    const start = Date.now();
+    const day = 86400_000;
+    const w = await managed(context);
+    const idle = await w.connect({ alpha: 'read' }, 'Idle client');
+    let active = await w.connect({ alpha: 'read' }, 'Active client');
+    const refresh = ({ client_id, refresh_token }: typeof active) =>
+      w.token({ grant_type: 'refresh_token', client_id, refresh_token });
+
+    for (const elapsed of [15, 30, 31, 45]) {
+      vi.setSystemTime(start + elapsed * day);
+      const rotated = await refresh(active);
+      expect(rotated.status).toBe(200);
+      active = { ...active, ...await rotated.json() as { access_token: string; refresh_token: string } };
+      const expires = start + (elapsed + 30) * day;
+      await expect(clients.tokens.getEntity('refresh', digest(active.refresh_token))).resolves.toMatchObject({
+        expires, familyExpires: expires,
+      });
+      const current = await connectionStore(clients.tokens, w.store).live(w.owner, active.connection.connectionId);
+      expect(current).toMatchObject({
+        expiresAt: new Date(expires).toISOString(), lastUsedAt: new Date(Date.now()).toISOString(),
+      });
+      expect(await w.search(active.access_token, 'alpha')).toBe('ok');
+
+      if (elapsed === 31) {
+        // Give the access credential a fresh JWT lifetime to exercise connection expiry itself.
+        const idleAccess = await jwt.sign(audience, {
+          sub: principalId, client_id: idle.client_id, cid: idle.connection.connectionId, scope: 'vellum',
+        }, 900);
+        const response = await w.mcp(idleAccess, 'kb_search', { spaceId: 'alpha', query: 'survey' });
+        expect([response.status, response.headers.get('www-authenticate')]).toEqual([401, mcpChallenge]);
+        await expectOAuthError(await refresh(idle), 'invalid_grant');
+      }
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a replay marker survives cleanup past the original refresh deadline', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    const start = Date.now();
+    const day = 86400_000;
+    const { oauth, codeForm, refreshForm } = oauthFlow();
+    const first = await oauth.exchange(await codeForm());
+    vi.setSystemTime(start + 29 * day);
+    const next = await oauth.exchange(refreshForm(first.refresh_token));
+    await expect(oauth.exchange(refreshForm(first.refresh_token))).rejects.toMatchObject({
+      reason: 'oauth_refresh_reuse_detected',
+    });
+
+    vi.setSystemTime(start + 31 * day);
+    await gcExpiredOAuthCodes(clients.tokens);
+    await expect(clients.tokens.getEntity('refresh', digest(first.refresh_token))).rejects.toMatchObject({ statusCode: 404 });
+    await expect(clients.tokens.getEntity('refresh', digest(next.refresh_token))).resolves.toMatchObject({ used: false });
+    await expect(oauth.exchange(refreshForm(next.refresh_token))).rejects.toMatchObject({ code: 'invalid_grant' });
+  } finally {
+    vi.useRealTimers();
   }
 });
 

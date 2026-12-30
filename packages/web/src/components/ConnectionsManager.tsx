@@ -80,7 +80,7 @@ function RelativeDate({ value, fallback }: { value?: string; fallback?: string }
   return value ? <time dateTime={value}>{formatRelativeTime(value)}</time> : fallback;
 }
 
-function ConnectionCard({ connection, spaces, onNotify, onUpdate }: ManagerProps & {
+export function ConnectionCard({ connection, spaces, onNotify, onUpdate }: ManagerProps & {
   connection: McpConnectionRecord;
   onUpdate: (connection: McpConnectionRecord) => void;
 }) {
@@ -175,7 +175,7 @@ function ConnectionCard({ connection, spaces, onNotify, onUpdate }: ManagerProps
       <dl className="connection-card__dates">
         <div><dt>Created</dt><dd><RelativeDate value={connection.createdAt} /></dd></div>
         <div><dt>Last used</dt><dd><RelativeDate value={connection.lastUsedAt} fallback="Never used" /></dd></div>
-        <div><dt>Expires</dt><dd><RelativeDate value={expiresAt} fallback="No expiry" /></dd></div>
+        <div><dt>{connection.kind === 'oauth' ? 'Ends if unused by' : 'Expires'}</dt><dd><RelativeDate value={expiresAt} fallback="No expiry" /></dd></div>
       </dl>
       {active && (
         <>

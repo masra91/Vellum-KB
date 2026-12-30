@@ -1,0 +1,53 @@
+# Service CI: the checks for everything under `packages/`.
+#
+# Runs on every pull request and every push to `main`, and is reused by
+# `publish-vellum-image.yml` so an image is only built from a commit that passes.
+#
+# Behavior specs (`specs/behavior/*.feature`) run inside `npm test`: they are bound
+# by the azure-store, mcp-server and web suites, and `packages/core` fails if any
+# feature file is left unbound. The Azure-store cases use the `azurite` dev
+# dependency, so no cloud account or secret is needed.
+name: Service CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  service-test:
+    name: Service CI (typecheck · build · test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build service workspaces
+        run: npm run build
+
+      # Not part of the root `build` script, so build it explicitly.
+      - name: Build eval workspace
+        run: npm -w @vellum/eval run build
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Typecheck web production sources
+        run: npx --workspace=@vellum/web tsc -p tsconfig.build.json --noEmit
+
+      - name: Test all workspaces
+        run: npm test
