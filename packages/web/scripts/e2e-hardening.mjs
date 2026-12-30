@@ -201,7 +201,7 @@ async function isolationJourney(page) {
   const title = page.getByLabel('Title', { exact: true });
   const study = page.getByLabel('Search study', { exact: true });
   const switchSpace = async (name) => {
-    await page.getByLabel('Active Space').selectOption({ label: name });
+    await page.getByLabel('Active Space', { exact: true }).selectOption({ label: name });
     await expect(page.locator('.topbar__space-chip')).toContainText(name);
     await expect(study).toHaveValue('');
     await expect(page.locator('.claim-card')).toHaveCount(0);
@@ -499,7 +499,7 @@ async function demoSpaceJourney(page) {
   await slug.fill('empty-field-lab');
   await button(dialog, 'Create space').click();
   await expect(dialog).toBeHidden();
-  await expect(page.getByLabel('Active Space')).toHaveValue('empty-field-lab');
+  await expect(page.getByLabel('Active Space', { exact: true })).toHaveValue('empty-field-lab');
   await expect(page.getByRole('status').filter({ hasText: 'Created “Personal Lab”.' })).toBeVisible();
   await page.setViewportSize({ width: 360, height: 740 });
   await page.getByRole('button', { name: /open navigation/i }).click();
@@ -522,7 +522,7 @@ async function connectJourney(page) {
   await button(page, 'Copy URL').click();
   await expect(button(page, 'Copied URL')).toBeVisible();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), endpoint);
-  const spaceId = await page.getByLabel('Active Space').inputValue();
+  const spaceId = await page.getByLabel('Active Space', { exact: true }).inputValue();
   await expect(page.locator('.connect-space-id')).toHaveText(spaceId);
   await button(page, 'Copy ID').click();
   await expect(button(page, 'Copied ID')).toBeVisible();
