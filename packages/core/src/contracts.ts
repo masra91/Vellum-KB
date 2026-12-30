@@ -48,6 +48,8 @@ export interface PrincipalContext {
   connectionId: string;
   /** Owner-chosen name of the connection, when it has one. For display only. */
   connectionName?: string;
+  /** The sign-in this request used, for a managed connection. See `McpConnectionRecord.sessionGeneration`. */
+  sessionGeneration?: number;
   /** Verified provider issuer + subject when authenticated via OIDC/session. */
   federated?: {
     provider: Exclude<AuthProvider, 'api_token'>;
@@ -117,10 +119,17 @@ export interface ConnectionTokenRecord {
 
 export type ConnectionKind = 'oauth' | 'bearer';
 
-/** A client the owner approved. Read live on every request, so edits and revocation are immediate. */
+/** Who granted a permission. */
+export type PermissionGrantSource = 'owner';
+
+/**
+ * A lasting agent the owner approved. Its `connectionId` survives reconnecting, so history, claims
+ * and idempotency receipts stay with it. Read live on every request, so edits and revocation are immediate.
+ */
 export interface McpConnectionRecord {
   connectionId: string;
   tenantId: TenantId;
+  /** The owner. Only this principal may see, change, revoke or reconnect the agent. */
   principalId: PrincipalId;
   kind: ConnectionKind;
   name: string;
@@ -128,6 +137,15 @@ export interface McpConnectionRecord {
   clientLabel: string;
   /** Only granted spaces are listed. Every other space, including future ones, is `none`. */
   spacePermissions: Record<SpaceId, SpacePermission>;
+  /** Where each entry of `spacePermissions` came from. Records saved without it were granted by the owner. */
+  permissionSources?: Record<SpaceId, PermissionGrantSource>;
+  /**
+   * The current sign-in. Each reconnect increments it, and tokens from any other generation are dead.
+   * Records saved without it are at generation 1.
+   */
+  sessionGeneration?: number;
+  /** When the owner last attached a new sign-in to this agent. */
+  reconnectedAt?: string;
   status: 'active' | 'revoked';
   createdAt: string;
   updatedAt: string;
@@ -144,6 +162,15 @@ export interface CreateConnectionInput {
   clientLabel: string;
   spacePermissions: Record<SpaceId, SpacePermission>;
   expiresAt?: string;
+  why?: string;
+}
+
+/** A new sign-in for an existing agent. Its id, name and permissions stay as they are. */
+export interface ReconnectConnectionInput {
+  connectionId: string;
+  clientOrigin: string;
+  clientLabel: string;
+  expiresAt: string;
   why?: string;
 }
 
@@ -599,6 +626,7 @@ export type AuditAction =
   | 'index.rebuild'
   | 'space.create'
   | 'connection.create'
+  | 'connection.reconnect'
   | 'connection.update_grants'
   | 'connection.revoke'
   | 'auth.denied';

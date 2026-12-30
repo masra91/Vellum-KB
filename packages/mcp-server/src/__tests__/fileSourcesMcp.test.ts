@@ -12,6 +12,7 @@ import {
   type AddFileSourceResult,
   type AuditQueryResult,
   type ClaimWorkResult,
+  type McpConnectionRecord,
   type SearchResponse,
   type PrincipalContext,
   type SourceRecord,
@@ -539,6 +540,34 @@ describe('scoped capabilities and live authorization', () => {
     space.members = [];
     await lab.store.upsertSpace(space);
     expect((await get()).status).toBe(403);
+  });
+
+  it('refuses transfers handed out before the agent reconnected', async ({ lab }) => {
+    const { source } = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', file);
+    const { tenantId, principalId, connectionId } = principals.alpha;
+    const at = new Date().toISOString();
+    let record: McpConnectionRecord = {
+      connectionId, tenantId, principalId, kind: 'oauth', name: 'Lab', clientOrigin: 'https://claude.ai', clientLabel: 'Claude',
+      spacePermissions: { [spaceId]: 'write' }, status: 'active', createdAt: at, updatedAt: at,
+    };
+    vi.spyOn(lab.store, 'getConnection').mockImplementation(async () => record);
+    const tokens = new FileTokens(secret);
+    const issue = (sessionGeneration?: number) => {
+      const principal = { ...principals.alpha, sessionGeneration };
+      return [tokens.issue(principal, { kind: 'upload', spaceId }).token,
+        tokens.issue(principal, { kind: 'download', spaceId, sourceId: source.id }).token] as const;
+    };
+    const statuses = async ([send, get]: ReturnType<typeof issue>) => [
+      (await fetch(lab.url + upload, { method: 'POST', body: randomBytes(8).toString('hex'), headers: { ...headers, 'X-Vellum-Upload-Token': send } })).status,
+      (await fetch(lab.url + path(source.id), { headers: { 'X-Vellum-File-Token': get } })).status,
+    ];
+    // Records and tokens from before reconnecting existed carry no sign-in, which means the first.
+    const [legacy, first, second] = [issue(), issue(1), issue(2)];
+    expect([await statuses(legacy), await statuses(first), await statuses(second)]).toEqual([[201, 200], [201, 200], [401, 401]]);
+    record = { ...record, status: 'revoked', revokedAt: at };
+    expect(await statuses(first)).toEqual([401, 401]);
+    record = { ...record, status: 'active', sessionGeneration: 2, reconnectedAt: at };
+    expect([await statuses(legacy), await statuses(first), await statuses(second)]).toEqual([[401, 401], [401, 401], [201, 200]]);
   });
 
   it('requires session CSRF proof and matching Origin, and never promotes untrusted callers', async ({ lab }) => {

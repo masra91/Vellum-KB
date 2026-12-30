@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { MAX_CONNECTION_NAME } from '@vellum/core';
-import { SPACE_PERMISSIONS, type SpacePermission } from '@vellum/core/contracts';
+import { isConnectionActive, MAX_CONNECTION_NAME } from '@vellum/core';
+import { SPACE_PERMISSIONS, type McpConnectionRecord, type SpacePermission } from '@vellum/core/contracts';
 
 // The OAuth consent screen is served under `default-src 'none'`: no scripts, fonts or other
 // requests, and a single inline stylesheet admitted by its digest. Palette values mirror
@@ -137,6 +137,35 @@ li {
 li label { min-width: 0; font-weight: 600; }
 li code { display: block; color: var(--stone); font: 12px/1.5 var(--mono); }
 li select { flex: none; width: 112px; }
+/* Without :has(), both parts stay visible and the headings say which choice each belongs to. */
+form:has(.agents input:checked) .new-only { display: none; }
+.choice {
+  display: flex;
+  gap: 12px;
+  margin-top: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--hair-strong);
+  border-radius: 9px;
+  cursor: pointer;
+}
+.choice:hover { background: var(--parchment); }
+.choice:has(input:checked) { background: var(--parchment); border-color: var(--viridian); }
+.choice input { flex: none; width: 20px; min-height: 20px; height: 20px; margin: 1px 0 0; padding: 0; accent-color: var(--viridian); }
+.choice > span { min-width: 0; flex: 1; }
+.choice small { display: block; margin-top: 2px; color: var(--stone); font-size: 13px; }
+.choice code { display: block; color: var(--ink-2); font: 12px/1.5 var(--mono); }
+.agents .subhead { margin-top: 16px; font-weight: 600; }
+.status {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 8px;
+  border: 1px solid var(--stone);
+  border-radius: 9px;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+.status.active { border-color: var(--viridian); color: var(--viridian-ink); }
 dl {
   display: grid;
   grid-template-columns: auto 1fr;
@@ -217,9 +246,42 @@ function spaceRow({ spaceId, name }: { spaceId: string; name: string }, index: n
     `<select id="space-${index}" name="space_${escapeHtml(spaceId)}">${options}</select></li>`;
 }
 
+const day = (value: string) => `<time datetime="${escapeHtml(value)}">${escapeHtml(value.slice(0, 10))}</time>`;
+
+function agentRow(agent: McpConnectionRecord, spaceNames: ReadonlyMap<string, string>) {
+  const { connectionId, name, clientLabel: label, clientOrigin, spacePermissions, lastUsedAt, revokedAt, expiresAt } = agent;
+  const status = agent.status === 'revoked' ? 'Revoked' : isConnectionActive(agent) ? 'Active' : 'Expired';
+  const permissions = Object.entries(spacePermissions)
+    .map(([spaceId, tier]) => `${escapeHtml(spaceNames.get(spaceId) ?? spaceId)}: ${tiers[tier].label}`).join(', ');
+  const ended = status === 'Revoked' && revokedAt ? ` · Revoked ${day(revokedAt)}`
+    : status === 'Expired' && expiresAt ? ` · Expired ${day(expiresAt)}` : '';
+  return `<label class="choice"><input type="radio" name="existingConnectionId" value="${escapeHtml(connectionId)}">` +
+    `<span><strong>${escapeHtml(name)}</strong> <span class="status${status === 'Active' ? ' active' : ''}">${status}</span>` +
+    `<code>${escapeHtml(connectionId)}</code>` +
+    `<small>${escapeHtml(label)} · ${escapeHtml(clientOrigin)}</small>` +
+    `<small>${lastUsedAt ? `Last used ${day(lastUsedAt)}` : 'Never used'}${ended}</small>` +
+    `<small>Permissions: ${permissions || 'None'}</small></span></label>`;
+}
+
+function agentChoice(agents: readonly McpConnectionRecord[], hidden: number, spaceNames: ReadonlyMap<string, string>) {
+  if (!agents.length) return '';
+  return `<fieldset>
+<legend>Which agent is signing in?</legend>
+<label class="choice"><input type="radio" name="existingConnectionId" value="" checked><span><strong>Create a new agent</strong><small>Starts with its own ID, history and permissions.</small></span></label>
+<div class="agents">
+<p class="subhead">Reconnect an existing agent</p>
+<p class="hint">Keeps the agent’s ID, name, history and permissions shown here, and signs out its previous session immediately. A revoked or expired agent becomes active again.</p>
+${agents.map(agent => agentRow(agent, spaceNames)).join('\n')}
+${hidden ? `<p class="hint">${hidden} older ${hidden === 1 ? 'agent is' : 'agents are'} not shown.</p>` : ''}
+</div>
+</fieldset>`;
+}
+
 /** `redirect` must already have passed the OAuth callback allowlist. */
-export function consentPage({ redirect, spaces, proof }: {
+export function consentPage({ redirect, spaces, agents = [], hiddenAgents = 0, proof }: {
   redirect: string; spaces: { spaceId: string; name: string }[]; proof: string;
+  /** Agents owned by the signed-in principal, and how many more were left out. */
+  agents?: readonly McpConnectionRecord[]; hiddenAgents?: number;
 }) {
   const callbackOrigin = new URL(redirect).origin;
   return {
@@ -252,20 +314,23 @@ export function consentPage({ redirect, spaces, proof }: {
 <code class="callback">${escapeHtml(redirect)}</code>
 <form method="post" autocomplete="off">
 <input type="hidden" name="proof" value="${escapeHtml(proof)}">
+${agentChoice(agents, hiddenAgents, new Map(spaces.map(space => [space.spaceId, space.name])))}
+<div class="new-only">
 <div class="field">
-<label for="connection-name">Connection name</label>
+<label for="connection-name">${agents.length ? 'New agent name' : 'Connection name'}</label>
 <p class="hint" id="connection-name-hint">Optional. Helps you recognize this connection later.</p>
 <input id="connection-name" name="connection_name" type="text" maxlength="${MAX_CONNECTION_NAME}" value="${escapeHtml(clientLabel(redirect))}" aria-describedby="connection-name-hint">
 </div>
 <fieldset aria-describedby="spaces-hint">
-<legend>Space permissions</legend>
+<legend>${agents.length ? 'New agent permissions' : 'Space permissions'}</legend>
 <p class="hint" id="spaces-hint">Choose what this connection may do in each space.</p>
 ${spaces.length ? `<ul>\n${spaces.map(spaceRow).join('\n')}\n</ul>` : '<p class="hint">You have no spaces yet. This connection will start with no access.</p>'}
 </fieldset>
+</div>
 <dl>
 ${meanings}
 </dl>
-<p class="note">Spaces you leave unselected, and spaces you create later, default to <strong>None</strong>. You can change or revoke these permissions at any time in <strong>Connect MCP</strong>, and changes apply immediately. The connection stays active while used and expires after 30 days without use.</p>
+<p class="note"><span class="new-only">Spaces you leave unselected, and spaces you create later, default to <strong>None</strong>.</span> You can change or revoke these permissions at any time in <strong>Connect MCP</strong>, and changes apply immediately. The connection stays active while used and expires after 30 days without use.</p>
 <div class="actions">
 <button type="submit" name="approve" value="yes">Allow access</button>
 <a href="/">Cancel</a>

@@ -84,7 +84,7 @@ export function ConnectionCard({ connection, spaces, onNotify, onUpdate }: Manag
   connection: McpConnectionRecord;
   onUpdate: (connection: McpConnectionRecord) => void;
 }) {
-  const { connectionId, name, clientLabel, clientOrigin, expiresAt } = connection;
+  const { connectionId, name, clientLabel, clientOrigin, expiresAt, reconnectedAt } = connection;
   const heading = useId();
   const [confirming, setConfirming] = useState(false);
   const [saving, setSaving] = useState<'grants' | 'revoke' | null>(null);
@@ -174,9 +174,14 @@ export function ConnectionCard({ connection, spaces, onNotify, onUpdate }: Manag
       </div>
       <dl className="connection-card__dates">
         <div><dt>Created</dt><dd><RelativeDate value={connection.createdAt} /></dd></div>
+        {reconnectedAt && <div><dt>Reconnected</dt><dd><RelativeDate value={reconnectedAt} /></dd></div>}
         <div><dt>Last used</dt><dd><RelativeDate value={connection.lastUsedAt} fallback="Never used" /></dd></div>
         <div><dt>{connection.kind === 'oauth' ? 'Ends if unused by' : 'Expires'}</dt><dd><RelativeDate value={expiresAt} fallback="No expiry" /></dd></div>
+        <div><dt>Owner</dt><dd><code>{connection.principalId}</code></dd></div>
       </dl>
+      {!active && connection.kind === 'oauth' && (
+        <p className="muted-note">To reconnect this agent, sign in again from its client and choose it on the approval page. It keeps this ID, its history and its permissions.</p>
+      )}
       {active && (
         <>
           <fieldset className="connection-grants" disabled={Boolean(saving) || confirming}>

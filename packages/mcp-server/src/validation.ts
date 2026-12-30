@@ -70,6 +70,7 @@ const AuditActionValues = [
   'index.rebuild',
   'space.create',
   'connection.create',
+  'connection.reconnect',
   'connection.update_grants',
   'connection.revoke',
   'auth.denied',

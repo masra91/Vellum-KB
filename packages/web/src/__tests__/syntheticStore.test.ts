@@ -8,6 +8,7 @@ describe('Synthetic Study Store & Mutations', () => {
   it('replaces grants, rejects nonexistent spaces and locks a connection after revoke', () => {
     const store = createSyntheticStore();
     const [claude, chatgpt] = store.listConnections();
+    expect([claude, chatgpt].map((agent) => [agent!.sessionGeneration, Boolean(agent!.reconnectedAt)])).toEqual([[2, true], [1, false]]);
     expect(claude.spacePermissions).toEqual({ 'personal-lab': 'write', 'harbor-research': 'read' });
     expect(chatgpt.spacePermissions).toEqual({ 'personal-lab': 'read' });
     const id = claude.connectionId;

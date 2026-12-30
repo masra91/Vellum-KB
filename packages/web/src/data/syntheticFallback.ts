@@ -1123,7 +1123,7 @@ export function createSyntheticStore() {
         connectionId: 'conn_demo_claude', kind: 'oauth', name: 'Claude',
         clientOrigin: 'https://claude.ai', clientLabel: 'Claude', expiresAt,
         spacePermissions: { 'personal-lab': 'write', 'harbor-research': 'read' },
-      }, connectionTime(24 * 6)), lastUsedAt: connectionTime(2) },
+      }, connectionTime(24 * 6)), sessionGeneration: 2, reconnectedAt: connectionTime(24), lastUsedAt: connectionTime(2) },
       newConnectionRecord(owner, {
         connectionId: 'conn_demo_chatgpt', kind: 'oauth', name: 'ChatGPT',
         clientOrigin: 'https://chatgpt.com', clientLabel: 'ChatGPT', expiresAt,
