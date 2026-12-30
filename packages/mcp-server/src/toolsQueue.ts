@@ -1,0 +1,215 @@
+import { z } from 'zod';
+import { WorkItemStatusSchema, idempotencyKey, nonBlank, whySchema } from './validation.js';
+import { queueStatus, redactSensitiveText, sanitizeWorkItem, withSafeWorkItem } from './responses.js';
+import {
+  HEARTBEAT, PayloadSchema, READ, WRITE, confidence, defineTool, leaseFields, maxAttempts, nonEmpty, optionalCount,
+  optionalWhy, references, strict, workItemId, workSubject,
+} from './toolShared.js';
+
+const ClaimStatusSchema = z.enum(['fact', 'interpretation', 'hypothesis']);
+
+const ReviewKindSchema = z.enum([
+  'entity_merge',
+  'contradiction',
+  'directive',
+  'source_approval',
+  'disambiguation',
+]);
+const WorkItemTypeSchema = z.enum([
+  'extract_source',
+  'extract_text',
+  'resolve_entities',
+  'verify_claims',
+  'compose_summary',
+  'reprocess_source',
+  'custom',
+]);
+
+const ClaimQuoteSchema = strict({
+  sourceId: nonEmpty('Give the ID of the source being quoted.'),
+  quote: nonEmpty('Copy the supporting text verbatim from the source.'),
+  startOffset: optionalCount('Give the zero-based character offset where the quote starts.'),
+  endOffset: optionalCount('Give the exclusive character offset where the quote ends.'),
+});
+const ReviewOptionSchema = strict({
+  id: nonEmpty('Give this option an ID unique within the review item.'),
+  label: nonEmpty('Give this option a short label.'),
+  description: z.string().optional().describe('Explain what this choice means to the reviewer.'),
+  effect: z.string().optional().describe('Describe the effect of choosing this option.'),
+});
+const ExtractedTextSchema = strict({
+  sourceId: nonBlank('Give the ID of the file source whose text you extracted.'),
+  text: nonEmpty('Provide the full extracted text.').refine(text => !!text.trim(), 'Extracted text must not be blank'),
+  pages: z.array(strict({
+    page: z.number().int().positive().describe('Give the page number starting at 1.'),
+    text: nonEmpty('Provide the extracted text for this page.'),
+    section: nonBlank('Give the section heading associated with this page.').optional(),
+  })).min(1).optional().describe('Break the extracted text down by page when page boundaries are known.'),
+  method: z.enum(['agent_ocr', 'backend_parser']).optional().describe('Identify the method used to extract the text.'),
+  confidence: confidence().optional(),
+});
+const WorkCommitEntitySchema = strict({
+  id: nonEmpty('Supply an entity ID when updating an existing entity.').optional(),
+  kind: nonEmpty('Give the entity type, such as person or project.'),
+  name: nonEmpty('Give the canonical name of the entity.'),
+  aliases: z.array(z.string()).optional().describe('List other names for the same entity.'),
+  summary: z.string().optional().describe('Summarize what the sources say about the entity.'),
+  tags: z.array(z.string()).optional().describe('List tags that help categorize the entity.'),
+  confidence: confidence(),
+  derivedFrom: references('List the IDs of sources that support the entity.'),
+});
+const WorkCommitClaimSchema = strict({
+  subjectEntityId: nonEmpty('Give the ID of the entity the claim is about.'),
+  statement: nonEmpty('State the claim supported by the quoted evidence.'),
+  status: ClaimStatusSchema.describe('Classify the claim as a fact, interpretation, or hypothesis.'),
+  confidence: confidence(),
+  quotes: z.array(ClaimQuoteSchema).min(1).describe('Supply at least one verbatim quote supporting the claim.'),
+  relatedEntityIds: references('List the IDs of other entities connected to the claim.').optional(),
+  contradictsClaimIds: references('List the IDs of existing claims this claim contradicts.').optional(),
+});
+const WorkCommitLinkSchema = strict({
+  fromEntityId: nonEmpty('Give the ID of the entity where the link starts.'),
+  toEntityId: nonEmpty('Give the ID of the entity where the link ends.'),
+  relation: nonEmpty('Name the relationship from the first entity to the second.'),
+  reason: nonEmpty('Explain how the sources support the relationship.'),
+  sourceIds: references('List the IDs of sources that support the link.'),
+  confidence: confidence(),
+});
+const WorkCommitReviewSchema = strict({
+  kind: ReviewKindSchema.describe('Choose the category of decision the reviewer needs to make.'),
+  question: nonEmpty('Ask the question the reviewer needs to answer.'),
+  detail: nonEmpty('Give the context the reviewer needs to decide.'),
+  subjectIds: references('List the IDs of the records affected by the decision.'),
+  sourceIds: references('List the IDs of sources the reviewer should consult.'),
+  options: z.array(ReviewOptionSchema).min(1).describe('Provide at least one choice for the reviewer.'),
+});
+const FollowUpWorkSchema = strict({
+  type: WorkItemTypeSchema.describe('Choose the type of follow-up work to queue.'),
+  inputRefs: references('List the IDs of records the follow-up worker should use.'),
+  payload: PayloadSchema.optional().describe('Supply any task-specific data the follow-up worker needs.'),
+  priority: z.number().int().optional().describe('Set a higher integer to run this work ahead of lower-priority work.'),
+  dependsOn: references('List work item IDs that must finish before this one can run.').optional(),
+  instructionVersion: nonEmpty('Give the version of instructions the worker should follow.').optional(),
+  maxAttempts: maxAttempts(),
+  idempotencyKey: nonEmpty('Use a key such as follow-up-001 and reuse it only for an identical retry.').optional(),
+  why: whySchema(),
+});
+const AgentClaimedMetaSchema = strict({
+  model: z.string().optional().describe('Name the model that produced the result.'),
+  effort: z.string().optional().describe('Give the effort setting used by the model.'),
+  agentProgram: z.string().optional().describe('Name the agent program that produced the result.'),
+  agentVersion: z.string().optional().describe('Give the version of the agent program.'),
+  toolsUsed: z.array(z.string()).optional().describe('List the tools the agent used to produce the result.'),
+  tokensUsed: optionalCount('Report the number of tokens used to produce the result.'),
+});
+
+export const queueTools = [
+  // Transactional work queue
+  defineTool('queue_enqueue', ['queue_work', 'queue_admin'], WRITE, {
+    title: 'Enqueue Work Item',
+    description: 'Enqueue a new transactional work item into a space work queue.',
+    fields: {
+      type: WorkItemTypeSchema.describe('Choose the type of work to queue.'),
+      inputRefs: z.array(z.string().trim().min(1)).describe('List the IDs of records the worker should use.'),
+      payload: PayloadSchema.optional().describe('Supply any task-specific data the worker needs.'),
+      priority: z.number().int().optional().describe('Set a higher integer to run this work ahead of lower-priority work.'),
+      dependsOn: z.array(z.string().trim().min(1)).optional().describe('List work item IDs that must finish before this one can run.'),
+      parentWorkItemId: nonBlank('Give the ID of the work item that produced this follow-up.').optional(),
+      instructionVersion: nonBlank('Give the version of instructions the worker should follow.').optional(),
+      maxAttempts: maxAttempts(),
+      idempotencyKey: idempotencyKey().optional(),
+      why: whySchema(),
+    },
+    run: async (args, { store, principal }) => withSafeWorkItem(await store.enqueueWork(principal, args)),
+  }),
+
+  defineTool('queue_claim', ['queue_work'], WRITE, {
+    title: 'Claim Queued Work Item',
+    description: 'Atomically lease the highest-priority eligible work item and receive fenced source inputs.',
+    fields: {
+      capabilities: z.array(WorkItemTypeSchema).optional().describe('List the work item types this worker can handle.'),
+      leaseSeconds: z.number().int().min(5).max(3600).optional().describe('Request a lease duration in seconds, from 5 to 3600.'),
+      why: optionalWhy(),
+    },
+    run: async (args, { store, principal }) => {
+      const claimed = await store.claimWork(principal, args);
+      return claimed
+        ? { claimed: true, ...withSafeWorkItem(claimed) }
+        : { claimed: false, workItem: null };
+    },
+  }),
+
+  defineTool('queue_heartbeat', ['queue_work'], HEARTBEAT, {
+    title: 'Extend Work Item Lease',
+    description: 'Extend the lease expiration of an actively leased work item.',
+    fields: {
+      ...leaseFields(),
+      extendSeconds: z.number().int().min(5).max(3600).optional().describe('Set the renewed lease duration in seconds, from 5 to 3600.'),
+      why: optionalWhy(),
+    },
+    run: async (args, { store, principal }) => sanitizeWorkItem(await store.heartbeatWork(principal, args)),
+    subjects: workSubject,
+  }),
+
+  defineTool('queue_commit', ['queue_work'], WRITE, {
+    title: 'Commit Work Item Results',
+    description: 'Atomically validate and commit OCR text, extracted entities, claims, links, reviews, and follow-up work.',
+    fields: {
+      ...leaseFields(),
+      idempotencyKey: idempotencyKey(),
+      expectedBaseSequence: optionalCount('Copy the claimed work item’s baseSequence, such as 42, so the commit conflicts if an entity it updates was written later.'),
+      why: whySchema(),
+      result: strict({
+        extractedText: ExtractedTextSchema.optional().describe('Provide text extracted from the source file.'),
+        entities: z.array(WorkCommitEntitySchema).optional().describe('List the entities identified in the source material.'),
+        claims: z.array(WorkCommitClaimSchema).optional().describe('List the claims and their supporting quotes.'),
+        links: z.array(WorkCommitLinkSchema).optional().describe('List the relationships supported by the source material.'),
+        reviews: z.array(WorkCommitReviewSchema).optional().describe('List decisions that need human review.'),
+        followUpWork: z.array(FollowUpWorkSchema).optional().describe('List additional work to queue after the commit succeeds.'),
+        summary: z.string().optional().describe('Summarize the work completed.'),
+      }).describe('Provide the work outputs to save together.'),
+      agentMeta: AgentClaimedMetaSchema.optional().describe('Report how the agent produced the result.'),
+    },
+    run: (args, { store, principal }) => store.commitWork(principal, args),
+    subjects: workSubject,
+  }),
+
+  defineTool('queue_fail', ['queue_work'], WRITE, {
+    title: 'Fail Leased Work Item',
+    description: 'Report failure for a leased work item, scheduling retry backoff or dead-lettering when exhausted.',
+    fields: {
+      ...leaseFields(),
+      error: nonBlank('Explain why the worker could not finish the work item.'),
+      retryable: z.boolean().describe('Set this to true if a later attempt could succeed.'),
+      why: optionalWhy(),
+    },
+    run: async (args, { store, principal }) => {
+      const safeError = redactSensitiveText(args.error) || 'Worker reported failure';
+      const why = args.why && (redactSensitiveText(args.why) || 'Worker reported failure');
+      const failed = await store.failWork(principal, { ...args, why, error: safeError });
+      return withSafeWorkItem(failed);
+    },
+    subjects: workSubject,
+  }),
+
+  defineTool('queue_status', ['queue_read', 'queue_work'], READ, {
+    title: 'Inspect Work Queue Status',
+    description: 'Inspect queue counters and work items for a space.',
+    fields: {
+      status: WorkItemStatusSchema.optional().describe('Filter work items by their current status.'),
+      includeItems: z.boolean().optional().describe('Set this to false to receive queue counts without individual items.'),
+    },
+    run: (args, { store, principal }) => queueStatus(store, principal, args.spaceId, args.status, args.includeItems),
+  }),
+
+  defineTool('queue_requeue_dead_letter', ['queue_admin'], WRITE, {
+    title: 'Requeue Dead-Letter Work Item',
+    description: 'Requeue a dead-lettered work item for retry (requires queue_admin scope).',
+    fields: { workItemId: workItemId(), why: whySchema() },
+    run: async (args, { store, principal }) => {
+      const requeued = await store.requeueDeadLetter(principal, args.spaceId, args.workItemId, args.why);
+      return withSafeWorkItem(requeued);
+    },
+    subjects: workSubject,
+  }),
+];

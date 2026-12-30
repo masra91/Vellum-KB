@@ -68,6 +68,19 @@ import {
   stats,
   transition,
 } from './queue.js';
+import { enqueueExtraction } from './queueExtract.js';
+import { resolveOpenReview, type ReviewHandlers } from './reviewResolve.js';
+import { resolveSourceApproval } from './reviewSourceApproval.js';
+import { resolveDirective } from './reviewDirective.js';
+import { resolveContradiction } from './reviewContradiction.js';
+import { resolveEntityMerge } from './reviewEntityMerge.js';
+
+const reviewHandlers: ReviewHandlers = new Map([
+  ['source_approval', resolveSourceApproval],
+  ['directive', resolveDirective],
+  ['contradiction', resolveContradiction],
+  ['entity_merge', resolveEntityMerge],
+]);
 
 type Kinds = Parameters<Tx['load']>;
 type Action = AuditEntry['action'];
@@ -83,24 +96,6 @@ function auditRows(tx: Tx) {
 }
 function canAudit(tx: Tx, p: Principal) {
   return can(p, 'audit_read') && members(p, tx.head)?.role === 'owner';
-}
-function enqueueExtraction(t: Tx, source: SourceRecord, why: string) {
-  const ocr = source.extractionStatus === 'needs_ocr';
-  const type = ocr ? 'extract_text' : 'extract_source';
-  const payload = ocr
-    ? {
-        sourceId: source.id,
-        sha256: source.contentHash,
-        mimeType: source.mimeType,
-        originalFilename: source.originalFilename,
-        byteSize: source.byteLength,
-        extractionHint: 'Download the original and return extractedText with page anchors when available.',
-      }
-    : undefined;
-  // Adding a source needs no work rows: nothing can reference its new ID yet.
-  const { item } = makeWork(t, { type, spaceId: t.spaceId, inputRefs: [source.id], payload, why });
-  t.subjects.workItemId = item.id;
-  return { id: item.id, type } as const;
 }
 function submitSource(t: Tx, source: SourceRecord, why: string, autoEnqueue?: boolean) {
   t.subjects.sourceId = source.id;
@@ -602,55 +597,7 @@ export class AzureSpaceStore implements SpaceStore {
       x.why,
       'review_decide',
       ['review', 'source', 'directive', 'claim', 'work'],
-      async (t) => {
-        const { reviewId, optionId, note, why } = x;
-        t.subjects.reviewId = reviewId;
-        const r = t.get('review', reviewId);
-        check(r, 'Review not found');
-        t.require('review', reviewId);
-        check(r.status === 'open', 'Review already resolved');
-        check(r.options.some((o) => o.id === optionId), 'Invalid review option');
-        t.bump();
-        const i = r.subjectIds[0]!;
-        r.status = 'resolved';
-        r.resolution = { optionId, note, why, resolvedBy: p.principalId, resolvedAt: t.now };
-        t.put('review', r.id, r);
-        if (r.kind === 'source_approval') {
-          t.require('source', i);
-          t.put('source', i, {
-            ...t.get('source', i)!,
-            status: optionId === 'approve' ? 'accepted' : 'blocked',
-          });
-          if (
-            optionId === 'approve' &&
-            (r as ReviewRecord & { autoEnqueueExtract?: boolean }).autoEnqueueExtract !== false
-          )
-            enqueueExtraction(t, t.get('source', i)!, why);
-        } else if (r.kind === 'directive') {
-          t.require('directive', i);
-          t.put('directive', i, {
-            ...t.get('directive', i)!,
-            status: optionId === 'accept' ? 'accepted' : 'rejected',
-            resolvedAt: t.now,
-            resolvedBy: p.principalId,
-          });
-        } else if (r.kind === 'contradiction' && optionId === 'dispute') {
-          const c = t.get('claim', i);
-          if (c && c.workItemId === r.workItemId)
-            t.put('claim', i, { ...c, updatedAt: t.now, reviewState: 'disputed' });
-        }
-        if (
-          r.workItemId &&
-          !t.all('review').some((other) => other.workItemId === r.workItemId && other.status === 'open')
-        ) {
-          const w = t.get('work', r.workItemId);
-          if (w?.status === 'needs_review') {
-            t.require('work', w.id);
-            transition(t, w, 'done');
-          }
-        }
-        return { review: r, auditEntryId: t.auditId };
-      },
+      async (t) => resolveOpenReview(t, p, x, reviewHandlers),
     );
   }
   enqueueWork(p: Principal, x: EnqueueWorkInput) {

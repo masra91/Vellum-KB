@@ -1,0 +1,207 @@
+import {
+  committedClaim, committedEntity, isOpenWork, rejectEntityConflicts, validateCommitBaseline,
+  validateConfidence as confidence,
+} from '@vellum/core';
+import type { CommitWorkInput, CommitWorkResult, WorkItem, WorkItemStatus } from '@vellum/core/contracts';
+import { check, digest, id, immutable, segment, Tx } from './storage.js';
+import { makeWork } from './queueEnqueue.js';
+import { extraction, saveExtraction } from './queueExtract.js';
+import { leased, review, transition } from './queueShared.js';
+
+export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWorkResult> {
+  const w = leased(tx, input);
+  const { tenantId, spaceId, now } = tx;
+  const { headSequence } = tx.head;
+  const baseline = input.expectedBaseSequence ?? w.baseSequence;
+  validateCommitBaseline(baseline, headSequence);
+  const {
+    entities = [],
+    claims = [],
+    links = [],
+    reviews = [],
+    followUpWork = [],
+    extractedText,
+  } = input.result;
+  check(w.type !== 'extract_text' || extractedText, 'Missing extracted text');
+  const updated = extractedText && extraction(tx, w, extractedText);
+  // Reserve work, receipt, audit and head, plus source and extraction audit for OCR.
+  const items = entities.length + claims.length + links.length + reviews.length + followUpWork.length;
+  check(items <= (updated ? 94 : 96), 'EGT exceeds 100 entities');
+  function source(ref: string) {
+    tx.require('source', ref);
+    check(tx.get('source', ref)?.status === 'accepted', 'Unapproved source');
+  }
+  for (const e of entities) {
+    check(e.name.trim() && e.kind.trim() && e.derivedFrom.length, 'Missing entity fields or provenance');
+    e.derivedFrom.forEach(source);
+  }
+  for (const c of claims) {
+    check(c.statement.trim() && c.quotes.length, 'Missing statement or claim quote');
+    for (const { sourceId, quote, startOffset, endOffset } of c.quotes) {
+      source(sourceId);
+      const raw = extractedText?.sourceId === sourceId ? extractedText.text : await tx.raw(tx.get('source', sourceId)!);
+      const offset = startOffset ?? (endOffset === undefined ? raw.indexOf(quote) : endOffset - quote.length);
+      check(
+        typeof quote === 'string' &&
+          quote.trim() &&
+          Number.isSafeInteger(offset) &&
+          offset >= 0 &&
+          raw.startsWith(quote, offset) &&
+          (endOffset === undefined || endOffset === offset + quote.length),
+        'Quote does not match source',
+      );
+    }
+    c.contradictsClaimIds?.forEach((i) => tx.require('claim', i));
+  }
+  for (const v of [...links, ...reviews]) v.sourceIds.forEach(source);
+  const fresh = new Set<string>();
+  const conflictingIds: string[] = [];
+  const ids = entities.map((e) => {
+    const i = segment(e.id ?? id());
+    check(!fresh.has(i) && !tx.row('source', i) && !tx.row('claim', i), 'Duplicate identifier');
+    const row = tx.row('entity', i);
+    if (row) {
+      // The entity scan can see a commit that landed after the head was read.
+      if (row.sequence > headSequence) throw Object.assign(new Error('Space changed'), { statusCode: 412 });
+      tx.require('entity', i);
+      const previous = tx.get('entity', i)!;
+      check(previous.name === e.name && previous.kind === e.kind, 'Entity merge requires review');
+      if (row.sequence > baseline) conflictingIds.push(i);
+    }
+    fresh.add(i);
+    return i;
+  });
+  rejectEntityConflicts(conflictingIds, headSequence);
+  for (const i of [
+    ...claims.flatMap((c) => [c.subjectEntityId, ...(c.relatedEntityIds ?? [])]),
+    ...links.flatMap((l) => [l.fromEntityId, l.toEntityId]),
+  ])
+    if (!fresh.has(i)) tx.require('entity', i);
+  for (const r of reviews) {
+    check(
+      r.options.length &&
+        r.options.every((o) => o.id.trim()) &&
+        new Set(r.options.map((o) => o.id)).size === r.options.length,
+      'A review requires distinct options',
+    );
+    check(r.kind !== 'source_approval' && r.kind !== 'directive', 'Reserved review kind');
+    for (const i of r.subjectIds)
+      if (!fresh.has(i))
+        tx.require(tx.row('entity', i) ? 'entity' : tx.row('claim', i) ? 'claim' : 'source', i);
+  }
+  const commitSequence = tx.bump();
+  const base = { tenantId, spaceId, createdAt: now, reviewState: 'unreviewed' as const };
+  entities.forEach((e, n) => {
+    const i = ids[n]!;
+    const previous = tx.get('entity', i);
+    confidence(e.confidence);
+    tx.put('entity', i, committedEntity(e, previous, { tenantId, spaceId, id: i, updatedAt: now }));
+  });
+  const raisedReviewIds = reviews.map((r) => review(tx, r, w.id));
+  const savedClaimIds = claims.map((c) => {
+    const i = id();
+    confidence(c.confidence);
+    const stamp = { tenantId, spaceId, id: i, updatedAt: now };
+    const claim = committedClaim(c, stamp, w.id, tx.actor.connectionId);
+    tx.put('claim', i, claim);
+    if (c.contradictsClaimIds?.length)
+      raisedReviewIds.push(
+        review(
+          tx,
+          {
+            kind: 'contradiction',
+            subjectIds: [i, ...c.contradictsClaimIds],
+            question: 'Resolve conflicting claims',
+            detail: c.statement,
+            sourceIds: claim.derivedFrom,
+            options: [
+              { id: 'keep', label: 'Keep both' },
+              { id: 'dispute', label: 'Dispute new claim' },
+            ],
+          },
+          w.id,
+        ),
+      );
+    return i;
+  });
+  const savedLinkIds = links.map((l) => {
+    const i = id();
+    tx.put('link', i, {
+      ...base,
+      id: i,
+      fromEntityId: l.fromEntityId,
+      toEntityId: l.toEntityId,
+      relation: l.relation,
+      reason: l.reason,
+      sourceIds: l.sourceIds,
+      confidence: confidence(l.confidence),
+    });
+    return i;
+  });
+  const outcome: WorkItemStatus = raisedReviewIds.length ? 'needs_review' : 'done';
+  // This job's row still says leased. Match follow-ups against the status it is about to have.
+  const open = followUpWork.length
+    ? tx.all('work').map((item) => (item.id === w.id ? { ...item, status: outcome } : item)).filter(isOpenWork)
+    : [];
+  const alreadyOpenWorkIds: string[] = [];
+  const enqueuedWorkIds = followUpWork.map((f) => {
+    const { item, alreadyOpen } = makeWork(tx, { ...f, spaceId, parentWorkItemId: w.id }, open);
+    if (alreadyOpen) alreadyOpenWorkIds.push(item.id);
+    else open.push(item);
+    return item.id;
+  });
+  // Durable outbox: only the winning EGT may publish the named artifact.
+  // A crash after submit can be repaired on replay or by maintenance.
+  const bytes = Buffer.from(JSON.stringify(input.result));
+  const resultArtifactRef = tx.prefix + 'artifacts/' + w.id + '-' + w.attempt + '.json';
+  const staged = tx.prefix + 'staging/' + id();
+  if (updated && extractedText) saveExtraction(tx, updated, extractedText, staged, commitSequence, input.why);
+  await immutable(tx.db.container, staged, bytes);
+  const completed = {
+    ...w,
+    commitSequence,
+    resultArtifactRef,
+    staged,
+    artifactHash: digest(bytes),
+    extractedSourceId: updated?.id,
+  };
+  transition(tx, completed, outcome);
+  tx.seen.checksPassed = ['lease', 'baseSequence', 'provenance', 'quotes', 'references'];
+  tx.agent = input.agentMeta ?? {};
+  return {
+    workItemId: w.id,
+    commitSequence,
+    idempotentReplay: false,
+    savedEntityIds: ids,
+    savedClaimIds,
+    savedLinkIds,
+    raisedReviewIds,
+    enqueuedWorkIds,
+    ...(alreadyOpenWorkIds.length && { alreadyOpenWorkIds }),
+    auditEntryId: tx.auditId,
+  };
+}
+
+export async function publish(tx: Tx, item: WorkItem) {
+  const { staged, artifactHash, resultArtifactRef, extractedSourceId } = item as WorkItem & {
+    staged?: string;
+    artifactHash?: string;
+    extractedSourceId?: string;
+  };
+  if (!staged || !resultArtifactRef || !artifactHash) return;
+  const source = extractedSourceId ? tx.get('source', extractedSourceId) : undefined;
+  if (extractedSourceId)
+    check(
+      source?.textBlobRef && tx.row('source', source.id)?.textStage === staged,
+      'Missing extraction source',
+    );
+  const target = tx.db.container.getBlobClient(resultArtifactRef);
+  const published = await target.exists();
+  // Text is published first, so an existing result artifact also confirms
+  // completion after maintenance has removed the staging blob.
+  if (published) return;
+  const data = await tx.db.container.getBlobClient(staged).downloadToBuffer();
+  check(digest(data) === artifactHash, 'Staged artifact mismatch');
+  if (source) await tx.publishText(source, staged, data);
+  await immutable(tx.db.container, resultArtifactRef, data);
+}

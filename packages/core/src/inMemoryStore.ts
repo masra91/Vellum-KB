@@ -45,6 +45,11 @@ import { buildSafeContentDisposition, prepareFileUpload } from './fileSources.js
 import { type AuditInput, auditFacts, canAccessSpace, now, Operation, Partition } from './partition.js';
 import { sanitizeAuditEntry, sanitizeWorkItem } from './workErrors.js';
 import * as queue from './queue.js';
+import { resolveOpenReview, type ReviewHandlers } from './reviewResolve.js';
+import { resolveSourceApproval } from './reviewSourceApproval.js';
+import { resolveDirective } from './reviewDirective.js';
+import { resolveContradiction } from './reviewContradiction.js';
+import { resolveEntityMerge } from './reviewEntityMerge.js';
 import { newUlid } from './ulid.js';
 import { changesPage, cursorScope, sourceSummary } from './pagination.js';
 import { entityCandidates, evidenceContext, sourcePassage, sourceTiming } from './recall.js';
@@ -69,6 +74,13 @@ const scopes: Partial<Record<AuditAction, ConnectionScope>> = {
   'queue.requeue': 'queue_admin',
   'audit.query': 'audit_read',
 };
+
+const reviewHandlers: ReviewHandlers = new Map([
+  ['source_approval', resolveSourceApproval],
+  ['directive', resolveDirective],
+  ['contradiction', resolveContradiction],
+  ['entity_merge', resolveEntityMerge],
+]);
 
 // structuredClone preserves shared backing stores. V8's base serializer rejects
 // SharedArrayBuffer even through views, Map keys or cycles. Check the snapshot
@@ -671,59 +683,7 @@ export class InMemorySpaceStore implements SpaceStore {
       i.spaceId,
       'review.resolve',
       i.why,
-      (op) => {
-        const d = op.data;
-        const prev = d.reviews.get(i.reviewId);
-        if (!prev) throw new Error('Review not found');
-        if (prev.status !== 'open') throw new Error('Review already resolved');
-        if (!prev.options.some((o) => o.id === i.optionId)) throw new Error('Invalid review option');
-        const resolution = {
-          optionId: i.optionId,
-          note: i.note,
-          why: i.why,
-          resolvedBy: p.principalId,
-          resolvedAt: now(),
-        };
-        const review: ReviewRecord = {
-          ...prev,
-          resolution,
-          status: i.optionId === 'dismiss' ? 'dismissed' : 'resolved',
-        };
-        d.reviews.set(review.id, review);
-        d.advance();
-        const accepted = ['approve', 'accept'].includes(i.optionId);
-        if (review.kind === 'directive') {
-          for (const id of review.subjectIds) {
-            const directive = d.directives.get(id);
-            if (directive?.status === 'pending_review')
-              d.directives.set(id, {
-                ...directive,
-                status: accepted ? 'accepted' : 'rejected',
-                resolvedBy: p.principalId,
-                resolvedAt: resolution.resolvedAt,
-              });
-          }
-        }
-        if (review.kind === 'source_approval') {
-          for (const id of review.sourceIds) {
-            const row = d.sources.get(id);
-            if (row?.source.status !== 'pending_review') continue;
-            d.saveSource({ ...row, source: { ...row.source, status: accepted ? 'accepted' : 'blocked' } });
-            if (accepted && !d.skipExtraction.has(id)) queue.enqueueChild(op, queue.extractionWork(row.source));
-          }
-        }
-        const work = review.workItemId && d.work.get(review.workItemId);
-        if (
-          work &&
-          work.status === 'needs_review' &&
-          ![...d.reviews.values()].some((r) => r.workItemId === work.id && r.status === 'open')
-        ) {
-          d.saveWork(queue.transition(work, 'done'));
-          op.subjects.workItemId = work.id;
-        }
-        op.seen.optionId = i.optionId;
-        return { review, auditEntryId: op.auditId };
-      },
+      (op) => resolveOpenReview(op, p, i, reviewHandlers),
       { write: true, subjects: { reviewId: i.reviewId } },
     );
   }
