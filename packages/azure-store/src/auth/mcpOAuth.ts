@@ -1,14 +1,46 @@
 import { createHmac } from 'node:crypto';
 import type { TableClient } from '@azure/data-tables';
-import { check, digest } from '../storage.js';
+import { check, digest, isMissingEntity, status } from '../storage.js';
 import { equal, fresh } from './bearerTokens.js';
 import { challenge, type Signer } from './federatedAuth.js';
 import type { Allowed } from './allowlist.js';
 
-export function callback(uri: string) {
+const grants = ['authorization_code', 'refresh_token'] as const;
+const opaqueToken = /^[\w-]{43}$/;
+const clientIdFormat = /^[\w-]{43}\.[\w-]{43}$/;
+const refreshLifetime = 30 * 86400_000;
+const accessLifetime = 900;
+
+const descriptions = {
+  invalid_request: 'The OAuth request is malformed or missing required parameters.',
+  invalid_client_metadata: 'The client metadata is invalid or unsupported.',
+  invalid_redirect_uri: 'A single approved redirect URI is required.',
+  invalid_target: 'The resource must identify the Vellum MCP endpoint.',
+  invalid_scope: 'The requested scope is not supported.',
+  invalid_grant: 'The grant is invalid, expired, or revoked.',
+  unsupported_grant_type: 'The requested grant type is not supported.',
+  access_denied: 'Authorization was denied.',
+  server_error: 'The authorization server could not complete the request.',
+};
+type OAuthErrorCode = keyof typeof descriptions;
+
+export class OAuthError extends Error {
+  constructor(
+    readonly code: OAuthErrorCode,
+    readonly reason: `oauth_${OAuthErrorCode}` | 'oauth_refresh_reuse_detected' = `oauth_${code}`,
+  ) {
+    super(descriptions[code]);
+  }
+}
+export function requireOAuth(test: unknown, code: OAuthErrorCode): asserts test {
+  if (!test) throw new OAuthError(code);
+}
+
+export function callback(uri: unknown) {
   if (typeof uri !== 'string') return;
   if (
     uri === 'https://claude.ai/api/mcp/auth_callback' ||
+    uri === 'https://claude.com/api/mcp/auth_callback' ||
     /^https:\/\/chatgpt\.com\/(?:connector_platform_oauth_redirect|connector\/oauth\/[A-Za-z0-9_-]{1,128})$/.test(
       uri,
     )
@@ -21,6 +53,7 @@ function oauthMetadata(origin: string, audience: string) {
   return {
     resource: {
       resource: audience,
+      resource_name: 'Vellum Knowledge Base',
       authorization_servers: [origin],
       scopes_supported: ['vellum'],
       bearer_methods_supported: ['header'],
@@ -32,13 +65,31 @@ function oauthMetadata(origin: string, audience: string) {
       registration_endpoint: origin + '/oauth/register',
       scopes_supported: ['vellum'],
       response_types_supported: ['code'],
-      grant_types_supported: ['authorization_code'],
+      grant_types_supported: [...grants],
       token_endpoint_auth_methods_supported: ['none'],
       code_challenge_methods_supported: ['S256'],
+      authorization_response_iss_parameter_supported: true,
     },
   };
 }
 type Binding = { clientId: string; redirect: string; state: string; pkce: string };
+type CodeGrant = { clientId: string; redirect: string; principalId: string; pkce: string; expires: number };
+type RefreshGrant = {
+  clientId: string;
+  principalId: string;
+  familyId: string;
+  expires: number;
+  familyExpires: number;
+  used: boolean;
+  keyTag: string;
+};
+
+function plainObject(input: unknown): input is Record<string, unknown> {
+  if (input === null || typeof input !== 'object') return false;
+  const proto: unknown = Object.getPrototypeOf(input);
+  return proto === Object.prototype || proto === null;
+}
+
 export function createMcpOAuth(
   origin: string,
   key: string,
@@ -56,63 +107,153 @@ export function createMcpOAuth(
         .digest('base64url')
     );
   }
-  function validate(params: URLSearchParams) {
+  // Binds a stored grant to the signing key, so rotating the key invalidates it.
+  function refreshKeyTag(familyId: string, clientId: string, principalId: string) {
+    return createHmac('sha256', key)
+      .update(JSON.stringify(['refresh-key', familyId, clientId, principalId]))
+      .digest('base64url');
+  }
+  function validateTarget(params: URLSearchParams) {
+    const resource = params.get('resource') ?? audience;
+    requireOAuth(resource === audience || resource === audience + '/', 'invalid_target');
+    const scope = params.get('scope') || 'vellum';
+    requireOAuth(scope === 'vellum', 'invalid_scope');
+  }
+  function validateRedirect(params: URLSearchParams, error: 'invalid_request' | 'invalid_grant') {
     const client = params.get('client_id') ?? '',
       redirect = params.get('redirect_uri') ?? '';
     const normalized = callback(redirect);
-    check(
+    requireOAuth(
       normalized &&
-        /^[\w-]{43}\.[\w-]{43}$/.test(client) &&
+        clientIdFormat.test(client) &&
         equal(client, clientId(normalized, client.slice(0, 43))),
-      'Invalid client',
+      error,
     );
-    check(params.get('resource') === audience, 'Invalid resource');
     return { clientId: client, redirect };
+  }
+  async function readGrant<T extends object>(partition: 'code' | 'refresh', rowKey: string) {
+    try {
+      return await table.getEntity<T>(partition, rowKey);
+    } catch (error) {
+      if (isMissingEntity(error)) throw new OAuthError('invalid_grant');
+      throw error;
+    }
+  }
+  async function issueTokens(clientId: string, principalId: string, familyId: string, familyExpires: number, now: number) {
+    const access_token = await jwt.sign(
+      audience, { sub: principalId, client_id: clientId, scope: 'vellum', jti: fresh() }, accessLifetime,
+    );
+    const refresh_token = fresh();
+    await table.createEntity<RefreshGrant>({
+      partitionKey: 'refresh',
+      rowKey: digest(refresh_token),
+      clientId,
+      principalId,
+      familyId,
+      expires: Math.min(familyExpires, now + refreshLifetime),
+      familyExpires,
+      used: false,
+      keyTag: refreshKeyTag(familyId, clientId, principalId),
+    });
+    return { access_token, refresh_token, token_type: 'Bearer', expires_in: accessLifetime, scope: 'vellum' };
+  }
+  async function exchangeCode(params: URLSearchParams) {
+    const { clientId, redirect } = validateRedirect(params, 'invalid_grant');
+    const verifier = params.get('code_verifier') ?? '', code = params.get('code') ?? '';
+    requireOAuth(opaqueToken.test(code), 'invalid_grant');
+    const rowKey = digest(code);
+    const row = await readGrant<CodeGrant>('code', rowKey);
+    const now = Date.now();
+    requireOAuth(
+      row.etag && row.expires > now && clientId === row.clientId && redirect === row.redirect && allowed(row.principalId),
+      'invalid_grant',
+    );
+    // Consume before checking PKCE so a failed verifier cannot be retried on any replica.
+    try {
+      await table.deleteEntity('code', rowKey, { etag: row.etag });
+    } catch (error) {
+      if (status(error) === 412 || isMissingEntity(error)) throw new OAuthError('invalid_grant');
+      throw error;
+    }
+    requireOAuth(/^[\w.~-]{43,128}$/.test(verifier) && equal(challenge(verifier), row.pkce), 'invalid_grant');
+    return issueTokens(clientId, row.principalId, fresh(), now + refreshLifetime, now);
+  }
+  async function revokeReusedFamily(row: RefreshGrant): Promise<never> {
+    await table.upsertEntity({ partitionKey: 'refresh-revoked', rowKey: row.familyId, expires: row.familyExpires }, 'Replace');
+    throw new OAuthError('invalid_grant', 'oauth_refresh_reuse_detected');
+  }
+  async function refresh(params: URLSearchParams) {
+    const clientId = params.get('client_id') ?? '', token = params.get('refresh_token') ?? '';
+    requireOAuth(clientIdFormat.test(clientId) && opaqueToken.test(token), 'invalid_grant');
+    const rowKey = digest(token);
+    const row = await readGrant<RefreshGrant>('refresh', rowKey);
+    const now = Date.now();
+    requireOAuth(
+      row.etag && row.expires > now && row.familyExpires > now && equal(clientId, row.clientId) && allowed(row.principalId) &&
+        typeof row.keyTag === 'string' && equal(row.keyTag, refreshKeyTag(row.familyId, row.clientId, row.principalId)),
+      'invalid_grant',
+    );
+    const revoked = await table.getEntity('refresh-revoked', row.familyId).catch((error: unknown) => {
+      if (!isMissingEntity(error)) throw error;
+    });
+    requireOAuth(!revoked, 'invalid_grant');
+    if (row.used === true) return revokeReusedFamily(row);
+    requireOAuth(row.used === false, 'invalid_grant');
+    try {
+      await table.updateEntity({ partitionKey: 'refresh', rowKey, used: true }, 'Merge', { etag: row.etag });
+    } catch (error) {
+      if (status(error) === 412) return revokeReusedFamily(row);
+      if (isMissingEntity(error)) throw new OAuthError('invalid_grant');
+      throw error;
+    }
+    return issueTokens(clientId, row.principalId, row.familyId, row.familyExpires, now);
   }
   return {
     metadata: oauthMetadata(origin, audience),
     // Stateless signed registration bounds public DCR storage to zero rows.
-    register(input: {
-      redirect_uris?: string[];
-      token_endpoint_auth_method?: string;
-      grant_types?: string[];
-      response_types?: string[];
-    }) {
-      check(
-        Array.isArray(input.redirect_uris) &&
-          input.redirect_uris.length === 1 &&
-          (!input.token_endpoint_auth_method || input.token_endpoint_auth_method === 'none') &&
-          (!input.grant_types || input.grant_types.every((g) => g === 'authorization_code')) &&
-          (!input.response_types || input.response_types.every((g) => g === 'code')),
-        'Unsupported registration',
-      );
-      const normalized = callback(input.redirect_uris[0]!);
-      check(normalized, 'Invalid redirect');
+    register(input: unknown) {
+      requireOAuth(plainObject(input), 'invalid_client_metadata');
+      const { redirect_uris, token_endpoint_auth_method, grant_types, response_types, scope, client_name } = input;
+      requireOAuth(Array.isArray(redirect_uris) && redirect_uris.length === 1, 'invalid_redirect_uri');
+      const redirect: unknown = redirect_uris[0];
+      const normalized = callback(redirect);
+      requireOAuth(typeof redirect === 'string' && normalized, 'invalid_redirect_uri');
+      requireOAuth(token_endpoint_auth_method === undefined || token_endpoint_auth_method === 'none', 'invalid_client_metadata');
+      requireOAuth(grant_types === undefined || (Array.isArray(grant_types) &&
+        grant_types.includes('authorization_code') &&
+        Array.from(grant_types).every(grant => grant === 'authorization_code' || grant === 'refresh_token')), 'invalid_client_metadata');
+      requireOAuth(response_types === undefined || (Array.isArray(response_types) && response_types.length === 1 &&
+        response_types[0] === 'code'), 'invalid_client_metadata');
+      requireOAuth(scope === undefined || scope === '' || scope === 'vellum', 'invalid_client_metadata');
+      const clientName = typeof client_name === 'string' && client_name.length <= 200 ? client_name : '';
       return {
         client_id: clientId(normalized, fresh()),
-        redirect_uris: input.redirect_uris,
+        client_id_issued_at: Math.floor(Date.now() / 1000),
+        redirect_uris: [redirect],
         token_endpoint_auth_method: 'none',
-        grant_types: ['authorization_code'],
+        grant_types: [...grants],
         response_types: ['code'],
+        scope: 'vellum',
+        ...(clientName ? { client_name: clientName } : {}),
       };
     },
     binding(params: URLSearchParams): Binding {
-      const client = validate(params);
+      validateTarget(params);
+      const client = validateRedirect(params, 'invalid_request');
       const state = params.get('state') ?? '',
         pkce = params.get('code_challenge') ?? '';
-      check(
+      requireOAuth(
         params.get('response_type') === 'code' &&
           params.get('code_challenge_method') === 'S256' &&
-          /^[\w-]{43}$/.test(pkce) &&
+          opaqueToken.test(pkce) &&
           state.length > 0 &&
-          state.length <= 512 &&
-          (params.get('scope') ?? 'vellum') === 'vellum',
-        'Invalid authorization',
+          state.length <= 512,
+        'invalid_request',
       );
       return { ...client, state, pkce };
     },
     async authorize(binding: Binding, principalId: string) {
-      check(allowed(principalId), 'Access denied');
+      requireOAuth(allowed(principalId), 'access_denied');
       const code = fresh();
       await table.createEntity({
         partitionKey: 'code',
@@ -128,38 +269,10 @@ export function createMcpOAuth(
       return url.href;
     },
     async exchange(params: URLSearchParams) {
-      const { clientId, redirect } = validate(params);
-      const verifier = params.get('code_verifier') ?? '',
-        code = params.get('code') ?? '';
-      check(params.get('grant_type') === 'authorization_code' && /^[\w-]{43}$/.test(code), 'Invalid grant');
-      const rowKey = digest(code);
-      const grant = await table.getEntity<{
-        clientId: string;
-        redirect: string;
-        principalId: string;
-        pkce: string;
-        expires: number;
-      }>('code', rowKey);
-      check(
-        allowed(grant.principalId) &&
-          grant.expires > Date.now() &&
-          clientId === grant.clientId &&
-          redirect === grant.redirect,
-        'Invalid grant',
-      );
-      // Consume before checking PKCE so a failed verifier cannot be retried on any replica.
-      await table.deleteEntity('code', rowKey, { etag: grant.etag });
-      check(/^[\w.~-]{43,128}$/.test(verifier) && equal(challenge(verifier), grant.pkce), 'Invalid grant');
-      return {
-        access_token: await jwt.sign(
-          audience,
-          { sub: grant.principalId, client_id: clientId, scope: 'vellum', jti: fresh() },
-          900,
-        ),
-        token_type: 'Bearer',
-        expires_in: 900,
-        scope: 'vellum',
-      };
+      const grant = params.get('grant_type');
+      requireOAuth(grant === 'authorization_code' || grant === 'refresh_token', 'unsupported_grant_type');
+      validateTarget(params);
+      return grant === 'authorization_code' ? exchangeCode(params) : refresh(params);
     },
     async access(token: string) {
       const claims = await jwt.verify(audience, token);

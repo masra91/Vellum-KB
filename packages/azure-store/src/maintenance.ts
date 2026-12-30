@@ -112,7 +112,7 @@ function bearerExpiry(data?: string) {
 // Keep the existing maintenance entry point for expiring authentication records.
 export async function gcExpiredOAuthCodes(tokens: TableClient) {
   const now = Date.now();
-  for (const partitionKey of ['code', 'session-revoked', 'pat']) {
+  for (const partitionKey of ['code', 'refresh', 'refresh-revoked', 'session-revoked', 'pat']) {
     for await (const row of tokens.listEntities<{ expires?: number; data?: string }>({
       queryOptions: { filter: "PartitionKey eq '" + partitionKey + "'" },
     })) {

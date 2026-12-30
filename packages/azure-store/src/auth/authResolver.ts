@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { TableClient } from '@azure/data-tables';
 import type { PrincipalContext, ConnectionScope, SpaceStore } from '@vellum/core/contracts';
-import { check, digest, segment, status } from '../storage.js';
+import { check, digest, isMissingEntity, segment } from '../storage.js';
 import { allowlist, linkedPrincipal, type Provider, type Identity } from './allowlist.js';
 import { equal, verifyBearerToken } from './bearerTokens.js';
 import {
@@ -14,7 +14,7 @@ import {
   cookie,
   type ProviderConfig,
 } from './federatedAuth.js';
-import { createMcpOAuth } from './mcpOAuth.js';
+import { createMcpOAuth, OAuthError, requireOAuth } from './mcpOAuth.js';
 
 type Resolution =
   | { ok: true; principal: PrincipalContext }
@@ -38,26 +38,34 @@ function readCookie(req: IncomingMessage, name: string) {
   return req.headers.cookie?.split(/;\s*/).find(value => value.startsWith(prefix))?.slice(prefix.length) ?? '';
 }
 async function body(req: IncomingMessage, json = false) {
-  check(
-    req.headers['content-type']?.split(';')[0] ===
+  requireOAuth(
+    req.headers['content-type']?.split(';')[0]?.trim().toLowerCase() ===
       (json ? 'application/json' : 'application/x-www-form-urlencoded'),
-    'Invalid request format',
+    'invalid_request',
   );
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    check(size <= 16384, 'Body too large');
+    requireOAuth(size <= 16384, 'invalid_request');
     chunks.push(chunk);
   }
   return Buffer.concat(chunks).toString();
 }
 function unique(p: URLSearchParams) {
-  check(new Set(p.keys()).size === p.size, 'Duplicate parameter');
+  requireOAuth(new Set(p.keys()).size === p.size, 'invalid_request');
   return p;
 }
 async function readForm(req: IncomingMessage) {
   return unique(new URLSearchParams(await body(req)));
+}
+async function readRegistration(req: IncomingMessage): Promise<unknown> {
+  const raw = await body(req, true);
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new OAuthError('invalid_request');
+  }
 }
 
 export function createAzureAuthResolver(options: AuthOptions) {
@@ -73,9 +81,7 @@ export function createAzureAuthResolver(options: AuthOptions) {
     const claims = await jwt.verify('session', token);
     const revocationKey = digest(token);
     const revoked = await tokens.getEntity('session-revoked', revocationKey).catch((error: unknown) => {
-      const storageError = error as { code?: string; details?: { odataError?: { code?: string } } };
-      const code = storageError?.details?.odataError?.code ?? storageError?.code;
-      if (status(error) !== 404 || code !== 'ResourceNotFound') throw error;
+      if (!isMissingEntity(error)) throw error;
     });
     check(!revoked, 'Session revoked');
     const identity = claims.identity as Identity;
@@ -167,6 +173,8 @@ export function createAzureAuthResolver(options: AuthOptions) {
       if (!/^\/(auth|oauth|\.well-known)(\/|$)/.test(path)) return false;
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Referrer-Policy', 'no-referrer');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      const oauthRoute = path === '/oauth' || path.startsWith('/oauth/');
       const json = (data: unknown, status = 200) => {
         res.writeHead(status, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(data));
@@ -230,18 +238,20 @@ export function createAzureAuthResolver(options: AuthOptions) {
           return json({ ok: true });
         }
         if (post && path === '/oauth/register')
-          return json(oauth.register(JSON.parse(await body(req, true))), 201);
+          return json(oauth.register(await readRegistration(req)), 201);
         if (post && path === '/oauth/token')
           return json(await oauth.exchange(await readForm(req)));
         if ((get || post) && path === '/oauth/authorize') {
           const binding = oauth.binding(params);
           const browser = await session(req).catch(() => null);
           if (!browser && get) return await login('microsoft', path + url.search);
-          check(browser, 'Sign in required');
+          requireOAuth(browser, 'access_denied');
           const { principal, csrf } = browser;
           if (get) {
             const proof = await jwt.sign('consent', { binding, csrf, sub: principal.principalId }, 300);
             res.writeHead(200, {
+              // Preserve the same-origin form POST's Origin without sending the authorization query.
+              'Referrer-Policy': 'strict-origin',
               'Content-Security-Policy':
                 "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' " +
                 new URL(binding.redirect).origin,
@@ -253,31 +263,37 @@ export function createAzureAuthResolver(options: AuthOptions) {
                 binding.redirect +
                 '</code></p><p>Allow reading internal knowledge and sources, proposing additions, and processing the work queue in ' +
                 spaceId +
-                ' for 15 minutes?</p><form method="post"><input type="hidden" name="proof" value="' +
+                '? The connection can renew access for up to 30 days.</p><form method="post"><input type="hidden" name="proof" value="' +
                 proof +
                 '"><button name="approve" value="yes">Allow access</button></form><a href="/">Cancel</a>',
             );
             return true;
           }
           const form = await readForm(req);
-          const proof = await jwt.verify('consent', form.get('proof') ?? '');
-          check(
+          const proof = await jwt.verify('consent', form.get('proof') ?? '').catch(() => {
+            throw new OAuthError('access_denied');
+          });
+          requireOAuth(
             req.headers.origin === origin &&
               form.get('approve') === 'yes' &&
               proof.sub === principal.principalId &&
               equal(proof.csrf, csrf) &&
               JSON.stringify(proof.binding) === JSON.stringify(binding),
-            'Consent mismatch',
+            'access_denied',
           );
           return redirect(await oauth.authorize(binding, principal.principalId));
         }
+        if (oauthRoute) throw new OAuthError('invalid_request');
         return json({ error: 'not_found' }, 404);
-      } catch {
+      } catch (error) {
+        if (oauthRoute) {
+          const failure = error instanceof OAuthError ? error : new OAuthError('server_error');
+          await deny(failure.reason);
+          return json({ error: failure.code, error_description: failure.message }, failure.code === 'server_error' ? 500 : 400);
+        }
         await deny('Invalid authentication request');
         if (path.startsWith('/auth/')) return recovery();
-        const error = path === '/oauth/token' ? 'invalid_grant'
-          : path === '/oauth/register' ? 'invalid_client_metadata' : 'invalid_request';
-        return json({ error }, 400);
+        return json({ error: 'invalid_request' }, 400);
       }
     },
   };
