@@ -1098,7 +1098,7 @@ test('revoking kills the access token, the refresh token and issued file tokens 
   const first = await w.connect({ alpha: 'write' });
   const other = await w.connect({ alpha: 'read' });
   const uploadToken = async () => {
-    const response = await w.mcp(first.access_token, 'kb_request_upload', { spaceId: 'alpha' });
+    const response = await w.mcp(first.access_token, 'kb_request_upload', { spaceId: 'alpha', why: 'Upload a file' });
     const { result } = await response.json() as { result: { content: { text: string }[] } };
     return (JSON.parse(result.content[0]!.text) as { uploadToken: string }).uploadToken;
   };
@@ -1365,7 +1365,7 @@ test.each(['memory', 'Azure'])('a reconnected agent keeps its id, history and id
   const added = await w.result<Receipt & { source: { id: string } }>(first.access_token, 'kb_add_source', addArgs);
   const enqueued = await w.result<Receipt>(first.access_token, 'queue_enqueue', enqueueArgs);
   const { workItem } = await w.result<{ workItem: { id: string; leaseToken: string } }>(
-    first.access_token, 'queue_claim', { spaceId: 'alpha', capabilities: ['verify_claims'] });
+    first.access_token, 'queue_claim', { spaceId: 'alpha', capabilities: ['verify_claims'], why: 'Take findings work' });
   const commit = (key: string, workItem: { id: string; leaseToken: string }, name: string) => ({
     spaceId: 'alpha', workItemId: workItem.id, leaseToken: workItem.leaseToken, idempotencyKey: key, why: 'Save findings',
     result: {
@@ -1394,7 +1394,7 @@ test.each(['memory', 'Azure'])('a reconnected agent keeps its id, history and id
   const later = await w.result<{ source: { id: string } }>(access, 'kb_add_source', { ...addArgs, content: 'Later', idempotencyKey: 'add-2' });
   await w.result(access, 'queue_enqueue', { ...enqueueArgs, payload: { round: 2 }, idempotencyKey: 'enqueue-2' });
   const next = await w.result<{ workItem: { id: string; leaseToken: string } }>(
-    access, 'queue_claim', { spaceId: 'alpha', capabilities: ['verify_claims'] });
+    access, 'queue_claim', { spaceId: 'alpha', capabilities: ['verify_claims'], why: 'Take findings work' });
   await w.result(access, 'queue_commit', commit('commit-2', next.workItem, 'pier-survey'));
   for (const source of [added.source.id, later.source.id])
     expect(await w.store.getSource(w.owner, 'alpha', source)).toMatchObject({ source: { connectionId: id } });
@@ -1467,7 +1467,7 @@ test('only the owner choosing a revoked agent revives it, and earlier credential
   const w = await managed(context);
   const first = await w.connect({ alpha: 'write' }, 'Helper');
   const id = first.connection.connectionId;
-  const { uploadToken } = await w.result<{ uploadToken: string }>(first.access_token, 'kb_request_upload', { spaceId: 'alpha' });
+  const { uploadToken } = await w.result<{ uploadToken: string }>(first.access_token, 'kb_request_upload', { spaceId: 'alpha', why: 'Upload a file' });
   const upload = async (token: string) => (await w.request('/api/spaces/alpha/files', {
     method: 'POST', body: randomUUID(),
     headers: { 'x-vellum-upload-token': token, 'content-type': 'text/plain', 'x-vellum-filename': 'a.txt', 'x-vellum-why': 'Test' },
@@ -1491,7 +1491,7 @@ test('only the owner choosing a revoked agent revives it, and earlier credential
   expect(await w.write(second.access_token, 'alpha')).toBe('ok');
   await w.expectDead(first);
   expect(await upload(uploadToken)).toBe(401);
-  const fresh = await w.result<{ uploadToken: string }>(second.access_token, 'kb_request_upload', { spaceId: 'alpha' });
+  const fresh = await w.result<{ uploadToken: string }>(second.access_token, 'kb_request_upload', { spaceId: 'alpha', why: 'Upload a file' });
   expect(await upload(fresh.uploadToken)).toBe(201);
   expect(w.audits('connection.reconnect')).toEqual([expect.objectContaining({
     serverSeen: expect.objectContaining({ previousStatus: 'revoked' }),

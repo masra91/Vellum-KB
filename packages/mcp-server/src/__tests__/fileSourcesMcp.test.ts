@@ -135,7 +135,7 @@ describe('transfer and agent OCR through real HTTP, MCP, FTS and store', () => {
         type: 'extract_text',
         payload: { sourceId, mimeType, sha256: hash(bytes), byteSize: bytes.length, originalFilename: filename },
       });
-      const download = await lab.invoke<DownloadRef>('alpha', 'kb_get_source_file_ref', { sourceId, why });
+      const download = await lab.invoke<DownloadRef>('alpha', 'kb_get_source_file_ref', { sourceId });
       expect(download).toMatchObject({
         sourceId,
         sha256: hash(bytes),
@@ -195,7 +195,7 @@ describe('transfer and agent OCR through real HTTP, MCP, FTS and store', () => {
       expect(await lab.invoke('alpha', 'queue_commit', commit)).toMatchObject({ idempotentReplay: true });
       const found = await lab.invoke<SearchResponse>('alpha', 'kb_search', { query: 'circuit 48' });
       expect(found.hits.map((h) => h.kind).sort()).toEqual(['claim', 'source']);
-      expect(await lab.invoke('alpha', 'kb_get_source_passage', { sourceId, quote: text, why })).toMatchObject({
+      expect(await lab.invoke('alpha', 'kb_get_source_passage', { sourceId, quote: text })).toMatchObject({
         passage: expect.stringContaining(text),
         matched: true,
       });
@@ -439,7 +439,7 @@ describe('scoped capabilities and live authorization', () => {
         const unavailable = await lab.request(actor, path(id));
         expect(unavailable.status).toBe(404);
         expect(await unavailable.json()).toEqual({ error: 'Source file not found' });
-        expect(await lab.invoke(actor, 'kb_get_source_file_ref', { sourceId: id, why }, 'denied')).toEqual({
+        expect(await lab.invoke(actor, 'kb_get_source_file_ref', { sourceId: id }, 'denied')).toEqual({
           code: 'TOOL_ERROR',
           error: 'Source file not found',
         });
@@ -460,7 +460,7 @@ describe('scoped capabilities and live authorization', () => {
     const first = await send(ref.uploadToken);
     expect(first.status).toBe(201);
     const sourceId = ((await first.json()) as AddFileSourceResult).source.id;
-    const download = await lab.invoke<DownloadRef>('alpha', 'kb_get_source_file_ref', { sourceId, why });
+    const download = await lab.invoke<DownloadRef>('alpha', 'kb_get_source_file_ref', { sourceId });
     expect((await send(download.fileToken)).status).toBe(401);
     expect((await send(ref.uploadToken, ref.uploadUrl.replace(spaceId, 'annex'))).status).toBe(401);
     const get = (token: string, url = download.downloadUrl, extra = {}) =>
@@ -529,7 +529,7 @@ describe('scoped capabilities and live authorization', () => {
     const space = (await lab.store.getSpace(principals.alpha.tenantId, spaceId))!;
     const get = () => fetch(ref.downloadUrl + '?fileToken=' + ref.fileToken);
     expect((await get()).status).toBe(200);
-    const grant = await lab.invoke<UploadRef>('alpha', 'kb_request_upload');
+    const grant = await lab.invoke<UploadRef>('alpha', 'kb_request_upload', { why });
     const send = () => fetch(grant.uploadUrl, {
       method: 'POST', body: 'new',
       headers: { ...headers, 'X-Vellum-Upload-Token': grant.uploadToken },
@@ -611,7 +611,7 @@ describe('file transport contracts', () => {
     const unavailable = { ...source, status };
     vi.spyOn(lab.store, 'getSourceFile').mockResolvedValue({ ...original!, source: unavailable });
     vi.spyOn(lab.store, 'getSource').mockResolvedValue({ ...record!, source: unavailable });
-    expect(await lab.invoke('alpha', 'kb_get_source_file_ref', { sourceId: source.id, why }, 'denied'))
+    expect(await lab.invoke('alpha', 'kb_get_source_file_ref', { sourceId: source.id }, 'denied'))
       .toEqual({ code: 'TOOL_ERROR', error: 'Source file not found' });
     const response = await lab.request('alpha', path(source.id) + '?disposition=inline');
     expect(response.status).toBe(404);
@@ -651,7 +651,7 @@ describe('file transport contracts', () => {
   it('requires exactly one transfer credential and keeps attachments outside the inline policy', async ({ lab }) => {
     const { source } = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_file_source', file);
     const { downloadUrl, fileToken } = await lab.invoke<DownloadRef>('alpha', 'kb_get_source_file_ref', {
-      sourceId: source.id, why,
+      sourceId: source.id,
     });
     const headers = { 'X-Vellum-File-Token': fileToken };
     const duplicate = await fetch(downloadUrl + '?fileToken=' + fileToken, { headers });

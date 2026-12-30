@@ -8,7 +8,7 @@ import {
   type SpaceStore,
 } from '@vellum/core';
 import { z } from 'zod';
-import { hasReservedKey, nonBlank, timestamp, whySchema } from './validation.js';
+import { hasReservedKey, nonBlank, timestamp } from './validation.js';
 import type { FileTokens } from './fileTokens.js';
 import { commitConflictPayload, mcpErrorMessage, sanitizeErrorMessage } from './responses.js';
 import { enforceMcpAccess } from './authTypes.js';
@@ -33,7 +33,6 @@ export const confidence = () => z.number().min(0).max(1).describe('Rate your con
 export const optionalCount = (description: string) => z.number().int().min(0).optional().describe(description);
 export const maxAttempts = () => z.number().int().min(1).max(20).optional()
   .describe('Set how many times this work item may be attempted, from 1 to 20.');
-export const optionalWhy = () => whySchema().optional();
 
 export interface ToolContext {
   store: SpaceStore;

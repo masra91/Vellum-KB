@@ -8,6 +8,19 @@ Feature: MCP and HTTP contracts
     When the agent requests the MCP tool catalog
     Then exactly the 23 advertised library capabilities are available
 
+  Scenario Outline: Only changes ask an agent for a reason on the <backend> library store
+    Given an agent can use every capability on the <backend> library store
+    When the agent requests the MCP tool catalog
+    Then no read capability accepts a reason and every write capability requires one
+    And every read succeeds without a reason and is recorded in the audit trail
+    And every read that is given a reason is refused
+    And every write without a reason is refused before it reaches the library
+
+    Examples:
+      | backend   |
+      | in-memory |
+      | Azure     |
+
   Scenario: A connected agent uses a granted space ID in uppercase
     When the agent searches the granted space using its stored ID and again using uppercase
     Then both searches return the same results

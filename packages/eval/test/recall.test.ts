@@ -53,7 +53,7 @@ it('authenticates the actual endpoint, locks down writes and pins file origin', 
         method: 'POST', headers: { Authorization: 'Bearer ' + h.agentEndpoint.token,
           Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call',
-          params: { name: 'queue_claim', arguments: { spaceId: MAIN } } }),
+          params: { name: 'queue_claim', arguments: { spaceId: MAIN, why: 'Probe write access' } } }),
       });
       expect(await attempt.text()).toContain('FORBIDDEN_SCOPE');
     } finally {
