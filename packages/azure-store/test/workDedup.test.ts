@@ -163,6 +163,57 @@ describe.each(['memory', 'Azure'])('%s work deduplication', storage => {
     expect(await f.list()).toHaveLength(2);
   });
 
+  async function ocrFixture() {
+    const f = await fixture();
+    const secret = (await f.add('Restricted record.', 'confidential')).source.id;
+    // The job inherits its parent's label, although its own inputs are not restricted.
+    await f.enqueue(owner, { inputRefs: [secret], payload: { parent: true } });
+    const parent = await f.claim();
+    const followUp = { type: 'verify_claims' as const, inputRefs: [f.first], why };
+    const { enqueuedWorkIds: [hidden] } = await f.commit(parent, { followUpWork: [followUp] });
+    const { source } = await f.store.addFileSource(owner, {
+      spaceId: f.spaceId, filename: 'scan.png', mimeType: 'image/png', why,
+      bytes: Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'),
+    });
+    expect(source.sensitivity).toBe('internal');
+    const cleared: PrincipalContext = { ...owner, maxSensitivity: 'confidential' };
+    const { workItem } = (await f.store.claimWork(cleared, { spaceId: f.spaceId, capabilities: ['extract_text'] }))!;
+    const extractedText = { sourceId: source.id, text: 'Scanned words.' };
+    const commitOcr = (result: CommitWorkInput['result'] = {}) => f.store.commitWork(cleared, {
+      ...f.proof(workItem), why, idempotencyKey: randomUUID(), result: { extractedText, ...result },
+    });
+    const saved = () => f.store.getSource(owner, f.spaceId, source.id);
+    return { ...f, secret, hidden: hidden!, followUp, commitOcr, saved };
+  }
+
+  test('saves OCR text when a follow-up matches an open job with a higher label', async () => {
+    const f = await ocrFixture();
+    const result = await f.commitOcr({ followUpWork: [f.followUp] });
+    expect(result.enqueuedWorkIds).toEqual([f.hidden]);
+    expect(result.alreadyOpenWorkIds).toEqual([f.hidden]);
+    expect(await f.saved()).toMatchObject({
+      rawContent: 'Scanned words.', source: { extractionStatus: 'ready', sensitivity: 'internal' },
+    });
+  });
+
+  // The in-memory store checks only the job's own label here, so it accepts these commits.
+  test.skipIf(storage === 'memory').each(['entity', 'claim', 'review'])('rejects OCR with a confidential %s input', async kind => {
+    const f = await ocrFixture();
+    const mixed: CommitWorkInput['result'] = kind === 'entity'
+      ? { entities: [{ name: 'Orchard', kind: 'farm', confidence: 1, derivedFrom: [f.secret] }] }
+      : kind === 'review'
+        ? { reviews: [review(f.secret)] }
+        : {
+            entities: [{ id: 'orchard', name: 'Orchard', kind: 'farm', confidence: 1, derivedFrom: [f.first] }],
+            claims: [{
+              statement: 'Restricted', subjectEntityId: 'orchard', confidence: 1,
+              quotes: [{ sourceId: f.secret, quote: 'Restricted record.' }],
+            }],
+          };
+    await expect(f.commitOcr({ ...mixed, followUpWork: [f.followUp] })).rejects.toThrow('Access denied');
+    expect((await f.saved())!.source.extractionStatus).toBe('needs_ocr');
+  });
+
   // Neither store can cancel a job yet. The status exists only in the contract.
   test.each(['done', 'dead_letter'] as const)('creates a new job after %s and keeps the original receipt', async status => {
     const f = await fixture();

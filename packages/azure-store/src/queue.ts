@@ -406,6 +406,9 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     });
     return i;
   });
+  // Mixed-sensitivity work must not project restricted data onto a lower-classified source.
+  // Check before follow-ups: matching an open job with a higher label puts none of it in the text.
+  if (updated) check(rank(tx.level) <= rank(updated.sensitivity), 'Access denied');
   const outcome: WorkItemStatus = raisedReviewIds.length ? 'needs_review' : 'done';
   // This job's row still says leased. Match follow-ups against the status it is about to have.
   const open = followUpWork.length
@@ -424,8 +427,6 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   const resultArtifactRef = tx.prefix + 'artifacts/' + w.id + '-' + w.attempt + '.json';
   const staged = tx.prefix + 'staging/' + id();
   if (updated && extractedText) {
-    // Mixed-sensitivity work must not project restricted data onto a lower-classified source.
-    check(rank(tx.level) <= rank(updated.sensitivity), 'Access denied');
     // Keep the canonical path free until the EGT wins. A stale lease or
     // concurrent loser must never pin its own bytes at sources/<id>/text.txt.
     const textHash = digest(extractedText.text);
