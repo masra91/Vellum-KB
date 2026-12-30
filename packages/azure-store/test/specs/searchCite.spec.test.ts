@@ -62,7 +62,7 @@ async function createWorld(storage: 'memory' | 'Azure') {
   } = {}) {
     const token = options.readOnly ? readOnlyBearer : options.otherConnection ? otherBearer : bearer;
     const client = await session(token);
-    const result = await client.callTool({ name, arguments: { spaceId, why, ...args } });
+    const result = await client.callTool({ name, arguments: { spaceId, ...args } });
     const [item] = result.content as Array<{ type: string; text: string }>;
     expect(item?.type).toBe('text');
     const body = JSON.parse(item!.text) as T;

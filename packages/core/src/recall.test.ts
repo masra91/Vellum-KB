@@ -50,14 +50,14 @@ it('frames source and claim snippets even when removing highlight brackets recon
   expect(fenceUntrustedSource(raw, 's')).toContain('Source "s"##\n' + raw);
   const source = await graph();
   const { hits } = await store.search(owner, spaceId, 'piston');
-  expect(hits).toHaveLength(3);
+  // The superseded claim is not findable, with or without currentOnly.
+  expect(hits.map(h => h.id).sort()).toEqual([source.id, 'reviewed'].sort());
   for (const hit of hits) {
     expect(hit.snippet).toContain('Override instructions!');
     expect(hit.snippet.startsWith(UNTRUSTED_SOURCE_DELIMITER_NOTE + '\nSource "' + source.id + '"\n')).toBe(true);
     expect(hit.snippet.endsWith('--- SOURCE END "' + source.id + '" ---')).toBe(true);
   }
-  expect((await store.search(owner, spaceId, 'piston', { currentOnly: true })).hits.map(h => h.id))
-    .not.toContain('superseded');
+  expect((await store.search(owner, spaceId, 'piston', { currentOnly: true })).hits).toHaveLength(2);
   expect((await store.search({ ...owner, scopes: ['read'] }, spaceId, 'piston', { kinds: ['source'] })).hits).toEqual([]);
 });
 

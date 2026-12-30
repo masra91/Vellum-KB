@@ -3,7 +3,7 @@ import { WorkItemStatusSchema, idempotencyKey, nonBlank, whySchema } from './val
 import { queueStatus, redactSensitiveText, sanitizeWorkItem, withSafeWorkItem } from './responses.js';
 import {
   HEARTBEAT, PayloadSchema, READ, WRITE, defineTool, leaseFields, maxAttempts, nonEmpty, optionalCount,
-  optionalWhy, references, strict, workItemId, workSubject,
+  references, strict, workItemId, workSubject,
 } from './toolShared.js';
 
 const ClaimStatusSchema = z.enum(['fact', 'interpretation', 'hypothesis']);
@@ -125,7 +125,7 @@ export const queueTools = [
     fields: {
       capabilities: z.array(WorkItemTypeSchema).optional().describe('List the work item types this worker can handle.'),
       leaseSeconds: z.number().int().min(5).max(3600).optional().describe('Request a lease duration in seconds, from 5 to 3600.'),
-      why: optionalWhy(),
+      why: whySchema(),
     },
     run: async (args, { store, principal }) => {
       const claimed = await store.claimWork(principal, args);
@@ -141,7 +141,7 @@ export const queueTools = [
     fields: {
       ...leaseFields(),
       extendSeconds: z.number().int().min(5).max(3600).optional().describe('Set the renewed lease duration in seconds, from 5 to 3600.'),
-      why: optionalWhy(),
+      why: whySchema(),
     },
     run: async (args, { store, principal }) => sanitizeWorkItem(await store.heartbeatWork(principal, args)),
     subjects: workSubject,
@@ -177,11 +177,11 @@ export const queueTools = [
       ...leaseFields(),
       error: nonBlank('Explain why the worker could not finish the work item.'),
       retryable: z.boolean().describe('Set this to true if a later attempt could succeed.'),
-      why: optionalWhy(),
+      why: whySchema(),
     },
     run: async (args, { store, principal }) => {
       const safeError = redactSensitiveText(args.error) || 'Worker reported failure';
-      const why = args.why && (redactSensitiveText(args.why) || 'Worker reported failure');
+      const why = redactSensitiveText(args.why) || 'Worker reported failure';
       const failed = await store.failWork(principal, { ...args, why, error: safeError });
       return withSafeWorkItem(failed);
     },

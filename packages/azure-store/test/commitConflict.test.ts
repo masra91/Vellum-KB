@@ -35,7 +35,7 @@ async function fixture(storage: string, entityIds: string[]) {
     await store.enqueueWork(owner, { spaceId, type: 'custom', inputRefs: [source.id], payload: { pass }, why });
   }
   async function claim() {
-    const { isError, body } = await call('queue_claim', {});
+    const { isError, body } = await call('queue_claim', { why });
     expect(isError, JSON.stringify(body)).toBe(false);
     return (body as { workItem: WorkItem }).workItem;
   }

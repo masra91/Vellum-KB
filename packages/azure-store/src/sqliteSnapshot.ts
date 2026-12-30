@@ -1,7 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { readFts, searchKnowledge, searchMetadata, type FtsRequest, type SearchContext } from '@vellum/core';
+import { isSuperseded, readFts, searchKnowledge, searchMetadata, type FtsRequest, type SearchContext } from '@vellum/core';
 import type { SearchOptions, SearchResponse } from '@vellum/core/contracts';
+import { applyPendingReadings, loadKnowledge } from './queueShared.js';
 import { Tx, check, digest, id, immutable } from './storage.js';
 
 const root = '/tmp/vellum-index';
@@ -32,7 +33,7 @@ async function populate(db: DatabaseSync, tx: Tx, since: number) {
     if (!s.originalBlobRef || s.textBlobRef)
       add.run('source', s.id, s.title, await tx.indexContent(s), JSON.stringify(searchMetadata(s)));
   }
-  const claims = tx.all('claim').filter(c => tx.row('claim', c.id)!.sequence > since);
+  const claims = tx.all('claim').filter(c => tx.row('claim', c.id)!.sequence > since && !isSuperseded(c));
   if (claims.some(c => !tx.row('entity', c.subjectEntityId))) await tx.load('entity');
   const entities = new Map(tx.all('entity').map(e => [e.id, e]));
   for (const e of entities.values()) {
@@ -53,6 +54,7 @@ async function populate(db: DatabaseSync, tx: Tx, since: number) {
 export async function buildSnapshot(tx: Tx) {
   const seq = tx.head.headSequence;
   if (tx.head.indexHash && tx.head.indexSequence === seq) return seq;
+  applyPendingReadings(tx);
   const dir = await mkdtemp((await cacheDir()) + '/build-');
   try {
     const path = dir + '/library.db';
@@ -132,7 +134,7 @@ export async function searchIndex(
       else {
         // The oldest immutable snapshots have no search metadata. Backfill
         // metadata from this partition until the next index rebuild.
-        await tx.load('source', 'entity', 'claim');
+        await loadKnowledge(tx, undefined, 'source', 'entity', 'claim');
         legacy = new Map();
         for (const kind of ['source', 'entity', 'claim'] as const) {
           for (const row of tx.all(kind)) {

@@ -400,7 +400,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       const why = 'Exercise MCP recovery instructions';
       await callMcpTool(WORKER_TOKEN, 'queue_enqueue', { type: 'custom', inputRefs: [], why });
       const claim = await callMcpTool<ClaimWorkResult>(WORKER_TOKEN, 'queue_claim', {
-        capabilities: ['custom'], leaseSeconds: 60,
+        capabilities: ['custom'], leaseSeconds: 60, why,
       });
       const item = claim.data.workItem;
       const lease = { workItemId: item.id, leaseToken: item.leaseToken };
@@ -413,7 +413,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
 
       const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(item.leaseExpiresAt!) + 1);
       try {
-        const expired = await callMcpTool<ToolError>(WORKER_TOKEN, 'queue_heartbeat', lease);
+        const expired = await callMcpTool<ToolError>(WORKER_TOKEN, 'queue_heartbeat', { ...lease, why });
         expect(expired.data).toMatchObject({
           code: 'TOOL_ERROR', error: expect.stringContaining('Lease expired or invalid. Claim available work again'),
         });
@@ -444,13 +444,13 @@ describe('@vellum/mcp-server live HTTP integration', () => {
 
     it('executes all 7 Query & Recall tools', async () => {
       const search = await callMcpTool<SearchResponse>(OWNER_TOKEN, 'kb_search', {
-        query: 'Vellum', why: 'search test',
+        query: 'Vellum',
       });
       expect(search.isError).toBe(false);
       expect(search.data.hits.length).toBeGreaterThanOrEqual(1);
 
       const evidence = await callMcpTool<EvidenceBundle>(OWNER_TOKEN, 'kb_evidence', {
-        query: 'zero LLM', why: 'evidence test',
+        query: 'zero LLM',
       });
       expect(evidence.isError).toBe(false);
       expect(evidence.data.claims[0]?.claim.id).toBe('clm_zero_llm');
@@ -469,7 +469,6 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       const passage = await callMcpTool<{ matched: boolean; passage: string }>(OWNER_TOKEN, 'kb_get_source_passage', {
         sourceId: 'src_seed_1',
         quote: 'zero LLM calls',
-        why: 'verify source quote',
       });
       expect(passage.isError).toBe(false);
       expect(passage.data.matched).toBe(true);
@@ -548,6 +547,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       const claimed = await callMcpTool<ClaimWorkResult & { claimed: boolean }>(WORKER_TOKEN, 'queue_claim', {
         capabilities: ['extract_source'],
         leaseSeconds: 60,
+        why: 'lease the seeded item',
       });
       expect(claimed.isError).toBe(false);
       expect(claimed.data.claimed).toBe(true);
@@ -595,7 +595,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       const failItemId = enq2.data.workItem.id;
 
       const claim2 = await callMcpTool<ClaimWorkResult & { claimed: boolean }>(WORKER_TOKEN, 'queue_claim', {
-        capabilities: ['verify_claims'],
+        capabilities: ['verify_claims'], why: 'lease the batch',
       });
       expect(claim2.data.workItem.id).toBe(failItemId);
 
@@ -619,7 +619,9 @@ describe('@vellum/mcp-server live HTTP integration', () => {
 
       const status = await callMcpTool<{ stats: QueueStats }>(WORKER_TOKEN, 'queue_status');
       expect(status.isError).toBe(false);
-      expect(status.data.stats.done).toBeGreaterThanOrEqual(1);
+      // The seed source already has a claim the owner reviewed, so reading it again asks about that claim.
+      expect(committed.data.raisedReviewIds).toHaveLength(1);
+      expect(status.data.stats.needsReview).toBeGreaterThanOrEqual(1);
       expect(status.data.stats.queued).toBeGreaterThanOrEqual(1);
 
       // 3. Audit query
@@ -636,14 +638,14 @@ describe('@vellum/mcp-server live HTTP integration', () => {
 
       // Reader token does NOT have read_sources, queue_work, or review_decide
       const noSourcePassage = await callMcpTool<ToolError>(READER_TOKEN, 'kb_get_source_passage', {
-        sourceId: 'src_seed_1', why: 'attempt raw read',
+        sourceId: 'src_seed_1',
       });
       expect(noSourcePassage.isError).toBe(true);
       expect(noSourcePassage.data.code).toBe('FORBIDDEN_SCOPE');
       expect(noSourcePassage.data.error).toContain('read_sources');
       expect(noSourcePassage.data.error).toContain('Connect MCP');
 
-      const noClaim = await callMcpTool<ToolError>(READER_TOKEN, 'queue_claim');
+      const noClaim = await callMcpTool<ToolError>(READER_TOKEN, 'queue_claim', { why: 'unauthorized claim' });
       expect(noClaim.isError).toBe(true);
       expect(noClaim.data.code).toBe('FORBIDDEN_SCOPE');
 
@@ -971,16 +973,16 @@ describe('@vellum/mcp-server live HTTP integration', () => {
     const TIERS = { space_read: 'read', space_write: 'write', space_admin: 'admin', space_none: 'none' } as const;
     // Shaped to pass input validation. IDs are missing on purpose: an authorized call reaches the store and finds nothing.
     const why = 'Exercise the permission matrix';
-    const lease = { workItemId: 'missing', leaseToken: 'missing' };
+    const lease = { workItemId: 'missing', leaseToken: 'missing', why };
     const toolArgs: Record<VellumMcpToolName, Record<string, unknown>> = {
       kb_start: {}, kb_browse: { target: 'sources' },
       kb_search: { query: 'x' }, kb_evidence: { query: 'x' }, kb_get_entity: { entityIdOrName: 'x' },
-      kb_get_connections: { entityId: 'x' }, kb_get_source_passage: { sourceId: 'x', why },
+      kb_get_connections: { entityId: 'x' }, kb_get_source_passage: { sourceId: 'x' },
       kb_get_source_file_ref: { sourceId: 'x' }, kb_list_changes: { since: '2026-01-01T00:00:00Z' },
       kb_check_citations: { citations: [{ sourceId: 'x', quote: 'x' }] }, kb_list_reviews: {}, queue_status: {},
-      kb_add_source: { title: 'x', content: 'x', why }, kb_request_upload: {},
+      kb_add_source: { title: 'x', content: 'x', why }, kb_request_upload: { why },
       kb_add_directive: { kind: 'guidance', targetId: 'x', summary: 'x', why },
-      queue_enqueue: { type: 'custom', inputRefs: [], why }, queue_claim: {}, queue_heartbeat: lease,
+      queue_enqueue: { type: 'custom', inputRefs: [], why }, queue_claim: { why }, queue_heartbeat: lease,
       queue_commit: { ...lease, idempotencyKey: 'x', why, result: {} }, queue_fail: { ...lease, error: 'x', retryable: true },
       kb_resolve_review: { reviewId: 'x', optionId: 'x', why }, queue_requeue_dead_letter: { workItemId: 'x', why }, audit_query: {},
     };
@@ -1222,7 +1224,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       const workItemId = enq.data.workItem.id;
 
       const claimed = await callMcpTool<ClaimWorkResult & { claimed: boolean }>(WORKER_TOKEN, 'queue_claim', {
-        capabilities: ['compose_summary'],
+        capabilities: ['compose_summary'], why: 'lease the summary item',
       });
       expect(claimed.isError).toBe(false);
       expect(claimed.data.workItem.id).toBe(workItemId);
