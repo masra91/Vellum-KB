@@ -183,22 +183,22 @@ describe('@vellum/mcp-server live HTTP integration', () => {
     };
     main.saveEntity({
       ...reviewed, id: 'ent_vellum', kind: 'system', name: 'Vellum', aliases: ['Vellum KB'],
-      summary: 'MCP-only knowledge base with mandatory audit trail.', tags: ['architecture'], confidence: 0.99, version: 1,
+      summary: 'MCP-only knowledge base with mandatory audit trail.', tags: ['architecture'], version: 1,
     });
     main.saveEntity({
       ...reviewed, id: 'ent_azure', kind: 'infrastructure', name: 'Azure Table Storage', aliases: [],
-      summary: 'Partitioned ACID EGT backing store.', tags: ['storage'], confidence: 0.95, version: 1,
+      summary: 'Partitioned ACID EGT backing store.', tags: ['storage'], version: 1,
     });
     main.saveClaim({
       ...reviewed, id: 'clm_zero_llm', subjectEntityId: 'ent_vellum',
-      statement: 'Vellum keeps zero LLM calls on the server.', status: 'fact', confidence: 0.99,
+      statement: 'Vellum keeps zero LLM calls on the server.', status: 'fact',
       quotes: [{ sourceId: 'src_seed_1', quote: 'Vellum keeps zero LLM calls on the server' }],
       relatedEntityIds: ['ent_azure'], createdByConnection: ownerPrincipal.connectionId,
     });
     main.saveLink({
       ...seed, id: 'lnk_1', fromEntityId: 'ent_vellum', toEntityId: 'ent_azure', relation: 'backed_by',
       reason: 'Stores space state in partitioned entity groups', sourceIds: ['src_seed_1'],
-      confidence: 0.95, reviewState: 'reviewed',
+      reviewState: 'reviewed',
     });
     main.saveReview({
       ...seed, id: 'rev_seed_1', kind: 'entity_merge', status: 'open',
@@ -576,7 +576,6 @@ describe('@vellum/mcp-server live HTTP integration', () => {
               subjectEntityId: 'ent_vellum',
               statement: 'Vellum enforces verbatim quotes.',
               status: 'fact',
-              confidence: 0.95,
               quotes: [{ sourceId: 'src_seed_1', quote: 'enforces verbatim quotes' }],
             },
           ],

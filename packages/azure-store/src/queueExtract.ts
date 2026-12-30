@@ -1,4 +1,4 @@
-import { newUlid, validateConfidence as confidence } from '@vellum/core';
+import { newUlid } from '@vellum/core';
 import type {
   CommitWorkInput, EnqueueWorkInput, SourceRecord, WorkCommitExtractedTextInput, WorkItem,
 } from '@vellum/core/contracts';
@@ -98,7 +98,6 @@ export function extraction(tx: Tx, w: WorkItem, result: WorkCommitExtractedTextI
       ...source,
       extractionStatus: 'ready',
       extractionMethod: method,
-      extractionConfidence: result.confidence === undefined ? undefined : confidence(result.confidence),
       pages: pages?.map(({ page, text, section }) => ({ page, text, section })),
       pageCount,
       preview: text.slice(0, 400),
@@ -144,7 +143,6 @@ export function saveExtraction(
       byteLength: Buffer.byteLength(extractedText.text),
       method: updated.extractionMethod,
       pageCount: updated.pageCount,
-      confidence: updated.extractionConfidence,
     },
   });
 }

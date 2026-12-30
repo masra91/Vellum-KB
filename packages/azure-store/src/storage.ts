@@ -125,7 +125,7 @@ export type Stored = {
 export type Actor = { principalId: string; connectionId: string };
 export const system = { principalId: 'system', connectionId: 'maintenance' };
 export function decode<K extends Kind>(row: Stored): Records[K] {
-  // Rows written before sensitivity labels were removed keep the retired fields (and a column) until rewritten.
+  // Rows written before sensitivity labels and confidence scores were removed keep the retired fields (and a column) until rewritten.
   const value = withoutLegacyLabels(JSON.parse(row.data));
   if (row.rowKey.startsWith('receipt!') && value.result?.source)
     value.result.source = withoutLegacyLabels(value.result.source);

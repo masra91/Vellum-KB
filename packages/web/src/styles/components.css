@@ -336,33 +336,10 @@
 }
 .filter-bar__search .input { padding-left: 34px; background: var(--linen); }
 
-/* Confidence bar */
-
-.confidence-meter, .untrusted-frame__banner-title {
+.untrusted-frame__banner-title {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-}
-.confidence-meter {
-  font-family: var(--mono);
-  font-size: 0.72rem;
-  color: var(--stone);
-}
-
-.confidence-meter__track {
-  display: inline-block;
-  width: 52px;
-  height: 5px;
-  border-radius: var(--r-pill);
-  background: var(--parchment);
-  overflow: hidden;
-}
-
-.confidence-meter__fill {
-  display: block;
-  height: 100%;
-  border-radius: var(--r-pill);
-  background: var(--viridian);
 }
 
 /* Untrusted Source Framing Banner (NO left-border accent stripe!) */

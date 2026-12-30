@@ -59,7 +59,10 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
     requireEntity(link.fromEntityId);
     requireEntity(link.toEntityId);
     const id = newUlid();
-    d.saveLink({ ...link, ...d.key, id, reviewState: 'unreviewed', createdAt: ts });
+    const { fromEntityId, toEntityId, relation, reason, sourceIds } = link;
+    d.saveLink({
+      ...d.key, id, fromEntityId, toEntityId, relation, reason, sourceIds, reviewState: 'unreviewed', createdAt: ts,
+    });
     return id;
   });
   const reviews = [...(result.reviews ?? [])];

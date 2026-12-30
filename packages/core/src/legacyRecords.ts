@@ -1,10 +1,12 @@
 import type { AuditEntry } from './contracts.js';
 
-const retired = ['sensitivity', 'defaultSensitivity', 'maxSensitivity', 'sensitivityCeiling'] as const;
+const retired = [
+  'sensitivity', 'defaultSensitivity', 'maxSensitivity', 'sensitivityCeiling', 'confidence', 'extractionConfidence',
+] as const;
 
 /**
- * Records written before sensitivity labels were removed still carry them. Drop the retired
- * fields from the record itself and from space members. Never look inside caller payloads.
+ * Records written before sensitivity labels and confidence scores were removed still carry them.
+ * Drop the retired fields from the record itself and from space members. Never look inside caller payloads.
  */
 export function withoutLegacyLabels<T extends object>(record: T): T {
   let result = record;

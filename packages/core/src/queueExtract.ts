@@ -53,7 +53,7 @@ export function saveExtraction(
 ) {
   const d = op.data;
   if (item.type !== 'extract_text') throw new Error('Invalid extraction work item type');
-  const { sourceId, text, pages, method = 'agent_ocr', confidence } = extracted;
+  const { sourceId, text, pages, method = 'agent_ocr' } = extracted;
   const { source } = d.sources.get(sourceId)!;
   if (
     source.tenantId !== item.tenantId ||
@@ -68,7 +68,6 @@ export function saveExtraction(
       ...source,
       extractionStatus: 'ready',
       extractionMethod: method,
-      extractionConfidence: confidence,
       pages,
       pageCount,
       preview: text.slice(0, 240),
@@ -86,7 +85,6 @@ export function saveExtraction(
       byteLength: source.byteLength,
       extractionStatus: 'ready',
       extractionMethod: method,
-      extractionConfidence: confidence,
       textByteLength: Buffer.byteLength(text),
       pageCount,
     },

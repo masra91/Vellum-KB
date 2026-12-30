@@ -40,12 +40,11 @@ async function fixture() {
       idempotencyKey: randomUUID(),
       why,
       result: {
-        entities: [{ id: 'fruit', name: 'Apple', kind: 'food', confidence: 1, derivedFrom: [source.id] }],
+        entities: [{ id: 'fruit', name: 'Apple', kind: 'food', derivedFrom: [source.id] }],
         claims: [
           {
             subjectEntityId: 'fruit',
             statement: 'Apples taste good',
-            confidence: 1,
             status: 'fact',
             quotes: [{ sourceId: source.id, quote: 'Apples are delicious.' }],
           },

@@ -154,7 +154,7 @@ it('records every tool in order, with server-owned facts, immutable history and 
   const agentMeta = { model: 'claimed', toolsUsed: ['not-proof'], tokensUsed: 37 };
   const request = {
     ...proof(next.workItem), agentMeta, why, idempotencyKey: 'result',
-    result: { entities: [{ id: 'site', kind: 'place', name: 'Survey', derivedFrom: [sourceId], confidence: 1 }] },
+    result: { entities: [{ id: 'site', kind: 'place', name: 'Survey', derivedFrom: [sourceId] }] },
   };
   const receipt = await call<CommitWorkResult>('alpha', 'queue_commit', request);
   expect(await call('alpha', 'queue_commit', request)).toMatchObject({ idempotentReplay: true });

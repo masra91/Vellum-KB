@@ -447,10 +447,8 @@ export class AzureSpaceStore implements SpaceStore {
   }
   search(p: Principal, s: string, q: string, o: SearchOptions = {}) {
     return this.run(p, s, 'kb.search', o.why ?? 'Search knowledge', 'read', [], async (t, p) => {
-      const kinds: Kinds = [...knowledge];
       const sources = can(p, 'read_sources');
-      if (o.mode === 'hybrid_rrf' && sources) kinds.push('link');
-      await t.loadSince(t.head.indexHash ? t.head.indexSequence : undefined, ...kinds);
+      await t.loadSince(t.head.indexHash ? t.head.indexSequence : undefined, ...knowledge);
       return searchIndex(t, q, o, sources);
     });
   }

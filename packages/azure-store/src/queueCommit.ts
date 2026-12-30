@@ -1,6 +1,5 @@
 import {
   committedClaim, committedEntity, isOpenWork, rejectEntityConflicts, validateCommitBaseline,
-  validateConfidence as confidence,
 } from '@vellum/core';
 import type { CommitWorkInput, CommitWorkResult, WorkItem, WorkItemStatus } from '@vellum/core/contracts';
 import { check, digest, id, immutable, segment, Tx } from './storage.js';
@@ -96,13 +95,11 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   entities.forEach((e, n) => {
     const i = ids[n]!;
     const previous = tx.get('entity', i);
-    confidence(e.confidence);
     tx.put('entity', i, committedEntity(e, previous, { tenantId, spaceId, id: i, updatedAt: now }));
   });
   const raisedReviewIds = reviews.map((r) => review(tx, r, w.id));
   const savedClaimIds = claims.map((c) => {
     const i = id();
-    confidence(c.confidence);
     const stamp = { tenantId, spaceId, id: i, updatedAt: now };
     const claim = committedClaim(c, stamp, w.id, tx.actor.connectionId);
     tx.put('claim', i, claim);
@@ -136,7 +133,6 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
       relation: l.relation,
       reason: l.reason,
       sourceIds: l.sourceIds,
-      confidence: confidence(l.confidence),
     });
     return i;
   });

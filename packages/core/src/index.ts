@@ -14,5 +14,4 @@ export { canAccessSpace } from './partition.js';
 export { cursorScope, changesPage, sourceSummary } from './pagination.js';
 export { isoTime, sourceTiming, sourcePassage, entityCandidates, evidenceContext } from './recall.js';
 export * from './search.js';
-export { reciprocalRankFuse, type SearchGraph } from './hybridRrf.js';
 export * from './storeRecords.js';

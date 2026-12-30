@@ -147,7 +147,6 @@ describe('Full-stack integration (@vellum/core + @vellum/mcp-server)', () => {
                 id: 'ent_ramp4_test',
                 kind: 'place',
                 name: 'Drydock Ramp 4',
-                confidence: 0.95,
                 derivedFrom: [added.source.id],
               },
             ],
@@ -156,7 +155,6 @@ describe('Full-stack integration (@vellum/core + @vellum/mcp-server)', () => {
                 subjectEntityId: 'ent_ramp4_test',
                 statement: 'Ramp 4 holds 999 tons',
                 status: 'fact',
-                confidence: 0.9,
                 quotes: [{ sourceId: added.source.id, quote: 'THIS QUOTE DOES NOT EXIST' }],
               },
             ],
@@ -181,7 +179,6 @@ describe('Full-stack integration (@vellum/core + @vellum/mcp-server)', () => {
                 kind: 'place',
                 name: 'Drydock Ramp 4',
                 summary: 'Marrow Bay drydock ramp rated for heavy battery swap trailers.',
-                confidence: 0.95,
                 derivedFrom: [added.source.id],
               },
             ],
@@ -190,7 +187,6 @@ describe('Full-stack integration (@vellum/core + @vellum/mcp-server)', () => {
                 subjectEntityId: 'ent_ramp4_test',
                 statement: 'Ramp 4 supports 42-ton battery swap trailers without shoring.',
                 status: 'fact',
-                confidence: 0.95,
                 quotes: [
                   {
                     sourceId: added.source.id,

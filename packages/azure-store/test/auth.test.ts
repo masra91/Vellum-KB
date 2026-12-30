@@ -1369,8 +1369,8 @@ test.each(['memory', 'Azure'])('a reconnected agent keeps its id, history and id
   const commit = (key: string, workItem: { id: string; leaseToken: string }, name: string) => ({
     spaceId: 'alpha', workItemId: workItem.id, leaseToken: workItem.leaseToken, idempotencyKey: key, why: 'Save findings',
     result: {
-      entities: [{ id: name, kind: 'project', name, confidence: 1, derivedFrom: [seed.id] }],
-      claims: [{ subjectEntityId: name, statement: `${name} took 12 days`, status: 'fact', confidence: 1,
+      entities: [{ id: name, kind: 'project', name, derivedFrom: [seed.id] }],
+      claims: [{ subjectEntityId: name, statement: `${name} took 12 days`, status: 'fact',
         quotes: [{ sourceId: seed.id, quote: 'took 12 days' }] }],
     },
   });

@@ -16,12 +16,12 @@ export function graphView(
 ): GraphResponse {
   const counts = new Map<string, number>();
   for (const { subjectEntityId: id } of claims) counts.set(id, (counts.get(id) ?? 0) + 1);
-  const nodes = entities.map(({ id, kind, name, summary, tags, confidence, reviewState, derivedFrom }) => ({
-    id, kind, name, summary, tags, confidence, reviewState,
+  const nodes = entities.map(({ id, kind, name, summary, tags, reviewState, derivedFrom }) => ({
+    id, kind, name, summary, tags, reviewState,
     claimCount: counts.get(id) ?? 0, sourceCount: derivedFrom.length,
   }));
-  const edges = Array.from(links, ({ id, fromEntityId: from, toEntityId: to, relation, reason, confidence }) =>
-    ({ id, from, to, relation, reason, confidence }));
+  const edges = Array.from(links, ({ id, fromEntityId: from, toEntityId: to, relation, reason }) =>
+    ({ id, from, to, relation, reason }));
   return { spaceId, nodes, edges };
 }
 
@@ -143,7 +143,7 @@ export function committedEntity(
   input: WorkCommitEntityInput, prior: EntityRecord | undefined, stamp: CommitStamp,
 ): EntityRecord {
   return {
-    ...stamp, name: input.name, kind: input.kind, confidence: input.confidence, reviewState: 'unreviewed',
+    ...stamp, name: input.name, kind: input.kind, reviewState: 'unreviewed',
     aliases: input.aliases ?? prior?.aliases ?? [], tags: input.tags ?? prior?.tags ?? [],
     summary: input.summary ?? prior?.summary ?? '', createdAt: prior?.createdAt ?? stamp.updatedAt,
     version: (prior?.version ?? 0) + 1, derivedFrom: [...new Set([...(prior?.derivedFrom ?? []), ...input.derivedFrom])],
@@ -153,9 +153,9 @@ export function committedEntity(
 export function committedClaim(
   input: WorkCommitClaimInput, stamp: CommitStamp, workItemId: string, createdByConnection: string,
 ): ClaimRecord {
-  const { subjectEntityId, statement, status, quotes, confidence, relatedEntityIds = [], contradictsClaimIds } = input;
+  const { subjectEntityId, statement, status, quotes, relatedEntityIds = [], contradictsClaimIds } = input;
   return {
-    ...stamp, subjectEntityId, statement, status, quotes, confidence, relatedEntityIds, contradictsClaimIds,
+    ...stamp, subjectEntityId, statement, status, quotes, relatedEntityIds, contradictsClaimIds,
     workItemId, createdByConnection, createdAt: stamp.updatedAt, reviewState: 'unreviewed',
     derivedFrom: [...new Set(quotes.map(q => q.sourceId))],
   };

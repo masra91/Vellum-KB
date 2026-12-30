@@ -8,7 +8,7 @@ import { TabList } from '../components/TabList';
 import type { ClaimRecord, ClaimStatus, EntityRecord, SourceRecord } from '@vellum/core';
 import { ENTITY_KINDS } from '../lib/format';
 import { IconArrowRight } from '../components/Icons';
-import { ClaimPills, ConfidenceMeter, EntityPills, EntityTags } from '../components/Pills';
+import { ClaimPills, EntityPills, EntityTags } from '../components/Pills';
 
 const kindLabels = { all: 'All kinds', ...Object.fromEntries(ENTITY_KINDS.map((kind) => [kind, kind])) };
 
@@ -102,7 +102,7 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
       <PageHeader
         eyebrow="Grounded Knowledge Ledger"
         title="Entities &amp; Claims"
-        subtitle="Every claim is tagged with epistemic status, confidence, review state, and exact verbatim quotes verified against immutable sources."
+        subtitle="Every claim is tagged with epistemic status, review state, and exact verbatim quotes verified against immutable sources."
       >
         <TabList label="Entities and Claims views" value={tab} onChange={setTab} tabs={[
           { value: 'entities', label: 'Entities ', count: entities.length },
@@ -182,7 +182,6 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
                 <div className="split-row wrap">
                   <div className="chip-group">
                     <ClaimPills claim={claim} />
-                    <ConfidenceMeter value={claim.confidence} />
                   </div>
                   {subject && (
                     <button
@@ -242,7 +241,6 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
                             </span>
                             <ClaimPills claim={side} />
                           </div>
-                          <ConfidenceMeter value={side.confidence} />
                         </div>
 
                         <p className="claim-card__statement">{side.statement}</p>
