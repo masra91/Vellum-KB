@@ -95,12 +95,19 @@ export function validateCommitBaseline(baseline: number, headSequence: number) {
     throw new Error(`Invalid baseSequence. Use a nonnegative integer at or below headSequence ${headSequence}.`);
 }
 
-export function rejectEntityConflicts(ids: string[], headSequence: number) {
-  if (ids.length) {
-    throw new Error(`Entity update conflict at headSequence ${headSequence}. ` +
-      `Reread the conflicting entities and retry with expectedBaseSequence ${headSequence}. ` +
-      `Conflicting entity IDs ${JSON.stringify(ids)}.`);
+/** A commit would overwrite entities written after its baseline. The lease stays valid for a retry. */
+export class CommitConflictError extends Error {
+  override readonly name = 'CommitConflictError';
+
+  constructor(readonly currentSequence: number, readonly conflictingEntityIds: readonly string[]) {
+    super(`Entity update conflict at headSequence ${currentSequence}. ` +
+      `Reread the conflicting entities and retry with expectedBaseSequence ${currentSequence}. ` +
+      `Conflicting entity IDs ${JSON.stringify(conflictingEntityIds)}.`);
   }
+}
+
+export function rejectEntityConflicts(ids: readonly string[], headSequence: number) {
+  if (ids.length) throw new CommitConflictError(headSequence, ids);
 }
 
 type CommitStamp = Pick<EntityRecord, 'tenantId' | 'spaceId' | 'id' | 'sensitivity' | 'updatedAt'>;
