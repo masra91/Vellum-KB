@@ -13,7 +13,7 @@ param signingKey string
 param allowedPrincipals string = ''
 param tenantId string = 'personal'
 param spaceId string = 'library'
-param maintenanceEnabled bool = false
+param maintenanceEnabled bool = true
 param ghcrUser string = ''
 @secure()
 param ghcrToken string = ''

@@ -68,3 +68,17 @@ Feature: Audit, changes and maintenance
     Then the unreferenced upload is gone
     And the backup still contains the indexed library records
     And the indexed evidence stays searchable and the original passage stays available
+
+  Scenario: Nightly maintenance continues after one library's search index fails
+    Given a tenant has three libraries with old unreferenced uploads
+    And the second library's search snapshot cannot be replaced
+    When nightly maintenance runs for the tenant
+    Then both healthy libraries have a backup and a rebuilt search index
+    And all three libraries' unreferenced uploads are gone
+    And the maintenance report identifies only the second library's index rebuild as failed
+
+  Scenario: The next nightly run includes a library created after bootstrap
+    Given nightly maintenance has run for the tenant's initial library
+    When the tenant administrator creates another library
+    And nightly maintenance runs for the tenant
+    Then the new library has a backup and a rebuilt search index and its unreferenced upload is gone

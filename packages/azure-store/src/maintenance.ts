@@ -1,6 +1,6 @@
 import type { TableClient } from '@azure/data-tables';
 import type { AzureSpaceStore } from './azureSpaceStore.js';
-import { check, decode, findRow, id, immutable, retry, status, system, Tx } from './storage.js';
+import { check, decode, findRow, id, immutable, retry, segment, status, system, Tx } from './storage.js';
 import { buildSnapshot, indexPath } from './sqliteSnapshot.js';
 import { publish } from './queue.js';
 
@@ -126,4 +126,46 @@ export async function gcExpiredOAuthCodes(tokens: TableClient) {
       }
     }
   }
+}
+
+type MaintenanceFailure =
+  | { step: 'authentication cleanup' | 'space discovery' }
+  | { spaceId: string; step: 'backup' | 'index rebuild' | 'orphan blob cleanup' };
+
+export async function runTenantMaintenance(
+  { store, tokens, tenantId }: { store: AzureSpaceStore; tokens: TableClient; tenantId: string },
+  orphanRetentionMs = 24 * 3600 * 1000,
+) {
+  const spaces: string[] = [];
+  const failures: MaintenanceFailure[] = [];
+  async function run(failure: MaintenanceFailure, operation: () => Promise<unknown>) {
+    try {
+      await operation();
+    } catch {
+      // Storage errors can contain request details. Report only the affected operation and space.
+      failures.push(failure);
+    }
+  }
+
+  await run({ step: 'authentication cleanup' }, () => gcExpiredOAuthCodes(tokens));
+  await run({ step: 'space discovery' }, async () => {
+    const prefix = segment(tenantId) + '__';
+    const heads = store.db.table.listEntities({
+      queryOptions: {
+        filter: "PartitionKey ge '" + prefix + "' and PartitionKey lt '" + prefix + "~' and RowKey eq 'head!'",
+        select: ['PartitionKey'],
+      },
+    });
+    for await (const head of heads) {
+      // Identify spaces by partition key so a corrupt head payload cannot interrupt discovery.
+      const spaceId = head.partitionKey!.slice(prefix.length);
+      spaces.push(spaceId);
+      await run({ spaceId, step: 'backup' }, () => backupSpaceTablesToBlob(store, tenantId, spaceId));
+      await run({ spaceId, step: 'index rebuild' }, () => rebuildSpaceIndex(store, tenantId, spaceId));
+      await run({ spaceId, step: 'orphan blob cleanup' }, () =>
+        gcOrphanBlobs(store, tenantId, spaceId, orphanRetentionMs),
+      );
+    }
+  });
+  return { spaces, failures };
 }
