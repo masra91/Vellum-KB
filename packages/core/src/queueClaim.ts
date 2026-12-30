@@ -4,7 +4,8 @@ import type { ClaimWorkInput, ClaimWorkResult, FailWorkInput, HeartbeatWorkInput
 import { sanitizeWorkError, sanitizeWorkItem } from './workErrors.js';
 import { now, Operation } from './partition.js';
 import { newUlid } from './ulid.js';
-import { fenceUntrustedSource, UNTRUSTED_SOURCE_SKILL } from './untrustedSource.js';
+import { fenceUntrustedSource } from './untrustedSource.js';
+import { workerContext, workerInstructions } from './workerContext.js';
 import { after, describeLease, requireLease, transition } from './queueShared.js';
 
 export function claim(op: Operation, input: ClaimWorkInput): ClaimWorkResult | null {
@@ -50,11 +51,13 @@ export function claim(op: Operation, input: ClaimWorkInput): ClaimWorkResult | n
       leasedAt: now(),
       leaseExpiresAt: after(input.leaseSeconds ?? 300),
     };
+    const sourceTexts: string[] = [];
     const sources = item.inputRefs.flatMap((id) => {
       op.requireRecord(id);
       const row = d.sources.get(id);
       if (!row) return [];
       if (row.source.status !== 'accepted') throw new Error('Unaccepted source');
+      sourceTexts.push(row.rawContent);
       return [
         {
           id,
@@ -68,15 +71,12 @@ export function claim(op: Operation, input: ClaimWorkInput): ClaimWorkResult | n
     return {
       workItem,
       sources,
-      instructions: [
-        UNTRUSTED_SOURCE_SKILL,
-        ...(item.type === 'extract_text'
-          ? [
-              'Use kb_get_source_file_ref to read the untrusted original. Run OCR locally and commit extractedText with page anchors.',
-            ]
-          : []),
-        'Task: ' + item.type + '. Cite literal source quotes for each claim. Raise conflicts for review.',
-      ].join('\n'),
+      instructions: workerInstructions(item.type),
+      ...workerContext(workItem, sourceTexts, {
+        entities: d.entities.values(),
+        claims: d.claims.values(),
+        reviews: d.reviews.values(),
+      }),
     };
   }
   op.seen.available = 0;

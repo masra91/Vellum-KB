@@ -3,6 +3,7 @@ export * from './legacyRecords.js';
 export * from './spaceCreation.js';
 export * from './connections.js';
 export * from './untrustedSource.js';
+export * from './workerContext.js';
 export * from './ulid.js';
 export * from './validators.js';
 export * from './ftsIndex.js';

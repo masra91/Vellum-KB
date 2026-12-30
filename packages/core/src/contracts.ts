@@ -449,6 +449,46 @@ export interface ClaimWorkInput {
   why?: string;
 }
 
+/** An existing entity, handed to a worker so it can reuse the ID instead of creating a duplicate. */
+export interface WorkerEntity {
+  id: string;
+  name: string;
+  kind: string;
+  aliases: string[];
+  summary: string;
+  /** Set when the summary or alias list was shortened to fit. Do not write a shortened value back. */
+  shortened?: true;
+}
+
+export interface WorkerClaim {
+  id: string;
+  statement: string;
+  status: ClaimStatus;
+  confidence: number;
+  reviewState: ClaimRecord['reviewState'];
+  /** `fencedQuote` holds the verbatim quote inside untrusted-source delimiters. */
+  quotes: Array<{ sourceId: string; fencedQuote: string }>;
+}
+
+export interface WorkerInputEntity extends WorkerEntity {
+  claims: WorkerClaim[];
+}
+
+/** A review the owner has decided, relevant to the claimed job. */
+export interface AnsweredQuestion {
+  reviewId: string;
+  kind: ReviewRecord['kind'];
+  question: string;
+  detail: string;
+  chosenOptionId: string;
+  chosenOptionLabel: string;
+  resolutionNote?: string;
+  resolvedAt: string;
+  resolvedBy: PrincipalId;
+  /** Set when the question, detail or note was shortened to fit. */
+  shortened?: true;
+}
+
 export interface ClaimWorkResult {
   workItem: WorkItem;
   instructions: string;
@@ -457,6 +497,15 @@ export interface ClaimWorkResult {
     title: string;
     fencedContent: string;
   }>;
+  /** Entities named in `workItem.inputRefs`, with their active claims. */
+  entities: WorkerInputEntity[];
+  /** Other existing entities whose name or alias appears in the source text. */
+  matchedEntities: WorkerEntity[];
+  answeredQuestions: AnsweredQuestion[];
+  /** True when anything above was left out or shortened to stay within the size limit. */
+  contextTruncated: boolean;
+  /** Number of relevant records left out entirely. */
+  omitted: { entities: number; claims: number; reviews: number };
 }
 
 export interface HeartbeatWorkInput {

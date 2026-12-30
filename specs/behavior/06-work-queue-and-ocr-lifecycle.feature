@@ -53,6 +53,18 @@ Feature: Work queue and OCR lifecycle
       | memory  |
       | Azure   |
 
+  Scenario Outline: A follow-up task carries the owner's answer
+    Given a private library backed by <storage>
+    And a worker has claimed a task with a source
+    When the worker asks the owner a question and queues a follow-up check
+    And the owner answers the question
+    Then the follow-up check includes the question and the owner's answer
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
   Scenario Outline: A worker renews a lease and another worker recovers it after expiry
     Given a private library backed by <storage>
     And the owner queues a task
