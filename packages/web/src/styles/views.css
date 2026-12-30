@@ -673,7 +673,7 @@ button.vellum-card, .palette-item { width: 100%; }
 .connection-card__id { padding: 9px 12px; border: var(--hairline); border-radius: 8px; gap: 8px; }
 .connection-card__id code, .connection-grants__row code { display: block; }
 .connection-card__id code { user-select: all; }
-.connection-card__dates { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; }
+.connection-card__dates { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 110px), 1fr)); gap: 8px; margin: 0; }
 .connection-card__dates dt { color: var(--ink-2); font-size: 0.76rem; }
 .connection-card__dates dd { margin: 0; font-size: 0.85rem; }
 .connection-grants { min-width: 0; margin: 0; padding: 0; border: 0; }

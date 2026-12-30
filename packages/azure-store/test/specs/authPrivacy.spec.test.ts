@@ -1,10 +1,11 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { afterEach, beforeAll, expect, vi } from 'vitest';
-import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { decodeJwt, exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { type AuditEntry, type ConnectionScope, type McpConnectionRecord, type PrincipalContext, type SpacePermission, type SearchResponse,
   type SpaceRecord, type SpaceStore } from '@vellum/core';
 import { bindFeature } from '../../../../specs/behavior/gherkin.js';
 import type { StartedVellumServer } from '../../../mcp-server/src/index.js';
+import { connectionStore } from '../../src/auth/connectionStore.js';
 import { AzureSpaceStore, createAzureAuthResolver, mintBearerToken, principalIdFor, providers,
   revokeBearerToken, sessionCookie } from '../../src/index.js';
 import { privateSpace } from '../space.js';
@@ -37,6 +38,7 @@ const spacePath = (space: string) => '/api/spaces/' + space;
 const overview = (space: string) => spacePath(space) + '/overview';
 const fromBrowser = (cookie: string) => ({ cookie });
 type Client = { access_token: string; refresh_token: string; client_id: string; id: string };
+const retryKey = 'survey-1';
 const redirect_uri = 'https://claude.ai/api/mcp/auth_callback';
 type Bearer = Awaited<ReturnType<typeof mintBearerToken>>;
 const fromToken = (grant: Bearer) => ({ authorization: 'Bearer ' + grant.token });
@@ -54,7 +56,8 @@ function createWorld() {
   let server: StartedVellumServer | undefined;
   const signingKey = randomBytes(32).toString('base64url');
   type Review = {
-    client_id: string; code_verifier: string; page: string; approve(permissions: Record<string, string>): Promise<Response>;
+    client_id: string; code_verifier: string; page: string;
+    approve(permissions: Record<string, string>, existingConnectionId?: string): Promise<Response>;
   };
   async function reviewClient(): Promise<Review> {
     const registration = await world.request('/oauth/register', {
@@ -68,10 +71,10 @@ function createWorld() {
     });
     const page = await (await world.request(target, { headers: fromBrowser(world.cookie) })).text();
     const proof = /name="proof" value="([^"]+)"/.exec(page)![1]!;
-    const approve = (permissions: Record<string, string>) => world.request(target, {
+    const approve = (permissions: Record<string, string>, existingConnectionId = '') => world.request(target, {
       method: 'POST', headers: { cookie: world.cookie, origin },
       body: new URLSearchParams({
-        proof, approve: 'yes', ...Object.fromEntries(Object.entries(permissions).map(([id, tier]) => ['space_' + id, tier])),
+        proof, approve: 'yes', existingConnectionId, ...Object.fromEntries(Object.entries(permissions).map(([id, tier]) => ['space_' + id, tier])),
       }),
     });
     return { client_id, code_verifier, page, approve };
@@ -87,6 +90,9 @@ function createWorld() {
     secondSpace: randomUUID(),
     libraries: [spaceId],
     client: undefined as Client | undefined,
+    previous: undefined as Client | undefined,
+    agent: undefined as McpConnectionRecord | undefined,
+    added: undefined as { source: { id: string } } | undefined,
     review: undefined as Review | undefined,
     statuses: [] as number[],
     recorded: [] as AuditEntry['action'][],
@@ -158,17 +164,29 @@ function createWorld() {
     async listClients() {
       return (await (await world.manage()).json() as { connections: McpConnectionRecord[] }).connections;
     },
-    async connectClient(permissions: Record<string, SpacePermission>) {
+    async readAgent(id: string) {
+      return (await connectionStore(clients.tokens, store).get(owner, id.slice(1)))!;
+    },
+    async addWithRetryKey() {
+      const response = await world.callClient('kb_add_source', {
+        spaceId, title: 'Survey', content: 'Survey', why, idempotencyKey: retryKey,
+      });
+      expect(response.status).toBe(200);
+      const { result } = await response.json() as { result: { content: { text: string }[] } };
+      return JSON.parse(result.content[0]!.text) as { source: { id: string } };
+    },
+    async connectClient(permissions: Record<string, SpacePermission>, existing?: string) {
       const { client_id, code_verifier, approve } = world.review ?? await reviewClient();
-      const approved = await approve(permissions);
+      const approved = await approve(permissions, existing);
       expect(approved.status).toBe(303);
       const code = new URL(approved.headers.get('location')!).searchParams.get('code')!;
       const issued = await world.request('/oauth/token', {
         method: 'POST', body: new URLSearchParams({ grant_type: 'authorization_code', client_id, redirect_uri, code_verifier, code }),
       });
       expect(issued.status).toBe(200);
-      const [connection] = await world.listClients();
-      world.client = { ...await issued.json() as Client, client_id, id: '/' + connection!.connectionId };
+      const tokens = await issued.json() as Client;
+      const { cid } = decodeJwt(tokens.access_token) as { cid: string };
+      world.client = { ...tokens, client_id, id: '/' + cid.split('~')[0] };
     },
     callClient(name: string, args: object) {
       return world.request('/mcp', {
@@ -533,6 +551,57 @@ bindFeature<ReturnType<typeof createWorld>>(
       expect(w.recorded).toEqual(['auth.denied', 'auth.denied', 'auth.denied']);
     });
     bind('the client keeps the access the owner chose', async w => {
+      expect(await w.abilities(w.library.spaceId)).toEqual(['read', 'add']);
+    });
+    bind('the client adds a source with a retry key', async w => { w.added = await w.addWithRetryKey(); });
+    bind('the owner approves the client again as the same agent', async w => {
+      const { id } = w.client!;
+      w.agent = await w.readAgent(id);
+      w.previous = w.client;
+      await w.connectClient({}, id.slice(1));
+    });
+    bind('the agent keeps its connection ID, name and permissions', async w => {
+      const { connectionId, name, spacePermissions, createdAt } = w.agent!;
+      expect(w.client!.id).toBe(w.previous!.id);
+      expect(await w.readAgent(w.client!.id)).toMatchObject({ connectionId, name, spacePermissions, createdAt, status: 'active' });
+      expect(await w.abilities(w.library.spaceId)).toEqual(['read', 'add']);
+    });
+    bind('retrying the addition returns the original source instead of adding another', async w => {
+      const before = (await w.store.listSources(w.owner, w.library.spaceId)).sources.length;
+      expect(await w.addWithRetryKey()).toEqual({ ...w.added, idempotentReplay: true });
+      expect((await w.store.listSources(w.owner, w.library.spaceId)).sources).toHaveLength(before);
+    });
+    bind('the previous sign-in can neither call Vellum nor renew its access', async w => {
+      const current = w.client;
+      w.client = w.previous;
+      await expectAuthentication(await w.callClient('kb_search', { spaceId: w.library.spaceId, query: 'survey' }), mcpChallenge);
+      const { client_id, refresh_token } = w.previous!;
+      const renewal = await w.request('/oauth/token', {
+        method: 'POST', body: new URLSearchParams({ grant_type: 'refresh_token', client_id, refresh_token }),
+      });
+      expect([renewal.status, await renewal.json()]).toEqual([400, expect.objectContaining({ error: 'invalid_grant' })]);
+      w.client = current;
+    });
+    bind('the owner approves a new client without choosing the revoked agent', async w => {
+      const revoked = w.client;
+      await w.connectClient({});
+      expect(w.client!.id).not.toBe(revoked!.id);
+      w.client = revoked;
+    });
+    bind('the revoked agent stays revoked', async w => {
+      expect(await w.readAgent(w.client!.id)).toMatchObject({ status: 'revoked' });
+    });
+    bind('another approved person tries to reconnect the owner\'s agent as their own', async w => {
+      const ownerCookie = w.cookie;
+      w.cookie = await w.browserSession('google');
+      const { page, approve } = await w.reviewClient();
+      expect(page).not.toContain(w.client!.id.slice(1));
+      w.response = await approve({}, w.client!.id.slice(1));
+      w.cookie = ownerCookie;
+    });
+    bind('the attempt is refused and the owner\'s agent keeps working', async w => {
+      expect([w.response!.status, w.response!.headers.get('location')]).toEqual([400, null]);
+      expect(await w.response!.json()).toMatchObject({ error: 'access_denied' });
       expect(await w.abilities(w.library.spaceId)).toEqual(['read', 'add']);
     });
     return createWorld;

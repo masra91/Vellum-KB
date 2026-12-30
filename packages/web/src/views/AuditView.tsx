@@ -19,6 +19,7 @@ const KNOWN_AUDIT_ACTIONS: readonly AuditAction[] = [
   'kb.source.add',
   'space.create',
   'connection.create',
+  'connection.reconnect',
   'connection.update_grants',
   'connection.revoke',
   'kb.source.upload_file',
