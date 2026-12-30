@@ -654,9 +654,13 @@ test('consent page is styled only by its hashed stylesheet and keeps the guarded
   expect(html).toContain('>' + claudeRedirect + '</code>');
   expect(html).toContain('<code>space</code>');
   expect(html).toContain('stays active while used and expires after 30 days without use');
-  expect(html).toMatch(/<select id="space-0" name="space_space"><option value="none" selected>None<\/option><option value="read">Read<\/option><option value="write">Write<\/option><option value="admin">Admin<\/option><\/select>/);
+  const select = /<select id="space-0" name="space_space">([\s\S]*?)<\/select>/.exec(html)?.[1];
+  expect([...select!.matchAll(/<option value="([^"]+)"(?: selected)?>([^<]+)<\/option>/g)].map(match => match.slice(1))).toEqual([
+    ['none', 'No access'], ['read', 'Read only'], ['worker', 'Worker'],
+    ['companion', 'Companion'], ['worker+companion', 'Worker + Companion'],
+  ]);
   expect(html).toContain('name="connection_name" type="text" maxlength="80" value="Claude"');
-  expect(html).toMatch(/default to <strong>None<\/strong>/);
+  expect(html).toMatch(/default to <strong>No access<\/strong>/);
   expect(html).toMatch(/<button type="submit" name="approve" value="yes">Allow access<\/button>\s*<a href="\/">Cancel<\/a>/);
   const proof = /name="proof" value="([^"]+)"/.exec(html)![1]!;
   const submit = (headers: Record<string, string>, fields: Record<string, string>) => request(target, {
@@ -842,6 +846,17 @@ async function managed(context: TestContext, storage = 'Azure') {
     connection_name: name, ...Object.fromEntries(Object.entries(permissions).map(([id, tier]) => ['space_' + id, tier])),
   });
   const reconnect = (existingConnectionId: string) => approve({ existingConnectionId });
+  async function connectLegacy(spacePermissions: Record<string, SpacePermission>, name = 'Legacy agent') {
+    const connectionId = 'conn_' + randomUUID();
+    await clients.tokens.createEntity({
+      partitionKey: 'conn', rowKey: connectionId,
+      data: JSON.stringify({
+        connectionId, tenantId, principalId, kind: 'oauth', name, clientOrigin: 'https://claude.ai', clientLabel: 'Claude',
+        spacePermissions, status: 'active', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      }),
+    });
+    return reconnect(connectionId);
+  }
   async function approve(fields: Record<string, string>) {
     const { client_id, code_verifier, submit } = await consent();
     const approved = await submit(fields);
@@ -885,7 +900,7 @@ async function managed(context: TestContext, storage = 'Azure') {
   const write = (access: string, spaceId: string) =>
     call(access, 'kb_add_source', { spaceId, title: 'Survey', content: randomUUID(), why: 'Test write access' });
   const audits = (action: string) => appendAudit.mock.calls.map(([entry]) => entry).filter(entry => entry.action === action);
-  return { store, owner, tenantId, request, api, consent, token, list, connect, reconnect, agent, mcp, result, refresh, expectDead,
+  return { store, owner, tenantId, request, api, consent, token, list, connect, connectLegacy, reconnect, agent, mcp, result, refresh, expectDead,
     call, search, write, audits, browser };
 }
 const mcpChallenge = 'Bearer resource_metadata="' + origin + '/.well-known/oauth-protected-resource/mcp", scope="vellum"';
@@ -903,12 +918,12 @@ test('consent lists the owner spaces in order and records exactly the approved p
     connectionId: expect.stringMatching(/^conn_[\w-]{24}$/), tenantId: w.tenantId, principalId, kind: 'oauth', status: 'active',
     name: 'Research helper', clientOrigin: 'https://claude.ai', clientLabel: 'Claude',
   });
-  expect(record.spacePermissions).toEqual({ alpha: 'read', beta: 'write' });
+  expect(record.spacePermissions).toEqual({ alpha: 'read', beta: 'worker+companion' });
   expect(Date.parse(record.expiresAt!) - Date.parse(record.createdAt)).toBeGreaterThan(29.9 * 86400_000);
   expect(Date.parse(record.expiresAt!) - Date.parse(record.createdAt)).toBeLessThanOrEqual(30 * 86400_000 + 1000);
   expect(w.audits('connection.create')).toEqual([expect.objectContaining({
     spaceId: '_global', principalId, outcome: 'ok',
-    serverSeen: expect.objectContaining({ targetConnectionId: record.connectionId, spacePermissions: { alpha: 'read', beta: 'write' } }),
+    serverSeen: expect.objectContaining({ targetConnectionId: record.connectionId, spacePermissions: { alpha: 'read', beta: 'worker+companion' } }),
   })]);
 });
 
@@ -941,7 +956,7 @@ test('an empty selection connects with no access and falls back to the client la
 
 test('permissions isolate spaces, and a space created later stays closed', async (context) => {
   const w = await managed(context);
-  const { access_token } = await w.connect({ alpha: 'read', beta: 'write', gamma: 'admin' });
+  const { access_token } = await w.connectLegacy({ alpha: 'read', beta: 'write', gamma: 'admin', delta: 'none' });
   await w.store.upsertSpace(privateSpace(w.owner, 'epsilon', 'Epsilon'));
   const audit = (spaceId: string) => w.call(access_token, 'audit_query', { spaceId });
   const seen: Record<string, string[]> = {};
@@ -955,6 +970,24 @@ test('permissions isolate spaces, and a space created later stays closed', async
     epsilon: ['FORBIDDEN_SPACE', 'FORBIDDEN_SPACE', 'FORBIDDEN_SPACE'],
   });
   expect(w.audits('auth.denied').map(entry => entry.serverSeen.reason)).toEqual(expect.arrayContaining(['space_not_allowed', 'missing_scope']));
+});
+
+test('stored permissions migrate and legacy admin can be kept or downgraded once', async context => {
+  const w = await managed(context);
+  const { submit } = await w.consent();
+  await expectOAuthError(await submit({ space_alpha: 'admin' }), 'access_denied');
+  const { connection, access_token } = await w.connectLegacy({ alpha: 'admin', beta: 'write', gamma: 'read', delta: 'none' });
+  const grants = { alpha: 'admin', beta: 'worker+companion', gamma: 'read' };
+  expect(connection.spacePermissions).toEqual(grants);
+  expect((await w.consent()).html).toContain('Alpha: Admin (legacy)');
+  const patch = (spacePermissions: Record<string, string>) =>
+    w.api('/' + connection.connectionId, 'PATCH', { spacePermissions });
+  expect((await patch(grants)).status).toBe(200);
+  expect(await w.call(access_token, 'audit_query', { spaceId: 'alpha' })).toBe('ok');
+  expect((await patch({ ...grants, alpha: 'companion' })).status).toBe(200);
+  expect(await w.call(access_token, 'audit_query', { spaceId: 'alpha' })).toBe('FORBIDDEN_SCOPE');
+  expect((await patch(grants)).status).toBe(400);
+  expect((await w.agent(connection.connectionId)).spacePermissions).toEqual({ ...grants, alpha: 'companion' });
 });
 
 test('the storage layer applies one space\'s permission even when another space grants admin', async () => {
@@ -1025,7 +1058,8 @@ test('an OAuth admin connection reads the audit trail over MCP and read or write
   const w = await managed(context);
   await w.store.addSource(w.owner, { spaceId: 'alpha', title: 'Survey', content: 'Survey', why: 'Owner reason' });
   for (const tier of ['admin', 'write', 'read']) {
-    const { access_token, connection: record } = await w.connect({ alpha: tier });
+    const { access_token, connection: record } = tier === 'admin'
+      ? await w.connectLegacy({ alpha: tier }) : await w.connect({ alpha: tier });
     // Connections saved before labels were removed still carry a ceiling.
     const row = await clients.tokens.getEntity<{ data: string }>('conn', record.connectionId);
     await clients.tokens.updateEntity({
@@ -1083,7 +1117,7 @@ test('changing permissions applies to the very next call with the same access to
   expect(updates).toHaveLength(2);
   expect(updates[0]).toMatchObject({
     spaceId: '_global', why: 'Narrow access', connectionId: 'viewer-' + principalId,
-    serverSeen: { targetConnectionId: record.connectionId, previousSpacePermissions: { alpha: 'write', beta: 'read' } },
+    serverSeen: { targetConnectionId: record.connectionId, previousSpacePermissions: { alpha: 'worker+companion', beta: 'read' } },
   });
   for (const body of [
     {}, { spacePermissions: { alpha: 'owner' } }, { spacePermissions: { missing: 'read' } }, { spacePermissions: { '*': 'admin' } },
@@ -1288,16 +1322,16 @@ test('a revocation wins over a permission change that read the older record', as
     return write(...args);
   });
   try {
-    await expect(connections().update(owner, { connectionId: id, spacePermissions: { space: 'admin' } })).rejects.toMatchObject({ status: 409 });
+    await expect(connections().update(owner, { connectionId: id, spacePermissions: { space: 'companion' } })).rejects.toMatchObject({ status: 409 });
   } finally {
     update.mockRestore();
   }
-  expect(await connections().get(owner, id)).toMatchObject({ status: 'revoked', spacePermissions: { space: 'write' } });
+  expect(await connections().get(owner, id)).toMatchObject({ status: 'revoked', spacePermissions: { space: 'worker+companion' } });
 });
 
 test('connection management needs the owner browser session with its CSRF proof', async (context) => {
   const w = await managed(context);
-  const { access_token, connection: record } = await w.connect({ alpha: 'admin' });
+  const { access_token, connection: record } = await w.connectLegacy({ alpha: 'admin' });
   const { token } = await mintBearerToken(clients.tokens, {
     tenantId: w.tenantId, principalId, connectionId: 'pat', label: 'Token', allowedSpaces: [], scopes: [],
     spacePermissions: { alpha: 'admin' }, dailyItemQuota: 5, enabled: true, trustedDirectAdd: false,
@@ -1335,8 +1369,17 @@ test('bearer tokens may carry per-space permissions without changing existing to
   };
   const { token, record } = await mintBearerToken(clients.tokens, { ...grant, spacePermissions: { alpha: 'read', beta: 'write', gamma: 'none' } });
   expect(await verifyBearerToken(clients.tokens, token, allowed)).toMatchObject({
-    allowedSpaces: ['alpha', 'beta'], spacePermissions: { alpha: 'read', beta: 'write' },
-    scopes: ['read', 'read_sources', 'queue_read', 'add_source', 'suggest', 'queue_work'],
+    allowedSpaces: ['alpha', 'beta'], spacePermissions: { alpha: 'read', beta: 'worker+companion' },
+    scopes: ['read', 'read_sources', 'queue_read', 'queue_work', 'add_source', 'suggest', 'review_answer'],
+  });
+  await clients.tokens.updateEntity({
+    partitionKey: 'pat', rowKey: record.tokenHash, data: JSON.stringify({
+      ...record, spacePermissions: { alpha: 'read', beta: 'write', gamma: 'none', delta: 'admin' },
+    }),
+  }, 'Replace');
+  expect(await verifyBearerToken(clients.tokens, token, allowed)).toMatchObject({
+    allowedSpaces: ['alpha', 'beta', 'delta'], spacePermissions: { alpha: 'read', beta: 'worker+companion', delta: 'admin' },
+    scopes: expect.arrayContaining(['review_answer', 'review_decide']),
   });
   await clients.tokens.updateEntity({
     partitionKey: 'pat', rowKey: record.tokenHash, data: JSON.stringify({ ...record, spacePermissions: { alpha: 'root' } }),
@@ -1357,7 +1400,7 @@ test.each(['memory', 'Azure'])('a reconnected agent keeps its id, history and id
   const { source: seed } = await w.store.addSource(w.owner, {
     spaceId: 'alpha', title: 'Seed', content: 'The harbor survey took 12 days.', why: 'Seed', autoEnqueueExtract: false,
   });
-  const first = await w.connect({ alpha: 'admin' }, 'Research helper');
+  const first = await w.connect({ alpha: 'worker+companion' }, 'Research helper');
   const id = first.connection.connectionId;
   const addArgs = { spaceId: 'alpha', title: 'Field note', content: 'Field note', why: 'Record', idempotencyKey: 'add-1' };
   const enqueueArgs = { spaceId: 'alpha', type: 'verify_claims', inputRefs: [seed.id], why: 'Extract', idempotencyKey: 'enqueue-1' };
@@ -1380,7 +1423,7 @@ test.each(['memory', 'Azure'])('a reconnected agent keeps its id, history and id
 
   const second = await w.reconnect(id);
   expect(second.connection).toMatchObject({
-    connectionId: id, name: 'Research helper', spacePermissions: { alpha: 'admin' }, permissionSources: { alpha: 'owner' },
+    connectionId: id, name: 'Research helper', spacePermissions: { alpha: 'worker+companion' }, permissionSources: { alpha: 'owner' },
     createdAt: first.connection.createdAt, sessionGeneration: 2, reconnectedAt: expect.any(String), status: 'active',
   });
   const access = second.access_token;
@@ -1486,7 +1529,7 @@ test('only the owner choosing a revoked agent revives it, and earlier credential
   const { html } = await w.consent();
   expect(html).toMatch(new RegExp(`value="${id}"><span><strong>Helper</strong> <span class="status">Revoked</span>`));
   const second = await w.reconnect(id);
-  expect(second.connection).toMatchObject({ connectionId: id, status: 'active', name: 'Helper', spacePermissions: { alpha: 'write' } });
+  expect(second.connection).toMatchObject({ connectionId: id, status: 'active', name: 'Helper', spacePermissions: { alpha: 'worker+companion' } });
   expect(second.connection).not.toHaveProperty('revokedAt');
   expect(await w.write(second.access_token, 'alpha')).toBe('ok');
   await w.expectDead(first);
@@ -1529,7 +1572,7 @@ test('consent refuses to reconnect agents that are foreign, tampered with, chang
   }
 
   // Permissions widened after the page was shown.
-  await w.api('/' + id, 'PATCH', { spacePermissions: { alpha: 'admin' } });
+  expect((await w.api('/' + id, 'PATCH', { spacePermissions: { alpha: 'worker+companion' } })).status).toBe(200);
   await expectOAuthError(await submit({ existingConnectionId: id }), 'access_denied');
   const current = await w.consent();
   expect((await current.submit({ existingConnectionId: id })).status).toBe(303);
@@ -1584,9 +1627,9 @@ test('the agent chooser offers a new agent first, escapes records and caps long 
   expect(body).toMatch(/name="existingConnectionId" value="" checked><span><strong>Create a new agent</);
   expect(body.match(/ checked>/g)).toHaveLength(1);
   expect(body).toContain('Expired <time datetime="2020-01-02T00:00:00.000Z">2020-01-02</time>');
-  expect(body).toContain('Permissions: None');
+  expect(body).toContain('Permissions: No access');
   expect(body).toContain('2 older agents are not shown.');
   const { html } = await w.consent();
-  expect(html).toContain('Permissions: Alpha: Read, Beta: Write');
+  expect(html).toContain('Permissions: Alpha: Read only, Beta: Worker + Companion');
   expect(html).toContain('<span class="status active">Active</span>');
 });

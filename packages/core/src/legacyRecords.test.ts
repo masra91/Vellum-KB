@@ -92,6 +92,9 @@ it('opens, searches and commits to a space holding records with retired labels a
 it('drops retired fields only from the record and its members, never from caller payloads', () => {
   const payload = { sensitivity: 'high', maxSensitivity: 3, confidence: 0.4 };
   expect(withoutLegacyLabels({ id: 'a', payload, sensitivityCeiling: 'internal', confidence: 0.9, extractionConfidence: 0.9 })).toEqual({ id: 'a', payload });
+  const version = { version: 1, method: 'agent_ocr' };
+  expect(withoutLegacyLabels({ id: 'a', textVersions: [{ ...version, confidence: 0.9 }] }))
+    .toEqual({ id: 'a', textVersions: [version] });
   expect(withoutLegacyLabels(legacySpace).members).toEqual([
     { principalId: p.principalId, role: 'owner', addedAt: at, addedBy: p.principalId },
   ]);

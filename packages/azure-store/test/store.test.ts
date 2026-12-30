@@ -648,15 +648,21 @@ test('queue polls load only eligible inputs and batch distinct references', asyn
     await expect(store.enqueueWork(p, { ...job, inputRefs: ['unknown'] })).rejects.toThrow('Missing entity');
     const { workItem } = await store.enqueueWork(p, job);
     expect(await store.claimWork(p, { spaceId })).toMatchObject({ workItem: { id: workItem.id }, sources: [] });
-    expect(scan).toHaveBeenCalledTimes(4); // Each claim and enqueue scans work only.
-    for (const [options] of scan.mock.calls) {
-      expect(options?.queryOptions?.filter).toContain("RowKey ge 'work!'");
-      expect(options?.queryOptions?.filter).not.toMatch(/source!|entity!|claim!/);
+    // Each claim and enqueue scans work only. A leased job then reads its context once.
+    expect(scan).toHaveBeenCalledTimes(5);
+    const filters = scan.mock.calls.map(([options]) => options?.queryOptions?.filter);
+    const context = filters.pop();
+    for (const filter of filters) {
+      expect(filter).toContain("RowKey ge 'work!'");
+      expect(filter).not.toMatch(/source!|entity!|claim!|review!/);
     }
+    expect(context).toContain("RowKey ge 'claim!'");
+    expect(context).toContain("RowKey ge 'review!'");
+    expect(context).not.toMatch(/source!|entity!|work!/);
 
     await store.enqueueWork(p, { ...job, inputRefs: [source.id, 'fruit'] });
     expect(await store.claimWork(p, { spaceId })).toMatchObject({ sources: [{ id: source.id }] });
-    expect(scan).toHaveBeenCalledTimes(8); // One input range and one work scan each for enqueue and claim.
+    expect(scan).toHaveBeenCalledTimes(10); // As before, plus one input range each for enqueue and claim, and context.
   } finally {
     point.mockRestore();
     scan.mockRestore();

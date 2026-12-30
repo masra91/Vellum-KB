@@ -70,7 +70,8 @@ async function seed(store: InMemorySpaceStore, corpus: EvalCorpus) {
       headSequence: 0, indexSequence: 0, createdAt, updatedAt: createdAt,
       members: [
         { ...member, principalId: 'owner', role: 'owner' },
-        { ...member, principalId: 'worker', role: 'worker' },
+        // The deterministic evaluator inspects the audit log using its narrowly scoped token.
+        { ...member, principalId: evaluator.principalId, role: p === owners.main ? 'owner' : 'worker' },
       ],
     });
   }
@@ -94,6 +95,9 @@ async function seed(store: InMemorySpaceStore, corpus: EvalCorpus) {
       const input = {
         spaceId: p.allowedSpaces[0]!, why: 'Plant reproducible recall fixture',
         title: doc.title, kind: doc.kind,
+        // Stores require provenance for articles and clips added by token principals.
+        ...((doc.kind === 'article' || doc.kind === 'clip') &&
+          { url: 'https://fixtures.example/' + encodeURIComponent(doc.id), capturedAt: createdAt }),
       };
       const scan = doc.file?.startsWith('scan');
       const { source } = doc.file

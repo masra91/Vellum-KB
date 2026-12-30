@@ -12,7 +12,7 @@ import type {
   EntityLookup, EvidenceBundle, LinkRecord, McpConnectionRecord, PrincipalContext, QueueStats, ReviewRecord, SearchResponse,
   SpacePermission, WorkItem,
 } from '@vellum/core';
-import { MCP_TOOL_PERMISSIONS, SPACE_PERMISSIONS, allowedSpacesFromPermissions, unionScopesFromPermissions } from '@vellum/core';
+import { MCP_TOOL_PERMISSIONS, allowedSpacesFromPermissions, unionScopesFromPermissions } from '@vellum/core';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   ALL_CONNECTION_SCOPES,
@@ -1046,7 +1046,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
 
     it.each([
       ['space_none', 1, 'FORBIDDEN_SPACE'], ['space_new', 1, 'FORBIDDEN_SPACE'], ['space_read', 11, 'FORBIDDEN_SCOPE'],
-      ['space_write', 20, 'FORBIDDEN_SCOPE'], ['space_admin', 23, ''],
+      ['space_write', 21, 'FORBIDDEN_SCOPE'], ['space_admin', 23, ''],
     ] as const)('%s allows exactly %i of 23 tools', async (spaceId, count, code) => {
       const tier = spaceId === 'space_new' ? 'none' : TIERS[spaceId];
       const appendAudit = vi.spyOn(rbacStore, 'appendAudit');
@@ -1055,8 +1055,9 @@ describe('@vellum/mcp-server live HTTP integration', () => {
         for (const name of VELLUM_MCP_TOOL_NAMES) {
           actual[name] = await outcome(name, spaceId);
           // kb_start names no space, so every connection may call it.
-          const permitted = name === 'kb_start' || (tier !== 'none' &&
-            SPACE_PERMISSIONS.indexOf(tier) >= SPACE_PERMISSIONS.indexOf(MCP_TOOL_PERMISSIONS[name]));
+          const capability = MCP_TOOL_PERMISSIONS[name];
+          const permitted = capability === 'any' || tier === 'admin' || (tier !== 'none' && capability === 'read') ||
+            (tier === 'write' && (capability === 'worker' || capability === 'companion'));
           expected[name] = permitted ? 'allowed' : code;
         }
         expect(actual).toEqual(expected);
@@ -1107,7 +1108,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
         appendAudit.mockClear();
         const patched = await send(OWNER_TOKEN, path, 'PATCH', { spacePermissions: { space_write: 'write' }, name: 'Helper' });
         expect([patched.status, await patched.json()]).toEqual([200, {
-          connection: expect.objectContaining({ name: 'Helper', spacePermissions: { space_write: 'write' } }),
+          connection: expect.objectContaining({ name: 'Helper', spacePermissions: { space_write: 'worker+companion' } }),
         }]);
         expect((await send(OWNER_TOKEN, path, 'PATCH', { spacePermissions: {} }, { Origin: 'https://other.example' })).status).toBe(403);
         expect((await send(OWNER_TOKEN, path, 'PATCH', { spacePermissions: {}, extra: 1 })).status).toBe(400);
@@ -1148,7 +1149,7 @@ describe('@vellum/mcp-server live HTTP integration', () => {
         expect(stream.headers.get('content-type')).toContain('text/event-stream');
         expect(stream.headers.has('mcp-session-id')).toBe(false);
         const data = (await stream.text()).split('\n').find(line => line.startsWith('data:'));
-        expect(JSON.parse(data!.slice(5)).result.tools).toHaveLength(23);
+        expect(JSON.parse(data!.slice(5)).result.tools.map((tool: { name: string }) => tool.name)).toEqual(['kb_start']);
       } finally {
         await devServer.close();
       }

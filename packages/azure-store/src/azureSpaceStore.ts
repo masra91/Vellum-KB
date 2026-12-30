@@ -1,8 +1,9 @@
 import {
   ConnectionError, connectionReason, isGlobalAudit, normalizeSpacePermissions, principalForSpace, requireConnectionManager,
   newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError,
-  changesPage, cursorScope, entityCandidates, evidenceContext, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming,
+  changesPage, checkedWebMetadata, cursorScope, entityCandidates, evidenceContext, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming, sourceWebFields,
   citationResult, entityConnections, graphView, hasScope as can, proposedDirective, uploadedSource, withoutLegacyLabels,
+  withoutTextHistory, withUploadedText,
 } from '@vellum/core';
 import type {
   SpaceStore,
@@ -320,6 +321,7 @@ export class AzureSpaceStore implements SpaceStore {
           if (ref) await t.loadSource(ref);
         const source: SourceRecord = {
           ...sourceTiming(x, ref => t.visibleSource(ref)),
+          ...checkedWebMetadata(p, x.kind ?? 'note', x),
           tenantId: p.tenantId,
           spaceId: x.spaceId,
           id: i,
@@ -365,12 +367,12 @@ export class AzureSpaceStore implements SpaceStore {
           const i = id(),
             base = t.prefix + 'sources/' + i + '/';
           text = extracted.text;
-          const source = compactPages(uploadedSource(p, x, file, extracted, {
+          const source = compactPages(withUploadedText(uploadedSource(p, x, file, extracted, {
             tenantId: t.tenantId, spaceId: t.spaceId, id: i, createdAt: t.now,
             title: x.title?.trim() || filename, authoredByAgent: x.authoredByAgent ?? p.authMethod === 'api_token',
             blobRef: base + 'original', textBlobRef: extracted.status === 'ready' ? base + 'text.txt' : undefined,
             preview: text.slice(0, 400),
-          }), text);
+          }), text, digest(text)), text);
           t.bump();
           t.put('source', i, source, source.textBlobRef ? { textHash: digest(text) } : undefined);
           const item = submitSource(t, source, x.why, x.autoEnqueue);
@@ -440,9 +442,11 @@ export class AzureSpaceStore implements SpaceStore {
     return this.run(p, s, 'kb.source.read_passage', reason, 'read_sources', [], async t => {
       const source = await t.readSource(i);
       if (!source) return null;
-      const { start, length, ...passage } = sourcePassage(await t.raw(source), i, q);
-      t.seen = { start, length };
-      return { sourceId: i, title: source.title, ...passage };
+      const text = await t.citedText(source, { ...q, sourceId: i });
+      if (text === undefined) return null;
+      const { start, length, ...passage } = sourcePassage(text, i, q);
+      t.seen = { start, length, ...(q.textVersion !== undefined && { textVersion: q.textVersion }) };
+      return { sourceId: i, title: source.title, ...sourceWebFields(source), ...passage };
     });
   }
   search(p: Principal, s: string, q: string, o: SearchOptions = {}) {
@@ -465,10 +469,11 @@ export class AzureSpaceStore implements SpaceStore {
           const { sourceId, quote } = citation;
           t.require('source', sourceId);
           const source = t.get('source', sourceId)!;
+          // Claims without a version were saved when their source had only one.
           const fencedContext = canReadSources
-            ? evidenceContext(await t.raw(source), sourceId, quote, citation.startOffset, citation.endOffset)
+            ? evidenceContext(await t.textAt(source, citation.textVersion ?? 1) ?? '', sourceId, quote, citation.startOffset, citation.endOffset)
             : fenceUntrustedSource(quote, sourceId);
-          quotes.push({ ...citation, sourceTitle: source.title, fencedContext });
+          quotes.push({ ...citation, sourceTitle: source.title, ...sourceWebFields(source), fencedContext });
         }
         claims.push({
           claim,
@@ -526,7 +531,7 @@ export class AzureSpaceStore implements SpaceStore {
       if (!canAudit(t, p)) kinds.delete('audit');
       await t.load(...kinds);
       return changesPage(cursorScope(p, s, t.head.headSequence), since, opts, {
-        sources: t.all('source'), entities: t.all('entity'), claims: t.all('claim'), auditEntries: t.all('audit'),
+        sources: t.all('source').map(withoutTextHistory), entities: t.all('entity'), claims: t.all('claim'), auditEntries: t.all('audit'),
       }, can(p, 'read_sources'));
     });
   }
@@ -547,7 +552,8 @@ export class AzureSpaceStore implements SpaceStore {
       for (const citation of refs) {
         const src = t.get('source', citation.sourceId);
         const accepted = src?.status === 'accepted' && citation.quote.trim();
-        results.push(citationResult(citation, !!src, accepted ? await t.raw(src) : undefined,
+        const claim = citation.claimId === undefined ? undefined : t.get('claim', citation.claimId);
+        results.push(citationResult(citation, !!src, accepted ? await t.citedText(src, citation, claim) : undefined,
           citation.claimId === undefined ? undefined : t.visible('claim', citation.claimId),
           citation.entityId === undefined ? undefined : t.visible('entity', citation.entityId)));
       }
@@ -588,14 +594,15 @@ export class AzureSpaceStore implements SpaceStore {
     );
   }
   resolveReview(p: Principal, x: ResolveReviewInput) {
+    const scope = can(principalForSpace(p, x.spaceId), 'review_answer') ? 'review_answer' : 'review_decide';
     return this.run(
       p,
       x.spaceId,
       'review.resolve',
       x.why,
-      'review_decide',
+      scope,
       ['review', 'source', 'directive', 'claim', 'work'],
-      async (t) => resolveOpenReview(t, p, x, reviewHandlers),
+      async (t, scoped) => resolveOpenReview(t, scoped, x, reviewHandlers),
     );
   }
   enqueueWork(p: Principal, x: EnqueueWorkInput) {

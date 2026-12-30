@@ -2,8 +2,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { TableTransaction, type TableClient } from '@azure/data-tables';
 import {
-  currentAuditOutcome, newUlid, payloadSha256 as hashInput, sanitizeWorkItem, sourceSummary,
-  withoutLegacyLabels,
+  citedTextVersions, currentAuditOutcome, currentTextVersion, newUlid, pageAnchors, payloadSha256 as hashInput,
+  sanitizeWorkItem, sourceSummary, textHistory, textVersionFile, verifyQuoteInSource, withoutLegacyLabels,
+  withoutTextHistory,
 } from '@vellum/core';
 import type { ContainerClient } from '@azure/storage-blob';
 import type {
@@ -16,6 +17,7 @@ import type {
   PrincipalContext,
   ReviewRecord,
   SourceRecord,
+  SourceTextVersion,
   SpaceRecord,
   WorkItem,
 } from '@vellum/core/contracts';
@@ -87,19 +89,33 @@ export async function immutable(
 type StoredSource = SourceRecord & {
   pageRanges?: [page: number, start: number, end: number, section?: string][];
 };
+const sourceBudget = 28000;
 export function compactPages(source: SourceRecord, text: string): StoredSource {
-  if (!source.pages) return source;
-  let end = 0, characters = 0;
-  const pageRanges: NonNullable<StoredSource['pageRanges']> = [];
-  for (const { page, text: part, section } of source.pages) {
-    const start = text.indexOf(part, end);
-    check(start >= 0, 'Page text does not match extracted text');
-    end = start + part.length;
-    characters += part.length;
-    pageRanges.push(section === undefined ? [page, start, end] : [page, start, end, section]);
+  const anchors = pageAnchors(source.pages, text);
+  if (!anchors) return compactHistory(source);
+  const characters = anchors.reduce((sum, { startOffset, endOffset }) => sum + endOffset - startOffset, 0);
+  if (characters < 24000 && JSON.stringify(source.pages).length < 24000) {
+    const compact = compactHistory(source);
+    if (JSON.stringify(compact).length <= sourceBudget) return compact;
   }
-  if (characters < 24000 && JSON.stringify(source.pages).length < 24000) return source;
-  return { ...source, pages: undefined, pageRanges };
+  const pageRanges: NonNullable<StoredSource['pageRanges']> = anchors.map(({ page, startOffset, endOffset, section }) =>
+    section === undefined ? [page, startOffset, endOffset] : [page, startOffset, endOffset, section]);
+  return compactHistory({ ...source, pages: undefined, pageRanges });
+}
+// The history shares the row (and an upload's receipt) with the current text's
+// anchors. When space runs out, drop older versions' anchors first. They are only a
+// convenience: the original or the job's saved result can supply them again.
+function compactHistory(source: StoredSource): StoredSource {
+  const textVersions = source.textVersions?.slice();
+  if (!textVersions) return source;
+  let size = JSON.stringify(source).length;
+  for (const [i, { pages, ...version }] of textVersions.entries()) {
+    if (size <= sourceBudget) break;
+    if (!pages) continue;
+    size -= JSON.stringify(pages).length;
+    textVersions[i] = version;
+  }
+  return { ...source, textVersions };
 }
 type Records = {
   source: StoredSource;
@@ -162,7 +178,7 @@ export class Tx {
   private readonly decoded = new WeakMap<Stored, Records[Kind]>();
   // Only verified immutable content, per transaction and source object. A replacement
   // row decodes to a different object. Snapshot builds still stream via indexContent.
-  private readonly texts = new WeakMap<SourceRecord, string>();
+  private readonly texts = new WeakMap<SourceRecord, Map<number, string>>();
   readonly pk: string;
   readonly prefix: string;
   readonly auditId = newUlid();
@@ -285,7 +301,8 @@ export class Tx {
       rowKey,
       data,
       sequence: this.head.headSequence,
-      ...(k === 'source' && old?.textHash ? { textHash: old.textHash, textStage: old.textStage } : text),
+      // The hash and stage describe the current text. Other source updates keep them.
+      ...(text ?? (k === 'source' && old?.textHash ? { textHash: old.textHash, textStage: old.textStage } : undefined)),
     };
     if (old) {
       check(k !== 'audit' && k !== 'receipt', 'Append-only row');
@@ -293,13 +310,37 @@ export class Tx {
     } else this.tx.createEntity(row);
     this.rows.set(rowKey, { ...row, etag: old?.etag ?? '' });
   }
-  async raw(s: SourceRecord) {
+  async raw(s: SourceRecord, version = currentTextVersion(s) ?? 0) {
     this.require('source', s.id);
-    const cached = this.texts.get(s);
+    let texts = this.texts.get(s);
+    if (!texts) this.texts.set(s, texts = new Map());
+    const cached = texts.get(version);
     if (cached !== undefined) return cached;
-    const text = await this.indexContent(s);
-    this.texts.set(s, text);
+    const text = await this.indexContent(s, version);
+    texts.set(version, text);
     return text;
+  }
+  /** Defaults to the current text. Undefined when the source has no such version. */
+  async textAt(s: SourceRecord, version?: number) {
+    if (version === undefined || version === currentTextVersion(s)) return this.raw(s);
+    if (this.textVersions(s).some(v => v.version === version)) return this.raw(s, version);
+  }
+  /** The first cited version that holds the quote, or else the first one. */
+  async citedText(
+    s: SourceRecord, citation: { sourceId: string; quote?: string; textVersion?: number }, claim?: ClaimRecord,
+  ) {
+    const [first, ...others] = citedTextVersions(s, citation, claim);
+    const text = await this.textAt(s, first);
+    const holdsQuote = (t?: string) => t !== undefined && verifyQuoteInSource(t, citation.quote!).matched;
+    if (!others.length || holdsQuote(text)) return text;
+    for (const version of others) {
+      const earlier = await this.textAt(s, version);
+      if (holdsQuote(earlier)) return earlier;
+    }
+    return text;
+  }
+  textVersions(s: SourceRecord) {
+    return textHistory(s, this.row('source', s.id)?.textHash ?? '');
   }
   async withPages(s: StoredSource, raw?: string): Promise<SourceRecord> {
     if (!s.pageRanges) return s;
@@ -315,7 +356,7 @@ export class Tx {
     };
   }
   async sourceViews(rows: StoredSource[], readSources: boolean) {
-    if (!readSources) return rows.map(row => sourceSummary(row));
+    if (!readSources) return rows.map(row => sourceSummary(withoutTextHistory(row)));
     const sources: SourceRecord[] = [];
     for (const row of rows) sources.push(row.pageRanges ? await this.withPages(row) : row);
     return sources;
@@ -331,40 +372,51 @@ export class Tx {
     check(digest(data) === s.contentHash, 'Source integrity failure');
     return data;
   }
-  async indexContent(s: SourceRecord) {
+  async indexContent(s: SourceRecord, version = currentTextVersion(s)) {
     const base = this.sourcePath(s);
     if (!s.originalBlobRef && (!s.textBlobRef || s.textBlobRef === base + 'raw.txt'))
       return (await this.original(s)).toString();
     // Never decode a binary original as a passage while OCR is pending.
     if (!s.textBlobRef && s.extractionStatus !== 'ready') return '';
-    check(s.textBlobRef === base + 'text.txt', 'Invalid text reference');
-    const row = this.row('source', s.id)!;
-    const blob = this.db.container.getBlobClient(s.textBlobRef);
+    const history = this.textVersions(s);
+    const saved = history.find(v => v.version === version);
+    check(saved?.blobRef === base + textVersionFile(saved?.version ?? 1), 'Invalid text reference');
+    const current = saved === history.at(-1);
+    check(!current || s.textBlobRef === saved.blobRef, 'Invalid text reference');
+    const { textStage } = this.row('source', s.id)!;
+    const blob = this.db.container.getBlobClient(saved.blobRef);
     let data: Buffer;
     try {
       data = await blob.downloadToBuffer();
     } catch (error) {
-      if (status(error) !== 404 || !row.textStage) throw error;
+      if (status(error) !== 404 || !current || !textStage) throw error;
       // Readers can repair a crash between the winning OCR EGT and publication.
-      data = await this.publishText(s, row.textStage);
+      data = await this.publishText(s, saved, textStage);
     }
-    check(digest(data) === row.textHash, 'Text integrity failure');
+    check(digest(data) === saved.sha256, 'Text integrity failure');
     return data.toString();
   }
-  async publishText(s: SourceRecord, staged: string, artifact?: Buffer) {
+  /** Only the current text can be repaired from staging, so finish that before a new version replaces it. */
+  async publishCurrentText(s: SourceRecord) {
+    const saved = this.textVersions(s).at(-1);
+    const textStage = this.row('source', s.id)?.textStage;
+    if (saved?.blobRef && textStage && !(await this.db.container.getBlobClient(saved.blobRef).exists()))
+      await this.publishText(s, saved, textStage);
+  }
+  async publishText(s: SourceRecord, saved: SourceTextVersion, staged: string, artifact?: Buffer) {
     const prefix = this.prefix + 'staging/';
     check(
       staged.startsWith(prefix) &&
         segment(staged.slice(prefix.length)) &&
-        s.textBlobRef === this.sourcePath(s) + 'text.txt',
+        saved.blobRef === this.sourcePath(s) + textVersionFile(saved.version),
       'Invalid staged text reference',
     );
     const bytes = artifact ?? (await this.db.container.getBlobClient(staged).downloadToBuffer());
     const result = JSON.parse(bytes.toString()).extractedText;
     check(result?.sourceId === s.id && typeof result.text === 'string', 'Invalid staged text');
     const data = Buffer.from(result.text);
-    check(digest(data) === this.row('source', s.id)?.textHash, 'Staged text integrity failure');
-    await immutable(this.db.container, s.textBlobRef, data, 'text/plain');
+    check(digest(data) === saved.sha256, 'Staged text integrity failure');
+    await immutable(this.db.container, saved.blobRef, data, 'text/plain');
     return data;
   }
   bump() {

@@ -1,5 +1,5 @@
 import {
-  committedClaim, committedEntity, isOpenWork, rejectEntityConflicts, validateCommitBaseline,
+  committedClaim, committedEntity, isOpenWork, pinnedQuote, rejectEntityConflicts, validateCommitBaseline,
 } from '@vellum/core';
 import type { CommitWorkInput, CommitWorkResult, WorkItem, WorkItemStatus } from '@vellum/core/contracts';
 import { check, digest, id, immutable, segment, Tx } from './storage.js';
@@ -15,14 +15,18 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   validateCommitBaseline(baseline, headSequence);
   const {
     entities = [],
-    claims = [],
     links = [],
     reviews = [],
     followUpWork = [],
     extractedText,
   } = input.result;
   check(w.type !== 'extract_text' || extractedText, 'Missing extracted text');
-  const updated = extractedText && extraction(tx, w, extractedText);
+  const updated = extractedText && await extraction(tx, w, extractedText);
+  if (updated) await tx.publishCurrentText(tx.get('source', updated.id)!);
+  const claims = (input.result.claims ?? []).map((c) => ({ ...c, quotes: c.quotes.map((quote) => {
+    const cited = quote.sourceId === updated?.id ? updated : tx.get('source', quote.sourceId);
+    return cited ? pinnedQuote(quote, cited) : quote;
+  }) }));
   const children = commitFollowUps(w, followUpWork, updated);
   // Reserve work, receipt, audit and head, plus source and extraction audit for OCR.
   // Children include the extraction queued automatically for transcribed text.
@@ -38,9 +42,11 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   }
   for (const c of claims) {
     check(c.statement.trim() && c.quotes.length, 'Missing statement or claim quote');
-    for (const { sourceId, quote, startOffset, endOffset } of c.quotes) {
+    for (const { sourceId, quote, startOffset, endOffset, textVersion } of c.quotes) {
       source(sourceId);
-      const raw = extractedText?.sourceId === sourceId ? extractedText.text : await tx.raw(tx.get('source', sourceId)!);
+      const raw = updated?.id === sourceId && textVersion === updated.extractionVersion
+        ? extractedText!.text : await tx.textAt(tx.get('source', sourceId)!, textVersion);
+      check(raw !== undefined, 'Invalid source text version');
       const offset = startOffset ?? (endOffset === undefined ? raw.indexOf(quote) : endOffset - quote.length);
       check(
         typeof quote === 'string' &&
@@ -188,11 +194,12 @@ export async function publish(tx: Tx, item: WorkItem) {
   };
   if (!staged || !resultArtifactRef || !artifactHash) return;
   const source = extractedSourceId ? tx.get('source', extractedSourceId) : undefined;
-  if (extractedSourceId)
-    check(
-      source?.textBlobRef && tx.row('source', source.id)?.textStage === staged,
-      'Missing extraction source',
-    );
+  // A newer version may have replaced this job's text since. Text saved before
+  // versions were recorded names no job, but its row still names the staged result.
+  const history = source ? tx.textVersions(source) : [];
+  const text = history.find((v) => v.workItemId === item.id) ??
+    (source && tx.row('source', source.id)?.textStage === staged ? history.at(-1) : undefined);
+  check(!extractedSourceId || text, 'Missing extraction source');
   const target = tx.db.container.getBlobClient(resultArtifactRef);
   const published = await target.exists();
   // Text is published first, so an existing result artifact also confirms
@@ -200,6 +207,6 @@ export async function publish(tx: Tx, item: WorkItem) {
   if (published) return;
   const data = await tx.db.container.getBlobClient(staged).downloadToBuffer();
   check(digest(data) === artifactHash, 'Staged artifact mismatch');
-  if (source) await tx.publishText(source, staged, data);
+  if (source && text) await tx.publishText(source, text, staged, data);
   await immutable(tx.db.container, resultArtifactRef, data);
 }
