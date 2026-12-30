@@ -8,8 +8,10 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type {
   AddDirectiveResult, AddSourceResult, AuditQueryResult, ChangesPage, ClaimWorkResult, CommitWorkResult,
-  EntityLookup, EvidenceBundle, LinkRecord, PrincipalContext, QueueStats, ReviewRecord, SearchResponse, WorkItem,
+  EntityLookup, EvidenceBundle, LinkRecord, McpConnectionRecord, PrincipalContext, QueueStats, ReviewRecord, SearchResponse,
+  SpacePermission, WorkItem,
 } from '@vellum/core';
+import { MCP_TOOL_PERMISSIONS, SPACE_PERMISSIONS, allowedSpacesFromPermissions, unionScopesFromPermissions } from '@vellum/core';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   ALL_CONNECTION_SCOPES,
@@ -876,6 +878,157 @@ describe('@vellum/mcp-server live HTTP integration', () => {
         expect(res.data.error).not.toContain('secretFn');
       } finally {
         search.mockRestore();
+      }
+    });
+  });
+
+  describe('Per-space connection permissions', () => {
+    const TIERS = { space_read: 'read', space_write: 'write', space_admin: 'admin', space_none: 'none' } as const;
+    // Shaped to pass input validation. IDs are missing on purpose: an authorized call reaches the store and finds nothing.
+    const why = 'Exercise the permission matrix';
+    const lease = { workItemId: 'missing', leaseToken: 'missing' };
+    const toolArgs: Record<VellumMcpToolName, Record<string, unknown>> = {
+      kb_search: { query: 'x' }, kb_evidence: { query: 'x' }, kb_get_entity: { entityIdOrName: 'x' },
+      kb_get_connections: { entityId: 'x' }, kb_get_source_passage: { sourceId: 'x', why },
+      kb_get_source_file_ref: { sourceId: 'x' }, kb_list_changes: { since: '2026-01-01T00:00:00Z' },
+      kb_check_citations: { citations: [{ sourceId: 'x', quote: 'x' }] }, kb_list_reviews: {}, queue_status: {},
+      kb_add_source: { title: 'x', content: 'x', why }, kb_request_upload: {},
+      kb_add_file_source: { filename: 'x.txt', mimeType: 'text/plain', contentBase64: 'eA==', why },
+      kb_add_directive: { kind: 'guidance', targetId: 'x', summary: 'x', why },
+      queue_enqueue: { type: 'custom', inputRefs: [], why }, queue_claim: {}, queue_heartbeat: lease,
+      queue_commit: { ...lease, idempotencyKey: 'x', why, result: {} }, queue_fail: { ...lease, error: 'x', retryable: true },
+      kb_resolve_review: { reviewId: 'x', optionId: 'x', why }, queue_requeue_dead_letter: { workItemId: 'x', why }, audit_query: {},
+    };
+    let rbacStore: StubSpaceStore;
+    let rbac: StartedVellumServer;
+    let agent: PrincipalContext;
+
+    beforeAll(async () => {
+      rbacStore = new StubSpaceStore([]);
+      const now = '2026-12-25T10:00:00.000Z';
+      for (const spaceId of [...Object.keys(TIERS), 'space_new']) {
+        await rbacStore.upsertSpace({
+          tenantId: TENANT_ID, spaceId, name: spaceId, ownerId: ownerPrincipal.principalId, visibility: 'private',
+          defaultSensitivity: 'internal', headSequence: 0, indexSequence: 0, createdAt: now, updatedAt: now,
+          members: [{ principalId: ownerPrincipal.principalId, role: 'owner', maxSensitivity: 'embargoed', addedAt: now, addedBy: 'x' }],
+        });
+      }
+      const spacePermissions: Record<string, SpacePermission> = TIERS;
+      agent = {
+        ...ownerPrincipal, connectionId: 'conn_agent', maxSensitivity: 'internal', trustedDirectAdd: false, spacePermissions,
+        allowedSpaces: allowedSpacesFromPermissions(spacePermissions), scopes: unionScopesFromPermissions(spacePermissions),
+      };
+      rbac = await startVellumServer({
+        store: rbacStore,
+        auth: createStaticBearerAuthResolver({
+          agent, [OWNER_TOKEN]: ownerPrincipal, [READER_TOKEN]: readerPrincipal, [PINNED_ADMIN_TOKEN]: { ...ownerPrincipal, allowedSpaces: ['space_admin'] },
+          // Even a wildcard grant must not outrank the map.
+          forged: { ...agent, allowedSpaces: ['*'] },
+        }),
+      });
+    });
+    afterAll(async () => {
+      await rbac.close();
+      rbacStore.close();
+    });
+
+    async function outcome(name: VellumMcpToolName, spaceId: string, token = 'agent') {
+      const res = await fetch(rbac.url + '/mcp', {
+        method: 'POST',
+        headers: { ...authHeaders(token), 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { spaceId, ...toolArgs[name] } } }),
+      });
+      const { result, error } = await res.json() as JsonRpcResponse<McpToolCallResult>;
+      expect(error).toBeUndefined();
+      const text = result!.content[0]!.text!;
+      // Input validation failures would make a denial look like success.
+      expect(text).not.toMatch(/Input validation|Invalid arguments/);
+      if (!result!.isError) return 'allowed';
+      const failure = JSON.parse(text) as ToolError;
+      if (failure.code !== 'TOOL_ERROR') return failure.code;
+      // The store applies its own check. An allowed tool must pass that one too.
+      expect(failure.error).not.toMatch(/denied|forbidden/i);
+      return 'allowed';
+    }
+
+    it('classifies every registered tool exactly once', () => {
+      expect(Object.keys(MCP_TOOL_PERMISSIONS).sort()).toEqual([...VELLUM_MCP_TOOL_NAMES].sort());
+    });
+
+    it.each([
+      ['space_none', 0, 'FORBIDDEN_SPACE'], ['space_new', 0, 'FORBIDDEN_SPACE'], ['space_read', 10, 'FORBIDDEN_SCOPE'],
+      ['space_write', 19, 'FORBIDDEN_SCOPE'], ['space_admin', 22, ''],
+    ] as const)('%s allows exactly %i of 22 tools', async (spaceId, count, code) => {
+      const tier = spaceId === 'space_new' ? 'none' : TIERS[spaceId];
+      const appendAudit = vi.spyOn(rbacStore, 'appendAudit');
+      try {
+        const actual: Record<string, string> = {}, expected: Record<string, string> = {};
+        for (const name of VELLUM_MCP_TOOL_NAMES) {
+          actual[name] = await outcome(name, spaceId);
+          const permitted = tier !== 'none' &&
+            SPACE_PERMISSIONS.indexOf(tier) >= SPACE_PERMISSIONS.indexOf(MCP_TOOL_PERMISSIONS[name]);
+          expected[name] = permitted ? 'allowed' : code;
+        }
+        expect(actual).toEqual(expected);
+        expect(Object.values(actual).filter(value => value === 'allowed')).toHaveLength(count);
+        const denials = appendAudit.mock.calls.map(([entry]) => entry).filter(entry => entry.action === 'auth.denied');
+        expect(denials).toHaveLength(22 - count);
+        for (const denial of denials) {
+          expect(denial).toMatchObject({
+            spaceId, connectionId: 'conn_agent', serverSeen: { reason: tier === 'none' ? 'space_not_allowed' : 'missing_scope' },
+          });
+        }
+      } finally {
+        appendAudit.mockRestore();
+      }
+    });
+
+    it('lists only granted spaces, and a wildcard cannot outrank the permission map', async () => {
+      for (const token of ['agent', 'forged']) {
+        const res = await fetch(rbac.url + '/api/spaces', { headers: authHeaders(token) });
+        const { spaces } = await res.json() as { spaces: { spaceId: string }[] };
+        expect(spaces.map(space => space.spaceId).sort()).toEqual(['space_admin', 'space_read', 'space_write']);
+        expect(await outcome('kb_search', 'space_none', token)).toBe('FORBIDDEN_SPACE');
+      }
+    });
+
+    it('serves connection management to the owner only and audits every refusal', async () => {
+      const { connectionId } = await rbacStore.createConnection(ownerPrincipal, {
+        kind: 'oauth', name: 'Claude', clientOrigin: 'https://claude.ai', clientLabel: 'Claude', spacePermissions: { space_read: 'read' },
+      });
+      const path = '/api/connections/' + connectionId;
+      const send = (token: string, target: string, method: string, body?: unknown, headers: Record<string, string> = {}) =>
+        fetch(rbac.url + target, {
+          method, body: body === undefined ? undefined : JSON.stringify(body),
+          headers: { ...authHeaders(token), ...(body !== undefined && { 'Content-Type': 'application/json' }), ...headers },
+        });
+      const appendAudit = vi.spyOn(rbacStore, 'appendAudit');
+      try {
+        for (const token of ['agent', 'forged', READER_TOKEN, PINNED_ADMIN_TOKEN]) {
+          appendAudit.mockClear();
+          expect((await send(token, '/api/connections', 'GET')).status).toBe(403);
+          expect((await send(token, path, 'PATCH', { spacePermissions: { space_none: 'admin' } })).status).toBe(403);
+          expect((await send(token, path + '/revoke', 'POST')).status).toBe(403);
+          expect(appendAudit.mock.calls.map(([entry]) => [entry.action, entry.spaceId])).toEqual(Array(3).fill(['auth.denied', '_global']));
+        }
+        const listed = await (await send(OWNER_TOKEN, '/api/connections', 'GET')).json() as { connections: McpConnectionRecord[] };
+        expect(listed.connections).toEqual([expect.objectContaining({ connectionId, status: 'active', spacePermissions: { space_read: 'read' } })]);
+
+        appendAudit.mockClear();
+        const patched = await send(OWNER_TOKEN, path, 'PATCH', { spacePermissions: { space_write: 'write' }, name: 'Helper' });
+        expect([patched.status, await patched.json()]).toEqual([200, {
+          connection: expect.objectContaining({ name: 'Helper', spacePermissions: { space_write: 'write' } }),
+        }]);
+        expect((await send(OWNER_TOKEN, path, 'PATCH', { spacePermissions: {} }, { Origin: 'https://other.example' })).status).toBe(403);
+        expect((await send(OWNER_TOKEN, path, 'PATCH', { spacePermissions: {}, extra: 1 })).status).toBe(400);
+        expect((await send(OWNER_TOKEN, path, 'DELETE')).status).toBe(405);
+        expect((await send(OWNER_TOKEN, path + '/other', 'POST')).status).toBe(404);
+        expect((await send(OWNER_TOKEN, path + '/revoke', 'POST', { why: 'Finished' })).status).toBe(200);
+        expect(appendAudit.mock.calls.map(([entry]) => [entry.action, entry.why])).toEqual([
+          ['connection.update_grants', 'Change connection permissions'], ['connection.revoke', 'Finished'],
+        ]);
+      } finally {
+        appendAudit.mockRestore();
       }
     });
   });

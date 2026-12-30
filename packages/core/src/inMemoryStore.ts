@@ -26,13 +26,20 @@ import type {
   PassageOptions,
   SearchOptions,
   SourceRecord,
+  CreateConnectionInput,
   CreateSpaceInput,
+  McpConnectionRecord,
   SpaceRecord,
   SpaceStore,
+  UpdateConnectionGrantsInput,
   WorkItem,
   WorkItemStatus,
 } from './contracts.js';
 import { newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError } from './spaceCreation.js';
+import {
+  ConnectionError, connectionAudit, connectionReason, GLOBAL_AUDIT_SPACE, isGlobalAudit, newConnectionRecord,
+  ownsConnection, principalForSpace, requireConnectionManager, updatedConnection,
+} from './connections.js';
 import { isSensitivityLabel } from './sensitivity.js';
 import { buildSafeContentDisposition, prepareFileUpload } from './fileSources.js';
 import { type AuditInput, auditFacts, clearance, now, Operation, Partition } from './partition.js';
@@ -111,10 +118,13 @@ export class InMemorySpaceStore implements SpaceStore {
 
   private readonly globalAudit = new Map<string, AuditEntry[]>();
 
+  private readonly connections = new Map<string, McpConnectionRecord>();
+
   close() {
     for (const d of this.partitions.values()) d.index.close();
     this.partitions.clear();
     this.globalAudit.clear();
+    this.connections.clear();
   }
 
   async getSpace(tenantId: string, spaceId: string) {
@@ -123,7 +133,7 @@ export class InMemorySpaceStore implements SpaceStore {
 
   async listSpaces(p: PrincipalContext) {
     return [...this.partitions.values()]
-      .filter((d) => clearance(p, d.space))
+      .filter((d) => clearance(principalForSpace(p, d.space.spaceId), d.space))
       .map((d) => this.run(p, d.space.spaceId, 'kb.changes.read', 'List accessible spaces', (op) => op.data.space));
   }
 
@@ -139,6 +149,66 @@ export class InMemorySpaceStore implements SpaceStore {
     });
     this.partitions.set(key, partition);
     return structuredClone(space);
+  }
+
+  async listConnections(principal: PrincipalContext) {
+    requireConnectionManager(principal);
+    return [...this.connections.values()].filter(record => ownsConnection(principal, record))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.connectionId.localeCompare(b.connectionId))
+      .map(record => structuredClone(record));
+  }
+
+  async getConnection(principal: PrincipalContext, connectionId: string) {
+    if (principal.connectionId !== connectionId) requireConnectionManager(principal);
+    const record = this.connections.get(connectionId);
+    return record && ownsConnection(principal, record) ? structuredClone(record) : null;
+  }
+
+  async createConnection(principal: PrincipalContext, input: CreateConnectionInput) {
+    requireConnectionManager(principal);
+    const why = connectionReason(input.why, 'Connect a new client');
+    const record = newConnectionRecord(principal, input, now());
+    this.assertGrantable(principal, record);
+    if (this.connections.has(record.connectionId)) throw new ConnectionError(409, 'Connection already exists');
+    this.connections.set(record.connectionId, record);
+    await this.appendAudit(connectionAudit(principal, 'connection.create', record, why));
+    return structuredClone(record);
+  }
+
+  async updateConnectionGrants(principal: PrincipalContext, input: UpdateConnectionGrantsInput) {
+    const previous = this.managedConnection(principal, input.connectionId);
+    const why = connectionReason(input.why, 'Change connection permissions');
+    const record = updatedConnection(previous, input, now());
+    this.assertGrantable(principal, record);
+    this.connections.set(record.connectionId, record);
+    await this.appendAudit(connectionAudit(principal, 'connection.update_grants', record, why, previous));
+    return structuredClone(record);
+  }
+
+  async revokeConnection(principal: PrincipalContext, connectionId: string, reason: string) {
+    const previous = this.managedConnection(principal, connectionId);
+    const why = connectionReason(reason, 'Revoke connection');
+    const at = now();
+    const record: McpConnectionRecord = previous.status === 'revoked' ? previous
+      : { ...previous, status: 'revoked', revokedAt: at, updatedAt: at };
+    this.connections.set(connectionId, record);
+    await this.appendAudit(connectionAudit(principal, 'connection.revoke', record, why, previous));
+    return structuredClone(record);
+  }
+
+  private managedConnection(principal: PrincipalContext, connectionId: string) {
+    requireConnectionManager(principal);
+    const record = this.connections.get(connectionId);
+    if (!record || !ownsConnection(principal, record)) throw new ConnectionError(404, 'Connection not found');
+    return record;
+  }
+
+  // A grant for a space that does not exist yet would silently open it on creation.
+  private assertGrantable(p: PrincipalContext, { spacePermissions }: McpConnectionRecord) {
+    for (const spaceId of Object.keys(spacePermissions)) {
+      const space = this.partitions.get(partitionKey(p.tenantId, spaceId))?.space;
+      if (!space || !clearance(p, space)) throw new ConnectionError(400, 'Invalid space in permissions');
+    }
   }
 
   async upsertSpace(space: SpaceRecord) {
@@ -175,34 +245,36 @@ export class InMemorySpaceStore implements SpaceStore {
   async appendAudit(entry: AuditInput): Promise<AuditEntry> {
     const d = this.partitions.get(partitionKey(entry.tenantId, entry.spaceId));
     if (d) return structuredClone(d.append(entry));
-    if (entry.action !== 'auth.denied') throw new Error('Space not found');
-    return this.appendGlobalDenial(entry);
+    if (!isGlobalAudit(entry)) throw new Error('Space not found');
+    return this.appendGlobal(entry);
   }
 
-  private appendGlobalDenial(entry: AuditInput) {
+  private appendGlobal(entry: AuditInput) {
     assertText(entry.why, 'Audit why');
     const log = this.globalAudit.get(entry.tenantId) ?? [];
-    const denial = sanitizeAuditEntry({
+    const saved = sanitizeAuditEntry({
       ...entry,
-      spaceId: '_global',
+      spaceId: GLOBAL_AUDIT_SPACE,
       serverSeen: { ...auditFacts(entry), requestedSpaceId: entry.spaceId },
       id: newUlid(),
       ts: entry.ts ?? now(),
       sequence: log.length + 1,
     });
-    log.push(structuredClone(denial));
+    log.push(structuredClone(saved));
     this.globalAudit.set(entry.tenantId, log);
-    return denial;
+    return saved;
   }
 
   private run<T>(
-    p: PrincipalContext,
+    caller: PrincipalContext,
     spaceId: string,
     action: AuditAction,
     why: string,
     apply: (op: Operation) => T,
     { write, scope = scopes[action] ?? 'read', subjects = {}, agent }: Options = {},
   ): T {
+    // Callbacks must read scopes from op.principal, which holds only this space's authority.
+    const p = principalForSpace(caller, spaceId);
     const key = partitionKey(p.tenantId, spaceId);
     const current = this.partitions.get(key);
     const max = current && clearance(p, current.space);
@@ -226,7 +298,7 @@ export class InMemorySpaceStore implements SpaceStore {
         serverSeen: { action, scope },
       };
       if (current) current.append(denial);
-      else this.appendGlobalDenial(denial);
+      else this.appendGlobal(denial);
       throw new Error('Space access denied');
     }
     const op = new Operation(current, p, max);
@@ -386,7 +458,7 @@ export class InMemorySpaceStore implements SpaceStore {
   async listSources(p: PrincipalContext, spaceId: string) {
     return this.run(p, spaceId, 'kb.source.read_passage', 'List source records', op => {
       const { visible, withheldCount } = op.filter(Array.from(op.data.sources.values(), row => row.source));
-      const sources = hasScope(p, 'read_sources') ? visible : visible.map(source => sourceSummary(source));
+      const sources = hasScope(op.principal, 'read_sources') ? visible : visible.map(source => sourceSummary(source));
       return { sources, withheldCount };
     }, { scope: 'read' });
   }
@@ -453,7 +525,7 @@ export class InMemorySpaceStore implements SpaceStore {
   async evidence(p: PrincipalContext, spaceId: string, query: string, opts: { limit?: number; why?: string } = {}) {
     return this.run(p, spaceId, 'kb.evidence', opts.why ?? 'Inspect supporting quotations', (op) => {
       const d = op.data;
-      const canReadSources = hasScope(p, 'read_sources');
+      const canReadSources = hasScope(op.principal, 'read_sources');
       const { hits, withheldCount, hasStrongEvidence, abstentionRecommended, abstentionReason } =
         this.retrieve(op, query, { kinds: ['claim'], limit: opts.limit });
       const claims = hits.map((hit) => {
@@ -545,13 +617,13 @@ export class InMemorySpaceStore implements SpaceStore {
     return this.run(p, spaceId, 'kb.changes.read', opts.why ?? 'Catch up on recent changes', (op) => {
       const d = op.data;
       const kinds = new Set(opts.kinds ?? ['source', 'entity', 'claim', 'audit']);
-      return changesPage(cursorScope(p, spaceId, d.space.headSequence, op.max), since, opts, {
+      return changesPage(cursorScope(op.principal, spaceId, d.space.headSequence, op.max), since, opts, {
         sources: kinds.has('source') ? Array.from(d.sources.values(), s => s.source).filter(s => op.canRead(s.sensitivity)) : [],
         entities: kinds.has('entity') ? [...d.entities.values()].filter(e => op.canRead(e.sensitivity)) : [],
         claims: kinds.has('claim') ? [...d.claims.values()].filter(c => op.canRead(c.sensitivity)) : [],
-        auditEntries: hasScope(p, 'audit_read') && kinds.has('audit')
+        auditEntries: hasScope(op.principal, 'audit_read') && kinds.has('audit')
           ? d.audit.filter(a => op.readableAudit(a)) : [],
-      }, hasScope(p, 'read_sources'));
+      }, hasScope(op.principal, 'read_sources'));
     });
   }
 
@@ -682,7 +754,7 @@ export class InMemorySpaceStore implements SpaceStore {
 
   async enqueueWork(p: PrincipalContext, input: EnqueueWorkInput): ReturnType<SpaceStore['enqueueWork']> {
     const i = structuredClone(input);
-    const scope = hasScope(p, 'queue_work') ? 'queue_work' : 'queue_admin';
+    const scope = hasScope(principalForSpace(p, i.spaceId), 'queue_work') ? 'queue_work' : 'queue_admin';
     return this.run(
       p,
       i.spaceId,
@@ -771,12 +843,12 @@ export class InMemorySpaceStore implements SpaceStore {
         }
       }
       return items;
-    }, { scope: p.scopes.includes('queue_work') ? 'queue_work' : 'queue_read' });
+    }, { scope: principalForSpace(p, spaceId).scopes.includes('queue_work') ? 'queue_work' : 'queue_read' });
   }
 
   async getQueueStats(p: PrincipalContext, spaceId: string) {
     return this.run(p, spaceId, 'kb.changes.read', 'Count tasks by queue state', (op) => op.stats(), {
-      scope: p.scopes.includes('queue_work') ? 'queue_work' : 'queue_read',
+      scope: principalForSpace(p, spaceId).scopes.includes('queue_work') ? 'queue_work' : 'queue_read',
     });
   }
 
@@ -816,7 +888,7 @@ export class InMemorySpaceStore implements SpaceStore {
         for (const id of items) if (op.visible(id)) visible++;
         return visible;
       }
-      const audit = hasScope(p, 'audit_read') ? d.audit.filter((a) => op.readableAudit(a)) : [];
+      const audit = hasScope(op.principal, 'audit_read') ? d.audit.filter((a) => op.readableAudit(a)) : [];
       return {
         space: d.space,
         counts: {

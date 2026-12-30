@@ -1,5 +1,8 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import {
+  canManageConnections, effectiveSpacePermission, GLOBAL_AUDIT_SPACE, scopesForSpacePermission,
+} from '@vellum/core';
 import type {
   AuditEntry,
   AuthProvider,
@@ -172,8 +175,9 @@ export function createStaticBearerAuthResolver(
   };
 }
 
-/** Returns true if `principal.allowedSpaces` contains `'*'` or the exact `spaceId`. */
+/** Per-space permissions decide when present. Otherwise `allowedSpaces` must hold `'*'` or the exact `spaceId`. */
 export function isSpaceAllowed(principal: PrincipalContext, spaceId: string): boolean {
+  if (principal.spacePermissions !== undefined) return effectiveSpacePermission(principal, spaceId) !== 'none';
   return principal.allowedSpaces.includes('*') || principal.allowedSpaces.includes(spaceId);
 }
 
@@ -196,9 +200,9 @@ async function recordDeniedAudit(
   try {
     await store.appendAudit(entry);
   } catch {
-    if (entry.spaceId !== '_global') {
+    if (entry.spaceId !== GLOBAL_AUDIT_SPACE) {
       try {
-        await store.appendAudit({ ...entry, spaceId: '_global' });
+        await store.appendAudit({ ...entry, spaceId: GLOBAL_AUDIT_SPACE });
       } catch {
         // Never let missing-space audit persistence errors turn a 403 Forbidden into a 404/500.
       }
@@ -216,15 +220,20 @@ export async function enforceAccess(
   opts: AccessCheckOptions,
 ): Promise<AccessCheckResult> {
   const { requiredScopes, actionLabel, spaceId } = opts;
-  const hasScope = requiredScopes.some(scope => principal.scopes.includes(scope));
-  if (hasScope && (spaceId === undefined || isSpaceAllowed(principal, spaceId))) return ALLOWED;
+  // A managed connection holds scopes per space. The union across spaces grants nothing here.
+  const tier = principal.spacePermissions !== undefined && spaceId !== undefined
+    ? effectiveSpacePermission(principal, spaceId) : undefined;
+  const grantedScopes = tier === undefined ? principal.scopes : scopesForSpacePermission(tier);
+  // With tier `none` the space is the reason. Otherwise scope denials take precedence.
+  // Neither may reveal whether the space exists.
+  const hasScope = tier === 'none' || requiredScopes.some(scope => grantedScopes.includes(scope));
+  if (tier !== 'none' && hasScope && (spaceId === undefined || isSpaceAllowed(principal, spaceId))) return ALLOWED;
 
-  // Scope denials take precedence and must not reveal whether the space exists.
   const reason = hasScope ? 'space_not_allowed' : 'missing_scope';
   const missing = hasScope ? '' : `missing required scope (${requiredScopes.join(' or ')})`;
   await recordDeniedAudit(store, {
     tenantId: principal.tenantId,
-    spaceId: spaceId ?? '_global',
+    spaceId: spaceId ?? GLOBAL_AUDIT_SPACE,
     action: 'auth.denied',
     principalId: principal.principalId,
     connectionId: principal.connectionId,
@@ -233,7 +242,7 @@ export async function enforceAccess(
     outcome: 'rejected',
     serverSeen: hasScope
       ? { reason, action: actionLabel, spaceId }
-      : { reason, action: actionLabel, requiredScopes: [...requiredScopes], grantedScopes: [...principal.scopes] },
+      : { reason, action: actionLabel, requiredScopes: [...requiredScopes], grantedScopes: [...grantedScopes] },
   });
   return {
     ok: false,
@@ -241,4 +250,21 @@ export async function enforceAccess(
     reason,
     error: hasScope ? `Forbidden: access to space '${spaceId}' is not permitted` : 'Forbidden: ' + missing,
   };
+}
+
+/** Only a tenant-wide owner session may see or change connections. Denials are always audited. */
+export async function enforceConnectionManager(store: SpaceStore, principal: PrincipalContext, actionLabel: string) {
+  if (canManageConnections(principal)) return true;
+  await recordDeniedAudit(store, {
+    tenantId: principal.tenantId,
+    spaceId: GLOBAL_AUDIT_SPACE,
+    action: 'auth.denied',
+    principalId: principal.principalId,
+    connectionId: principal.connectionId,
+    why: `Denied ${actionLabel}: managing connections requires tenant-wide admin access`,
+    subjectIds: {},
+    outcome: 'rejected',
+    serverSeen: { reason: 'connection_admin_required', action: actionLabel },
+  });
+  return false;
 }

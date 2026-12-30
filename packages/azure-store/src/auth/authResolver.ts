@@ -1,9 +1,12 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { TableClient } from '@azure/data-tables';
-import type { PrincipalContext, ConnectionScope, SpaceStore } from '@vellum/core/contracts';
+import {
+  allowedSpacesFromPermissions, connectionName, isGrantableSpaceId, isSpacePermission, MAX_CONNECTION_NAME, unionScopesFromPermissions,
+} from '@vellum/core';
+import type { SpacePermission, PrincipalContext, ConnectionScope, SpaceStore } from '@vellum/core/contracts';
 import { check, digest, isMissingEntity, segment } from '../storage.js';
 import { allowlist, linkedPrincipal, type Provider, type Identity } from './allowlist.js';
-import { equal, verifyBearerToken } from './bearerTokens.js';
+import { equal, fresh, verifyBearerToken } from './bearerTokens.js';
 import {
   createFederatedAuth,
   signer,
@@ -14,8 +17,9 @@ import {
   cookie,
   type ProviderConfig,
 } from './federatedAuth.js';
-import { createMcpOAuth, OAuthError, requireOAuth } from './mcpOAuth.js';
-import { consentPage } from './consentPage.js';
+import { connectionStore } from './connectionStore.js';
+import { createMcpOAuth, OAuthError, refreshLifetime, requireOAuth } from './mcpOAuth.js';
+import { clientLabel, consentPage } from './consentPage.js';
 
 type Resolution =
   | { ok: true; principal: PrincipalContext }
@@ -30,15 +34,20 @@ export interface AuthOptions {
   links?: TableClient;
   allowedPrincipals?: string;
   audit: Pick<SpaceStore, 'appendAudit'>;
+  /** Spaces offered on the consent page. Defaults to `spaceId` alone. */
+  spaces?: Pick<SpaceStore, 'listSpaces'>;
 }
-const oauthScopes: ConnectionScope[] = ['read', 'read_sources', 'suggest', 'add_source', 'queue_read', 'queue_work'];
-const sessionScopes: ConnectionScope[] = [...oauthScopes, 'queue_admin', 'audit_read', 'review_decide', 'admin'];
+const sessionScopes: ConnectionScope[] = [
+  'read', 'read_sources', 'suggest', 'add_source', 'queue_read', 'queue_work',
+  'queue_admin', 'audit_read', 'review_decide', 'admin',
+];
+const spaceField = 'space_';
 
 function readCookie(req: IncomingMessage, name: string) {
   const prefix = name + '=';
   return req.headers.cookie?.split(/;\s*/).find(value => value.startsWith(prefix))?.slice(prefix.length) ?? '';
 }
-async function body(req: IncomingMessage, json = false) {
+async function body(req: IncomingMessage, json = false, limit = 16384) {
   requireOAuth(
     req.headers['content-type']?.split(';')[0]?.trim().toLowerCase() ===
       (json ? 'application/json' : 'application/x-www-form-urlencoded'),
@@ -48,7 +57,7 @@ async function body(req: IncomingMessage, json = false) {
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    requireOAuth(size <= 16384, 'invalid_request');
+    requireOAuth(size <= limit, 'invalid_request');
     chunks.push(chunk);
   }
   return Buffer.concat(chunks).toString();
@@ -57,8 +66,25 @@ function unique(p: URLSearchParams) {
   requireOAuth(new Set(p.keys()).size === p.size, 'invalid_request');
   return p;
 }
-async function readForm(req: IncomingMessage) {
-  return unique(new URLSearchParams(await body(req)));
+async function readForm(req: IncomingMessage, limit?: number) {
+  return unique(new URLSearchParams(await body(req, false, limit)));
+}
+// Accept only spaces named in the signed proof, so a form can never grant what the owner was not shown.
+function submittedPermissions(form: URLSearchParams, presented: unknown[]) {
+  const permissions: [string, SpacePermission][] = [];
+  for (const [field, tier] of form) {
+    if (!field.startsWith(spaceField)) continue;
+    const spaceId = field.slice(spaceField.length);
+    requireOAuth(presented.includes(spaceId) && isSpacePermission(tier), 'access_denied');
+    permissions.push([spaceId, tier]);
+  }
+  return Object.fromEntries(permissions);
+}
+function submittedName(form: URLSearchParams, fallback: string) {
+  const name = form.get('connection_name')?.replace(/\p{Cc}+/gu, ' ').trim();
+  if (!name) return fallback;
+  requireOAuth(name.length <= MAX_CONNECTION_NAME, 'invalid_request');
+  return connectionName(name);
 }
 async function readRegistration(req: IncomingMessage): Promise<unknown> {
   const raw = await body(req, true);
@@ -76,7 +102,16 @@ export function createAzureAuthResolver(options: AuthOptions) {
   const allowed = allowlist(options.allowedPrincipals);
   const jwt = signer(origin, signingKey);
   const fed = createFederatedAuth(origin, jwt, providers);
-  const oauth = createMcpOAuth(origin, signingKey, jwt, tokens, allowed);
+  const connections = connectionStore(tokens, options.audit);
+  const oauth = createMcpOAuth(origin, signingKey, jwt, tokens, allowed,
+    (principalId, connectionId) => connections.live({ tenantId, principalId }, connectionId));
+  async function presentedSpaces(principal: PrincipalContext) {
+    const spaces: { spaceId: string; name: string }[] =
+      options.spaces ? await options.spaces.listSpaces(principal) : [{ spaceId, name: spaceId }];
+    return spaces.filter(space => isGrantableSpaceId(space.spaceId))
+      .map(({ spaceId, name }) => ({ spaceId, name }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'en') || (a.spaceId < b.spaceId ? -1 : 1));
+  }
   async function session(req: IncomingMessage) {
     const token = readCookie(req, sessionCookie);
     const claims = await jwt.verify('session', token);
@@ -135,16 +170,20 @@ export function createAzureAuthResolver(options: AuthOptions) {
           check(token, 'Missing credentials');
           if (token.includes('.')) {
             check(new URL(req.url ?? '/', origin).pathname === '/mcp', 'Invalid resource');
-            const identity = await oauth.access(token);
+            const connection = await oauth.access(token);
+            await connections.touch(connection);
+            const { principalId, connectionId, name, spacePermissions } = connection;
             return {
               ok: true,
               principal: {
-                ...identity,
                 tenantId,
-                displayName: 'MCP connection',
+                principalId,
+                connectionId,
+                displayName: name,
                 authMethod: 'api_token',
-                scopes: [...oauthScopes],
-                allowedSpaces: [spaceId],
+                spacePermissions,
+                scopes: unionScopesFromPermissions(spacePermissions),
+                allowedSpaces: allowedSpacesFromPermissions(spacePermissions),
                 maxSensitivity: 'internal',
                 trustedDirectAdd: false,
               },
@@ -255,25 +294,42 @@ export function createAzureAuthResolver(options: AuthOptions) {
           requireOAuth(browser, 'access_denied');
           const { principal, csrf } = browser;
           if (get) {
-            const proof = await jwt.sign('consent', { binding, csrf, sub: principal.principalId }, 300);
-            const page = consentPage({ redirect: binding.redirect, spaceId, proof });
+            const spaces = await presentedSpaces(principal);
+            const proof = await jwt.sign('consent', {
+              binding, csrf, sub: principal.principalId, spaces: spaces.map(space => space.spaceId),
+            }, 300);
+            const page = consentPage({ redirect: binding.redirect, spaces, proof });
             res.writeHead(200, page.headers);
             res.end(page.body);
             return true;
           }
-          const form = await readForm(req);
+          // Room for every presented space twice: once in the proof and once as a field.
+          const form = await readForm(req, 256 * 1024);
           const proof = await jwt.verify('consent', form.get('proof') ?? '').catch(() => {
             throw new OAuthError('access_denied');
           });
+          const presented = proof.spaces;
           requireOAuth(
-            req.headers.origin === origin &&
+            Array.isArray(presented) &&
+              req.headers.origin === origin &&
               form.get('approve') === 'yes' &&
               proof.sub === principal.principalId &&
               equal(proof.csrf, csrf) &&
               JSON.stringify(proof.binding) === JSON.stringify(binding),
             'access_denied',
           );
-          return redirect(await oauth.authorize(binding, principal.principalId));
+          const label = clientLabel(binding.redirect);
+          const { connectionId } = await connections.create(principal, {
+            connectionId: 'conn_' + fresh().slice(0, 24),
+            kind: 'oauth',
+            name: submittedName(form, label),
+            clientOrigin: new URL(binding.redirect).origin,
+            clientLabel: label,
+            spacePermissions: submittedPermissions(form, presented),
+            expiresAt: new Date(Date.now() + refreshLifetime).toISOString(),
+            why: 'Approve a client on the consent page',
+          });
+          return redirect(await oauth.authorize(binding, principal.principalId, connectionId));
         }
         if (oauthRoute) throw new OAuthError('invalid_request');
         return json({ error: 'not_found' }, 404);

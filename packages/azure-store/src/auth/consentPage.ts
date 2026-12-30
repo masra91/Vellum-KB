@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { MAX_CONNECTION_NAME } from '@vellum/core';
+import { SPACE_PERMISSIONS, type SpacePermission } from '@vellum/core/contracts';
 
 // The OAuth consent screen is served under `default-src 'none'`: no scripts, fonts or other
 // requests, and a single inline stylesheet admitted by its digest. Palette values mirror
@@ -56,7 +58,7 @@ body {
 main {
   box-sizing: border-box;
   width: 100%;
-  max-width: 480px;
+  max-width: 600px;
   padding: 32px;
   background: var(--linen);
   border: 1px solid var(--hair);
@@ -107,12 +109,48 @@ p { margin: 0; }
   font-size: 12px;
   overflow-wrap: anywhere;
 }
-.scope { margin-top: 24px; color: var(--ink-2); }
-.scope strong { color: var(--ink); font-family: var(--mono); font-size: 13px; }
-ul { margin: 8px 0 0; padding: 0; list-style: none; }
-li { padding: 8px 0; border-top: 1px solid var(--hair); color: var(--ink); }
+.field { margin-top: 24px; }
+label { display: block; }
+.field label, legend { padding: 0; font-size: 15px; font-weight: 600; }
+.hint { margin-top: 2px; color: var(--stone); font-size: 13px; }
+input, select {
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 0 12px;
+  background: var(--vellum);
+  border: 1px solid var(--stone);
+  border-radius: 9px;
+  color: var(--ink);
+  font: 15px var(--sans);
+}
+input { width: 100%; margin-top: 8px; }
+fieldset { min-width: 0; margin: 24px 0 0; padding: 0; border: 0; }
+ul { margin: 12px 0 0; padding: 0; list-style: none; }
+li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+  border-top: 1px solid var(--hair);
+}
+li label { min-width: 0; font-weight: 600; }
+li code { display: block; color: var(--stone); font: 12px/1.5 var(--mono); }
+li select { flex: none; width: 112px; }
+dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 12px;
+  margin: 0;
+  padding: 14px 0;
+  border-top: 1px solid var(--hair);
+  color: var(--ink-2);
+  font-size: 13px;
+}
+dt { color: var(--ink); font-weight: 600; }
+dd { margin: 0; }
 .note {
-  padding-top: 10px;
+  padding-top: 14px;
   border-top: 1px solid var(--hair);
   color: var(--stone);
   font-size: 13px;
@@ -135,7 +173,7 @@ button { background: var(--viridian); border-color: var(--viridian); color: var(
 button:hover { background: var(--viridian-ink); border-color: var(--viridian-ink); }
 a { color: var(--ink); text-decoration: none; }
 a:hover { background: var(--parchment); }
-button:focus-visible, a:focus-visible { outline: 2px solid var(--slate); outline-offset: 2px; }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--slate); outline-offset: 2px; }
 @media (max-width: 480px) {
   main { padding: 24px 20px; }
   .actions { flex-direction: column; }
@@ -155,8 +193,34 @@ const mark =
   '<polygon points="12,7 17,12 12,17 7,12" stroke-width="1.1"/>' +
   '</g><circle class="pip" cx="12" cy="12" r="1.9"/></svg>';
 
+const tiers: Record<SpacePermission, { label: string; meaning: string }> = {
+  none: { label: 'None', meaning: 'No access. The space stays hidden.' },
+  read: { label: 'Read', meaning: 'Search and read knowledge, sources, reviews and the work queue.' },
+  write: { label: 'Write', meaning: 'Everything in Read, plus add sources, suggest changes and process queued work.' },
+  admin: { label: 'Admin', meaning: 'Everything in Write, plus decide reviews, requeue failed work and query the audit trail.' },
+};
+const options = SPACE_PERMISSIONS.map(tier =>
+  `<option value="${tier}"${tier === 'none' ? ' selected' : ''}>${tiers[tier].label}</option>`).join('');
+const meanings = SPACE_PERMISSIONS.map(tier => `<dt>${tiers[tier].label}</dt><dd>${tiers[tier].meaning}</dd>`).join('\n');
+
+/** The client's name as shown to the owner. Only the allowlisted callback host is trusted. */
+export function clientLabel(redirect: string) {
+  const { hostname } = new URL(redirect);
+  if (hostname === 'chatgpt.com') return 'ChatGPT';
+  if (hostname === 'claude.ai' || hostname === 'claude.com') return 'Claude';
+  if (['localhost', '127.0.0.1', '[::1]'].includes(hostname)) return 'Local MCP client';
+  return hostname;
+}
+
+function spaceRow({ spaceId, name }: { spaceId: string; name: string }, index: number) {
+  return `<li><label for="space-${index}">${escapeHtml(name)}<code>${escapeHtml(spaceId)}</code></label>` +
+    `<select id="space-${index}" name="space_${escapeHtml(spaceId)}">${options}</select></li>`;
+}
+
 /** `redirect` must already have passed the OAuth callback allowlist. */
-export function consentPage({ redirect, spaceId, proof }: { redirect: string; spaceId: string; proof: string }) {
+export function consentPage({ redirect, spaces, proof }: {
+  redirect: string; spaces: { spaceId: string; name: string }[]; proof: string;
+}) {
   const callbackOrigin = new URL(redirect).origin;
   return {
     headers: {
@@ -186,17 +250,27 @@ export function consentPage({ redirect, spaceId, proof }: { redirect: string; sp
 <p class="label">You will be returned to</p>
 <p class="chip">${escapeHtml(callbackOrigin)}</p>
 <code class="callback">${escapeHtml(redirect)}</code>
-<p class="scope">This connection will be allowed to work in <strong>${escapeHtml(spaceId)}</strong>:</p>
-<ul>
-<li>Read internal knowledge and sources</li>
-<li>Propose additions</li>
-<li>Process the work queue</li>
-</ul>
-<p class="note">The connection can renew access for up to 30 days.</p>
+<form method="post" autocomplete="off">
+<input type="hidden" name="proof" value="${escapeHtml(proof)}">
+<div class="field">
+<label for="connection-name">Connection name</label>
+<p class="hint" id="connection-name-hint">Optional. Helps you recognize this connection later.</p>
+<input id="connection-name" name="connection_name" type="text" maxlength="${MAX_CONNECTION_NAME}" value="${escapeHtml(clientLabel(redirect))}" aria-describedby="connection-name-hint">
+</div>
+<fieldset aria-describedby="spaces-hint">
+<legend>Space permissions</legend>
+<p class="hint" id="spaces-hint">Choose what this connection may do in each space.</p>
+${spaces.length ? `<ul>\n${spaces.map(spaceRow).join('\n')}\n</ul>` : '<p class="hint">You have no spaces yet. This connection will start with no access.</p>'}
+</fieldset>
+<dl>
+${meanings}
+</dl>
+<p class="note">Spaces you leave unselected, and spaces you create later, default to <strong>None</strong>. You can change or revoke these permissions at any time in <strong>Connect MCP</strong>, and changes apply immediately. The connection can renew access for up to 30 days.</p>
 <div class="actions">
-<form method="post"><input type="hidden" name="proof" value="${escapeHtml(proof)}"><button type="submit" name="approve" value="yes">Allow access</button></form>
+<button type="submit" name="approve" value="yes">Allow access</button>
 <a href="/">Cancel</a>
 </div>
+</form>
 </main>
 </body>
 </html>

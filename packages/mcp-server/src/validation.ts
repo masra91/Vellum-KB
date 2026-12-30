@@ -1,4 +1,4 @@
-import { isoTime, SENSITIVITY_LABELS, SPACE_SLUG_PATTERN, type AuditAction } from '@vellum/core';
+import { isoTime, MAX_CONNECTION_NAME, SPACE_PERMISSIONS, SENSITIVITY_LABELS, SPACE_SLUG_PATTERN, type AuditAction } from '@vellum/core';
 import { z } from 'zod';
 
 export const passageQuerySchema = z.string().trim().min(1).max(4096).optional();
@@ -73,6 +73,9 @@ const AuditActionValues = [
   'audit.query',
   'index.rebuild',
   'space.create',
+  'connection.create',
+  'connection.update_grants',
+  'connection.revoke',
   'auth.denied',
 ] as const satisfies readonly AuditAction[];
 export const AuditActionSchema = z.enum(AuditActionValues);
@@ -103,6 +106,13 @@ export const sourceFields = {
   supersededBySourceId: NonBlankStringSchema.optional(),
   autoEnqueueExtract: z.boolean().optional(),
 };
+const ConnectionReasonSchema = NonBlankWhySchema.max(2048).optional();
+export const UpdateConnectionBodySchema = z.object({
+  name: NonBlankStringSchema.max(MAX_CONNECTION_NAME).optional(),
+  spacePermissions: z.record(z.string(), z.enum(SPACE_PERMISSIONS)),
+  why: ConnectionReasonSchema,
+}).strict();
+export const RevokeConnectionBodySchema = z.object({ why: ConnectionReasonSchema }).strict();
 export const reviewFields = {
   optionId: NonBlankStringSchema,
   note: z.string().optional(),

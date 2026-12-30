@@ -1,6 +1,7 @@
 export * from './contracts.js';
 export * from './sensitivity.js';
 export * from './spaceCreation.js';
+export * from './connections.js';
 export * from './untrustedSource.js';
 export * from './ulid.js';
 export * from './validators.js';

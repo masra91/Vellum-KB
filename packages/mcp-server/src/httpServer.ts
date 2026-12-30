@@ -9,7 +9,11 @@ import {
   buildSafeContentDisposition,
   canCreateSpace,
   canPrincipalReadSensitivity,
+  effectiveSpacePermission,
+  isConnectionActive,
+  principalForSpace,
   sanitizeAuditEntry,
+  scopesForSpacePermission,
   type ClaimRecord,
   type ConnectionScope,
   type PrincipalContext,
@@ -17,10 +21,11 @@ import {
 } from '@vellum/core';
 import { z } from 'zod';
 import {
-  AuditActionSchema, ChangeKindSchema, CreateSpaceBodySchema, NonBlankWhySchema, ReviewStatusSchema, SearchKindSchema, WorkItemStatusSchema,
+  AuditActionSchema, ChangeKindSchema, CreateSpaceBodySchema, NonBlankWhySchema, RevokeConnectionBodySchema, ReviewStatusSchema,
+  SearchKindSchema, UpdateConnectionBodySchema, WorkItemStatusSchema,
   hasReservedKey, isIsoTimestamp, passageQuerySchema, reviewFields, sourceFields,
 } from './validation.js';
-import { enforceAccess, isSpaceAllowed, type AuthResolver } from './authTypes.js';
+import { enforceAccess, enforceConnectionManager, isSpaceAllowed, type AuthResolver } from './authTypes.js';
 import { FileTokens, canReadFile, filePrincipal, uploadLimit, type FileTarget } from './fileTokens.js';
 import { mediaType, readFileUpload, rejectedUpload } from './fileUpload.js';
 import { createVellumMcpServer } from './mcpTools.js';
@@ -291,6 +296,22 @@ async function requireRestAccess(
   if (!access.ok) throw new HttpError(access.status, access.error);
 }
 
+// The session resolver verifies the supplied proof against the signed cookie.
+function requireBrowserProof(req: IncomingMessage) {
+  if (req.headers.cookie && !req.headers.authorization && (!req.headers.origin || !req.headers['x-csrf-token']))
+    throw new HttpError(403, 'Forbidden: cookie requests require Origin and CSRF token');
+}
+
+// File tokens outlive the request that issued them. Recheck a managed connection when one is used,
+// so revoking it or lowering its permission also stops transfers already handed out.
+async function fileTokenStillGranted(store: SpaceStore, principal: PrincipalContext, spaceId: string) {
+  const connection = await store.getConnection?.(principal, principal.connectionId);
+  if (!connection) return true; // Not a managed connection: owner sessions and plain bearer tokens.
+  return isConnectionActive(connection) &&
+    scopesForSpacePermission(effectiveSpacePermission({ ...principal, spacePermissions: connection.spacePermissions }, spaceId))
+      .includes(principal.scopes[0]!);
+}
+
 // Do not build credential destinations from an untrusted Host or forwarding header.
 // Reverse proxies should set expectedOrigin to the canonical public origin.
 function fileBaseUrl(req: IncomingMessage, origin: HandlerOptions['publicOrigin']) {
@@ -379,14 +400,14 @@ async function handleFileRequest(
   } else {
     if (typeof token !== 'string' || query.length + Number(header !== undefined) !== 1) return rejectToken();
     principal = options.fileTokens.verify(token, target);
-    if (!principal) return rejectToken();
+    if (!principal || !await fileTokenStillGranted(store, principal, spaceId)) return rejectToken();
     // Never combine a capability with a different explicit bearer identity.
     if (req.headers.authorization !== undefined) {
       const bearer = await authenticateRequest(req, res, options);
       if (!bearer) return;
       if (bearer.tenantId !== principal.tenantId || bearer.principalId !== principal.principalId ||
           bearer.connectionId !== principal.connectionId || !isSpaceAllowed(bearer, spaceId) ||
-          !bearer.scopes.includes(principal.scopes[0]!) || !canPrincipalReadSensitivity(bearer, principal.maxSensitivity))
+          !principalForSpace(bearer, spaceId).scopes.includes(principal.scopes[0]!) || !canPrincipalReadSensitivity(bearer, principal.maxSensitivity))
         return rejectToken();
       principal.trustedDirectAdd = principal.trustedDirectAdd && bearer.trustedDirectAdd === true;
     }
@@ -602,6 +623,41 @@ const readRoutes = new Map<string, ReadRoute>([
   }],
 ]);
 
+async function handleConnections(
+  req: IncomingMessage, res: ServerResponse, [rawId, action, ...rest]: string[], principal: PrincipalContext,
+  { store, maxBodyBytes }: HandlerOptions,
+) {
+  const method = requestMethod(req);
+  const label = action === 'revoke' ? 'revoke' : method === 'GET' ? 'list' : 'update';
+  if (!await enforceConnectionManager(store, principal, `api:connections_${label}`))
+    throw new HttpError(403, 'Managing connections requires tenant-wide admin access');
+  if (!store.listConnections || !store.updateConnectionGrants || !store.revokeConnection)
+    throw new HttpError(501, 'Connections not supported by this store');
+
+  if (rawId === undefined) {
+    requireMethod(method, 'GET');
+    return sendJson(res, 200, { connections: await store.listConnections(principal) });
+  }
+  if (rest.length || (action !== undefined && action !== 'revoke')) throw new HttpError(404, 'Not found');
+  requireMethod(method, action ? 'POST' : 'PATCH');
+  requireBrowserProof(req);
+  const connectionId = safeDecodeSegment(rawId);
+  if (!action) {
+    assertJsonContentType(req);
+    const input = await readPayload(req, maxBodyBytes, UpdateConnectionBodySchema, 'connection');
+    return sendJson(res, 200, { connection: await store.updateConnectionGrants(principal, { ...input, connectionId }) });
+  }
+  // The reason is optional, and so is the whole body.
+  let why: string | undefined;
+  if (req.headers['transfer-encoding'] !== undefined || Number(req.headers['content-length'] ?? 0) > 0) {
+    assertJsonContentType(req);
+    ({ why } = await readPayload(req, maxBodyBytes, RevokeConnectionBodySchema, 'revocation'));
+  }
+  return sendJson(res, 200, {
+    connection: await store.revokeConnection(principal, connectionId, why ?? 'Revoke connection'),
+  });
+}
+
 async function handleApiRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -626,10 +682,7 @@ async function handleApiRequest(
   if (pathname === '/api/spaces') {
     if (method === 'POST') {
       if (!canCreateSpace(principal)) throw new HttpError(403, 'Space creation requires tenant-wide admin access');
-      // The session resolver verifies the supplied proof against the signed cookie.
-      if (req.headers.cookie && !req.headers.authorization && (!req.headers.origin || !req.headers['x-csrf-token'])) {
-        throw new HttpError(403, 'Forbidden: cookie requests require Origin and CSRF token');
-      }
+      requireBrowserProof(req);
       assertJsonContentType(req);
       const input = await readPayload(req, maxBodyBytes, CreateSpaceBodySchema, 'space');
       return sendJson(res, 201, { space: await store.createSpace(principal, input) });
@@ -641,6 +694,7 @@ async function handleApiRequest(
   }
 
   const segments = pathname.split('/').filter(Boolean);
+  if (segments[1] === 'connections') return handleConnections(req, res, segments.slice(2), principal, options);
   if (segments.length < 4 || segments[0] !== 'api' || segments[1] !== 'spaces') {
     throw new HttpError(404, 'Not found');
   }

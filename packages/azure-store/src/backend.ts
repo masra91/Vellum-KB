@@ -37,6 +37,7 @@ export async function createAzureBackend(env = process.env) {
     links,
     allowedPrincipals,
     audit: store,
+    spaces: store,
     signingKey: env.VELLUM_SIGNING_KEY ?? '',
     providers: {
       microsoft: {
