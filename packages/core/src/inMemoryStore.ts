@@ -52,7 +52,8 @@ import { resolveContradiction } from './reviewContradiction.js';
 import { resolveEntityMerge } from './reviewEntityMerge.js';
 import { newUlid } from './ulid.js';
 import { changesPage, cursorScope, sourceSummary } from './pagination.js';
-import { entityCandidates, evidenceContext, sourcePassage, sourceTiming } from './recall.js';
+import { entityCandidates, evidenceContext, sourcePassage, sourceTiming, sourceWebFields } from './recall.js';
+import { checkedWebMetadata } from './webSource.js';
 import { searchKnowledge, searchMetadata } from './search.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
 import { citationResult, entityConnections, graphView, hasScope, proposedDirective } from './storeRecords.js';
@@ -368,6 +369,7 @@ export class InMemorySpaceStore implements SpaceStore {
           const source: SourceRecord = {
             ...d.key,
             ...sourceTiming(i, ref => d.sources.get(ref)?.source),
+            ...checkedWebMetadata(p, i.kind ?? 'note', i),
             id,
             title: i.title,
             kind: i.kind ?? 'note',
@@ -483,7 +485,7 @@ export class InMemorySpaceStore implements SpaceStore {
       if (!row) return null;
       const { start, length, ...passage } = sourcePassage(row.rawContent, sourceId, query);
       op.seen = { start, length };
-      return { sourceId, title: row.source.title, ...passage };
+      return { sourceId, title: row.source.title, ...sourceWebFields(row.source), ...passage };
     }, { subjects: { sourceId } });
   }
 
@@ -539,7 +541,7 @@ export class InMemorySpaceStore implements SpaceStore {
           const fencedContext = canReadSources
             ? evidenceContext(rawContent, sourceId, quote, citation.startOffset, citation.endOffset)
             : fenceUntrustedSource(quote, sourceId);
-          return { sourceId, sourceTitle: source.title, quote, fencedContext };
+          return { sourceId, sourceTitle: source.title, ...sourceWebFields(source), quote, fencedContext };
         });
         return {
           claim,

@@ -1,6 +1,11 @@
-import { ALLOWED_FILE_MIMES, MAX_MCP_INLINE_FILE_BYTES, type PrincipalContext } from '@vellum/core';
+import {
+  ALLOWED_FILE_MIMES, MAX_MCP_INLINE_FILE_BYTES, isAgentPrincipal, requireWebMetadata, webSourceMetadata,
+  type PrincipalContext, type SourceKind, type WebSourceMetadata,
+} from '@vellum/core';
 import { z } from 'zod';
-import { SourceKindSchema, idempotencyKey, nonBlank, sourceFields, sourceTitle, whySchema } from './validation.js';
+import {
+  SourceKindSchema, capturedAt, idempotencyKey, nonBlank, sourceFields, sourceTitle, webUrl, whySchema,
+} from './validation.js';
 import { rejectedUpload, validatedUpload } from './fileUpload.js';
 import { canReadFile, filePrincipal } from './fileTokens.js';
 import { READ, WRITE, defineTool, nonEmpty, optionalWhy, sourceSubject } from './toolShared.js';
@@ -16,6 +21,12 @@ function decodeInline(content: string, maxBytes: number) {
   return bytes;
 }
 
+// MCP callers are always agents. The stores apply the same rule to every token principal and audit the
+// rejection, so only the principals they exempt (local dev) need checking here.
+function requireAgentProvenance(principal: PrincipalContext, kind: SourceKind, input: WebSourceMetadata) {
+  if (!isAgentPrincipal(principal)) requireWebMetadata(kind, webSourceMetadata(input));
+}
+
 function fileRefAudit({ tenantId, principalId, connectionId }: PrincipalContext, spaceId: string, why: string) {
   return { tenantId, spaceId, principalId, connectionId, action: 'kb.source.file_ref' as const, why };
 }
@@ -26,19 +37,29 @@ export const sourceTools = [
     title: 'Add Immutable Source',
     description: 'Ingest a raw immutable source into a Vellum space and optionally enqueue extraction work.',
     fields: sourceFields,
-    run: (args, { store, principal }) => store.addSource(principal, args),
+    run: async (args, { store, principal }) => {
+      requireAgentProvenance(principal, args.kind ?? 'note', args);
+      return store.addSource(principal, args);
+    },
   }),
 
   defineTool('kb_request_upload', ['add_source'], WRITE, {
     title: 'Request File Upload',
     description:
-      'POST raw bytes or multipart file and why to uploadUrl with X-Vellum-Upload-Token. For raw bytes send Content-Type, X-Vellum-Filename and X-Vellum-Why.',
-    fields: { why: optionalWhy() },
-    run: async ({ spaceId, why }, { store, principal, transfers, spaceUrl, maxBytes }) => {
+      'POST raw bytes or multipart file and why to uploadUrl with X-Vellum-Upload-Token. For raw bytes send Content-Type, X-Vellum-Filename and X-Vellum-Why. For an article or clip, pass kind, url and capturedAt here.',
+    fields: {
+      kind: SourceKindSchema.optional().describe('Choose the category of the file you will upload.'),
+      url: webUrl().optional(),
+      capturedAt: capturedAt().optional(),
+      why: optionalWhy(),
+    },
+    run: async ({ spaceId, kind, url, capturedAt, why }, { store, principal, transfers, spaceUrl, maxBytes }) => {
       if (!store.addFileSource) throw new Error('File uploads not supported by this store');
+      const web = webSourceMetadata({ url, capturedAt });
+      requireWebMetadata(kind ?? 'document', web);
       const target = { kind: 'upload', spaceId } as const;
       const p = await filePrincipal(store, principal, target);
-      const { token: uploadToken, expiresAt } = transfers.issue(p, target);
+      const { token: uploadToken, expiresAt } = transfers.issue(p, target, { kind, ...web });
       await store.appendAudit({
         ...fileRefAudit(p, spaceId, why ?? 'Request scoped file upload'),
         subjectIds: {},
@@ -117,6 +138,8 @@ export const sourceTools = [
       title: sourceTitle().optional(),
       origin: z.string().optional().describe('Say where the file came from, such as its original URL.'),
       kind: SourceKindSchema.optional().describe('Choose the category that best describes the file source.'),
+      url: webUrl().optional(),
+      capturedAt: capturedAt().optional(),
       authoredByAgent: z.boolean().optional().describe('Set this to true if an agent authored the file.'),
       idempotencyKey: idempotencyKey().optional(),
       autoEnqueue: z.boolean().optional().describe('Set this to true to queue extraction after upload.'),
@@ -129,6 +152,7 @@ export const sourceTools = [
       try {
         const bytes = decodeInline(contentBase64, Math.min(MAX_MCP_INLINE_FILE_BYTES, maxBytes));
         input = validatedUpload({ ...args, bytes }, maxBytes);
+        requireAgentProvenance(p, args.kind ?? 'document', args);
       } catch (error) {
         await rejectedUpload(store, p, args.spaceId, 'mcp', args.why);
         throw error;

@@ -11,8 +11,11 @@ import {
   effectiveSpacePermission,
   isConnectionActive,
   principalForSpace,
+  requireWebMetadata,
   sanitizeAuditEntry,
   scopesForSpacePermission,
+  webSourceMetadata,
+  type AddFileSourceInput,
   type ClaimRecord,
   type ConnectionScope,
   type PrincipalContext,
@@ -25,7 +28,7 @@ import {
   hasReservedKey, isIsoTimestamp, passageQuerySchema, reviewFields, sourceFields,
 } from './validation.js';
 import { enforceAccess, enforceConnectionManager, isSpaceAllowed, type AuthResolver } from './authTypes.js';
-import { FileTokens, canReadFile, filePrincipal, uploadLimit, type FileTarget } from './fileTokens.js';
+import { FileTokens, canReadFile, filePrincipal, uploadLimit, type FileTarget, type UploadSource } from './fileTokens.js';
 import { mediaType, readFileUpload, rejectedUpload } from './fileUpload.js';
 import { createVellumMcpServer } from './mcpTools.js';
 import { listChanges, queryAudit, queueStatus, sanitizeErrorMessage, withSafeWorkItem } from './responses.js';
@@ -373,6 +376,20 @@ async function handleMcpRequest(
   }
 }
 
+// An upload grant is only issued to an agent. Its declared provenance cannot be changed by the POST,
+// and the article/clip rule holds even where the store cannot tell the agent from the local owner.
+function grantedUpload(input: AddFileSourceInput, granted: UploadSource = {}): AddFileSourceInput {
+  const posted = webSourceMetadata(input), declared = { ...granted };
+  for (const key of ['kind', 'url', 'capturedAt'] as const) {
+    const value = key === 'kind' ? input.kind : posted[key];
+    if (value !== undefined && declared[key] !== undefined && value !== declared[key])
+      throw new Error(`Invalid upload: ${key} differs from the value declared with kb_request_upload`);
+  }
+  const result = { ...input, ...posted, ...declared };
+  requireWebMetadata(result.kind ?? 'document', result);
+  return result;
+}
+
 async function handleFileRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -442,6 +459,7 @@ async function handleFileRequest(
     let input;
     try {
       input = await readFileUpload(req, spaceId, options.maxFileUploadBytes);
+      if (token !== undefined) input = grantedUpload(input, options.fileTokens.uploadSource(String(token), target));
     } catch (error) {
       await rejectedUpload(store, principal, spaceId, 'http', req.headers['x-vellum-why']?.toString());
       throw error;

@@ -5,6 +5,7 @@ import { FilterChips, SearchField } from '../components/Filters';
 import type { SearchHitItem } from '@vellum/core';
 import { useSearch, type ResultKind } from '../lib/useSearch';
 import { HitPills, HitText } from '../components/SearchResults';
+import { WebSourceLine } from '../components/WebSource';
 
 interface SearchViewProps {
   spaceId: string;
@@ -71,27 +72,29 @@ export const SearchView = React.memo(function SearchView({ spaceId, initialQuery
       ) : (
         <div className="claims-list stack">
           {hits.map((hit) => (
-            <button
-              key={`${hit.kind}-${hit.id}`}
-              type="button"
-              className="vellum-card vellum-card--lift claim-card stack"
-              onClick={() => onSelectHit(hit)}
-            >
-              <div className="split-row wrap">
-                <div className="chip-group">
-                  <HitPills hit={hit} showSuperseded />
+            <div key={`${hit.kind}-${hit.id}`} className="web-record">
+              <button
+                type="button"
+                className="vellum-card vellum-card--lift claim-card stack"
+                onClick={() => onSelectHit(hit)}
+              >
+                <div className="split-row wrap">
+                  <div className="chip-group">
+                    <HitPills hit={hit} showSuperseded />
+                  </div>
+                  <span className="font-mono mono-caption">
+                    {hit.id}
+                  </span>
                 </div>
-                <span className="font-mono mono-caption">
-                  {hit.id}
-                </span>
-              </div>
-              <p className="claim-card__statement" style={{ fontFamily: hit.kind === 'entity' ? 'var(--voice)' : undefined }}>
-                <HitText hit={hit} query={query} title />
-              </p>
-              <p className="record-summary">
-                <HitText hit={hit} query={query} />
-              </p>
-            </button>
+                <p className="claim-card__statement" style={{ fontFamily: hit.kind === 'entity' ? 'var(--voice)' : undefined }}>
+                  <HitText hit={hit} query={query} title />
+                </p>
+                <p className="record-summary">
+                  <HitText hit={hit} query={query} />
+                </p>
+              </button>
+              <WebSourceLine url={hit.url} capturedAt={hit.capturedAt} />
+            </div>
           ))}
         </div>
       )}

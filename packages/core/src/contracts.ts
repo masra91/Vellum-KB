@@ -182,7 +182,15 @@ export interface SourceTiming {
   supersededBySourceId?: string;
 }
 
-export interface SourceRecord extends SourceTiming {
+/** Where and when a web source was captured. Absent on sources that predate these fields. */
+export interface WebSourceMetadata {
+  /** http(s) address of the captured page. */
+  url?: string;
+  /** ISO-8601 time the content was captured. */
+  capturedAt?: string;
+}
+
+export interface SourceRecord extends SourceTiming, WebSourceMetadata {
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -672,7 +680,7 @@ export interface SearchOptions {
   why?: string;
 }
 
-export interface SearchHitItem {
+export interface SearchHitItem extends WebSourceMetadata {
   kind: 'entity' | 'claim' | 'source';
   id: string;
   title: string;
@@ -715,7 +723,7 @@ export interface EvidenceBundle extends EvidenceStrength {
   claims: Array<{
     claim: ClaimRecord;
     subjectName: string;
-    quotes: Array<{
+    quotes: Array<WebSourceMetadata & {
       sourceId: string;
       sourceTitle: string;
       quote: string;
@@ -799,7 +807,7 @@ export interface ViewerOverviewResponse {
 // 6. SpaceStore Abstraction (implemented by InMemorySpaceStore & AzureSpaceStore)
 // ---------------------------------------------------------------------------
 
-export interface AddSourceInput extends SourceTiming {
+export interface AddSourceInput extends SourceTiming, WebSourceMetadata {
   spaceId: SpaceId;
   title: string;
   content: string;
@@ -818,7 +826,7 @@ export interface AddSourceResult {
   auditEntryId: string;
 }
 
-export interface AddFileSourceInput {
+export interface AddFileSourceInput extends WebSourceMetadata {
   spaceId: SpaceId;
   filename: string;
   mimeType: string;
@@ -901,7 +909,7 @@ export interface SpaceStore {
     sourceId: string,
     queryOrOffset: PassageOptions,
     why: string,
-  ): Promise<{ sourceId: string; title: string; passage: string; matched: boolean } | null>;
+  ): Promise<WebSourceMetadata & { sourceId: string; title: string; passage: string; matched: boolean } | null>;
 
   // Entities, Claims, Links, Search & Citations
   search(principal: PrincipalContext, spaceId: SpaceId, query: string, opts?: SearchOptions): Promise<SearchResponse>;

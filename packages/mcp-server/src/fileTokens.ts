@@ -5,8 +5,11 @@ import {
   type SourceRecord,
   type PrincipalContext,
   type SpaceStore,
+  type SourceKind,
+  type WebSourceMetadata,
 } from '@vellum/core';
 import { z } from 'zod';
+import { SourceKindSchema } from './validation.js';
 
 // Signed grants are intentionally reusable (not single-use) until expiry; this short
 // 5-minute TTL is what bounds replay.
@@ -22,8 +25,14 @@ const claimsSchema = z
     spaceId: z.string().min(1),
     sourceId: z.string().min(1).optional(),
     trustedDirectAdd: z.boolean(),
+    // Upload provenance declared when the grant was requested. The signature keeps it fixed.
+    source: z.object({
+      kind: SourceKindSchema.optional(), url: z.string().optional(), capturedAt: z.string().optional(),
+    }).optional(),
     exp: z.number().int(),
   });
+
+export type UploadSource = WebSourceMetadata & { kind?: SourceKind };
 
 export type FileTarget =
   { kind: 'upload'; spaceId: string; sourceId?: never } | { kind: 'download'; spaceId: string; sourceId: string };
@@ -49,11 +58,12 @@ export class FileTokens {
       .digest('base64url');
   }
 
-  issue(principal: PrincipalContext, target: FileTarget) {
+  issue(principal: PrincipalContext, target: FileTarget, source?: UploadSource) {
     const { tenantId, principalId, connectionId } = principal;
     const exp = Date.now() + TTL_MS;
     const claims = claimsSchema.parse({
       ...target,
+      source,
       tenantId,
       principalId,
       connectionId,
@@ -64,7 +74,7 @@ export class FileTokens {
     return { token: prefix + payload + '.' + this.sign(payload), expiresAt: new Date(exp).toISOString() };
   }
 
-  verify(token: string, target: FileTarget): PrincipalContext | null {
+  private claims(token: string, target: FileTarget) {
     if (token.length > 8192 || !token.startsWith(prefix)) return null;
     const parts = token.slice(prefix.length).split('.');
     const [payload, signature] = parts;
@@ -80,19 +90,29 @@ export class FileTokens {
         claims.sourceId !== target.sourceId
       )
         return null;
-      return {
-        tenantId: claims.tenantId,
-        principalId: claims.principalId,
-        connectionId: claims.connectionId,
-        displayName: 'File transfer',
-        authMethod: 'api_token',
-        trustedDirectAdd: claims.trustedDirectAdd,
-        allowedSpaces: [claims.spaceId],
-        scopes: [target.kind === 'upload' ? 'add_source' : 'read_sources'],
-      };
+      return claims;
     } catch {
       return null;
     }
+  }
+
+  /** Provenance bound into a valid upload grant, if any. */
+  uploadSource(token: string, target: FileTarget): UploadSource | undefined {
+    return this.claims(token, target)?.source;
+  }
+
+  verify(token: string, target: FileTarget): PrincipalContext | null {
+    const claims = this.claims(token, target);
+    return claims && {
+      tenantId: claims.tenantId,
+      principalId: claims.principalId,
+      connectionId: claims.connectionId,
+      displayName: 'File transfer',
+      authMethod: 'api_token',
+      trustedDirectAdd: claims.trustedDirectAdd,
+      allowedSpaces: [claims.spaceId],
+      scopes: [target.kind === 'upload' ? 'add_source' : 'read_sources'],
+    };
   }
 }
 
