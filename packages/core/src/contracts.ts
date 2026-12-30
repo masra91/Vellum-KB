@@ -205,6 +205,8 @@ export interface ExtractedPageAnchor {
 
 export interface SourceTiming {
   effectiveAt?: string;
+  /** Recorded end of validity. Search ranking does not use it. */
+  effectiveUntil?: string;
   supersedesSourceId?: string;
   supersededBySourceId?: string;
 }
@@ -220,6 +222,7 @@ export interface SourceRecord extends SourceTiming {
   authoredByAgent: boolean;
   addedBy: PrincipalId;
   connectionId: string;
+  tags?: string[];
   contentHash: string;
   byteLength: number;
   /** Storage pointer (e.g. blob path) for the immutable raw payload. */
@@ -835,6 +838,7 @@ export interface AddSourceInput extends SourceTiming {
   content: string;
   origin?: string;
   kind?: SourceKind;
+  tags?: string[];
   authoredByAgent?: boolean;
   idempotencyKey?: string;
   why: string;
@@ -848,7 +852,7 @@ export interface AddSourceResult {
   auditEntryId: string;
 }
 
-export interface AddFileSourceInput {
+export interface AddFileSourceInput extends SourceTiming {
   spaceId: SpaceId;
   filename: string;
   mimeType: string;
@@ -856,6 +860,7 @@ export interface AddFileSourceInput {
   title?: string;
   origin?: string;
   kind?: SourceKind;
+  tags?: string[];
   authoredByAgent?: boolean;
   idempotencyKey?: string;
   why: string;

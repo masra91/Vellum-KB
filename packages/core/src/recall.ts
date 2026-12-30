@@ -16,13 +16,15 @@ export function isoTime(value: string) {
 export function sourceTiming(
   input: SourceTiming, reference: (id: string) => SourceRecord | undefined,
 ): SourceTiming {
-  const { effectiveAt, supersedesSourceId, supersededBySourceId } = input;
-  if (effectiveAt !== undefined) isoTime(effectiveAt);
+  const { effectiveAt, effectiveUntil, supersedesSourceId, supersededBySourceId } = input;
+  const from = effectiveAt === undefined ? undefined : isoTime(effectiveAt);
+  if (effectiveUntil !== undefined && isoTime(effectiveUntil) < (from ?? -Infinity))
+    throw new Error('Invalid effective range: effectiveUntil is before effectiveAt');
   for (const id of [supersedesSourceId, supersededBySourceId]) {
     if (id === undefined) continue;
     if (reference(id)?.status !== 'accepted') throw new Error('Invalid source reference');
   }
-  return { effectiveAt, supersedesSourceId, supersededBySourceId };
+  return { effectiveAt, effectiveUntil, supersedesSourceId, supersededBySourceId };
 }
 
 export function entityCandidates(visible: Iterable<EntityRecord>, input: string) {

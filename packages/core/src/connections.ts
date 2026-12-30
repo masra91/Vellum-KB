@@ -30,7 +30,6 @@ export const MCP_TOOL_PERMISSIONS = {
   queue_status: 'read',
   kb_add_source: 'write',
   kb_request_upload: 'write',
-  kb_add_file_source: 'write',
   kb_add_directive: 'write',
   queue_enqueue: 'write',
   queue_claim: 'write',

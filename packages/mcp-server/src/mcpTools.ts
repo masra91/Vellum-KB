@@ -19,11 +19,10 @@ export const VELLUM_MCP_TOOL_NAMES = [
   'kb_get_source_passage',
   'kb_list_changes',
   'kb_check_citations',
-  // Ingest & Decisions (7)
+  // Ingest & Decisions (6)
   'kb_add_source',
   'kb_request_upload',
   'kb_get_source_file_ref',
-  'kb_add_file_source',
   'kb_add_directive',
   'kb_list_reviews',
   'kb_resolve_review',

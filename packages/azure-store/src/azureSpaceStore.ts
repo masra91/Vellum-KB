@@ -325,6 +325,7 @@ export class AzureSpaceStore implements SpaceStore {
           id: i,
           title: x.title,
           origin: x.origin ?? 'direct',
+          tags: x.tags,
           kind: x.kind ?? 'note',
           status: p.trustedDirectAdd ? 'accepted' : 'pending_review',
           authoredByAgent: x.authoredByAgent ?? p.authMethod === 'api_token',
@@ -365,7 +366,10 @@ export class AzureSpaceStore implements SpaceStore {
           const i = id(),
             base = t.prefix + 'sources/' + i + '/';
           text = extracted.text;
+          for (const ref of [x.supersedesSourceId, x.supersededBySourceId])
+            if (ref) await t.loadSource(ref);
           const source = compactPages(uploadedSource(p, x, file, extracted, {
+            ...sourceTiming(x, ref => t.visibleSource(ref)),
             tenantId: t.tenantId, spaceId: t.spaceId, id: i, createdAt: t.now,
             title: x.title?.trim() || filename, authoredByAgent: x.authoredByAgent ?? p.authMethod === 'api_token',
             blobRef: base + 'original', textBlobRef: extracted.status === 'ready' ? base + 'text.txt' : undefined,

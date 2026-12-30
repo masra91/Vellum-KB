@@ -14,6 +14,7 @@ import type {
   WorkItem,
 } from './contracts.js';
 import { uploadedSource, type prepareFileUpload } from './fileSources.js';
+import { sourceTiming } from './recall.js';
 import { SqliteFtsIndex } from './ftsIndex.js';
 import { sanitizeAuditEntry } from './workErrors.js';
 import { newUlid } from './ulid.js';
@@ -147,6 +148,7 @@ export class Partition {
     const extracted = extract();
     const prefix = [this.space.tenantId, this.space.spaceId, 'sources', id].map(encodeURIComponent).join('/');
     const source = uploadedSource(principal, input, file, extracted, {
+      ...sourceTiming(input, ref => this.sources.get(ref)?.source),
       ...this.key, id, createdAt, title: input.title ?? file.filename,
       authoredByAgent: input.authoredByAgent ?? input.kind === 'agent-note',
       blobRef: prefix + '/original', textBlobRef: prefix + '/text.txt', preview: extracted.text.slice(0, 240),

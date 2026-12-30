@@ -1,15 +1,22 @@
-import { ALLOWED_FILE_MIMES, MAX_MCP_INLINE_FILE_BYTES, type PrincipalContext } from '@vellum/core';
+import {
+  ALLOWED_FILE_MIMES,
+  MAX_MCP_INLINE_FILE_BYTES,
+  describeFileUpload,
+  sourceTiming,
+  validateFileUpload,
+  type PrincipalContext,
+} from '@vellum/core';
 import { z } from 'zod';
-import { SourceKindSchema, idempotencyKey, nonBlank, sourceFields, sourceTitle, whySchema } from './validation.js';
-import { rejectedUpload, validatedUpload } from './fileUpload.js';
+import { nonBlank, sourceFields } from './validation.js';
+import { rejectedUpload } from './fileUpload.js';
 import { canReadFile, filePrincipal } from './fileTokens.js';
-import { READ, WRITE, defineTool, nonEmpty, optionalWhy, sourceSubject } from './toolShared.js';
+import { READ, WRITE, defineTool, nonEmpty, optionalWhy, sourceSubject, type ToolContext } from './toolShared.js';
 
 function decodeInline(content: string, maxBytes: number) {
-  const guidance = 'Inline file exceeds ' + maxBytes + ' bytes. Use kb_request_upload and HTTP POST.';
-  if (content.length > 4 * Math.ceil(maxBytes / 3)) throw new Error(guidance);
+  const tooLarge = 'Invalid file upload size limit exceeded: at most ' + maxBytes + ' bytes';
+  if (content.length > 4 * Math.ceil(maxBytes / 3)) throw new Error(tooLarge);
   const bytes = Buffer.from(content, 'base64');
-  if (bytes.length > maxBytes) throw new Error(guidance);
+  if (bytes.length > maxBytes) throw new Error(tooLarge);
   const canonical = bytes.toString('base64');
   if (!bytes.length || (canonical !== content && canonical.replace(/=+$/, '') !== content))
     throw new Error('Invalid base64 file data');
@@ -20,40 +27,123 @@ function fileRefAudit({ tenantId, principalId, connectionId }: PrincipalContext,
   return { tenantId, spaceId, principalId, connectionId, action: 'kb.source.file_ref' as const, why };
 }
 
+/** One upload grant, whether it was requested up front or offered for an oversized inline file. */
+async function uploadGrant(
+  { store, transfers, spaceUrl, maxBytes }: ToolContext, principal: PrincipalContext, spaceId: string, why: string,
+) {
+  if (!store.addFileSource) throw new Error('File uploads not supported by this store');
+  const target = { kind: 'upload', spaceId } as const;
+  const p = await filePrincipal(store, principal, target);
+  const { token: uploadToken, expiresAt } = transfers.issue(p, target);
+  await store.appendAudit({
+    ...fileRefAudit(p, spaceId, why),
+    subjectIds: {},
+    outcome: 'ok',
+    serverSeen: { kind: 'upload', maxBytes, expiresAt },
+  });
+  return {
+    uploadUrl: spaceUrl(spaceId) + '/files',
+    method: 'POST',
+    uploadToken,
+    expiresAt,
+    maxBytes,
+    allowedMimeTypes: ALLOWED_FILE_MIMES,
+  };
+}
+
+const { title, content, ...metadataFields } = sourceFields;
+const addFields = {
+  title: title.optional().describe('Give the source a title of up to 500 characters. Required for text; a file defaults to its filename.'),
+  content: content.optional().describe('For text, provide the full text to save. Do not combine it with a file.'),
+  contentBase64: nonEmpty('For a file, encode its bytes as standard base64, such as SGVsbG8= for Hello.').optional(),
+  mimeType: nonBlank('For a file, give its media type, such as application/pdf.').optional(),
+  originalFilename: nonEmpty('For a file, give its filename including the extension, such as notes.pdf.').optional(),
+  byteLength: z.number().int().min(1).optional().describe(
+    'For a file over 512 KiB, give its size in bytes and omit contentBase64 to get an upload link.'),
+  ...metadataFields,
+};
+
+type AddArgs = z.output<z.ZodObject<typeof addFields>> & { spaceId: string };
+
+async function addFile(args: AddArgs, context: ToolContext) {
+  const { store, principal, maxBytes } = context;
+  const { content: _, contentBase64, mimeType, originalFilename, byteLength, autoEnqueueExtract, ...input } = args;
+  if (!store.addFileSource) throw new Error('File uploads not supported by this store');
+  const p = await filePrincipal(store, principal, { kind: 'upload', spaceId: args.spaceId });
+  const inlineLimitBytes = Math.min(MAX_MCP_INLINE_FILE_BYTES, maxBytes);
+  let file;
+  try {
+    if (!mimeType || !originalFilename) throw new Error('Invalid file: mimeType and originalFilename are required');
+    const bytes = contentBase64 === undefined ? undefined : decodeInline(contentBase64, maxBytes);
+    if (bytes && byteLength !== undefined && byteLength !== bytes.length)
+      throw new Error('Invalid byteLength: it does not match contentBase64');
+    const size = bytes?.length ?? byteLength;
+    if (size === undefined) throw new Error('Invalid file: contentBase64 or byteLength is required');
+    if (size > maxBytes) throw new Error('Invalid file upload size limit exceeded: at most ' + maxBytes + ' bytes');
+    const described = bytes
+      ? validateFileUpload({ filename: originalFilename, mimeType, bytes, maxBytes })
+      : describeFileUpload(originalFilename, mimeType);
+    if (!bytes && size <= inlineLimitBytes)
+      throw new Error('Invalid file: contentBase64 is required up to ' + inlineLimitBytes + ' bytes');
+    // Refuse an impossible effective range before handing out a link.
+    sourceTiming({ effectiveAt: input.effectiveAt, effectiveUntil: input.effectiveUntil }, () => undefined);
+    file = { ...described, bytes: size > inlineLimitBytes ? undefined : bytes };
+  } catch (error) {
+    await rejectedUpload(store, p, args.spaceId, 'mcp', args.why);
+    throw error;
+  }
+  if (file.bytes)
+    return store.addFileSource(p, {
+      ...input, filename: originalFilename, mimeType, bytes: file.bytes, autoEnqueue: autoEnqueueExtract,
+    });
+  const grant = await uploadGrant(context, p, args.spaceId, args.why);
+  const { spaceId: _space, ...metadata } = { ...input, autoEnqueueExtract };
+  return {
+    uploadRequired: true,
+    ...grant,
+    inlineLimitBytes,
+    headers: { 'X-Vellum-Upload-Token': grant.uploadToken },
+    contentType: 'multipart/form-data',
+    fileField: 'file',
+    filename: file.filename,
+    mimeType: file.mimeType,
+    fields: Object.fromEntries(Object.entries(metadata).filter(([, value]) => value !== undefined)
+      .map(([name, value]) => [name, Array.isArray(value) ? JSON.stringify(value) : String(value)])),
+    instructions: 'Nothing is stored yet. Before expiresAt, send one multipart/form-data POST to uploadUrl with ' +
+      'headers, every entry of fields as a form field, and the file bytes in fileField with filename and mimeType.',
+  };
+}
+
 export const sourceTools = [
   // Ingest and decisions
   defineTool('kb_add_source', ['add_source'], WRITE, {
     title: 'Add Immutable Source',
-    description: 'Ingest a raw immutable source into a Vellum space and optionally enqueue extraction work.',
-    fields: sourceFields,
-    run: (args, { store, principal }) => store.addSource(principal, args),
+    description:
+      'Save an immutable source: text in content, or a file in contentBase64 with mimeType and originalFilename. ' +
+      'A file over 512 KiB returns uploadRequired with an upload link instead; send byteLength rather than its bytes.',
+    fields: addFields,
+    run: async (args, context) => {
+      const { content, contentBase64, mimeType, originalFilename, byteLength, ...input } = args;
+      const isFile = [contentBase64, mimeType, originalFilename, byteLength].some((value) => value !== undefined);
+      if (content === undefined) {
+        if (!isFile) throw new Error('Invalid input: content, or a file, is required');
+        return addFile(args, context);
+      }
+      if (isFile) throw new Error('Invalid input: send content or a file, not both');
+      const { title } = input;
+      if (title === undefined) throw new Error('Invalid input: title is required for text');
+      const added = await context.store.addSource(context.principal, { ...input, title, content });
+      return { ...added, ...(added.workItemId && { workItemType: 'extract_source' as const }) };
+    },
   }),
 
   defineTool('kb_request_upload', ['add_source'], WRITE, {
     title: 'Request File Upload',
     description:
-      'POST raw bytes or multipart file and why to uploadUrl with X-Vellum-Upload-Token. For raw bytes send Content-Type, X-Vellum-Filename and X-Vellum-Why.',
+      'For a file known to be large. POST raw bytes or multipart file and why to uploadUrl with X-Vellum-Upload-Token. For raw bytes send Content-Type, X-Vellum-Filename and X-Vellum-Why.',
     fields: { why: optionalWhy() },
-    run: async ({ spaceId, why }, { store, principal, transfers, spaceUrl, maxBytes }) => {
-      if (!store.addFileSource) throw new Error('File uploads not supported by this store');
-      const target = { kind: 'upload', spaceId } as const;
-      const p = await filePrincipal(store, principal, target);
-      const { token: uploadToken, expiresAt } = transfers.issue(p, target);
-      await store.appendAudit({
-        ...fileRefAudit(p, spaceId, why ?? 'Request scoped file upload'),
-        subjectIds: {},
-        outcome: 'ok',
-        serverSeen: { kind: 'upload', maxBytes, expiresAt },
-      });
-      return {
-        uploadUrl: spaceUrl(spaceId) + '/files',
-        method: 'POST',
-        uploadToken,
-        expiresAt,
-        maxBytes,
-        allowedMimeTypes: ALLOWED_FILE_MIMES,
-      };
-    },
+    run: ({ spaceId, why }, context) =>
+      uploadGrant(context, context.principal, spaceId, why ?? 'Request scoped file upload'),
   }),
 
   defineTool('kb_get_source_file_ref', ['read_sources'], READ, {
@@ -105,35 +195,5 @@ export const sourceTools = [
       };
     },
     subjects: sourceSubject,
-  }),
-
-  defineTool('kb_add_file_source', ['add_source'], WRITE, {
-    title: 'Add Small File Source',
-    description: 'Upload a base64 file up to 512 KiB decoded. Use kb_request_upload for larger files.',
-    fields: {
-      filename: nonEmpty('Give the original filename including its extension, such as notes.pdf.'),
-      mimeType: nonBlank('Give the media type of the file, such as application/pdf.'),
-      contentBase64: nonEmpty('Encode the file bytes as standard base64, such as SGVsbG8= for Hello.'),
-      title: sourceTitle().optional(),
-      origin: z.string().optional().describe('Say where the file came from, such as its original URL.'),
-      kind: SourceKindSchema.optional().describe('Choose the category that best describes the file source.'),
-      authoredByAgent: z.boolean().optional().describe('Set this to true if an agent authored the file.'),
-      idempotencyKey: idempotencyKey().optional(),
-      autoEnqueue: z.boolean().optional().describe('Set this to true to queue extraction after upload.'),
-      why: whySchema(),
-    },
-    run: async ({ contentBase64, ...args }, { store, principal, maxBytes }) => {
-      if (!store.addFileSource) throw new Error('File uploads not supported by this store');
-      const p = await filePrincipal(store, principal, { kind: 'upload', spaceId: args.spaceId });
-      let input;
-      try {
-        const bytes = decodeInline(contentBase64, Math.min(MAX_MCP_INLINE_FILE_BYTES, maxBytes));
-        input = validatedUpload({ ...args, bytes }, maxBytes);
-      } catch (error) {
-        await rejectedUpload(store, p, args.spaceId, 'mcp', args.why);
-        throw error;
-      }
-      return store.addFileSource(p, input);
-    },
   }),
 ];
