@@ -216,6 +216,10 @@ export const ConnectView = React.memo(function ConnectView({ onNotify, initialCl
           </CopyButton>
         </div>
         <p className="muted-note">Use the address exactly as shown, with <strong>no trailing slash</strong>.</p>
+        <p className="muted-note">
+          The server scales to zero when idle. If auto-detect briefly times out on the first wake, select{' '}
+          <strong>OAuth → Automatic registration (DCR)</strong>.
+        </p>
       </section>
 
       <section className="connect-clients stack" aria-label="Client setup">

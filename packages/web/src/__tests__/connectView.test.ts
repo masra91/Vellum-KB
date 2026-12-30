@@ -42,6 +42,12 @@ describe('ConnectView', () => {
     expect(html).toMatch(/id="connect-panel" role="tabpanel" aria-labelledby="connect-tab-chatgpt"/);
   });
 
+  it('tells a visitor what to choose when a cold start defeats auto-detect', () => {
+    const html = render();
+    expect(html).toContain('scales to zero when idle');
+    expect(html).toContain('<strong>OAuth → Automatic registration (DCR)</strong>');
+  });
+
   it.each([
     ['chatgpt', ['Connect ChatGPT', 'Streamable HTTP', 'Client Secret']],
     ['claude', ['Connect Claude', 'claude.ai', 'Client Secret']],
