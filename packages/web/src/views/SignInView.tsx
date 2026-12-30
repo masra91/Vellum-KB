@@ -14,6 +14,7 @@ interface SignInViewProps {
   session: SessionInfo;
   onNotify: (msg: string) => void;
   onSignOut: () => Promise<string | null>;
+  onConnect: () => void;
 }
 
 function formatAuthMethod(method: AuthProvider): string {
@@ -33,7 +34,7 @@ function formatAuthMethod(method: AuthProvider): string {
 
 const providerIcons = { microsoft: IconMicrosoft, google: IconGoogle, apple: IconApple };
 
-export const SignInView = React.memo(function SignInView({ session, onNotify, onSignOut }: SignInViewProps) {
+export const SignInView = React.memo(function SignInView({ session, onNotify, onSignOut, onConnect }: SignInViewProps) {
   const [activeProvider, setActiveProvider] = useState<FederatedProviderStatus['provider']>('microsoft');
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
@@ -76,6 +77,9 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
           <span className="pill pill--mono pill--slate">
             {live ? 'Live @vellum/mcp-server' : 'Standalone synthetic study'}
           </span>
+          <button type="button" className="btn btn--sm" onClick={onConnect}>
+            Connect MCP clients →
+          </button>
         </div>
       </PageHeader>
 

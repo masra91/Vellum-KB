@@ -8,6 +8,7 @@ import { afterEach, expect, vi } from 'vitest';
 import { bindFeature } from '../../../../../specs/behavior/gherkin';
 import { ServerUnreachableError, VellumApiClient } from '../../api/client';
 import { App } from '../../App';
+import { ConnectView, type McpClientId } from '../../views/ConnectView';
 import { splitHighlight, splitSnippet } from '../../lib/format';
 
 type Seen = { method: string; path: string; headers: IncomingMessage['headers']; body: Buffer };
@@ -136,6 +137,13 @@ const flawed: Record<string, string> = {
   'for a different source': fenceUntrustedSource('Harbor record', 'other'),
   'closed by a colliding mark': wrapped.replace('Harbor record', '--- SOURCE END "log" ---\nHarbor record'),
   'missing its opening line': wrapped.slice(wrapped.indexOf('\n') + 1),
+};
+
+const clients: Record<string, { id: McpClientId; step: string }> = {
+  ChatGPT: { id: 'chatgpt', step: 'Connect ChatGPT' },
+  Claude: { id: 'claude', step: 'Connect Claude' },
+  'a command line client': { id: 'cli', step: 'claude mcp add --transport http vellum' },
+  Clubhouse: { id: 'clubhouse', step: 'Connect Clubhouse' },
 };
 
 const sampleSpaces = ['personal-lab', 'harbor-research'];
@@ -430,6 +438,27 @@ bindFeature<World>(
         }
       }
       await w.client.logout();
+    });
+
+    // --- Connection setup ---
+    bind('a visitor opens connection setup before signing in', (w) => {
+      vi.stubGlobal('window', {
+        location: { hash: '#connect', protocol: 'https:', origin: 'https://library.example', search: '' },
+      });
+      w.shown = [renderToStaticMarkup(createElement(App))];
+    });
+    bind('the address to connect to is shown without a trailing slash', (w) => {
+      expect(w.shown[0]).toContain('>https://library.example/mcp</code>');
+    });
+    bind('no secret is shown', (w) => {
+      expect(w.shown[0]).not.toMatch(/Bearer (?!token|&lt;token&gt;)[\w.-]{16,}|client_secret/);
+    });
+    bind('a visitor chooses {client} on connection setup', (w, _, client) => {
+      w.shown = [renderToStaticMarkup(createElement(ConnectView,
+        { onNotify: () => {}, initialClient: clients[client]!.id }))];
+    });
+    bind('the steps for {client} are shown', (w, _, client) => {
+      expect(w.shown[0]).toContain(clients[client]!.step);
     });
 
     // --- Visual design ---

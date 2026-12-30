@@ -201,7 +201,7 @@ async function isolationJourney(page) {
   const title = page.getByLabel('Title', { exact: true });
   const study = page.getByLabel('Search study', { exact: true });
   const switchSpace = async (name) => {
-    await page.getByLabel('Active Space').selectOption({ label: name });
+    await page.getByLabel('Active Space', { exact: true }).selectOption({ label: name });
     await expect(page.locator('.topbar__space-chip')).toContainText(name);
     await expect(study).toHaveValue('');
     await expect(page.locator('.claim-card')).toHaveCount(0);
@@ -307,6 +307,7 @@ const views = {
   queue: '.queue-kpi-grid',
   audit: '.audit-verify-grid',
   signin: '.signin-grid',
+  connect: '.connect-endpoint',
 };
 
 async function responsiveJourney(page, url) {
@@ -447,6 +448,10 @@ async function recoveryJourney(browser, url) {
   await expired.evaluate(() => { location.hash = '#sources'; });
   await expect(expired.locator('.source-card')).toHaveCount(0);
   assert.ok(title && !(await expired.locator('body').innerText()).includes(title));
+  await nav(expired, 'Connect MCP').click();
+  await expect(expired.locator('.connect-endpoint')).toHaveText(url + '/mcp');
+  await expect(expired.locator('.connect-space-id')).toHaveCount(0);
+  await expect(button(expired, 'Copy ID')).toHaveCount(0);
   await expired.close();
   console.log('PASS expired-session 401 sign-out clears private data and returns to sign-in');
 
@@ -494,7 +499,7 @@ async function demoSpaceJourney(page) {
   await slug.fill('empty-field-lab');
   await button(dialog, 'Create space').click();
   await expect(dialog).toBeHidden();
-  await expect(page.getByLabel('Active Space')).toHaveValue('empty-field-lab');
+  await expect(page.getByLabel('Active Space', { exact: true })).toHaveValue('empty-field-lab');
   await expect(page.getByRole('status').filter({ hasText: 'Created “Personal Lab”.' })).toBeVisible();
   await page.setViewportSize({ width: 360, height: 740 });
   await page.getByRole('button', { name: /open navigation/i }).click();
@@ -504,6 +509,45 @@ async function demoSpaceJourney(page) {
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
   console.log('PASS demo space creation, duplicate correction, focus return and mobile layout');
+}
+
+async function connectJourney(page) {
+  await page.locator('.account-btn').click();
+  await button(page, 'Connect MCP clients →').click();
+  await expect(page).toHaveURL(/#connect$/);
+  await expect(nav(page, 'Connect MCP')).toHaveAttribute('aria-current', 'page');
+  const endpoint = new URL(page.url()).origin + '/mcp';
+  await expect(page.locator('.connect-endpoint')).toHaveText(endpoint);
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await button(page, 'Copy URL').click();
+  await expect(button(page, 'Copied URL')).toBeVisible();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), endpoint);
+  const spaceId = await page.getByLabel('Active Space', { exact: true }).inputValue();
+  await expect(page.locator('.connect-space-id')).toHaveText(spaceId);
+  await button(page, 'Copy ID').click();
+  await expect(button(page, 'Copied ID')).toBeVisible();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), spaceId);
+  await page.evaluate(() => navigator.clipboard.writeText(''));
+  const chip = button(page.locator('.topbar'), new RegExp('^Copy active space ID ' + spaceId));
+  await chip.click();
+  await expect(page.locator('.toast')).toHaveText(`Copied space ID "${spaceId}".`);
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), spaceId);
+  const panel = page.getByRole('tabpanel');
+  await page.getByRole('tab', { name: 'ChatGPT' }).focus();
+  for (const [key, name, text] of [
+    ['ArrowRight', 'Claude', 'Connect Claude'],
+    ['ArrowRight', /CLI/, 'claude mcp add --transport http vellum ' + endpoint],
+    ['End', 'Clubhouse', 'Connect Clubhouse'],
+    ['Home', 'ChatGPT', 'Connect ChatGPT'],
+  ]) {
+    await page.keyboard.press(key);
+    const tab = page.getByRole('tab', { name, exact: typeof name === 'string' });
+    await expect(tab).toBeFocused();
+    await expect(tab).toHaveAttribute('aria-selected', 'true');
+    await expect(panel).toContainText(text);
+  }
+  await assertViewerLayout(page, 'connect');
+  console.log('PASS connect setup from account, endpoint copy and keyboard client tabs');
 }
 
 const standalone = process.argv.includes('--standalone');
@@ -538,6 +582,10 @@ await withServer(async (url) => {
       await fileLayouts(page);
       await button(page, /Switch to night-study/).click();
       await fileLayouts(page);
+      await page.setViewportSize(desktop);
+      await page.goto(url + '/?demo=1#overview');
+      await connectJourney(page);
+      await page.goto(url + '/?demo=1#sources');
       await demoSpaceJourney(page);
       assert.equal(demos.length, 1);
       assert.deepEqual(errors, []);
@@ -560,6 +608,7 @@ await withServer(async (url) => {
     await queueJourney(page);
     await isolationJourney(page);
     await graphJourney(page);
+    await connectJourney(page);
     await responsiveJourney(page, url);
     assert.ok(deniedResources <= 2);
     assert.deepEqual(demos, [], 'Live sessions must not request the fixture bundle');

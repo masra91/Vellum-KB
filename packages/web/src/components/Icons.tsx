@@ -177,3 +177,22 @@ export const IconDownload: React.FC<IconProps> = ({ size = 17 }) => (
     <path d="M10 3v9m-4-4 4 4 4-4M3 12v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3" />
   </svg>
 );
+
+export const IconPlug: React.FC<IconProps> = ({ size = 17 }) => (
+  <svg {...baseProps(size)}>
+    <path d="M7 3v4m6-4v4M5 7h10v2.5a5 5 0 0 1-10 0V7ZM10 14.5V17" />
+  </svg>
+);
+
+export const IconCopy: React.FC<IconProps> = ({ size = 15 }) => (
+  <svg {...baseProps(size)}>
+    <rect x="7" y="7" width="10" height="10" rx="2" />
+    <path d="M4 13a1 1 0 0 1-1-1V5a2 2 0 0 1 2-2h7a1 1 0 0 1 1 1" />
+  </svg>
+);
+
+export const IconCheck: React.FC<IconProps> = ({ size = 15 }) => (
+  <svg {...baseProps(size)}>
+    <path d="m4 10.5 4 4 8-9" />
+  </svg>
+);

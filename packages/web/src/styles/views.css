@@ -629,3 +629,36 @@ button.vellum-card, .palette-item { width: 100%; }
   .kpi-grid, .queue-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .audit-preview-row { grid-template-columns: minmax(0, 1fr); gap: 5px; }
 }
+
+/* Connect / MCP setup */
+.connect-view { display: flex; flex-direction: column; gap: 18px; max-width: 1040px; }
+.connect-view .page-header { margin-bottom: 2px; }
+.connect-view code { font-family: var(--mono); font-size: 0.92em; overflow-wrap: anywhere; }
+.connect-card { padding: 20px 22px; gap: 12px; }
+.connect-panel__title { font-size: 1.22rem; }
+.connect-endpoint-row { display: flex; flex-wrap: wrap; align-items: stretch; gap: 10px; }
+.connect-view .connect-endpoint, .connect-view .connect-space-id, .connect-code {
+  min-width: 0;
+  border: var(--hairline);
+  border-radius: var(--r-chip);
+  background: var(--parchment);
+  color: var(--ink);
+}
+.connect-view .connect-endpoint { flex: 1 1 260px; padding: 9px 13px; font-size: 1.02rem; user-select: all; }
+.connect-view .connect-space-id { flex: 0 1 auto; padding: 7px 13px; user-select: all; }
+.connect-space { gap: 6px; padding-top: 12px; border-top: var(--hairline); }
+.connect-copy { flex-shrink: 0; }
+.connect-clients { gap: 12px; }
+.connect-tabs .segmented { display: flex; flex-wrap: wrap; width: fit-content; max-width: 100%; }
+.connect-tabs .segmented__btn { min-height: 34px; }
+.connect-panel { font-size: 0.88rem; line-height: 1.6; }
+.connect-steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; }
+.connect-snippets { display: flex; flex-direction: column; gap: 14px; }
+.connect-snippet { gap: 6px; }
+.connect-snippet__title { font-size: 0.98rem; }
+.connect-code { margin: 0; padding: 11px 13px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
+.connect-summary { align-items: start; font-size: 0.86rem; }
+.connect-tools { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.connect-tools li { display: flex; flex-direction: column; }
+.connect-tools__name { font-weight: 600; }
+.connect-view .sr-only { position: absolute; max-width: 100%; margin: 0; clip-path: inset(50%); pointer-events: none; }
