@@ -32,12 +32,26 @@ export type ConnectionScope =
   | 'queue_work'
   | 'queue_admin'
   | 'audit_read'
+  | 'review_answer'
   | 'review_decide'
   | 'admin';
 
-/** What one connection may do in one space, in increasing order. */
-export const SPACE_PERMISSIONS = ['none', 'read', 'write', 'admin'] as const;
+/** Selectable per-space role sets. Worker and companion grant independent capabilities. */
+export const SPACE_PERMISSION_CHOICES = ['none', 'read', 'worker', 'companion', 'worker+companion'] as const;
+export type SpacePermissionSet = (typeof SPACE_PERMISSION_CHOICES)[number] | 'admin';
+
+/** Accepted values in stored records and requests. Legacy write is normalized on read and write. */
+export const SPACE_PERMISSIONS = [...SPACE_PERMISSION_CHOICES, 'admin', 'write'] as const;
 export type SpacePermission = (typeof SPACE_PERMISSIONS)[number];
+
+export const SPACE_PERMISSION_LABELS: Readonly<Record<SpacePermissionSet, string>> = {
+  none: 'No access',
+  read: 'Read only',
+  worker: 'Worker',
+  companion: 'Companion',
+  'worker+companion': 'Worker + Companion',
+  admin: 'Admin (legacy)',
+};
 
 export interface PrincipalContext {
   tenantId: TenantId;
@@ -60,7 +74,7 @@ export interface PrincipalContext {
   allowedSpaces: string[];
   scopes: ConnectionScope[];
   /**
-   * Per-space tiers of a managed connection. When present they are authoritative: an unlisted
+   * Per-space role sets of a managed connection. When present they are authoritative: an unlisted
    * space is `none`, and `scopes` is only the union across spaces, never authority in one space.
    */
   spacePermissions?: Record<SpaceId, SpacePermission>;

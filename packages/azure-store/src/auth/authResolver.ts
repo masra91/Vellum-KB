@@ -40,7 +40,7 @@ export interface AuthOptions {
 }
 const sessionScopes: ConnectionScope[] = [
   'read', 'read_sources', 'suggest', 'add_source', 'queue_read', 'queue_work',
-  'queue_admin', 'audit_read', 'review_decide', 'admin',
+  'queue_admin', 'audit_read', 'review_answer', 'review_decide', 'admin',
 ];
 const spaceField = 'space_';
 /** Blank or absent means a new agent. */
@@ -77,11 +77,11 @@ async function readForm(req: IncomingMessage, limit?: number) {
 // Accept only spaces named in the signed proof, so a form can never grant what the owner was not shown.
 function submittedPermissions(form: URLSearchParams, presented: unknown[]) {
   const permissions: [string, SpacePermission][] = [];
-  for (const [field, tier] of form) {
+  for (const [field, permission] of form) {
     if (!field.startsWith(spaceField)) continue;
     const spaceId = field.slice(spaceField.length);
-    requireOAuth(presented.includes(spaceId) && isSpacePermission(tier), 'access_denied');
-    permissions.push([spaceId, tier]);
+    requireOAuth(presented.includes(spaceId) && isSpacePermission(permission) && permission !== 'admin', 'access_denied');
+    permissions.push([spaceId, permission]);
   }
   return Object.fromEntries(permissions);
 }
