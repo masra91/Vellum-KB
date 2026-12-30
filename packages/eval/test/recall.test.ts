@@ -127,7 +127,9 @@ it('runs every class over live Streamable HTTP and generates a comparable scorec
     delete rows[0]!.checks.unknown;
     rows[0]!.leaks = 1;
     expect(() => scorecard(manifest, h.bench, rows, audit)).toThrow(/leak/);
-    expect((await h.client.call('queue_status', { status: 'queued' })).items).toHaveLength(0);
+    // Transcribing each scan queues its fact extraction. No transcription job is left.
+    const queued = (await h.client.call('queue_status', { status: 'queued' })).items;
+    expect(queued.map(item => item.type)).toEqual(Array(5).fill('extract_source'));
   } finally {
     await h.close();
   }

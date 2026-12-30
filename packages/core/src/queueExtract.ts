@@ -1,4 +1,4 @@
-import type { CommitWorkInput, SourceRecord, WorkItem } from './contracts.js';
+import type { CommitWorkInput, EnqueueWorkInput, SourceRecord, WorkItem } from './contracts.js';
 import { Operation } from './partition.js';
 
 export function extractionWork(source: SourceRecord) {
@@ -20,6 +20,28 @@ export function extractionWork(source: SourceRecord) {
     };
   }
   return { ...common, type: 'extract_source' as const, why: 'Extract claims from the newly accepted source' };
+}
+
+/**
+ * A commit's follow-ups, plus the fact extraction its transcribed source still needs.
+ * An extraction the worker requested for that source counts, whatever its payload.
+ */
+export function commitFollowUps(
+  parent: WorkItem,
+  requested: NonNullable<CommitWorkInput['result']['followUpWork']> = [],
+  transcribed?: SourceRecord,
+) {
+  const children: EnqueueWorkInput[] = requested.map((work) => (
+    { ...work, spaceId: parent.spaceId, parentWorkItemId: parent.id }
+  ));
+  if (
+    transcribed &&
+    transcribed.autoEnqueueExtract !== false &&
+    !requested.some((work) => work.type === 'extract_source' && work.inputRefs.includes(transcribed.id))
+  )
+    // A job at the maximum depth cannot have children, but its text still needs extraction.
+    children.push({ ...extractionWork(transcribed), parentWorkItemId: parent.depth < 2 ? parent.id : undefined });
+  return children;
 }
 
 /** Apply a commit's extractedText to its file source. */

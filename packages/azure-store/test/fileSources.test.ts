@@ -234,11 +234,15 @@ test('PNG OCR commits cite the new text, atomically publish two audits, and repl
   await rebuildSpaceIndex(store, tenantId, spaceId);
   expect((await store.search(owner, spaceId, 'vermilion')).hits).toEqual([]);
   const saved = await inOneTransaction(
-    ['audit', 'audit', 'claim', 'entity', 'head', 'receipt', 'source', 'work'],
+    // Two work rows: the finished transcription and the fact extraction it queues.
+    ['audit', 'audit', 'claim', 'entity', 'head', 'receipt', 'source', 'work', 'work'],
     () => store.commitWork(principal, commit),
   );
   expect(saved.commitSequence).toBe(2);
-  expect((await store.listWorkItems(owner, spaceId))[0]?.status).toBe('done');
+  expect(await store.listWorkItems(owner, spaceId)).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: commit.workItemId, status: 'done' }),
+    expect.objectContaining({ id: saved.enqueuedWorkIds[0], type: 'extract_source', status: 'queued' }),
+  ]));
   expect(await store.getSource(owner, spaceId, sourceId)).toMatchObject({
     rawContent: text,
     source: {
