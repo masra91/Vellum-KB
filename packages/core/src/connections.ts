@@ -18,6 +18,7 @@ import { newUlid } from './ulid.js';
 export const MCP_TOOL_PERMISSIONS = {
   // Any authenticated connection may call it, even one with no space. It reports only what that connection can reach.
   kb_start: 'read',
+  kb_browse: 'read',
   kb_search: 'read',
   kb_evidence: 'read',
   kb_get_entity: 'read',

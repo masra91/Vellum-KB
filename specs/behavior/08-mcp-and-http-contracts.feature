@@ -6,7 +6,15 @@ Feature: MCP and HTTP contracts
 
   Scenario: An authenticated agent discovers the complete capability catalog
     When the agent requests the MCP tool catalog
-    Then exactly the 23 advertised library capabilities are available
+    Then exactly the 24 advertised library capabilities are available
+
+  Scenario: A read-only agent takes stock of a library without search words
+    Given the library holds several sources
+    When a read-only agent browses the sources one page at a time without naming a space
+    Then every source is listed exactly once without its text
+    And the browsing is recorded in the audit trail
+    When the agent browses a space outside its grant
+    Then the browse is refused
 
   Scenario: A connected agent uses a granted space ID in uppercase
     When the agent searches the granted space using its stored ID and again using uppercase

@@ -14,9 +14,9 @@ const read = ['read', 'read_sources', 'queue_read'];
 const write = [...read, 'add_source', 'suggest', 'queue_work'];
 
 describe('space permissions', () => {
-  test('tiers are cumulative and map 23 tools as 11 read, 9 write and 3 admin', () => {
+  test('tiers are cumulative and map 24 tools as 12 read, 9 write and 3 admin', () => {
     const tools = Object.values(MCP_TOOL_PERMISSIONS);
-    expect(SPACE_PERMISSIONS.map(tier => tools.filter(tool => tool === tier).length)).toEqual([0, 11, 9, 3]);
+    expect(SPACE_PERMISSIONS.map(tier => tools.filter(tool => tool === tier).length)).toEqual([0, 12, 9, 3]);
     expect(SPACE_PERMISSIONS.map(scopesForSpacePermission)).toEqual([
       [], read, write, [...write, 'review_decide', 'queue_admin', 'audit_read', 'admin'],
     ]);
