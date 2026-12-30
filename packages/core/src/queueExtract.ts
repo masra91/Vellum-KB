@@ -95,7 +95,7 @@ export function saveExtraction(
 ) {
   const d = op.data;
   if (item.type !== 'extract_text') throw new Error('Invalid extraction work item type');
-  const { sourceId, text, pages, method = 'agent_ocr', confidence } = extracted;
+  const { sourceId, text, pages, method = 'agent_ocr' } = extracted;
   const row = d.sources.get(sourceId)!;
   const { source } = row;
   if (
@@ -117,7 +117,6 @@ export function saveExtraction(
       ...source,
       extractionStatus: 'ready',
       extractionMethod: method,
-      extractionConfidence: confidence,
       pages,
       pageCount,
       preview: text.slice(0, 240),
@@ -125,7 +124,7 @@ export function saveExtraction(
       extractionVersion: version,
       textVersions: [...history, {
         version, blobRef, sha256: textSha256(text), method, extractedAt: now(), extractedByPrincipalId: principalId,
-        extractedByConnectionId: connectionId, workItemId: item.id, pages: pageAnchors(pages, text), pageCount, confidence,
+        extractedByConnectionId: connectionId, workItemId: item.id, pages: pageAnchors(pages, text), pageCount,
       }],
     },
     rawContent: text,
@@ -142,7 +141,6 @@ export function saveExtraction(
       extractionStatus: 'ready',
       extractionMethod: method,
       extractionVersion: version,
-      extractionConfidence: confidence,
       textByteLength: Buffer.byteLength(text),
       pageCount,
     },

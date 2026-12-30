@@ -27,12 +27,11 @@ All existing 19 MCP tools and existing text-only `SourceRecord` fields remain 10
   - `textBlobRef?: string` (`<tenantId>/<spaceId>/sources/<id>/text.txt` or legacy `raw.txt`)
   - `extractionStatus?: 'ready' | 'pending_extraction' | 'needs_ocr' | 'failed'`
   - `extractionMethod?: 'inline_text' | 'backend_parser' | 'pdf_text_layer' | 'agent_ocr' | 'none'`
-  - `extractionConfidence?: number`
   - `pageCount?: number`
 - **`WorkItemType` additive value:** `'extract_text'`
 - **`AuditAction` additive values:** `'kb.source.upload_file' | 'kb.source.download_file' | 'kb.source.file_ref' | 'kb.source.extract_text'`
 - **`CommitWorkInput.result` additive optional field:**
-  - `extractedText?: { sourceId: string; text: string; pages?: Array<{ page: number; text: string; section?: string }>; method?: 'agent_ocr' | 'backend_parser'; confidence?: number }`
+  - `extractedText?: { sourceId: string; text: string; pages?: Array<{ page: number; text: string; section?: string }>; method?: 'agent_ocr' | 'backend_parser' }`
 - **Additive `SpaceStore` methods:**
   - `addFileSource(principal, input: AddFileSourceInput): Promise<AddFileSourceResult>`
   - `getSourceFile(principal, spaceId, sourceId, why): Promise<SourceFileDownload | null>`

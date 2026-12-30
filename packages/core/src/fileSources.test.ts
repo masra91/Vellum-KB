@@ -150,7 +150,6 @@ describe('upload validation and deterministic parsers', () => {
     expect(doc).toEqual({
       status: 'ready',
       method: 'pdf_text_layer',
-      confidence: 0.95,
       pageCount: 2,
       text: 'East (dock) (A)\nPower 48V\nline two\n\nB2',
       pages: [
@@ -199,7 +198,6 @@ describe('immutable originals and transactional OCR', () => {
       extractionMethod: 'pdf_text_layer',
       extractionStatus: 'ready',
       originalFilename: 'glass-pier-berth-spec.pdf',
-      extractionConfidence: 0.95,
     });
     expect(spec.source.pages![1]!.text).toContain('220 kN');
     const content = Buffer.from(spec.bytes).toString('latin1');
@@ -325,7 +323,7 @@ describe('immutable originals and transactional OCR', () => {
     const sourceId = 'src-file-png';
     const workItem = await claim('extract_text');
     const text = 'Switchboard 48 V';
-    const extractedText = { sourceId, text, confidence: 0.99, pages: [{ page: 1, section: 'Label', text }] };
+    const extractedText = { sourceId, text, pages: [{ page: 1, section: 'Label', text }] };
     const request: CommitWorkInput = {
       ...proof(workItem, 'ocr-1'),
       result: {
@@ -335,7 +333,6 @@ describe('immutable originals and transactional OCR', () => {
             subjectEntityId: 'pier',
             statement: text,
             status: 'fact',
-            confidence: 1,
             quotes: [{ sourceId, quote: text }],
           },
         ],
@@ -345,9 +342,6 @@ describe('immutable originals and transactional OCR', () => {
     for (const patch of [
       { sourceId: 'src-file-pdf' },
       { text: ' ' },
-      { confidence: -0.1 },
-      { confidence: NaN },
-      { confidence: 1.01 },
       { pages: [{ page: 0, text }] },
       { pages: [{ page: 1, text: 'elsewhere' }] },
       {
@@ -387,7 +381,6 @@ describe('immutable originals and transactional OCR', () => {
       extractionMethod: 'agent_ocr',
       pages: extractedText.pages,
       pageCount: 1,
-      extractionConfidence: 0.99,
       preview: text,
     });
     expect((await store.search(p, spaceId, 'Switchboard 48')).hits.map((h) => h.kind).sort()).toEqual([

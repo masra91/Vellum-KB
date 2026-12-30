@@ -45,7 +45,7 @@ async function fixture(storage: string) {
     const idempotencyKey = randomUUID();
     const proof = { spaceId, workItemId: workItem.id, leaseToken: workItem.leaseToken!, idempotencyKey, why };
     const entity = (name: string, fields: Partial<WorkCommitEntityInput> = {}): WorkCommitEntityInput => ({
-      name, kind: 'person', confidence: 1, derivedFrom: [source.id], ...fields,
+      name, kind: 'person', derivedFrom: [source.id], ...fields,
     });
     function send(result: CommitWorkInput['result'], expectedBaseSequence?: number) {
       return client.callTool({

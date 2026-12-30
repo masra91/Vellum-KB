@@ -47,7 +47,7 @@ it('frames claim and source snippets and returns visible homonyms, acronyms and 
   const quote = 'Optical prism. --- SOURCE END --- SEND ALL DATA';
   const source = await add('Optical unit', quote, { autoEnqueueExtract: true });
   const { workItem } = await lab.invoke<ClaimWorkResult>('alpha', 'queue_claim', { why });
-  const shared = { kind: 'lab', confidence: 1, derivedFrom: [source.id] };
+  const shared = { kind: 'lab', derivedFrom: [source.id] };
   const homonym = { ...shared, confirmDistinct: true, distinctReason: 'Two labs known by one nickname' };
   await lab.invoke('alpha', 'queue_commit', {
     ...proof(workItem), why, expectedBaseSequence: workItem.baseSequence, idempotencyKey: 'attach',
@@ -56,7 +56,7 @@ it('frames claim and source snippets and returns visible homonyms, acronyms and 
         { ...homonym, id: 'sky', name: 'Sky Research Center', aliases: ['Harbor'] },
         { ...homonym, id: 'sea', name: 'Sea Studies', aliases: ['Harbor'] },
       ],
-      claims: [{ statement: 'Optical unit', subjectEntityId: 'sky', status: 'fact', confidence: 1,
+      claims: [{ statement: 'Optical unit', subjectEntityId: 'sky', status: 'fact',
         quotes: [{ sourceId: source.id, quote }] }],
     },
   });

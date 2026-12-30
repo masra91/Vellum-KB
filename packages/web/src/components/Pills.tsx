@@ -142,15 +142,3 @@ export const AuditOutcomePill: React.FC<{ outcome: AuditEntry['outcome'] }> = ({
         : 'pill--oxide';
   return <span className={`pill pill--mono ${tone}`}>{outcome}</span>;
 };
-
-export const ConfidenceMeter: React.FC<{ value: number }> = ({ value }) => {
-  const pct = Math.round(Math.max(0, Math.min(1, value)) * 100);
-  return (
-    <span className="confidence-meter" title={`Confidence ${pct}%`}>
-      <span className="confidence-meter__track" aria-hidden="true">
-        <span className="confidence-meter__fill" style={{ width: `${pct}%` }} />
-      </span>
-      {pct}%
-    </span>
-  );
-};

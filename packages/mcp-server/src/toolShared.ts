@@ -30,7 +30,6 @@ export function strict<Shape extends z.ZodRawShape>(fields: Shape) {
 // sharing the same Zod node within a tool would emit a $ref instead of its schema.
 export const nonEmpty = (description: string) => z.string().min(1, 'Provide a non-empty string.').describe(description);
 export const references = (description: string) => z.array(z.string().min(1)).describe(description);
-export const confidence = () => z.number().min(0).max(1).describe('Rate your confidence from 0 to 1.');
 export const optionalCount = (description: string) => z.number().int().min(0).optional().describe(description);
 export const maxAttempts = () => z.number().int().min(1).max(20).optional()
   .describe('Set how many times this work item may be attempted, from 1 to 20.');

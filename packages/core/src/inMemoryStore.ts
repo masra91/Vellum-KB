@@ -349,12 +349,13 @@ export class InMemorySpaceStore implements SpaceStore {
     ]) {
       if (partitionKey(row.tenantId, row.spaceId) !== key) throw new Error('Invalid fixture partition');
     }
-    // Fixtures can hold records saved before labels were removed.
+    // Fixtures can hold records saved before labels and confidence scores were removed.
     d.space = withoutLegacyLabels(d.space);
     for (const [id, row] of d.sources) d.sources.set(id, { ...row, source: withoutLegacyLabels(row.source) });
     for (const [id, source] of d.replacements) d.replacements.set(id, withoutLegacyLabels(source));
     for (const [id, entity] of d.entities) d.entities.set(id, withoutLegacyLabels(entity));
     for (const [id, claim] of d.claims) d.claims.set(id, withoutLegacyLabels(claim));
+    for (const [id, link] of d.links) d.links.set(id, withoutLegacyLabels(link));
     d.audit = d.audit.map(entry => ({ ...entry, outcome: currentAuditOutcome(entry.outcome) }));
     d.index.setMeta('indexSequence', d.space.indexSequence);
     this.partitions.set(key, d);
@@ -597,20 +598,9 @@ export class InMemorySpaceStore implements SpaceStore {
     const { spaceId, indexSequence, headSequence } = d.space;
     const superseded = new Set(Array.from(d.replacements.values(), source => source.supersedesSourceId!));
     const sources = hasScope(p, 'read_sources');
-    const hybrid = opts.mode === 'hybrid_rrf';
-    const local = (r: { tenantId: string; spaceId: string }) => r.tenantId === p.tenantId && r.spaceId === spaceId;
     const result = searchKnowledge({
       scope: cursorScope(p, spaceId, headSequence),
-      visibleEntities: [...d.entities.values()].filter(e => !hybrid || local(e)),
-      graph: hybrid && sources ? {
-        *visibleLinks() {
-          for (const link of d.links.values()) if (local(link) && !isSuperseded(link)) yield link;
-        },
-        visibleSource: id => {
-          const s = d.sources.get(id)?.source;
-          return !!s && local(s) && s.status === 'accepted' && (!s.extractionStatus || s.extractionStatus === 'ready');
-        },
-      } : undefined,
+      visibleEntities: [...d.entities.values()],
       superseded,
       visible: hit => sources || hit.kind !== 'source',
       // Do not deserialize full JSON records (including page arrays) for every hit.

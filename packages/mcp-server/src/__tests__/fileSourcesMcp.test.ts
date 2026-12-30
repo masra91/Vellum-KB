@@ -168,14 +168,13 @@ describe('transfer and agent OCR through real HTTP, MCP, FTS and store', () => {
         why,
         idempotencyKey: 'ocr',
         result: {
-          extractedText: { sourceId, text, pages, method: 'agent_ocr', confidence: 0.91 },
-          entities: [{ id: 'b1', kind: 'circuit', name: 'B1', confidence: 1, derivedFrom: [sourceId] }],
+          extractedText: { sourceId, text, pages, method: 'agent_ocr' },
+          entities: [{ id: 'b1', kind: 'circuit', name: 'B1', derivedFrom: [sourceId] }],
           claims: [
             {
               subjectEntityId: 'b1',
               statement: text,
               status: 'fact',
-              confidence: 1,
               quotes: [{ sourceId, quote: text }],
             },
           ],
@@ -183,13 +182,18 @@ describe('transfer and agent OCR through real HTTP, MCP, FTS and store', () => {
       };
       for (const patch of [
         { method: 'invented' },
-        { confidence: 1.5 },
+        { confidence: 0.9 },
         { pages: [{ page: 0, text }] },
         { pages: [{ page: 1, text, role: 'owner' }] },
         { serverSeen: {} },
       ]) {
         const extractedText = { ...commit.result.extractedText, ...patch };
         await lab.invoke('alpha', 'queue_commit', { ...commit, result: { extractedText } }, 'invalid');
+      }
+      // Per-record scores were removed, so they are rejected like any other unknown field.
+      for (const kind of ['entities', 'claims'] as const) {
+        const result = { ...commit.result, [kind]: [{ ...commit.result[kind][0], confidence: 0.9 }] };
+        await lab.invoke('alpha', 'queue_commit', { ...commit, result }, 'invalid');
       }
       expect(await lab.invoke('alpha', 'queue_commit', commit)).toMatchObject({ idempotentReplay: false });
       expect(await lab.invoke('alpha', 'queue_commit', commit)).toMatchObject({ idempotentReplay: true });
@@ -213,7 +217,6 @@ describe('transfer and agent OCR through real HTTP, MCP, FTS and store', () => {
         extractionMethod: 'agent_ocr',
         pages,
         pageCount: 1,
-        extractionConfidence: 0.91,
         preview: text,
         contentHash: hash(bytes),
       });

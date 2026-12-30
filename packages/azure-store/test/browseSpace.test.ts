@@ -40,13 +40,13 @@ function entity(n: number): EntityRecord {
   return {
     ...key, id: 'entity-' + pad((n * 7919) % 10_000), kind: n % 2 ? 'person' : 'place', name: 'Entity ' + n,
     aliases: Array.from({ length: 30 }, (_, i) => `alias ${i} ` + 'x'.repeat(200)), summary: SECRET, tags: [],
-    confidence: 1, reviewState: n % 4 === 0 ? 'disputed' : 'unreviewed', derivedFrom: [], version: 1,
+    reviewState: n % 4 === 0 ? 'disputed' : 'unreviewed', derivedFrom: [], version: 1,
     createdAt: time(n), updatedAt: time(100 + n),
   };
 }
 function claim(id: string, subject: string, sources: string[], extra: Partial<ClaimRecord> = {}): ClaimRecord {
   return {
-    ...key, id, subjectEntityId: subject, statement: SECRET, status: 'fact', confidence: 1,
+    ...key, id, subjectEntityId: subject, statement: SECRET, status: 'fact',
     reviewState: 'unreviewed', quotes: sources.map(sourceId => ({ sourceId, quote: SECRET })),
     derivedFrom: sources, relatedEntityIds: [], createdByConnection: 'viewer',
     createdAt: time(0), updatedAt: time(0), ...extra,

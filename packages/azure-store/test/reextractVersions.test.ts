@@ -54,9 +54,9 @@ async function fixture(storage: string) {
     return extract(sourceId, text, result);
   };
   const circuit = (sourceId: string, quote: string, textVersion?: number): CommitWorkInput['result'] => ({
-    entities: [{ id: 'circuit', name: 'Circuit', kind: 'asset', confidence: 1, derivedFrom: [sourceId] }],
+    entities: [{ id: 'circuit', name: 'Circuit', kind: 'asset', derivedFrom: [sourceId] }],
     claims: [{
-      subjectEntityId: 'circuit', statement: 'The circuit has a rated voltage', status: 'fact', confidence: 1,
+      subjectEntityId: 'circuit', statement: 'The circuit has a rated voltage', status: 'fact',
       quotes: [{ sourceId, quote, textVersion }],
     }],
   });
@@ -170,11 +170,11 @@ describe.each(['memory', 'Azure'])('%s text versions', storage => {
     await expect(f.store.commitWork(owner, f.submission(workItem, {
       extractedText: { sourceId: id, text, pages: [...pages.slice(0, 1), { page: 3, text: 'Zircon' }] },
     }))).rejects.toThrow(/page/);
-    await f.store.commitWork(owner, f.submission(workItem, { extractedText: { sourceId: id, text, pages, confidence: 0.99 } }));
+    await f.store.commitWork(owner, f.submission(workItem, { extractedText: { sourceId: id, text, pages } }));
     const { source } = await f.source(id);
     expect(source).toMatchObject({
-      extractionMethod: 'agent_ocr', extractionVersion: 2, extractionConfidence: 0.99, pages, pageCount: 2,
-      textVersions: [uploaded.textVersions![0], { version: 2, confidence: 0.99 }],
+      extractionMethod: 'agent_ocr', extractionVersion: 2, pages, pageCount: 2,
+      textVersions: [uploaded.textVersions![0], { version: 2 }],
     });
     expect(await f.found('zircon')).toEqual([id]);
     expect(await f.found('mooring')).toEqual([]);
