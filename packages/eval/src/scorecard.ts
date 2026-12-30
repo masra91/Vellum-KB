@@ -34,7 +34,6 @@ function callMetrics(calls: CallRecord[]) {
   return { ...latency(calls), bytes: mean(calls.map(c => c.bytes)), tokens: mean(calls.map(c => c.tokens)) };
 }
 
-// The paired Hybrid RRF benchmark also scores rankHits results without full case records.
 export function retrieval(rows: Pick<CaseResult, 'rank' | 'recall'>[]) {
   const valid = rows.filter(r => r.recall !== null);
   const at = (i: number) => valid.length ? mean(valid.map(r => r.recall![i]!)) : null;

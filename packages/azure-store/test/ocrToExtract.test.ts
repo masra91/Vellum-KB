@@ -158,7 +158,7 @@ test('Azure reserves a transaction row for the queued extraction', async () => {
   const { source } = await f.upload();
   const { workItem } = await f.claim();
   const entities = (count: number) => Array.from({ length: count }, (_, i) => ({
-    id: 'bridge-' + i, name: 'Bridge ' + i, kind: 'place', confidence: 1, derivedFrom: [source.id],
+    id: 'bridge-' + i, name: 'Bridge ' + i, kind: 'place', derivedFrom: [source.id],
   }));
   await expect(f.store.commitWork(owner, f.submission(workItem, source.id, { entities: entities(94) })))
     .rejects.toThrow('EGT exceeds 100 entities');

@@ -1,7 +1,6 @@
 import {
   committedClaim, committedEntity, earlierReading, isOpenWork, pinnedQuote, rejectEntityConflicts, rereadReviews, rereadSources,
   restatedClaim, restatedLink, supersedeClaims, supersedeLinks, validateCommitBaseline,
-  validateConfidence as confidence,
 } from '@vellum/core';
 import type { ClaimRecord, CommitWorkInput, CommitWorkResult, LinkRecord, WorkItem, WorkItemStatus } from '@vellum/core/contracts';
 import { check, digest, id, immutable, segment, Tx } from './storage.js';
@@ -112,13 +111,11 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   entities.forEach((e, n) => {
     const i = ids[n]!;
     const previous = tx.get('entity', i);
-    confidence(e.confidence);
     tx.put('entity', i, committedEntity(e, previous, { tenantId, spaceId, id: i, updatedAt: now }));
   });
   const raisedReviewIds = [...reviews, ...questions].map((r) => review(tx, r, w.id));
   const newClaims: ClaimRecord[] = [];
   const savedClaimIds = claims.map((c) => {
-    confidence(c.confidence);
     const restated = restatedClaim(c, earlierClaims.kept);
     if (restated) return restated.id;
     const i = id();
@@ -148,7 +145,6 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   });
   const newLinks: LinkRecord[] = [];
   const savedLinkIds = links.map((l) => {
-    confidence(l.confidence);
     const restated = restatedLink(l, earlierLinks.kept);
     if (restated) return restated.id;
     const i = id();
@@ -160,7 +156,6 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
       relation: l.relation,
       reason: l.reason,
       sourceIds: l.sourceIds,
-      confidence: l.confidence,
     };
     tx.put('link', i, link);
     newLinks.push(link);

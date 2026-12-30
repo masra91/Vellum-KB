@@ -31,12 +31,12 @@ async function fixture(storage: string) {
   const source = await add(text);
   const other = await add('A second record. ' + text);
   const entities = ['orchard', 'mill'].map(id =>
-    ({ id, name: id, kind: 'place', confidence: 1, derivedFrom: [source] }));
+    ({ id, name: id, kind: 'place', derivedFrom: [source] }));
 
   const claim = (statement: string, quotes = [{ sourceId: source, quote: grows }]): WorkCommitClaimInput =>
-    ({ subjectEntityId: 'orchard', statement, status: 'fact', confidence: 1, quotes });
+    ({ subjectEntityId: 'orchard', statement, status: 'fact', quotes });
   const link = (relation = 'borders', sourceIds = [source]): WorkCommitLinkInput =>
-    ({ fromEntityId: 'orchard', toEntityId: 'mill', relation, reason: borders, sourceIds, confidence: 1 });
+    ({ fromEntityId: 'orchard', toEntityId: 'mill', relation, reason: borders, sourceIds });
   const facts = { claims: [claim('Quinces grow in the orchard')], links: [link()] };
 
   let passes = 0;
@@ -61,10 +61,8 @@ async function fixture(storage: string) {
     const overview = await store.getOverview(owner, spaceId);
     const ids = (rows: { id: string }[]) => rows.map(({ id }) => id).sort();
     const found = ids(claims), links = ids(outgoing);
-    for (const mode of ['lexical', 'hybrid_rrf'] as const) {
-      const { hits } = await store.search(owner, spaceId, query, { kinds: ['claim'], limit: 100, mode });
-      expect(ids(hits)).toEqual(found);
-    }
+    const { hits } = await store.search(owner, spaceId, query, { kinds: ['claim'], limit: 100 });
+    expect(ids(hits)).toEqual(found);
     const evidence = await store.evidence(owner, spaceId, query, { limit: 100 });
     expect(ids(evidence.claims.map(c => c.claim))).toEqual(found);
     expect(ids(entity.claims)).toEqual(found);

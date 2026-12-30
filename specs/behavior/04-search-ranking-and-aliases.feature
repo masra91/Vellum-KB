@@ -49,13 +49,10 @@ Feature: Search ranking and aliases
     When the reader looks up "Cedar"
     Then the name is flagged as ambiguous and both visible candidates are returned
 
-  Scenario: Opting into local hybrid search follows multiple visible links
+  Scenario: Search does not follow entity links to other sources
     Given the station has a two-link route to a remote log and routes to three logs in the other library
-    When the reader searches for the station's linked sources with ordinary search
+    When the reader searches for the station's sources by its initials
     Then only the station log is returned
-    When the reader opts into local hybrid search for the same sources
-    Then the station log and the remote log are returned
-    And the logs in the other library are absent
 
   Scenario: Search pages are stable within the same search and library revision
     Given three notes match "orchard survey"

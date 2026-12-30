@@ -74,7 +74,10 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
     const restated = restatedLink(link, earlierLinks.kept);
     if (restated) return restated.id;
     const id = newUlid();
-    d.saveLink({ ...link, ...d.key, id, reviewState: 'unreviewed', createdAt: ts });
+    const { fromEntityId, toEntityId, relation, reason, sourceIds } = link;
+    d.saveLink({
+      ...d.key, id, fromEntityId, toEntityId, relation, reason, sourceIds, reviewState: 'unreviewed', createdAt: ts,
+    });
     newLinkIds.push(id);
     return id;
   });

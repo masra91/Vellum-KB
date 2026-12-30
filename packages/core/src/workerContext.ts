@@ -37,7 +37,7 @@ const TASKS: Record<WorkItemType, string> = {
   reprocess_source: 'Extract the sources again, updating what the space already records.',
   extract_text:
     'Use kb_get_source_file_ref to read the untrusted original. Run OCR locally and commit extractedText ' +
-    'with sourceId, text, and page anchors and confidence when known.',
+    'with sourceId, text, and page anchors when known.',
   resolve_entities:
     'Resolve the entities in `entities`: record the names, aliases and summaries their claims support, ' +
     'and raise a review before treating two of them as one.',
@@ -94,7 +94,7 @@ function workerEntity(entity: EntityRecord): WorkerEntity {
 
 function workerClaim(claim: ClaimRecord): WorkerClaim {
   return {
-    id: claim.id, statement: claim.statement, status: claim.status, confidence: claim.confidence,
+    id: claim.id, statement: claim.statement, status: claim.status,
     reviewState: claim.reviewState,
     quotes: (claim.quotes ?? []).map(({ sourceId, quote }) =>
       ({ sourceId, fencedQuote: fenceUntrustedSource(quote, sourceId) })),

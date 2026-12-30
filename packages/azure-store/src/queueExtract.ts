@@ -1,5 +1,5 @@
 import {
-  currentTextVersion, filePageCount, newUlid, pageAnchors, textVersionFile, validateConfidence as confidence,
+  currentTextVersion, filePageCount, newUlid, pageAnchors, textVersionFile,
 } from '@vellum/core';
 import type {
   CommitWorkInput, EnqueueWorkInput, SourceRecord, WorkCommitExtractedTextInput, WorkItem,
@@ -113,14 +113,12 @@ export async function extraction(tx: Tx, w: WorkItem, result: WorkCommitExtracte
   }
   const version = (currentTextVersion(source) ?? 0) + 1;
   const textBlobRef = base + textVersionFile(version);
-  const score = result.confidence === undefined ? undefined : confidence(result.confidence);
   const { pageRanges, ...current } = source;
   return compactPages(
     {
       ...current,
       extractionStatus: 'ready',
       extractionMethod: method,
-      extractionConfidence: score,
       pages: pages?.map(({ page, text, section }) => ({ page, text, section })),
       pageCount,
       preview: text.slice(0, 400),
@@ -129,7 +127,7 @@ export async function extraction(tx: Tx, w: WorkItem, result: WorkCommitExtracte
       textVersions: [...history, {
         version, blobRef: textBlobRef, sha256: digest(text), method, extractedAt: tx.now,
         extractedByPrincipalId: tx.actor.principalId, extractedByConnectionId: tx.actor.connectionId, workItemId: w.id,
-        pages: pageAnchors(pages, text), pageCount, confidence: score,
+        pages: pageAnchors(pages, text), pageCount,
       }],
     },
     text,
@@ -173,7 +171,6 @@ export function saveExtraction(
       method: updated.extractionMethod,
       textVersion: updated.extractionVersion,
       pageCount: updated.pageCount,
-      confidence: updated.extractionConfidence,
     },
   });
 }

@@ -46,10 +46,10 @@ async function fixture(storage: string) {
 }
 
 function entity(id: string, name: string, sourceId: string, extra: Partial<WorkCommitEntityInput> = {}) {
-  return { id, name, kind: 'organization', confidence: 1, derivedFrom: [sourceId], ...extra };
+  return { id, name, kind: 'organization', derivedFrom: [sourceId], ...extra };
 }
 function fact(subjectEntityId: string, quote: string, sourceId: string) {
-  return { subjectEntityId, statement: quote, status: 'fact' as const, confidence: 1, quotes: [{ sourceId, quote }] };
+  return { subjectEntityId, statement: quote, status: 'fact' as const, quotes: [{ sourceId, quote }] };
 }
 const question = (sourceId: string, text: string, subjectIds: string[] = []) => ({
   kind: 'disambiguation' as const, question: text, detail: 'The record is ambiguous.', subjectIds,
@@ -87,7 +87,7 @@ describe.each(['memory', 'Azure'])('%s worker claim context', storage => {
         id: 'harbor-trust', name: 'Harbor Trust', kind: 'organization', aliases: ['HPT'],
         summary: 'Maintains the piers.', derivedFrom: [f.sourceId],
         claims: [expect.objectContaining({
-          statement: harborText, status: 'fact', confidence: 1, reviewState: 'unreviewed',
+          statement: harborText, status: 'fact', reviewState: 'unreviewed',
           quotes: [{ sourceId: f.sourceId, fencedQuote: expect.stringContaining(harborText) }],
         })],
       },
@@ -103,7 +103,7 @@ describe.each(['memory', 'Azure'])('%s worker claim context', storage => {
     const { claims, ...stored } = first!;
     const quoted = claims[0]!.quotes[0]!.sourceId;
     const committed = await f.commit(claimed, {
-      entities: [{ ...stored, aliases: [...stored.aliases, 'The Trust'], confidence: 1, derivedFrom: [quoted] }],
+      entities: [{ ...stored, aliases: [...stored.aliases, 'The Trust'], derivedFrom: [quoted] }],
     });
     expect(committed.savedEntityIds).toEqual(['harbor-trust']);
   });
@@ -188,7 +188,7 @@ describe.each(['memory', 'Azure'])('%s worker claim context', storage => {
     expect(depot!.derivedFrom).toEqual([f.sourceId]);
 
     const committed = await f.commit(claimed, { entities: [{
-      id: depot!.id, name: depot!.name, kind: depot!.kind, summary: 'Stores timber.', confidence: 1,
+      id: depot!.id, name: depot!.name, kind: depot!.kind, summary: 'Stores timber.',
       derivedFrom: depot!.derivedFrom,
     }] });
     expect(committed.savedEntityIds).toEqual(['cedar-depot']);
@@ -207,7 +207,7 @@ describe.each(['memory', 'Azure'])('%s worker claim context', storage => {
     expect(claimed.contextTruncated).toBe(true);
 
     await f.commit(claimed, { entities: [{
-      id: 'ledger', name: 'Ledger', kind: 'organization', confidence: 1, derivedFrom: ledger!.derivedFrom,
+      id: 'ledger', name: 'Ledger', kind: 'organization', derivedFrom: ledger!.derivedFrom,
     }] });
     expect((await f.store.getEntity(owner, f.spaceId, 'ledger'))!.entity!.derivedFrom).toEqual(sourceIds);
   }, 60_000);

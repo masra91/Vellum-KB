@@ -114,7 +114,7 @@ describe('partition custody', () => {
     const citation = { sourceId: source.id, quote: 'tide', startOffset: 2, endOffset: 6 };
     function validate(quotes: typeof citation[], record = source) {
       const result: CommitWorkInput['result'] = {
-        claims: [{ subjectEntityId: 'e', statement: 'Tide', confidence: 1, status: 'fact', quotes }],
+        claims: [{ subjectEntityId: 'e', statement: 'Tide', status: 'fact', quotes }],
       };
       const rows = new Map([[source.id, { source: record, rawContent: sourceInput.content }]]);
       validateCommitResult(result, rows, 0);
