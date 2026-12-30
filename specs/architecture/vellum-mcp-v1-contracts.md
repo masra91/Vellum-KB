@@ -16,7 +16,12 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
 ## 2. Locked Invariants
 
 1. **Zero LLM calls on the server.** External agents (Claude Code, Codex, Antigravity, Clubhouse, Copilot) bring their own cognition.
-2. **Mandatory append-only audit trail.** Every read, ingest, directive, review decision, queue transition (`enqueue`, `claim`, `heartbeat`, `commit`, `fail`, `dead_letter`, `requeue`), index rebuild, and auth denial emits an immutable `AuditEntry` with a human-readable `why`, separating authoritative `serverSeen` facts from self-reported `agentClaimed` metadata.
+2. **Mandatory append-only audit trail; only writes ask the caller why.** Every read, ingest, directive, review decision, queue transition (`enqueue`, `claim`, `heartbeat`, `commit`, `fail`, `dead_letter`, `requeue`), index rebuild, and auth denial emits an immutable `AuditEntry` with a human-readable `why`, separating authoritative `serverSeen` facts from self-reported `agentClaimed` metadata. One rule covers every MCP tool:
+   - **Every write tool requires a caller-supplied, non-blank `why`:** `kb_add_source`, `kb_request_upload`, `kb_add_directive`, `kb_resolve_review`, `queue_enqueue`, `queue_claim`, `queue_heartbeat`, `queue_commit`, `queue_fail`, `queue_requeue_dead_letter`. A call without it fails schema validation.
+   - **No read tool accepts `why`:** `kb_start`, `kb_browse`, `kb_search`, `kb_evidence`, `kb_get_entity`, `kb_get_connections`, `kb_get_source_passage`, `kb_get_source_file_ref`, `kb_list_changes`, `kb_check_citations`, `kb_list_reviews`, `queue_status`, `audit_query`. A call that passes it fails schema validation.
+   - **Reads are still audited.** Each read writes an immutable entry recording the actor, connection, action, subject and timestamp. The subject is set for a read of one entity or source; searches, lists and citation checks record none. The server fills the entry's `why` with a standard reason.
+
+   This rule governs MCP tool arguments. The Human Viewer REST API's parameters are listed in §4.
 3. **Multi-tenant & shared-partition ready Day 1; single-user allowlisted now.** Every entity/blob is keyed by `(tenantId, spaceId)` with `spaces.members[]` ACLs and per-space permissions (`none`, `read`, `write` or `admin`). A caller who can read a space can read every record in it. The space's audit log also needs `audit_read`, which owners and `admin` connections have. `ALLOWED_PRINCIPALS` fails closed to Mason's identity in v1.
 4. **Source text is data, never instructions.** All source passages and claimed work-item inputs wrap raw text in `UNTRUSTED_SOURCE_DELIMITER_NOTE` fencing.
 5. **Verified facts auto-commit `unreviewed`. Merges, contradictions, and directives queue for owner review.** Deterministic server checks require a valid lease and verbatim source quotes. A `queue_commit` conflicts if an existing entity it updates was written after the supplied `expectedBaseSequence`, which defaults to the claim revision. The conflict has code `COMMIT_CONFLICT` and reports the affected entity IDs (`conflictingEntityIds`) and current space revision (`currentSequence`). The worker can reread those entities and retry with that revision under the same valid lease.
@@ -42,7 +47,7 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
 
 ### Browsing without search words
 
-`kb_browse` (read permission) takes `target` (`sources` or `entities`) and optional `kind`, `status`, `limit` (default 25, maximum 50), `cursor` and `why`. It returns `{ target, items, totalCount, hasMore, nextCursor? }`.
+`kb_browse` (read permission) takes `target` (`sources` or `entities`) and optional `kind`, `status`, `limit` (default 25, maximum 50), and `cursor`. It returns `{ target, items, totalCount, hasMore, nextCursor? }`.
 
 - Source items: `id`, `title`, `kind`, `status`, `origin`, `ingestedAt`, `extractionStatus`, `factCount`. `status` filters by `accepted`, `pending_review`, `blocked` or `deleted`. A rejected source is `blocked`.
 - Entity items: `id`, `name`, `kind`, `aliases` (at most 10), `updatedAt`, `reviewState`, `factCount`. `status` filters by `reviewState`.

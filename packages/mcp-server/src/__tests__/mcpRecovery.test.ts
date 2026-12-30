@@ -43,7 +43,7 @@ const search = ['kb_search', { query: 'survey' }] as const;
 it.each([
   ['flat grants', reader, search],
   ['managed grants', { ...reader, spacePermissions: { 'kept-lab': 'read', 'removed-lab': 'read' } }, search],
-  ['a write-only token', { ...reader, scopes: ['add_source'] }, ['kb_request_upload', {}]],
+  ['a write-only token', { ...reader, scopes: ['add_source'] }, ['kb_request_upload', { why: 'Check recovery' }]],
 ] satisfies Array<[string, PrincipalContext, readonly [string, object]]>)(
   'stops disclosing and matching a space after membership removal with %s', async (_label, principal, [tool, args]) => {
     const { call, remove } = await start(principal);
@@ -71,7 +71,7 @@ it.each([
 ])('never passes backend lease text to clients: %s', async (message) => {
   const { store, call } = await start({ ...reader, scopes: ['queue_work'] });
   vi.spyOn(store, 'heartbeatWork').mockRejectedValue(new Error(message));
-  const refused = await call('queue_heartbeat', { spaceId: 'kept-lab', workItemId: 'work', leaseToken: 'token' });
+  const refused = await call('queue_heartbeat', { spaceId: 'kept-lab', workItemId: 'work', leaseToken: 'token', why: 'Check recovery' });
   expect(refused.data).toEqual({
     code: 'TOOL_ERROR',
     error: 'Lease expired or invalid. Claim available work again and use the lease token from that claim.',

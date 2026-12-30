@@ -55,7 +55,7 @@ it('centers an exact budget on the q alias, prefers query and enforces the passa
   const { source } = await lab.invoke<AddSourceResult>('alpha', 'kb_add_source', {
     title: 'Materials', content: 'lead '.repeat(300) + 'pigment', why,
   });
-  const args = { sourceId: source.id, why, maxChars: 7, query: 'pigment' };
+  const args = { sourceId: source.id, maxChars: 7, query: 'pigment' };
   const expected = await lab.invoke('alpha', 'kb_get_source_passage', args);
   expect(expected).toMatchObject({ matched: true, passage: expect.stringContaining('\npigment\n--- SOURCE END') });
   const path = '/sources/' + source.id + '/passage?why=Read';

@@ -454,12 +454,12 @@ bindFeature<ReturnType<typeof createWorld>>(
     });
     bind('the client can process work and read in the second library', async w => {
       expect(await w.abilities(w.libraries[1]!)).toEqual(['read']);
-      const response = await w.callClient('queue_claim', { spaceId: w.libraries[1] });
+      const response = await w.callClient('queue_claim', { spaceId: w.libraries[1], why });
       expect(await response.json()).toMatchObject({ result: { content: [{ text: expect.stringContaining('"claimed":false') }] } });
     });
     bind('the client can add sources and read in the third library', async w => {
       expect(await w.abilities(w.libraries[2]!)).toEqual(['read', 'add']);
-      const response = await w.callClient('queue_claim', { spaceId: w.libraries[2] });
+      const response = await w.callClient('queue_claim', { spaceId: w.libraries[2], why });
       expect(await response.json()).toMatchObject({
         result: { isError: true, content: [{ text: expect.stringContaining('FORBIDDEN_SCOPE') }] },
       });

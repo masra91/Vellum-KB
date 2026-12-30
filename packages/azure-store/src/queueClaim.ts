@@ -3,7 +3,7 @@ import {
 } from '@vellum/core';
 import type { ClaimWorkInput, WorkItem } from '@vellum/core/contracts';
 import { id, Tx } from './storage.js';
-import { deadline, loadWorkInputs, transition } from './queueShared.js';
+import { deadline, loadKnowledge, loadWorkInputs, transition } from './queueShared.js';
 
 export async function claim(tx: Tx, input: ClaimWorkInput) {
   const candidates = tx
@@ -66,7 +66,10 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
     // Read only what this job's context can use. Claims matter only for entity inputs,
     // and the other entities only when there is source text to match them against.
     const hasEntityInput = w.inputRefs.some((ref) => tx.visible('entity', ref));
-    await tx.load(
+    // loadKnowledge hides facts that a committed reading replaced but has not rewritten yet.
+    await loadKnowledge(
+      tx,
+      undefined,
       'review',
       'directive',
       ...(hasEntityInput ? (['claim'] as const) : []),
@@ -75,7 +78,7 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
     // Directives follow their target by name after a rebuild, and those saved without an anchor need the target itself.
     const accepted = tx.all('directive').filter((d) => d.status === 'accepted');
     if (accepted.length) await tx.load('entity');
-    if (accepted.some((d) => !d.targetIds)) await tx.load('claim');
+    if (!hasEntityInput && accepted.some((d) => !d.targetIds)) await loadKnowledge(tx, undefined, 'claim');
     const workItem: WorkItem = {
       ...w,
       status: 'leased',

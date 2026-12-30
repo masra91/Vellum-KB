@@ -84,7 +84,7 @@ it('centers passages without changing quote priority and separates weak from abs
     hits: [{ id: source.id, termCoverage: 0.5, matchType: 'partial' }], confidence: 'low',
     missingQueryTerms: ['art', 'supply'], hasStrongEvidence: false, abstentionRecommended: true,
   });
-  const params = { sourceId: source.id, query: 'Green pigment', maxChars: 40, why };
+  const params = { sourceId: source.id, query: 'Green pigment', maxChars: 40 };
   const passage = await lab.invoke('alpha', 'kb_get_source_passage', params);
   expect(passage).toMatchObject({ matched: true, passage: expect.stringContaining('Green pigment batch 201.') });
   expect(await lab.invoke('alpha', 'kb_get_source_passage', { ...params, quote: 'Lead' }))

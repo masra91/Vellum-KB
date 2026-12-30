@@ -1,7 +1,7 @@
 import {
-  acceptedDirectives, committedClaim, committedEntity, heldClaimReview, rejectEntityConflicts, supersededClaim,
-  pinnedQuote,
-  validateCommitBaseline, violatedCorrection,
+  acceptedDirectives, committedClaim, committedEntity, earlierReading, heldClaimReview, isSuperseded, pinnedQuote,
+  rejectEntityConflicts, rereadReviews, rereadSources, restatedClaim, restatedLink, supersedeClaims, supersedeLinks,
+  supersededClaim, validateCommitBaseline, violatedCorrection,
 } from './storeRecords.js';
 import { directiveTargets } from './reviewDirective.js';
 import type { CommitWorkInput, CommitWorkResult, WorkCommitReviewInput } from './contracts.js';
@@ -48,6 +48,9 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   function requireEntity(id: string) {
     if (!d.entities.has(id)) throw new Error('Missing entity reference');
   }
+  const reread = rereadSources(item, result.claims ?? [], result.links ?? []);
+  const earlierClaims = earlierReading(d.claims.values(), reread);
+  const earlierLinks = earlierReading(d.links.values(), reread);
   const commitSequence = d.advance();
   const savedEntityIds = entityWrites.map(({ entity, id, prior }) => {
     d.saveEntity(committedEntity(entity, prior, { ...d.key, id, updatedAt: ts }));
@@ -55,33 +58,53 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   });
   const targets = directiveTargets(d);
   const accepted = acceptedDirectives(d.directives.values(), targets);
+  const recorded = accepted.length ? [...d.claims.values()] : [];
   const heldReviews: WorkCommitReviewInput[] = [];
+  const newClaimIds: string[] = [];
   const savedClaimIds = (result.claims ?? []).map((claim) => {
-    const id = newUlid();
     const relatedEntityIds = claim.relatedEntityIds ?? [];
     const entities = [claim.subjectEntityId, ...relatedEntityIds];
     entities.forEach(requireEntity);
     const conflicts = claim.contradictsClaimIds ?? [];
     if (conflicts.some((cid) => !d.claims.has(cid))) throw new Error('Missing conflicting claim');
+    const id = newUlid();
     // Any extracted text is already saved, so this pins to the version just checked.
     const quotes = claim.quotes.map((quote) => pinnedQuote(quote, d.sources.get(quote.sourceId)!.source));
     const saved = committedClaim({ ...claim, quotes }, { ...d.key, id, updatedAt: ts }, item.id, connection);
-    const correction = violatedCorrection(saved, accepted, d.claims.values(), targets);
+    const correction = violatedCorrection(saved, accepted, recorded, targets);
+    if (!correction) {
+      const restated = restatedClaim(saved, earlierClaims.kept);
+      if (restated) return restated.id;
+    }
     if (correction) heldReviews.push(heldClaimReview(saved, correction));
     d.saveClaim(correction ? supersededClaim(saved, correction.id, ts) : saved);
+    newClaimIds.push(id);
     return id;
   });
+  const newLinkIds: string[] = [];
   const savedLinkIds = (result.links ?? []).map((link) => {
     requireEntity(link.fromEntityId);
     requireEntity(link.toEntityId);
+    const restated = restatedLink(link, earlierLinks.kept);
+    if (restated) return restated.id;
     const id = newUlid();
     d.saveLink({ ...link, ...d.key, id, reviewState: 'unreviewed', createdAt: ts });
+    newLinkIds.push(id);
     return id;
   });
-  const reviews = [...(result.reviews ?? []), ...heldReviews];
-  for (const id of savedClaimIds) {
+  const stamp = { at: ts, workItemId: item.id };
+  supersedeClaims(earlierClaims.retired, [...newClaimIds.map(id => d.claims.get(id)!), ...earlierClaims.kept], stamp)
+    .forEach(claim => d.saveClaim(claim));
+  supersedeLinks(earlierLinks.retired, [...newLinkIds.map(id => d.links.get(id)!), ...earlierLinks.kept], stamp)
+    .forEach(link => d.saveLink(link));
+  const reviews = [
+    ...(result.reviews ?? []),
+    ...heldReviews,
+    ...rereadReviews(earlierClaims.kept, earlierLinks.kept, reread, d.reviews.values()),
+  ];
+  for (const id of newClaimIds) {
     const claim = d.claims.get(id)!;
-    if (!claim.contradictsClaimIds?.length || claim.reviewState === 'superseded') continue;
+    if (!claim.contradictsClaimIds?.length || isSuperseded(claim)) continue;
     reviews.push({
       kind: 'contradiction',
       question: 'How should these conflicting accounts be reconciled?',
@@ -117,6 +140,8 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   op.seen.leaseToken = item.leaseToken;
   op.seen.checksPassed = ['lease', 'baseSequence', 'quotes', 'references', 'depth'];
   op.seen.commitSequence = commitSequence;
+  const supersededCount = earlierClaims.retired.length + earlierLinks.retired.length;
+  if (supersededCount) op.seen.supersededCount = supersededCount;
   return {
     workItemId: item.id,
     commitSequence,

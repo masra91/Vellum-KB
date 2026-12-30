@@ -5,6 +5,7 @@ import type {
 import { pagePosition, pageSize } from './pagination.js';
 import { fuzzyWord, neighborhood, reciprocalRankFuse, similar, type SearchGraph } from './hybridRrf.js';
 import { isoTime, significantTerms, words, sourceWebFields } from './recall.js';
+import { isSuperseded } from './storeRecords.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
 
 type Kind = SearchHitItem['kind'];
@@ -14,7 +15,7 @@ type SearchEntity = Pick<EntityRecord, 'name' | 'aliases' | 'tags' | 'derivedFro
 
 export function searchMetadata(r: SourceRecord | EntityRecord | ClaimRecord): Metadata {
   if ('derivedFrom' in r) return {
-    sourceIds: r.derivedFrom, reviewState: r.reviewState, effectiveAt: r.updatedAt,
+    sourceIds: r.derivedFrom, reviewState: isSuperseded(r) ? 'superseded' : r.reviewState, effectiveAt: r.updatedAt,
     entityKind: 'aliases' in r ? r.kind : undefined,
   };
   function leadingDate(value: string) {
@@ -83,6 +84,15 @@ export function* readFts(
     WHEN 'entity' THEN (SELECT data FROM entities WHERE entities.id = fts_bodies.id)
     WHEN 'claim' THEN (SELECT data FROM claims WHERE claims.id = fts_bodies.id)
     WHEN 'source' THEN (SELECT data FROM sources WHERE sources.id = fts_bodies.id) END`;
+  // Superseded claims are dropped after reading. Drop them here too when a limit applies, or
+  // copies left by repeated readings could crowd current claims out of the shortlist.
+  const current = request.limit === undefined || !kinds.includes('claim') || metadata && table === 'docs' ? ''
+    : table === 'docs' ? "AND NOT (kind = 'claim' AND json_extract(metadata, '$.reviewState') = 'superseded')"
+      : `AND NOT (kind = 'claim' AND EXISTS (SELECT 1 FROM claims WHERE claims.id = fts_bodies.id AND
+          (json_extract(data, '$.reviewState') = 'superseded'
+            OR COALESCE(json_extract(data, '$.supersededAt'), '') <> ''
+            OR COALESCE(json_extract(data, '$.supersededByWorkItemId'), '') <> ''
+            OR COALESCE(json_extract(data, '$.supersededByDirectiveId'), '') <> '')))`;
   const excerpt = expression ? `snippet(${table},3,'[',']',' … ',24)` : 'body';
   const defer = request.deferSnippets && expression && kinds.includes('source') && !sourceIds && !checkTerms.length;
   const snippet = `substr(${excerpt},1,1600) AS snippet`;
@@ -92,6 +102,7 @@ export function* readFts(
     ${expression ? 'AND ' + table + ' MATCH ?' : ''}
     ${sourceIds ? 'AND id IN (SELECT value FROM json_each(?))' : ''}
     ${rowIds ? 'AND rowid IN (SELECT value FROM json_each(?))' : ''}
+    ${current}
     ${request.limit === undefined ? '' : 'ORDER BY score, id, kind'} LIMIT ?`;
   const rows = queryRows(db, sql, [...checkTerms.map(literal), ...kinds, ...(expression ? [expression] : []),
     ...(sourceIds ? [JSON.stringify(sourceIds)] : []), ...(rowIds ? [JSON.stringify(rowIds)] : []), limit]);
@@ -367,7 +378,8 @@ export function searchKnowledge(context: SearchContext, query: string, opts: Sea
   function* eligible(request: FtsRequest) {
     for (const item of context.read(request)) {
       const { hit } = item;
-      if (!context.visible(hit) ||
+      // Replaced claims stay readable by ID, but are no longer findable knowledge.
+      if (!context.visible(hit) || (hit.kind === 'claim' && hit.superseded) ||
           (graph && hit.kind !== 'source' && hit.sourceIds?.some(id => !graph.visibleSource(id)))) continue;
       if (since !== undefined || until !== undefined) {
         const date = timestamp(hit);

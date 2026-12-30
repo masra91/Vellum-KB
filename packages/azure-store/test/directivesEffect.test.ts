@@ -58,7 +58,7 @@ async function fixture(storage: string) {
     await resolve(reviewId!, option);
     return directive;
   }
-  const claims = async () => (await store.listClaims(owner, spaceId)).claims;
+  const claims = async () => (await store.listClaims(owner, spaceId, { includeSuperseded: true })).claims;
   const claim = async (id: string) => (await claims()).find(c => c.id === id)!;
   const lookup = async (id = bridge) => (await store.getEntity(owner, spaceId, id))!;
   async function visible() {
@@ -110,13 +110,12 @@ describe.each(['memory', 'Azure'])('%s accepted directives', storage => {
   test('copies of the wrong fact are superseded together, from any source', async () => {
     const f = await fixture(storage);
     const second = await f.add('Notes. ' + wrong);
-    const { savedClaimIds: [copy] } = await f.reprocess(second, { claims: [f.fact(wrong.toUpperCase(), second, wrong)] });
-    await f.reprocess(second, {
+    const { savedClaimIds: [copy] } = await f.reprocess(second, {
       entities: [f.entity('elm-bridge', second, 'Elm bridge')],
-      claims: [f.fact(wrong, second, wrong, 'elm-bridge')],
+      claims: [f.fact(wrong.toUpperCase(), second, wrong), f.fact(wrong, second, wrong, 'elm-bridge')],
     });
-    await f.direct(f.wrongId, 'accept');
-    expect(await f.claim(copy!)).toMatchObject({ reviewState: 'superseded' });
+    const { id } = await f.direct(f.wrongId, 'accept');
+    expect(await f.claim(copy!)).toMatchObject({ reviewState: 'superseded', supersededByDirectiveId: id });
     // The same words about another entity are a different fact.
     expect((await f.lookup('elm-bridge')).claims).toHaveLength(1);
   });
@@ -192,6 +191,9 @@ describe.each(['memory', 'Azure'])('%s accepted directives', storage => {
   test('reprocessing the wrong fact asks the owner and keeps it out of view', async () => {
     const f = await fixture(storage);
     const { id } = await f.direct(f.wrongId, 'accept');
+    const { savedClaimIds: [prior] } = await f.commit(await f.work('custom', [f.sourceId]), {
+      claims: [f.fact(summary, f.sourceId, wrong)],
+    });
     const claimed = await f.work('reprocess_source', [f.sourceId]);
     const result = await f.commit(claimed, { claims: [f.fact(' juniper BRIDGE opened in April ', f.sourceId, wrong), f.fact(other, f.sourceId)] });
     const [held, kept] = result.savedClaimIds as [string, string];
@@ -202,10 +204,24 @@ describe.each(['memory', 'Azure'])('%s accepted directives', storage => {
       options: [{ id: 'keep_correction' }, { id: 'restore_claim' }],
     }]);
     expect(await f.claim(held)).toMatchObject({ reviewState: 'superseded', supersededByDirectiveId: id });
-    expect(await f.visible()).toEqual([f.otherId, kept].sort());
+    expect(await f.visible()).toEqual([kept]);
+
+    expect(await f.claim(f.otherId)).toMatchObject({
+      reviewState: 'superseded', supersededByWorkItemId: claimed.workItem.id, replacedByClaimIds: [kept],
+    });
+    // The held claim shares the prior claim's quote but is unavailable as a replacement.
+    expect(await f.claim(prior!)).toMatchObject({
+      reviewState: 'superseded', supersededByWorkItemId: claimed.workItem.id, replacedByClaimIds: [],
+    });
+    const browse = await f.store.browseSpace(owner, f.spaceId, { target: 'entities' });
+    expect(browse.items).toMatchObject([{ id: bridge, factCount: 1 }]);
+    const worker = await f.work('resolve_entities', [bridge]);
+    expect(worker.entities[0]!.claims.map(claim => claim.id)).toEqual([kept]);
+    expect(await f.claim(f.wrongId)).toMatchObject({ reviewState: 'superseded', supersededByDirectiveId: id });
+    expect((await f.claim(f.wrongId)).supersededByWorkItemId).toBeUndefined();
 
     await f.resolve(result.raisedReviewIds[0]!, 'keep_correction');
-    expect(await f.visible()).toEqual([f.otherId, kept].sort());
+    expect(await f.visible()).toEqual([kept]);
     const items = await f.store.listWorkItems({ ...owner, scopes: ['queue_read', ...owner.scopes] }, f.spaceId);
     expect(items.find(w => w.id === claimed.workItem.id)!.status).toBe('done');
   });
@@ -228,7 +244,8 @@ describe.each(['memory', 'Azure'])('%s accepted directives', storage => {
       expect(raisedReviewIds).toHaveLength(1);
       expect(await f.claim(savedClaimIds[0]!)).toMatchObject({ reviewState: 'superseded', supersededByDirectiveId: id });
     }
-    expect(await f.visible()).toEqual([f.otherId]);
+    expect(await f.visible()).toEqual([]);
+    expect((await f.claim(f.otherId)).replacedByClaimIds).toEqual([]);
   });
 
   test('facts the owner did not correct are saved without a question', async () => {
@@ -259,14 +276,20 @@ describe.each(['memory', 'Azure'])('%s accepted directives', storage => {
       options: [{ id: 'restore_claim', label: 'Yes' }],
     }] });
     await f.resolve(forged.raisedReviewIds[0]!, 'restore_claim');
-    expect(await f.visible()).toEqual([f.otherId]);
+    expect(await f.visible()).toEqual([]);
 
     await f.resolve(first.raisedReviewIds[0]!, 'restore_claim');
-    expect(await f.visible()).toEqual([f.otherId, held].sort());
+    expect(await f.visible()).toEqual([held]);
     const restored = await f.claim(held);
     expect(restored.reviewState).toBe('reviewed');
     expect(restored.supersededByDirectiveId).toBeUndefined();
-    expect((await f.reprocess(f.sourceId, { claims: [f.fact(wrong, f.sourceId)] })).raisedReviewIds).toEqual([]);
+    const reread = await f.reprocess(f.sourceId, { claims: [f.fact(wrong, f.sourceId)] });
+    expect(reread.savedClaimIds).toEqual([held]);
+    expect(await f.open()).toMatchObject([{
+      id: reread.raisedReviewIds[0], kind: 'disambiguation',
+      question: 'A source was read again. Do these earlier records still stand?', subjectIds: [held],
+    }]);
+    expect(await f.visible()).toEqual([held]);
   });
 
   test('restoring a held claim needs the authority to decide, not only to answer', async () => {
@@ -326,16 +349,18 @@ describe.each(['memory', 'Azure'])('%s accepted directives', storage => {
     const accepted = await propose(f.wrongId);
     await strip(accepted.id, { status: 'accepted', resolvedAt: new Date().toISOString(), resolvedBy: 'owner' });
     expect((await f.lookup()).directives!.map(d => d.id)).toEqual([accepted.id]);
-    const claimed = await f.work('reprocess_source', [f.sourceId]);
-    expect(claimed.acceptedDirectives).toMatchObject([{ id: accepted.id, targetStatement: wrong }]);
-    expect((await f.commit(claimed, { claims: [f.fact(wrong, f.sourceId)] })).raisedReviewIds).toHaveLength(1);
-
     // Proposed before anchors existed and accepted now.
     const pending = await propose(f.otherId);
     await strip(pending.id);
     await f.resolve(pending.reviewId, 'accept');
     expect(await f.claim(f.otherId)).toMatchObject({ reviewState: 'superseded', supersededByDirectiveId: pending.id });
     expect((await f.lookup()).directives!.find(d => d.id === pending.id)).toMatchObject({ targetStatement: other });
+
+    const claimed = await f.work('reprocess_source', [f.sourceId]);
+    expect(claimed.acceptedDirectives).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: accepted.id, targetStatement: wrong }),
+    ]));
+    expect((await f.commit(claimed, { claims: [f.fact(wrong, f.sourceId)] })).raisedReviewIds).toHaveLength(1);
   });
 
   async function removeEntity(f: Awaited<ReturnType<typeof fixture>>, id: string) {

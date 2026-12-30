@@ -3,7 +3,7 @@ import type {
   WorkerContextDirective, WorkerEntity, WorkerInputEntity, WorkItem, WorkItemType,
 } from './contracts.js';
 import { words } from './recall.js';
-import { acceptedDirectives, targetsEntity, type DirectiveTargets } from './storeRecords.js';
+import { acceptedDirectives, isSuperseded, targetsEntity, type DirectiveTargets } from './storeRecords.js';
 import { fenceUntrustedSource, UNTRUSTED_SOURCE_SKILL } from './untrustedSource.js';
 
 /**
@@ -252,7 +252,7 @@ export function workerContext(
     const list = claimsByEntity.get(claim.subjectEntityId);
     if (!list) continue;
     claimIds.add(claim.id);
-    if (claim.reviewState !== 'superseded') list.push(claim);
+    if (!isSuperseded(claim)) list.push(claim);
   }
   for (const list of claimsByEntity.values())
     list.sort((a, b) => byText(a.createdAt, b.createdAt) || byText(a.statement, b.statement) || byText(a.id, b.id));

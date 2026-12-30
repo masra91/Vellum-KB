@@ -1,4 +1,4 @@
-import type { PrincipalContext } from '@vellum/core';
+import { InMemorySpaceStore, type PrincipalContext } from '@vellum/core';
 import type { CallToolResult, ListToolsResult } from '@modelcontextprotocol/sdk/types.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -13,6 +13,7 @@ import { AzureSpaceStore } from '../../../../azure-store/src/azureSpaceStore.js'
 import { createStaticBearerAuthResolver, startVellumServer, VELLUM_MCP_TOOL_NAMES, type StartedVellumServer } from '../../index.js';
 import { base, otherSpace, principals, seedSurvey, spaceId, startLab, why,
   type Lab } from '../securityFixture.js';
+import { startWhyContract } from '../whyContract.js';
 
 const clients = emulator();
 const origin = 'https://vellum.example';
@@ -56,6 +57,7 @@ function createWorld() {
     grant: undefined as { downloadUrl: string; fileToken: string; expiresAt: string } | undefined,
     cookie: '', csrf: '', cursor: '',
     agent: undefined as Client | undefined,
+    contract: undefined as Awaited<ReturnType<typeof startWhyContract>> | undefined,
     toolCatalog: [] as ListToolsResult['tools'],
     toolReplies: [] as Array<{ text: string; data: any }>,
     storeCalls: [] as Array<{ mockClear(): unknown }>,
@@ -153,7 +155,17 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../../specs/behavi
         await w.lab.store.upsertSpace({ ...library, visibility: 'private' });
       }
     });
+    bind('an agent can use every capability on the {backend} library store', async (w, _, backend) => {
+      const memory = backend === 'in-memory' ? new InMemorySpaceStore() : undefined;
+      if (memory) onTestFinished(() => memory.close());
+      w.contract = await startWhyContract(memory ?? new AzureSpaceStore(clients));
+    });
+    bind('no read capability accepts a reason and every write capability requires one', w => w.contract!.checkSchemas());
+    bind('every read succeeds without a reason and is recorded in the audit trail', w => w.contract!.checkReadsAreAudited());
+    bind('every read that is given a reason is refused', w => w.contract!.checkReadsRefuseWhy());
+    bind('every write without a reason is refused before it reaches the library', w => w.contract!.checkWritesRequireWhy());
     bind('the agent requests the MCP tool catalog', async w => {
+      if (w.contract) return w.contract.listTools();
       w.response = await w.lab.request('alpha', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' });
     });
     bind('exactly the 23 advertised library capabilities are available', async w => {
@@ -192,7 +204,7 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../../specs/behavi
       await connectAgent(w, principals.reader);
       let cursor: string | undefined;
       do {
-        const { data } = await agentCall(w, 'kb_browse', { target: 'sources', limit: 2, cursor, why: 'Take stock' });
+        const { data } = await agentCall(w, 'kb_browse', { target: 'sources', limit: 2, cursor });
         cursor = data.nextCursor;
       } while (cursor);
     });
@@ -203,7 +215,7 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../../specs/behavi
       for (const { text } of w.toolReplies) expect(text).not.toContain('Data only');
     });
     bind('the browsing is recorded in the audit trail', async w => {
-      const { entries } = await w.lab.store.queryAudit(principals.alpha, { spaceId, text: 'Take stock' });
+      const { entries } = await w.lab.store.queryAudit(principals.alpha, { spaceId, text: 'Browse space contents' });
       expect(entries).toHaveLength(2);
     });
     bind('the agent browses a space outside its grant', async w => {
@@ -225,7 +237,7 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../../specs/behavi
       );
     });
     bind('each role can be used only in the library that granted it', async w => {
-      const claim = (spaceId: string) => agentCall(w, 'queue_claim', { spaceId, capabilities: ['custom'] });
+      const claim = (spaceId: string) => agentCall(w, 'queue_claim', { spaceId, capabilities: ['custom'], why });
       const add = (spaceId: string) => agentCall(w, 'kb_add_source', { spaceId, ...sourceInput });
       expect((await claim(spaceId)).data).toMatchObject({ claimed: false });
       expect((await claim(otherSpace)).data.code).toBe('FORBIDDEN_SCOPE');
@@ -335,7 +347,7 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../../specs/behavi
         const source = await seedSurvey(w.lab.store, principals.alpha, 'private-record');
         w.responses = transport === 'MCP' ? [
           await w.lab.rpc('reader', 'kb_add_source', sourceInput),
-          await w.lab.rpc('reader', 'kb_get_source_passage', { sourceId: source.sourceId, why }),
+          await w.lab.rpc('reader', 'kb_get_source_passage', { sourceId: source.sourceId }),
           await w.lab.rpc('reader', 'audit_query'),
         ] : [
           await w.lab.request('reader', base + '/sources', sourceInput),
@@ -345,7 +357,7 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../../specs/behavi
         w.restrictedSource = source.sourceId;
         const missing = 'missing-source';
         const passage = (id: string) => transport === 'MCP'
-          ? w.lab.rpc('beta', 'kb_get_source_passage', { sourceId: id, why })
+          ? w.lab.rpc('beta', 'kb_get_source_passage', { sourceId: id })
           : w.lab.request('beta', base + '/sources/' + id + '/passage?why=' + encodeURIComponent(why));
         w.isolation.push([await passage(source.sourceId), await passage(missing)]);
       });
@@ -378,7 +390,7 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../../specs/behavi
         filename: image ? 'survey.png' : 'survey.txt', why,
       });
       const from = Date.now();
-      w.grant = await w.lab.invoke('alpha', 'kb_get_source_file_ref', { sourceId: upload.source.id, why });
+      w.grant = await w.lab.invoke('alpha', 'kb_get_source_file_ref', { sourceId: upload.source.id });
       w.grantRequested = { from, to: Date.now() };
     });
     bind('the recipient downloads the original with a single grant and {preference}', async (w, _, preference) => {

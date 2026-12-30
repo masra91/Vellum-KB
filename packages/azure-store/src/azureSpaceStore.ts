@@ -2,7 +2,8 @@ import {
   ConnectionError, connectionReason, isGlobalAudit, normalizeSpacePermissions, principalForSpace, requireConnectionManager,
   newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError,
   browsePage, changesPage, checkedWebMetadata, cursorScope, entityCandidates, evidenceContext, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming, sourceWebFields,
-  citationResult, entityConnections, entityKnowledge, graphView, hasScope as can, proposedDirective, uploadedSource, withoutLegacyLabels,
+  citationResult, entityConnections, entityKnowledge, graphView, hasScope as can, isSuperseded, matchesClaim,
+  proposedDirective, uploadedSource, withoutLegacyLabels,
   withoutTextHistory, withUploadedText,
 } from '@vellum/core';
 import type {
@@ -22,7 +23,6 @@ import type {
   ConnectionScope,
   EvidenceBundle,
   SourceRecord,
-  ClaimRecord,
   CitationRef,
   ReviewRecord,
   AddSourceInput,
@@ -34,6 +34,7 @@ import type {
   EnqueueWorkInput,
   ClaimWorkInput,
   HeartbeatWorkInput,
+  ListClaimsOptions,
   CommitWorkInput,
   FailWorkInput,
   WorkItemStatus,
@@ -46,7 +47,6 @@ import {
   id,
   immutable,
   members,
-  publicSpace,
   retry,
   segment,
   status,
@@ -70,6 +70,9 @@ import {
   stats,
   transition,
 } from './queue.js';
+import {
+  loadKnowledge, pendingReadings, setPendingReadings, settleReplacements, spaceRecord,
+} from './queueShared.js';
 import { enqueueExtraction } from './queueExtract.js';
 import { resolveOpenReview, type ReviewHandlers } from './reviewResolve.js';
 import { resolveSourceApproval } from './reviewSourceApproval.js';
@@ -146,6 +149,7 @@ export class AzureSpaceStore implements SpaceStore {
     await retry(async () => {
       const t = new Tx(this.db, space.tenantId, space.spaceId, system);
       const exists = await t.open();
+      const unsettled = exists ? pendingReadings(t) : [];
       if (onlyCreate && exists) return;
       check(
         space.members.some((m) => m.principalId === space.ownerId && m.role === 'owner') &&
@@ -158,6 +162,7 @@ export class AzureSpaceStore implements SpaceStore {
         indexSequence: exists ? t.head.indexSequence : 0,
         indexHash: exists ? t.head.indexHash : undefined,
       };
+      setPendingReadings(t, unsettled);
       t.seen.operation = 'space.upsert';
       await t.finish('kb.changes.read', 'Configure space membership and defaults', { writeHead: true });
     });
@@ -167,7 +172,7 @@ export class AzureSpaceStore implements SpaceStore {
       const t = new Tx(this.db, tenantId, spaceId, system);
       if (!(await t.open())) return null;
       await t.finish('kb.changes.read', 'Read space metadata');
-      return publicSpace(t.head);
+      return spaceRecord(t);
     });
   }
   async listSpaces(p: Principal) {
@@ -183,7 +188,7 @@ export class AzureSpaceStore implements SpaceStore {
       if (members(principalForSpace(p, s.spaceId), s))
         spaces.push(
           await this.run(p, s.spaceId, 'kb.changes.read', 'List accessible spaces', 'read', [], async (t) =>
-            publicSpace(t.head),
+            spaceRecord(t),
           ),
         );
     }
@@ -268,7 +273,7 @@ export class AzureSpaceStore implements SpaceStore {
         check(exists, 'Access denied');
         t.authorize(p, scope);
         why(reason);
-        await t.load(...kinds);
+        await loadKnowledge(t, undefined, ...kinds);
         const result = await fn(t, p);
         // A read can span pages and blob downloads. Retry if data or membership changed.
         if (
@@ -460,7 +465,7 @@ export class AzureSpaceStore implements SpaceStore {
       const kinds: Kinds = [...knowledge];
       const sources = can(p, 'read_sources');
       if (o.mode === 'hybrid_rrf' && sources) kinds.push('link');
-      await t.loadSince(t.head.indexHash ? t.head.indexSequence : undefined, ...kinds);
+      await loadKnowledge(t, t.head.indexHash ? t.head.indexSequence : undefined, ...kinds);
       return searchIndex(t, q, o, sources);
     });
   }
@@ -499,15 +504,26 @@ export class AzureSpaceStore implements SpaceStore {
   listClaims(
     p: Principal,
     s: string,
-    o: { entityId?: string; reviewState?: ClaimRecord['reviewState'] } = {},
+    o: ListClaimsOptions = {},
   ) {
     return this.run(p, s, 'kb.entity.read', 'List claims', 'read', ['claim'], async (t) => ({
-      claims: t.all('claim').filter(
-        (c) =>
-          (!o.entityId || c.subjectEntityId === o.entityId) &&
-          (!o.reviewState || o.reviewState === c.reviewState),
-      ),
+      claims: t.all('claim').filter((c) => matchesClaim(c, o)),
     }));
+  }
+  getClaim(p: Principal, s: string, i: string, reason = 'Read claim') {
+    return this.run(p, s, 'kb.evidence', reason, 'read', [], async (t) => {
+      t.subjects.claimId = i;
+      // A pending replacement is described by the claims around it.
+      if (pendingReadings(t).length) await loadKnowledge(t, undefined, 'claim');
+      else await t.loadPoint('claim', i);
+      return t.get('claim', i) ?? null;
+    });
+  }
+  getLink(p: Principal, s: string, i: string, reason = 'Read link') {
+    return this.run(p, s, 'kb.connections.read', reason, 'read', ['link'], async (t) => {
+      t.seen = { linkId: i };
+      return t.get('link', i) ?? null;
+    });
   }
   getEntity(p: Principal, s: string, i: string, reason = 'Read entity') {
     return this.run(p, s, 'kb.entity.read', reason, 'read', ['entity', 'claim', 'link', 'directive'], async (t) => {
@@ -518,7 +534,7 @@ export class AzureSpaceStore implements SpaceStore {
       return {
         entity, candidates, ambiguous: candidates.length > 1,
         ...entityKnowledge(entity, t.all('claim'), t.all('directive'), directiveTargets(t)),
-        links: t.all('link').filter((l) => [l.fromEntityId, l.toEntityId].includes(entity.id)),
+        links: t.all('link').filter((l) => !isSuperseded(l) && [l.fromEntityId, l.toEntityId].includes(entity.id)),
       };
     });
   }
@@ -547,7 +563,7 @@ export class AzureSpaceStore implements SpaceStore {
     return this.run(p, s, 'kb.changes.read', opts.why ?? 'List changes', 'read', [], async (t, p) => {
       const kinds = new Set(opts.kinds ?? [...knowledge, 'audit'] as const);
       if (!canAudit(t, p)) kinds.delete('audit');
-      await t.load(...kinds);
+      await loadKnowledge(t, undefined, ...kinds);
       return changesPage(cursorScope(p, s, t.head.headSequence), since, opts, {
         sources: t.all('source').map(withoutTextHistory), entities: t.all('entity'), claims: t.all('claim'), auditEntries: t.all('audit'),
       }, can(p, 'read_sources'));
@@ -674,6 +690,8 @@ export class AzureSpaceStore implements SpaceStore {
       });
     });
     await publish(tx, tx.get('work', x.workItemId)!);
+    // The commit already stands, and reads already honor it. If this stops, the next commit resumes it.
+    if (pendingReadings(tx).length) await settleReplacements(this.db, tx.tenantId, tx.spaceId).catch(() => {});
     return result;
   }
   failWork(p: Principal, x: FailWorkInput) {
@@ -763,12 +781,14 @@ export class AzureSpaceStore implements SpaceStore {
       if (can(p, 'queue_read') || can(p, 'queue_work')) kinds.push('work');
       const includeAudit = canAudit(t, p);
       if (includeAudit) kinds.push('audit');
-      await t.load(...kinds);
+      await loadKnowledge(t, undefined, ...kinds);
       const audit = includeAudit ? auditRows(t) : [];
       return {
-        space: publicSpace(t.head),
+        space: spaceRecord(t),
         counts: {
-          sources: t.count('source'), entities: t.count('entity'), claims: t.count('claim'), links: t.count('link'),
+          sources: t.count('source'), entities: t.count('entity'),
+          claims: t.all('claim').filter(c => !isSuperseded(c)).length,
+          links: t.all('link').filter(l => !isSuperseded(l)).length,
           openReviews: t.all('review').filter(r => r.status === 'open').length, auditEntries: audit.length,
         },
         queue: stats(t),

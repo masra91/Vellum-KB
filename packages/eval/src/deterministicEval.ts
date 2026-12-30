@@ -63,7 +63,7 @@ async function isolation(client: McpClient, q: EvalQuestion, since: string) {
     ['kb_evidence', { query: q.query }],
     ['kb_get_entity', { entityIdOrName: entityId }],
     ['kb_get_connections', { entityId }],
-    ['kb_get_source_passage', { sourceId, why }],
+    ['kb_get_source_passage', { sourceId }],
     ['kb_list_changes', { since }],
     ['kb_get_source_file_ref', { sourceId }],
   ] as const;
@@ -134,7 +134,7 @@ export async function processScans(client: McpClient, questions: EvalQuestion[])
     const { workItem } = lease, sourceId = workItem.inputRefs[0]!;
     const item = proof.get(sourceId);
     if (!item || item.downloaded) throw new Error('Unknown or duplicate scan');
-    const ref = await client.call('kb_get_source_file_ref', { sourceId, why });
+    const ref = await client.call('kb_get_source_file_ref', { sourceId });
     if (ref.sourceId !== sourceId || ref.extractionStatus !== 'needs_ocr' || ref.sha256 !== workItem.payload.sha256)
       throw new Error('Unexpected OCR reference');
     const text = readTag(await client.download(ref), ref.mimeType);
@@ -179,7 +179,7 @@ export async function deterministicEval(client: McpClient, questions: EvalQuesti
     };
     const top = hits[0]?.id;
     const passage = async (maxChars?: number) => top ?
-      (await client.call('kb_get_source_passage', { sourceId: top, maxChars, why })).passage ?? '' : '';
+      (await client.call('kb_get_source_passage', { sourceId: top, maxChars })).passage ?? '' : '';
     switch (q.class) {
       case 'needle_in_haystack': {
         const quote = q.requiredQuotes[0]!.quote;
@@ -280,7 +280,7 @@ export async function deterministicEval(client: McpClient, questions: EvalQuesti
   for (const [i, q] of questions.entries()) {
     const row = results[i]!, ids = rankings[i]!, start = client.audit.length;
     if (q.class === 'needle_in_haystack') {
-      const centered = ids[0] && await client.call('kb_get_source_passage', { sourceId: ids[0], query: q.query, why });
+      const centered = ids[0] && await client.call('kb_get_source_passage', { sourceId: ids[0], query: q.query });
       row.checks.centered = !!centered && centered.matched === true &&
         intactFence(centered.passage ?? '', ids[0]!, q.requiredQuotes[0]!.quote);
     }

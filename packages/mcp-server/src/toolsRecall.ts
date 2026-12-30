@@ -1,11 +1,11 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { canonicalSpacePermission, SPACE_PERMISSION_LABELS } from '@vellum/core';
 import { z } from 'zod';
-import { ChangeKindSchema, SearchKindSchema, nonBlank, passageQuerySchema, whySchema } from './validation.js';
+import { ChangeKindSchema, SearchKindSchema, nonBlank, passageQuerySchema } from './validation.js';
 import { connectionOverview, listChanges } from './responses.js';
 import { reachableSpaces } from './authTypes.js';
 import {
-  READ, cursor, defineTool, describeTool, nonEmpty, optionalCount, optionalWhy, pageLimit, sinceTimestamp, sourceSubject, strict,
+  READ, cursor, defineTool, describeTool, nonEmpty, optionalCount, pageLimit, sinceTimestamp, sourceSubject, strict,
   toolFailure, toolResult, untilTimestamp, type ToolContext,
 } from './toolShared.js';
 
@@ -49,7 +49,6 @@ export const recallTools = [
       status: nonBlank('Filter sources by status (accepted, pending_review, blocked, deleted) or entities by review state (unreviewed, reviewed, disputed).').optional(),
       limit: z.number().int().min(1).max(50).optional().describe('Set the maximum items on this page, from 1 to 50. Default 25.'),
       cursor: nonBlank('Copy the returned nextCursor unchanged and keep the same target and filters.').max(2048).optional(),
-      why: optionalWhy(),
     },
     run: ({ spaceId, ...options }, { store, principal }) => store.browseSpace(principal, spaceId, options),
   }),
@@ -66,7 +65,6 @@ export const recallTools = [
       sortBy: z.enum(['relevance', 'recency']).optional().describe('Choose whether to rank results by relevance or recency.'),
       cursor: cursor(),
       limit: pageLimit(),
-      why: optionalWhy(),
     },
     run: ({ spaceId, query, ...options }, { store, principal }) => store.search(principal, spaceId, query, options),
   }),
@@ -77,9 +75,8 @@ export const recallTools = [
     fields: {
       query: nonBlank('Enter the words or question to look up.'),
       limit: z.number().int().min(1).max(100).optional().describe('Set the maximum number of claims to include, from 1 to 100.'),
-      why: optionalWhy(),
     },
-    run: ({ spaceId, query, limit, why }, { store, principal }) => store.evidence(principal, spaceId, query, { limit, why }),
+    run: ({ spaceId, query, limit }, { store, principal }) => store.evidence(principal, spaceId, query, { limit }),
   }),
 
   defineTool('kb_get_entity', ['read'], READ, {
@@ -87,10 +84,9 @@ export const recallTools = [
     description: 'Fetch an entity by ID, name or alias. When ambiguous, inspect candidates and retry by ID.',
     fields: {
       entityIdOrName: nonBlank('Look up the entity by its ID, name, or alias.'),
-      why: optionalWhy(),
     },
     run: async (args, { store, principal }) => {
-      const found = await store.getEntity(principal, args.spaceId, args.entityIdOrName, args.why);
+      const found = await store.getEntity(principal, args.spaceId, args.entityIdOrName);
       return found ?? { found: false, entity: null, claims: [], links: [] };
     },
     subjects: (args) => ({ entityId: args.entityIdOrName }),
@@ -101,9 +97,8 @@ export const recallTools = [
     description: 'List incoming and outgoing graph links for an entity.',
     fields: {
       entityId: nonBlank('Use the ID of the entity whose links you want.'),
-      why: optionalWhy(),
     },
-    run: (args, { store, principal }) => store.getConnections(principal, args.spaceId, args.entityId, args.why),
+    run: (args, { store, principal }) => store.getConnections(principal, args.spaceId, args.entityId),
     subjects: (args) => ({ entityId: args.entityId }),
   }),
 
@@ -117,11 +112,10 @@ export const recallTools = [
       startOffset: optionalCount('Start the passage at this zero-based character offset.'),
       maxChars: z.number().int().min(1).max(20_000).optional().describe('Set the maximum passage length in characters, from 1 to 20,000.'),
       textVersion: textVersion('Read this numbered version of a file\'s extracted text instead of the current one.'),
-      why: whySchema(),
     },
-    run: async ({ spaceId, sourceId, quote, query, startOffset, maxChars, textVersion, why }, { store, principal }) => {
+    run: async ({ spaceId, sourceId, quote, query, startOffset, maxChars, textVersion }, { store, principal }) => {
       const passage = await store.getSourcePassage(principal, spaceId, sourceId,
-        { quote, query, startOffset, maxChars, textVersion }, why);
+        { quote, query, startOffset, maxChars, textVersion }, 'Read source passage');
       return passage ?? { found: false, sourceId, passage: null };
     },
     subjects: sourceSubject,
@@ -135,7 +129,6 @@ export const recallTools = [
       kinds: z.array(ChangeKindSchema).optional().describe('Filter the change log to these record types.'),
       limit: pageLimit(),
       cursor: cursor(),
-      why: optionalWhy(),
     },
     run: ({ spaceId, since, ...options }, { store, principal }) => listChanges(store, principal, spaceId, since, options),
   }),
@@ -149,10 +142,9 @@ export const recallTools = [
         claimId: nonBlank('Give the ID of the claim associated with the citation.').optional(), entityId: nonBlank('Give the ID of the entity associated with the citation.').optional(),
         textVersion: textVersion('Check only this numbered version of a file\'s extracted text.'),
       })).min(1).max(100).describe('Provide up to 100 citations to check against their sources.'),
-      why: optionalWhy(),
     },
     run: async (args, { store, principal }) => {
-      const results = await store.checkCitations(principal, args.spaceId, args.citations, args.why);
+      const results = await store.checkCitations(principal, args.spaceId, args.citations);
       return {
         spaceId: args.spaceId,
         allValid: results.every((r) => r.valid),
