@@ -1,12 +1,12 @@
 import type { TableClient } from '@azure/data-tables';
 import {
-  ConnectionError, connectionAudit, connectionReason, isConnectionActive, newConnectionRecord, normalizeSpacePermissions,
-  ownsConnection, updatedConnection, withoutLegacyLabels,
+  ConnectionError, connectionAudit, connectionGeneration, connectionReason, isConnectionActive, newConnectionRecord,
+  normalizeConnectionRecord, ownsConnection, reconnectedConnection, updatedConnection, withoutLegacyLabels,
 } from '@vellum/core';
 import type {
-  CreateConnectionInput, McpConnectionRecord, PrincipalContext, SpaceStore, UpdateConnectionGrantsInput,
+  CreateConnectionInput, McpConnectionRecord, PrincipalContext, ReconnectConnectionInput, SpaceStore, UpdateConnectionGrantsInput,
 } from '@vellum/core/contracts';
-import { check, isMissingEntity, retry, status } from '../storage.js';
+import { check, digest, isMissingEntity, retry, status } from '../storage.js';
 
 const partitionKey = 'conn';
 const touchInterval = 60_000;
@@ -25,9 +25,23 @@ const encode = (record: McpConnectionRecord) => {
 function decode({ data, lastUsedAt }: Row, connectionId: string): McpConnectionRecord {
   const record = withoutLegacyLabels(JSON.parse(data) as McpConnectionRecord);
   check(record.connectionId === connectionId, 'Invalid connection record');
-  return {
-    ...record, spacePermissions: normalizeSpacePermissions(record.spacePermissions), ...(lastUsedAt && { lastUsedAt }),
-  };
+  return { ...normalizeConnectionRecord(record), ...(lastUsedAt && { lastUsedAt }) };
+}
+
+/**
+ * Names one sign-in of an agent. OAuth codes, access tokens and refresh grants carry it, signed, in
+ * place of the bare connection id. The first sign-in is the bare id, so earlier tokens stay valid
+ * until the owner reconnects the agent.
+ */
+export function signInReference(record: McpConnectionRecord) {
+  const generation = connectionGeneration(record);
+  return record.connectionId + (generation === 1 ? '' : '~' + generation);
+}
+/** Identifies what the owner was shown, so an approval cannot apply to an agent that changed since. */
+export function connectionVersion(record: McpConnectionRecord) {
+  const { status, updatedAt, name, spacePermissions } = record;
+  return digest(JSON.stringify([signInReference(record), status, updatedAt, name, Object.entries(spacePermissions).sort()]))
+    .slice(0, 32);
 }
 
 /** Connections in the credentials table, shared by the owner API and the OAuth resolver. */
@@ -57,13 +71,25 @@ export function connectionStore(
       return { previous: row.record, record };
     });
   }
+  /** Null once a later sign-in replaced the referenced one. */
+  async function readSignIn(owner: Owner, reference: unknown) {
+    if (typeof reference !== 'string') return null;
+    const row = await read(owner, reference.split('~', 1)[0]!);
+    return row && signInReference(row.record) === reference ? row : null;
+  }
   return {
-    async list(owner: Owner) {
+    async list(owner: Owner, { skipUnreadable = false } = {}) {
       const records: McpConnectionRecord[] = [];
       for await (const row of table.listEntities<Row>({
         queryOptions: { filter: "PartitionKey eq '" + partitionKey + "'" },
       })) {
-        const record = decode(row, row.rowKey!);
+        let record: McpConnectionRecord;
+        try {
+          record = decode(row, row.rowKey!);
+        } catch (error) {
+          if (skipUnreadable) continue;
+          throw error;
+        }
         if (ownsConnection(owner, record)) records.push(record);
       }
       return records.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.connectionId.localeCompare(b.connectionId));
@@ -71,15 +97,15 @@ export function connectionStore(
     async get(owner: Owner, connectionId: string) {
       return (await read(owner, connectionId))?.record ?? null;
     },
-    /** The current record, or null unless it is active, unexpired and owned by this principal. */
-    async live(owner: Owner, connectionId: unknown) {
-      const record = typeof connectionId === 'string' ? (await read(owner, connectionId))?.record : undefined;
+    /** The current record, or null unless this is its latest sign-in and it is active, unexpired and owned by this principal. */
+    async live(owner: Owner, reference: unknown) {
+      const record = (await readSignIn(owner, reference))?.record;
       return record && isConnectionActive(record, clock()) ? record : null;
     },
     /** Extend a live OAuth connection without overwriting concurrent changes. */
-    async renew(owner: Owner, connectionId: string, now: number, expires: number) {
+    async renew(owner: Owner, reference: string, now: number, expires: number) {
       return retry(async () => {
-        const row = await read(owner, connectionId);
+        const row = await readSignIn(owner, reference);
         if (!row || row.record.kind !== 'oauth' || !isConnectionActive(row.record, clock())) return false;
         const { record, etag } = row;
         check(etag, 'Missing connection version');
@@ -100,6 +126,20 @@ export function connectionStore(
         throw error;
       }
       await audit.appendAudit(connectionAudit(actor, 'connection.create', record, why));
+      return record;
+    },
+    /**
+     * Attach a new sign-in to an agent this principal owns, ending the previous one. `version` is the
+     * state the owner approved: a revocation or edit made since then refuses the reconnect.
+     */
+    async reconnect(actor: Actor, input: ReconnectConnectionInput & { version: string }) {
+      const why = connectionReason(input.why, 'Reconnect a client');
+      const { previous, record } = await change(actor, input.connectionId, current => {
+        if (connectionVersion(current) !== input.version)
+          throw new ConnectionError(409, 'Connection changed. Review it again.');
+        return reconnectedConnection(current, input, timestamp());
+      });
+      await audit.appendAudit(connectionAudit(actor, 'connection.reconnect', record, why, previous));
       return record;
     },
     async update(actor: Actor, input: UpdateConnectionGrantsInput) {

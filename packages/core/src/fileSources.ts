@@ -142,6 +142,7 @@ export function uploadedSource(
     contentHash: file.sha256, byteLength: file.byteLength, mimeType: file.mimeType, originalFilename: file.filename,
     originalBlobRef: fields.blobRef, extractionStatus: extracted.status, extractionMethod: extracted.method,
     extractionConfidence: extracted.confidence, pages: extracted.pages, pageCount: extracted.pageCount,
+    ...(input.autoEnqueue === false && { autoEnqueueExtract: false }),
   };
 }
 

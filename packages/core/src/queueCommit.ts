@@ -7,7 +7,7 @@ import { now, Operation } from './partition.js';
 import { newUlid } from './ulid.js';
 import { assertText, validateCommitResult } from './validators.js';
 import { enqueueChild } from './queueEnqueue.js';
-import { saveExtraction } from './queueExtract.js';
+import { commitFollowUps, saveExtraction } from './queueExtract.js';
 import { requireLease, transition } from './queueShared.js';
 
 export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult {
@@ -115,9 +115,8 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
     return id;
   });
   d.saveWork({ ...transition(item, raisedReviewIds.length ? 'needs_review' : 'done'), commitSequence });
-  const followUps = (result.followUpWork ?? []).map((work) =>
-    enqueueChild(op, { ...work, spaceId: d.space.spaceId, parentWorkItemId: item.id }),
-  );
+  const transcribed = extracted && d.sources.get(extracted.sourceId)!.source;
+  const followUps = commitFollowUps(item, result.followUpWork, transcribed).map((work) => enqueueChild(op, work));
   const enqueuedWorkIds = followUps.map(({ id }) => id);
   const alreadyOpenWorkIds = followUps.filter(({ alreadyOpen }) => alreadyOpen).map(({ id }) => id);
   // Only record a spent token. Live lease credentials never enter the audit stream.

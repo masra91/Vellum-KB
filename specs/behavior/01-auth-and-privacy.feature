@@ -155,3 +155,36 @@ Feature: Auth, identity and privacy
     When a holder of a library bearer token tries to list, change and revoke connected clients
     Then each attempt is refused and recorded
     And the client keeps the access the owner chose
+
+  Scenario Outline: A reconnected agent keeps its identity and permissions
+    Given the owner's library uses <storage>
+    And the owner signs in with Microsoft
+    And a connected client may write in the library
+    And the client adds a source with a retry key
+    When the owner approves the client again as the same agent
+    Then the agent keeps its connection ID, name and permissions
+    And retrying the addition returns the original source instead of adding another
+    And the previous sign-in can neither call Vellum nor renew its access
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
+  Scenario: A revoked agent returns only when the owner chooses it again
+    Given the owner signs in with Microsoft
+    And a connected client may write in the library
+    When the owner revokes the client
+    Then the client cannot renew its access
+    When the owner approves a new client without choosing the revoked agent
+    Then the revoked agent stays revoked
+    When the owner approves the client again as the same agent
+    Then the agent keeps its connection ID, name and permissions
+    And the previous sign-in can neither call Vellum nor renew its access
+
+  Scenario: An owner cannot reconnect another person's agent
+    Given both accounts are approved to sign in
+    And the owner signs in with Microsoft
+    And a connected client may write in the library
+    When another approved person tries to reconnect the owner's agent as their own
+    Then the attempt is refused and the owner's agent keeps working
