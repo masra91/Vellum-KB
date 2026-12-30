@@ -121,7 +121,7 @@ async function library(storage: string) {
   }
   async function claim(actor = 'worker-one') {
     const result = await tool<({ claimed: true } & ClaimWorkResult) | { claimed: false; workItem: null }>(
-      actor, 'queue_claim', { leaseSeconds: 5 },
+      actor, 'queue_claim', { leaseSeconds: 5, why },
     );
     if (result.claimed) return result;
     expect(result.workItem).toBeNull();
@@ -366,7 +366,7 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
   });
   bind('the lease holder renews the lease', async w => {
     vi.setSystemTime(Date.parse(w.first.leaseExpiresAt!) - 1000);
-    w.renewed = await w.library.tool(w.holder, 'queue_heartbeat', { ...lease(w.first), extendSeconds: 10 });
+    w.renewed = await w.library.tool(w.holder, 'queue_heartbeat', { ...lease(w.first), extendSeconds: 10, why });
     expect(w.renewed).toMatchObject({ id: w.workId, leaseToken: w.first.leaseToken, leasedByPrincipal: w.holder });
     expect(Date.parse(w.renewed.leaseExpiresAt!)).toBeGreaterThan(Date.parse(w.first.leaseExpiresAt!));
   });
@@ -502,7 +502,7 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
   bind('readers can still read the earlier transcription and verify its citation', async w => {
     const sourceId = w.source.source.id;
     const read = (textVersion?: number) => w.library.tool<{ passage: string }>(
-      'reader', 'kb_get_source_passage', { sourceId, textVersion, why });
+      'reader', 'kb_get_source_passage', { sourceId, textVersion });
     expect((await read(1)).passage).toContain(transcription);
     expect((await read()).passage).toContain(betterTranscription);
     const { claims: [claim] } = await readEntity(w, 'reader', w.entity.id!);
@@ -522,11 +522,11 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
     const listed = await w.library.request('/queue', {}, 'outsider');
     expect(listed.status).toBe(403);
     expect(await listed.text()).not.toContain(w.workId);
-    expect(await w.library.denied('outsider', 'queue_claim')).not.toContain(w.workId);
+    expect(await w.library.denied('outsider', 'queue_claim', { why })).not.toContain(w.workId);
     expect(await w.library.queue()).toMatchObject({ stats: { queued: 1, leased: 0 } });
   });
   bind('a read-only collaborator cannot claim work', async w => {
-    expect(await w.library.denied('reader', 'queue_claim')).toMatch(/scope|denied|forbidden/i);
+    expect(await w.library.denied('reader', 'queue_claim', { why })).toMatch(/scope|denied|forbidden/i);
   });
   bind('a worker in the library claims the work', async w => {
     w.taken = await w.library.take();
@@ -675,7 +675,7 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
   });
   bind('readers and editors still cannot claim or add work', async w => {
     for (const actor of viewers) {
-      expect(await w.library.denied(actor, 'queue_claim'), actor).toMatch(/denied/i);
+      expect(await w.library.denied(actor, 'queue_claim', { why }), actor).toMatch(/denied/i);
       expect(await w.library.denied(actor, 'queue_enqueue', { type: 'custom', inputRefs: [], why }), actor)
         .toMatch(/denied/i);
     }

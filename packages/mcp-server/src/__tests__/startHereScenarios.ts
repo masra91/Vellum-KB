@@ -12,16 +12,16 @@ import {
 
 const at = '2026-01-01T00:00:00Z';
 const why = 'Exercise the start-here flow';
-const lease = { workItemId: 'missing', leaseToken: 'missing' };
+const lease = { workItemId: 'missing', leaseToken: 'missing', why };
 // Valid arguments for every space tool, with spaceId left out.
 const spaceToolArgs: Record<Exclude<VellumMcpToolName, 'kb_start'>, Record<string, unknown>> = {
   kb_search: { query: 'x' }, kb_evidence: { query: 'x' }, kb_get_entity: { entityIdOrName: 'x' },
-  kb_get_connections: { entityId: 'x' }, kb_get_source_passage: { sourceId: 'x', why },
+  kb_get_connections: { entityId: 'x' }, kb_get_source_passage: { sourceId: 'x' },
   kb_get_source_file_ref: { sourceId: 'x' }, kb_list_changes: { since: at },
   kb_browse: { target: 'sources' }, kb_check_citations: { citations: [{ sourceId: 'x', quote: 'x' }] }, kb_list_reviews: {}, queue_status: {},
-  kb_add_source: { title: 'x', content: 'x', why }, kb_request_upload: {},
+  kb_add_source: { title: 'x', content: 'x', why }, kb_request_upload: { why },
   kb_add_directive: { kind: 'guidance', targetId: 'x', summary: 'x', why },
-  queue_enqueue: { type: 'custom', inputRefs: [], why }, queue_claim: {}, queue_heartbeat: lease,
+  queue_enqueue: { type: 'custom', inputRefs: [], why }, queue_claim: { why }, queue_heartbeat: lease,
   queue_commit: { ...lease, idempotencyKey: 'x', why, result: {} },
   queue_fail: { ...lease, error: 'x', retryable: true },
   kb_resolve_review: { reviewId: 'x', optionId: 'x', why },
@@ -145,10 +145,10 @@ export function startHereScenarios(createStore: () => SpaceStore) {
     expect(found.data.spaceId).toBe(spaceId);
     expect(found.data.hits.length).toBeGreaterThan(0);
 
-    const claim = await call('queue_claim', { capabilities: ['extract_source'] });
+    const claim = await call('queue_claim', { capabilities: ['extract_source'], why });
     expect(claim.data.claimed).toBe(true);
     const held = { workItemId: claim.data.workItem.id, leaseToken: claim.data.workItem.leaseToken };
-    expect((await call('queue_heartbeat', held)).isError).toBe(false);
+    expect((await call('queue_heartbeat', { ...held, why })).isError).toBe(false);
     const committed = await call('queue_commit', { ...held, why, idempotencyKey: 'herons', result: {} });
     expect(committed.isError, committed.text).toBe(false);
 
@@ -279,9 +279,9 @@ export function startHereScenarios(createStore: () => SpaceStore) {
     ]);
 
     const job = await store.enqueueWork(owner, { spaceId: workerSpace, type: 'custom', inputRefs: [], why });
-    const claim = await call('queue_claim', { spaceId: workerSpace, capabilities: ['custom'] });
+    const claim = await call('queue_claim', { spaceId: workerSpace, capabilities: ['custom'], why });
     expect(claim.data).toMatchObject({ claimed: true, workItem: { id: job.workItem.id } });
-    expect((await call('queue_claim', { spaceId: companionSpace })).data.code).toBe('FORBIDDEN_SCOPE');
+    expect((await call('queue_claim', { spaceId: companionSpace, why })).data.code).toBe('FORBIDDEN_SCOPE');
 
     const sourceArgs = { title: 'Field notebook', content: 'Notes about the north pond.', why };
     expect((await call('kb_add_source', { spaceId: workerSpace, ...sourceArgs })).data.code).toBe('FORBIDDEN_SCOPE');

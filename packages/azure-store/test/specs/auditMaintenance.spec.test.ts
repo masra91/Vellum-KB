@@ -23,7 +23,6 @@ const passage = 'The original observatory notebook contains unpublished measurem
 const calibration = 'Private telescope calibration details';
 const writeReason = 'Record observatory evidence';
 const readReason = 'Verify the observatory notebook';
-const deniedReason = 'Try to verify the observatory notebook';
 const groups = ['sources', 'entities', 'claims', 'auditEntries'] as const;
 
 type Actor = 'owner' | 'reader' | 'writer' | 'administrator';
@@ -176,7 +175,7 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../specs/behavior/
     bind('the owner reads an original passage and a read-only connection is denied the same action', async w => {
       const result = await w.get<object>('owner', passagePath(w));
       expect(JSON.stringify(result)).toContain(passage);
-      const denied = await w.rpc('reader', 'kb_get_source_passage', { sourceId: w.records[0]!.id, why: deniedReason });
+      const denied = await w.rpc('reader', 'kb_get_source_passage', { sourceId: w.records[0]!.id });
       expect(denied.isError).toBe(true);
       expect(denied.content[0].text).toMatch(/missing required scope/i);
     });
