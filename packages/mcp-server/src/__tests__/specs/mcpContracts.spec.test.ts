@@ -56,6 +56,7 @@ function createWorld() {
     grant: undefined as { downloadUrl: string; fileToken: string; expiresAt: string } | undefined,
     cookie: '', csrf: '', cursor: '',
     agent: undefined as Client | undefined,
+    toolCatalog: [] as ListToolsResult['tools'],
     toolReplies: [] as Array<{ text: string; data: any }>,
     storeCalls: [] as Array<{ mockClear(): unknown }>,
   };
@@ -155,12 +156,59 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../../specs/behavi
     bind('the agent requests the MCP tool catalog', async w => {
       w.response = await w.lab.request('alpha', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' });
     });
-    bind('exactly the 23 advertised library capabilities are available', async w => {
+    bind('exactly the 24 advertised library capabilities are available', async w => {
       expect(w.response!.status).toBe(200);
       const { result } = await w.response!.json() as { result: ListToolsResult };
       expect(result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual([...VELLUM_MCP_TOOL_NAMES].sort());
-      expect(result.tools).toHaveLength(23);
+      expect(result.tools).toHaveLength(24);
       for (const tool of result.tools) expect(tool.inputSchema.additionalProperties, tool.name).toBe(false);
+    });
+    bind('the library holds several sources', async w => {
+      for (const marker of ['one', 'two', 'three']) await seedSurvey(w.lab.store, principals.alpha, marker);
+    });
+    bind('a read-only agent browses the sources one page at a time without naming a space', async w => {
+      await connectAgent(w, principals.reader);
+      let cursor: string | undefined;
+      do {
+        const { data } = await agentCall(w, 'kb_browse', { target: 'sources', limit: 2, cursor, why: 'Take stock' });
+        cursor = data.nextCursor;
+      } while (cursor);
+    });
+    bind('every source is listed exactly once without its text', w => {
+      const items = w.toolReplies.flatMap(reply => reply.data.items);
+      expect(items.map(item => item.title).sort()).toEqual(['Survey one', 'Survey three', 'Survey two']);
+      expect(new Set(items.map(item => item.id)).size).toBe(3);
+      for (const { text } of w.toolReplies) expect(text).not.toContain('Data only');
+    });
+    bind('the browsing is recorded in the audit trail', async w => {
+      const { entries } = await w.lab.store.queryAudit(principals.alpha, { spaceId, text: 'Take stock' });
+      expect(entries).toHaveLength(2);
+    });
+    bind('the agent browses a space outside its grant', async w => {
+      await agentCall(w, 'kb_browse', { target: 'sources', spaceId: otherSpace });
+    });
+    bind('the browse is refused', w => {
+      expect(w.toolReplies.at(-1)!.data.code).toBe('FORBIDDEN_SPACE');
+    });
+    bind('an agent has the worker role in one library and the companion role in another', async w => {
+      await connectAgent(w, {
+        ...principals.alpha, allowedSpaces: [spaceId, otherSpace],
+        spacePermissions: { [spaceId]: 'worker', [otherSpace]: 'companion' },
+      });
+    });
+    bind('the agent requests its tool list', async w => { w.toolCatalog = (await w.agent!.listTools()).tools; });
+    bind('the list contains both role sets and omits owner-only capabilities', w => {
+      expect(w.toolCatalog.map(tool => tool.name)).toEqual(
+        VELLUM_MCP_TOOL_NAMES.filter(name => name !== 'audit_query' && name !== 'queue_requeue_dead_letter'),
+      );
+    });
+    bind('each role can be used only in the library that granted it', async w => {
+      const claim = (spaceId: string) => agentCall(w, 'queue_claim', { spaceId, capabilities: ['custom'] });
+      const add = (spaceId: string) => agentCall(w, 'kb_add_source', { spaceId, ...sourceInput });
+      expect((await claim(spaceId)).data).toMatchObject({ claimed: false });
+      expect((await claim(otherSpace)).data.code).toBe('FORBIDDEN_SCOPE');
+      expect((await add(spaceId)).data.code).toBe('FORBIDDEN_SCOPE');
+      expect((await add(otherSpace)).data.source.spaceId).toBe(otherSpace);
     });
     bind('an agent has just connected with access to one space', async w => {
       await seedSurvey(w.lab.store, principals.alpha, 'case-study');
@@ -176,7 +224,7 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../../specs/behavi
       expect(w.toolReplies[0]!.data).toMatchObject({
         agent: { principalId: 'owner', connectionId: 'lab' },
         spaces: [{
-          spaceId, displayName: 't_alpha ' + spaceId, permission: 'write',
+          spaceId, displayName: 't_alpha ' + spaceId, permission: 'worker+companion', roleLabel: 'Worker + Companion',
           openWorkByType: { custom: { queued: 1, leased: 0, needsReview: 0 } }, openReviewCount: 1,
         }],
       });

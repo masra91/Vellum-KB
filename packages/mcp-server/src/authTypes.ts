@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
-  canManageConnections, effectiveSpacePermission, GLOBAL_AUDIT_SPACE, scopesForSpacePermission,
+  canManageConnections, effectiveSpacePermission, GLOBAL_AUDIT_SPACE, principalForSpace, spaceMemberAllowsScope,
 } from '@vellum/core';
 import type {
   AuditEntry,
@@ -23,6 +23,7 @@ export const ALL_CONNECTION_SCOPES: readonly ConnectionScope[] = [
   'queue_work',
   'queue_admin',
   'audit_read',
+  'review_answer',
   'review_decide',
   'admin',
 ] as const;
@@ -221,13 +222,12 @@ export async function enforceAccess(
 ): Promise<AccessCheckResult> {
   const { requiredScopes, actionLabel, spaceId } = opts;
   // A managed connection holds scopes per space. The union across spaces grants nothing here.
-  const tier = principal.spacePermissions !== undefined && spaceId !== undefined
-    ? effectiveSpacePermission(principal, spaceId) : undefined;
-  const grantedScopes = tier === undefined ? principal.scopes : scopesForSpacePermission(tier);
-  // With tier `none` the space is the reason. Otherwise scope denials take precedence.
-  // Neither may reveal whether the space exists.
-  const hasScope = tier === 'none' || requiredScopes.some(scope => grantedScopes.includes(scope));
-  if (tier !== 'none' && hasScope && (spaceId === undefined || isSpaceAllowed(principal, spaceId))) return ALLOWED;
+  const spaceAllowed = spaceId === undefined || isSpaceAllowed(principal, spaceId);
+  const grantedScopes = spaceId === undefined ? principal.scopes : principalForSpace(principal, spaceId).scopes;
+  // For a managed connection, absence of a grant is the reason even if it also lacks the tool scope.
+  const hasScope = (!spaceAllowed && principal.spacePermissions !== undefined) ||
+    requiredScopes.some(scope => grantedScopes.includes(scope));
+  if (spaceAllowed && hasScope) return ALLOWED;
 
   const reason = hasScope ? 'space_not_allowed' : 'missing_scope';
   const missing = hasScope ? '' : `missing required scope (${requiredScopes.join(' or ')})`;
@@ -260,6 +260,15 @@ export async function reachableSpaces(store: SpaceStore, principal: PrincipalCon
   return (await store.listSpaces(discovery))
     .filter(space => isSpaceAllowed(principal, space.spaceId))
     .sort((a, b) => (a.spaceId < b.spaceId ? -1 : 1));
+}
+
+/** Store membership and the space's own scopes must allow the same capability. */
+export function canInvokeInSpace(
+  principal: PrincipalContext, space: SpaceRecord, requiredScopes: readonly ConnectionScope[],
+): boolean {
+  const role = space.members.find(member => member.principalId === principal.principalId)?.role;
+  const { scopes } = principalForSpace(principal, space.spaceId);
+  return requiredScopes.some(scope => scopes.includes(scope) && spaceMemberAllowsScope(role, scope));
 }
 
 const NO_SPACES =

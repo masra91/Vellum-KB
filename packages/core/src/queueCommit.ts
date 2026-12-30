@@ -1,13 +1,13 @@
 import {
-  committedClaim, committedEntity, earlierReading, rejectEntityConflicts, rereadReviews, rereadSources, restatedClaim,
-  restatedLink, supersedeClaims, supersedeLinks, validateCommitBaseline,
+  committedClaim, committedEntity, earlierReading, pinnedQuote, rejectEntityConflicts, rereadReviews, rereadSources,
+  restatedClaim, restatedLink, supersedeClaims, supersedeLinks, validateCommitBaseline,
 } from './storeRecords.js';
 import type { CommitWorkInput, CommitWorkResult } from './contracts.js';
 import { now, Operation } from './partition.js';
 import { newUlid } from './ulid.js';
-import { assertText, validateCommitResult } from './validators.js';
+import { assertText } from './validators.js';
 import { enqueueChild } from './queueEnqueue.js';
-import { commitFollowUps, saveExtraction } from './queueExtract.js';
+import { commitFollowUps, saveExtraction, validateVersionedResult } from './queueExtract.js';
 import { requireLease, transition } from './queueShared.js';
 
 export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult {
@@ -20,7 +20,7 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   const extracted = result.extractedText;
   if (item.type === 'extract_text' && !extracted) throw new Error('An extractedText result is required');
   if (extracted && !item.inputRefs.includes(extracted.sourceId)) throw new Error('Invalid extraction input reference');
-  validateCommitResult(result, d.sources, item.depth);
+  validateVersionedResult(d, result, item.depth);
   const entityIds = new Set<string>();
   const conflictingIds: string[] = [];
   const entityWrites = (result.entities ?? []).map((entity) => {
@@ -61,7 +61,9 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
     const restated = restatedClaim(claim, earlierClaims.kept);
     if (restated) return restated.id;
     const id = newUlid();
-    d.saveClaim(committedClaim(claim, { ...d.key, id, updatedAt: ts }, item.id, connection));
+    // Any extracted text is already saved, so this pins to the version just checked.
+    const quotes = claim.quotes.map((quote) => pinnedQuote(quote, d.sources.get(quote.sourceId)!.source));
+    d.saveClaim(committedClaim({ ...claim, quotes }, { ...d.key, id, updatedAt: ts }, item.id, connection));
     newClaimIds.push(id);
     return id;
   });

@@ -28,14 +28,15 @@ const CLIENT_TABS: { value: McpClientId; label: string; id: string }[] = [
 ];
 
 const TOOLS = Object.entries(MCP_TOOL_PERMISSIONS);
-const TOOL_TIERS = [
-  { tier: 'read', name: 'Read', detail: '' },
-  { tier: 'write', name: 'Write', detail: 'Includes Read' },
-  { tier: 'admin', name: 'Admin', detail: 'Includes Read and Write' },
-  { tier: 'none', name: 'None', detail: 'Fail-closed default for unlisted and newly created spaces' },
+const TOOL_ROLES = [
+  { capability: 'any', name: 'All connections', detail: 'Shows the spaces you can reach and your role in each.' },
+  { capability: 'read', name: 'Read only', detail: 'Available with every space grant.' },
+  { capability: 'worker', name: 'Worker', detail: 'Process jobs and enqueue work.' },
+  { capability: 'companion', name: 'Companion', detail: 'Add sources, suggest changes and answer review questions.' },
+  { capability: 'owner', name: 'Owner only', detail: 'Approve or reject sources and directives with kb_resolve_review. Existing Admin (legacy) grants retain these capabilities.' },
 ].map((group) => ({
   ...group,
-  tools: TOOLS.filter(([, tier]) => tier === group.tier).map(([tool]) => tool),
+  tools: TOOLS.filter(([, capability]) => capability === group.capability).map(([tool]) => tool),
 }));
 
 type CopyHandler = (key: string, text: string, label: string) => void;
@@ -90,7 +91,7 @@ function ClientSteps({ client, endpoint, copied, onCopy }: {
 }) {
   const address = <>Paste the endpoint above, with <strong>no trailing slash</strong>.</>;
   const oauth = <>Choose <strong>OAuth</strong> with automatic registration (DCR). {BLANK_CLIENT}</>;
-  const consent = <>Sign in with Microsoft, pick <strong>None / Read / Write / Admin</strong> for each space on the
+  const consent = <>Sign in with Microsoft, choose <strong>No access, Read only, Worker, Companion, or Worker + Companion</strong> for each space on the
     consent screen, and approve the connection.</>;
   const renewal = <>Access renews automatically while the connection is used. Sign in again after 30 days without use.</>;
 
@@ -253,12 +254,12 @@ export const ConnectView = React.memo(function ConnectView({
         <section className="vellum-card connect-card stack" aria-labelledby="connect-tools-heading">
           <h2 id="connect-tools-heading" className="connect-panel__title">{TOOLS.length} MCP tools</h2>
           <table className="connect-tools">
-            <caption>Minimum permission required in the space</caption>
-            <thead><tr><th scope="col">Permission</th><th scope="col">Tools</th></tr></thead>
+            <caption>Tools by space role</caption>
+            <thead><tr><th scope="col">Role</th><th scope="col">Tools</th></tr></thead>
             <tbody>
-              {TOOL_TIERS.map(({ tier, name, detail, tools }) => (
-                <tr key={tier}>
-                  <th scope="row">{name} ({tools.length})</th>
+              {TOOL_ROLES.map(({ capability, name, detail, tools }) => (
+                <tr key={capability}>
+                  <th scope="row">{name}</th>
                   <td>
                     {detail && <p className="muted-note">{detail}</p>}
                     {tools.length > 0 && <ul>{tools.map((tool) => <li key={tool}><code>{tool}</code></li>)}</ul>}
@@ -269,8 +270,8 @@ export const ConnectView = React.memo(function ConnectView({
           </table>
           <p className="notice-banner">
             <IconShield size={15} />
-            <span>OAuth additions wait for review. A connection sees everything in the spaces you choose for it.
-              Only you and connections with admin access to a space can read its audit log.</span>
+            <span>OAuth additions wait for your approval. Worker + Companion gives an agent both roles in that space.
+              The MCP tool list shows the tools the agent can use across its granted spaces.</span>
           </p>
         </section>
       </div>

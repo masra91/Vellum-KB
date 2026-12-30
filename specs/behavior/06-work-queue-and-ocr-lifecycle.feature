@@ -140,6 +140,25 @@ Feature: Work queue and OCR lifecycle
       | memory  |
       | Azure   |
 
+  Scenario Outline: A better transcription keeps earlier citations valid
+    Given a private library backed by <storage>
+    When the owner uploads a scanned image
+    Then a worker can claim text extraction for the image
+    When the worker submits the transcription
+    And the worker records a claim quoting the transcription
+    And the owner queues text extraction for the image
+    Then a worker can claim text extraction for the image
+    When the worker submits a better transcription
+    Then one task to reprocess the image is queued
+    And readers find the image by the better transcription and not the earlier one
+    And readers can still read the earlier transcription and verify its citation
+    And the original download still matches the upload
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
   Scenario Outline: Failed transcription preserves the original
     Given a private library backed by <storage>
     When the owner uploads a scanned image

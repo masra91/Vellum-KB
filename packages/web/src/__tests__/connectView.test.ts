@@ -69,17 +69,17 @@ describe('ConnectView', () => {
     for (const text of expected) expect(html).toContain(text);
   });
 
-  it('shows every MCP tool and the permission tiers', () => {
+  it('shows every MCP tool and the role descriptions', () => {
     const html = render();
-    for (const heading of ['Read (11)', 'Write (9)', 'Admin (3)', 'None (0)']) {
+    for (const heading of ['All connections', 'Read only', 'Worker', 'Companion', 'Owner only']) {
       expect(html).toContain(heading);
     }
     for (const tool of Object.keys(MCP_TOOL_PERMISSIONS)) {
       expect(html).toContain(`<code>${tool}</code>`);
     }
-    expect(html).toContain('23 MCP tools');
-    expect(html).toContain('OAuth additions wait for review');
-    expect(html).toContain('connections with admin access to a space can read its audit log');
+    expect(html).toContain('24 MCP tools');
+    expect(html).toContain('OAuth additions wait for your approval');
+    expect(html).toContain('Existing Admin (legacy) grants retain these capabilities.');
   });
 
   it('mounts the manager only for sessions permitted to manage connections', () => {
