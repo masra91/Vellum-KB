@@ -1,7 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { readFts, searchKnowledge, searchMetadata, type FtsRequest, type SearchContext, type SearchGraph } from '@vellum/core';
+import { isSuperseded, readFts, searchKnowledge, searchMetadata, type FtsRequest, type SearchContext, type SearchGraph } from '@vellum/core';
 import type { SearchOptions, SearchResponse } from '@vellum/core/contracts';
+import { applyPendingReadings, loadKnowledge } from './queueShared.js';
 import { Tx, check, digest, id, immutable } from './storage.js';
 
 const root = '/tmp/vellum-index';
@@ -19,6 +20,7 @@ function graphSnapshot(db: DatabaseSync, tx: Tx) {
   db.exec('CREATE TABLE edges(id TEXT, data TEXT)');
   const edge = db.prepare('INSERT INTO edges VALUES (?,?)');
   for (const l of tx.all('link')) {
+    if (isSuperseded(l)) continue;
     const { id, tenantId, spaceId, fromEntityId, toEntityId, sourceIds, confidence } = l;
     check(tenantId === tx.tenantId && spaceId === tx.spaceId, 'Invalid link partition');
     edge.run(id, JSON.stringify({ fromEntityId, toEntityId, sourceIds, confidence }));
@@ -34,7 +36,7 @@ async function searchGraph(tx: Tx, snapshot?: DatabaseSync): Promise<SearchGraph
   const lookup = indexed && snapshot?.prepare('SELECT 1 FROM graphSources WHERE id=?');
   // The oldest snapshots have no graph. Use authoritative rows
   // from this partition until a new snapshot is built.
-  if (snapshot && !indexed) await tx.load('source', 'link');
+  if (snapshot && !indexed) await loadKnowledge(tx, undefined, 'source', 'link');
   function* visibleLinks() {
     if (snapshot && indexed) {
       for (const row of snapshot.prepare('SELECT id, data FROM edges').iterate()) {
@@ -42,7 +44,7 @@ async function searchGraph(tx: Tx, snapshot?: DatabaseSync): Promise<SearchGraph
       }
     }
     for (const link of tx.all('link')) {
-      if (link.tenantId === tx.tenantId && link.spaceId === tx.spaceId) yield link;
+      if (link.tenantId === tx.tenantId && link.spaceId === tx.spaceId && !isSuperseded(link)) yield link;
     }
   }
   function visibleSource(id: string) {
@@ -73,7 +75,7 @@ async function populate(db: DatabaseSync, tx: Tx, since: number, includeGraph = 
     if (!s.originalBlobRef || s.textBlobRef)
       add.run('source', s.id, s.title, await tx.indexContent(s), JSON.stringify(searchMetadata(s)));
   }
-  const claims = tx.all('claim').filter(c => tx.row('claim', c.id)!.sequence > since);
+  const claims = tx.all('claim').filter(c => tx.row('claim', c.id)!.sequence > since && !isSuperseded(c));
   if (claims.some(c => !tx.row('entity', c.subjectEntityId))) await tx.load('entity');
   const entities = new Map(tx.all('entity').map(e => [e.id, e]));
   for (const e of entities.values()) {
@@ -95,6 +97,7 @@ async function populate(db: DatabaseSync, tx: Tx, since: number, includeGraph = 
 export async function buildSnapshot(tx: Tx) {
   const seq = tx.head.headSequence;
   if (tx.head.indexHash && tx.head.indexSequence === seq) return seq;
+  applyPendingReadings(tx);
   const dir = await mkdtemp((await cacheDir()) + '/build-');
   try {
     const path = dir + '/library.db';
@@ -174,7 +177,7 @@ export async function searchIndex(
       else {
         // The oldest immutable snapshots have no search metadata. Backfill
         // metadata from this partition until the next index rebuild.
-        await tx.load('source', 'entity', 'claim');
+        await loadKnowledge(tx, undefined, 'source', 'entity', 'claim');
         legacy = new Map();
         for (const kind of ['source', 'entity', 'claim'] as const) {
           for (const row of tx.all(kind)) {

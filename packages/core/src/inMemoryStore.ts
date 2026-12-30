@@ -21,6 +21,7 @@ import type {
   EnqueueWorkInput,
   FailWorkInput,
   HeartbeatWorkInput,
+  ListClaimsOptions,
   PrincipalContext,
   ResolveReviewInput,
   ReviewRecord,
@@ -60,7 +61,8 @@ import { checkedWebMetadata } from './webSource.js';
 import { searchKnowledge, searchMetadata } from './search.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
 import {
-  citationResult, entityConnections, graphView, hasScope, proposedDirective, withoutTextHistory,
+  citationResult, entityConnections, graphView, hasScope, isSuperseded, matchesClaim, proposedDirective,
+  withoutTextHistory,
 } from './storeRecords.js';
 import { assertText } from './validators.js';
 
@@ -144,7 +146,7 @@ export function browsePage(
 
   const facts = new Map<string, number>();
   for (const claim of rows.claims) {
-    if (claim.reviewState === 'superseded') continue;
+    if (isSuperseded(claim)) continue;
     const cited = target === 'sources'
       ? [...claim.derivedFrom, ...claim.quotes.map(quote => quote.sourceId)]
       : [claim.subjectEntityId, ...claim.relatedEntityIds];
@@ -602,7 +604,7 @@ export class InMemorySpaceStore implements SpaceStore {
       visibleEntities: [...d.entities.values()].filter(e => !hybrid || local(e)),
       graph: hybrid && sources ? {
         *visibleLinks() {
-          for (const link of d.links.values()) if (local(link)) yield link;
+          for (const link of d.links.values()) if (local(link) && !isSuperseded(link)) yield link;
         },
         visibleSource: id => {
           const s = d.sources.get(id)?.source;
@@ -664,7 +666,7 @@ export class InMemorySpaceStore implements SpaceStore {
   async listClaims(
     p: PrincipalContext,
     spaceId: string,
-    opts: { entityId?: string; reviewState?: ClaimRecord['reviewState'] } = {},
+    opts: ListClaimsOptions = {},
   ) {
     return this.run(
       p,
@@ -672,14 +674,23 @@ export class InMemorySpaceStore implements SpaceStore {
       'kb.evidence',
       'List recorded claims',
       (op) => ({
-        claims: [...op.data.claims.values()].filter(
-          (c) =>
-            (!opts.entityId || opts.entityId === c.subjectEntityId) &&
-            (!opts.reviewState || opts.reviewState === c.reviewState),
-        ),
+        claims: [...op.data.claims.values()].filter((c) => matchesClaim(c, opts)),
       }),
       { subjects: opts.entityId ? { entityId: opts.entityId } : {} },
     );
+  }
+
+  async getClaim(p: PrincipalContext, spaceId: string, claimId: string, why = 'Read claim') {
+    return this.run(p, spaceId, 'kb.evidence', why, (op) => op.data.claims.get(claimId) ?? null, {
+      subjects: { claimId },
+    });
+  }
+
+  async getLink(p: PrincipalContext, spaceId: string, linkId: string, why = 'Read link') {
+    return this.run(p, spaceId, 'kb.connections.read', why, (op) => {
+      op.seen = { linkId };
+      return op.data.links.get(linkId) ?? null;
+    });
   }
 
   async getEntity(p: PrincipalContext, spaceId: string, name: string, why = 'Inspect entity and related claims') {
@@ -689,9 +700,9 @@ export class InMemorySpaceStore implements SpaceStore {
       const entity = candidates[0]?.entity;
       if (!entity) return null;
       op.subjects = { entityId: entity.id };
-      const claims = [...d.claims.values()].filter((c) => c.subjectEntityId === entity.id);
+      const claims = [...d.claims.values()].filter((c) => matchesClaim(c, { entityId: entity.id }));
       const links = [...d.links.values()].filter(
-        (l) => [l.fromEntityId, l.toEntityId].includes(entity.id),
+        (l) => !isSuperseded(l) && [l.fromEntityId, l.toEntityId].includes(entity.id),
       );
       return { entity, claims, links, candidates, ambiguous: candidates.length > 1 };
     });
@@ -944,8 +955,8 @@ export class InMemorySpaceStore implements SpaceStore {
         counts: {
           sources: d.sources.size,
           entities: d.entities.size,
-          claims: d.claims.size,
-          links: d.links.size,
+          claims: [...d.claims.values()].filter((c) => !isSuperseded(c)).length,
+          links: [...d.links.values()].filter((l) => !isSuperseded(l)).length,
           openReviews: [...d.reviews.values()].filter((r) => r.status === 'open').length,
           auditEntries: audit.length,
         },

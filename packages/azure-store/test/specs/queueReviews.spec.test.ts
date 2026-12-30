@@ -3,6 +3,7 @@ import { afterEach, expect, vi } from 'vitest';
 import {
   type AddDirectiveResult,
   type AddSourceResult,
+  type ClaimRecord,
   type ClaimWorkResult,
   type CommitWorkInput,
   type CommitWorkResult,
@@ -168,6 +169,7 @@ type QueueWorld = {
   entity: WorkCommitEntityInput;
   revision: number;
   requests: EnqueueWorkResult[];
+  readings: CommitWorkResult[];
 };
 
 bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-ocr-lifecycle.feature', import.meta.url), bind => {
@@ -585,6 +587,82 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
       expect.objectContaining({ id: w.workId, status: 'done' }),
       expect.objectContaining({ id: workItem.id, status: 'queued' }),
     ]));
+  });
+
+  async function readSource(w: QueueWorld, type: WorkItem['type'], result: CommitWorkInput['result']) {
+    await w.library.tool('owner', 'queue_enqueue', {
+      type, inputRefs: [w.source.source.id], payload: { reading: w.readings.length }, why,
+    });
+    const { workItem } = await w.library.take();
+    const saved = await w.library.tool<CommitWorkResult>('worker-one', 'queue_commit', submission(workItem, result));
+    w.readings.push(saved);
+    return saved;
+  }
+  // The bridge's one account, supported by every source given.
+  const account = (sourceIds: string[], statement: string = accounts[0]) => ({
+    subjectEntityId: 'bridge-juniper', statement, status: 'fact' as const, confidence: 1,
+    quotes: sourceIds.map(sourceId => ({ sourceId, quote: accounts[0] })),
+  });
+  function bridgeReading(w: QueueWorld): CommitWorkInput['result'] {
+    const sourceId = w.source.source.id;
+    const river = { id: 'river', name: 'Juniper river', kind: 'place', confidence: 1, derivedFrom: [sourceId] };
+    return {
+      entities: [surveyEntity(sourceId), river], claims: [account([sourceId])],
+      links: [{
+        fromEntityId: 'bridge-juniper', toEntityId: 'river', relation: 'crosses', reason: accounts[0],
+        sourceIds: [sourceId], confidence: 1,
+      }],
+    };
+  }
+  const evidence = (w: QueueWorld) =>
+    w.library.tool<EvidenceBundle>('reader', 'kb_evidence', { query: 'Juniper bridge April' });
+  bind('a worker has recorded a claim and a connection from a source', async w => {
+    w.readings = [];
+    w.source = await w.library.addSource(accounts[0]);
+    await readSource(w, 'extract_source', bridgeReading(w));
+  });
+  bind('the same source is read two more times', async w => {
+    await readSource(w, 'reprocess_source', bridgeReading(w));
+    await readSource(w, 'extract_source', bridgeReading(w));
+  });
+  bind('readers find one copy of the claim and the connection', async w => {
+    const { savedClaimIds, savedLinkIds } = w.readings.at(-1)!;
+    const entity = await readEntity(w, 'reader', 'bridge-juniper');
+    expect(entity.claims.map(({ id }) => id)).toEqual(savedClaimIds);
+    expect(entity.links.map(({ id }) => id)).toEqual(savedLinkIds);
+    expect((await evidence(w)).claims.map(({ claim }) => claim.id)).toEqual(savedClaimIds);
+    const { hits } = await json<SearchResponse>(
+      await w.library.request('/search?kinds=claim&q=Juniper%20bridge', {}, 'reader'));
+    expect(hits.map(({ id }) => id)).toEqual(savedClaimIds);
+  });
+  bind('the earlier claims are marked as replaced', async w => {
+    const { claims } = await json<{ claims: ClaimRecord[] }>(
+      await w.library.request('/claims?reviewState=superseded', {}, 'reader'));
+    expect(claims).toHaveLength(2);
+    for (const n of [0, 1]) {
+      expect(claims.find(({ id }) => id === w.readings[n]!.savedClaimIds[0])).toMatchObject({
+        replacedByClaimIds: w.readings[n + 1]!.savedClaimIds, supersededByWorkItemId: w.readings[n + 1]!.workItemId,
+      });
+    }
+  });
+  bind('a worker has recorded a claim that quotes two sources', async w => {
+    w.readings = [];
+    w.source = await w.library.addSource(accounts[0]);
+    const { source } = await w.library.addSource('Second log. ' + accounts[0]);
+    await readSource(w, 'extract_source', {
+      entities: [surveyEntity(w.source.source.id)], claims: [account([w.source.source.id, source.id])],
+    });
+  });
+  bind('one of those sources is read again with different results', async w => {
+    await readSource(w, 'reprocess_source', { claims: [account([w.source.source.id], 'The bridge opened in spring')] });
+  });
+  bind('readers still find the claim that quotes two sources', async w => {
+    expect((await evidence(w)).claims.map(({ claim }) => claim.id)).toContain(w.readings[0]!.savedClaimIds[0]);
+  });
+  bind('the owner is asked whether that claim still stands', async w => {
+    expect(await w.library.reviews('open')).toMatchObject([{
+      kind: 'disambiguation', subjectIds: w.readings[0]!.savedClaimIds, sourceIds: [w.source.source.id],
+    }]);
   });
 
   const viewers = ['session-reader', 'session-editor', 'oauth-reader', 'oauth-editor'];

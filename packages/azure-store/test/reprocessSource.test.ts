@@ -1,0 +1,401 @@
+import { randomUUID } from 'node:crypto';
+import { describe, expect, test, vi } from 'vitest';
+import {
+  InMemorySpaceStore, type CommitWorkInput, type LinkRecord, type PrincipalContext, type WorkCommitClaimInput,
+  type WorkCommitLinkInput, type WorkItemType,
+} from '@vellum/core';
+import { AzureSpaceStore } from '../src/azureSpaceStore.js';
+import { backupSpace, rebuildSpaceIndex } from '../src/maintenance.js';
+import { emulator } from './emulator.js';
+import { privateSpace } from './space.js';
+import { memoryStore } from './specs/harness.js';
+
+const clients = emulator();
+const why = 'Verify replacement of earlier facts';
+const owner: PrincipalContext = {
+  tenantId: 'tenant', principalId: 'owner', connectionId: 'agent', displayName: 'Owner', authMethod: 'api_token',
+  scopes: ['read', 'read_sources', 'add_source', 'queue_work', 'queue_admin', 'review_decide', 'audit_read'],
+  allowedSpaces: ['*'], trustedDirectAdd: true,
+};
+const text = 'The orchard grows quinces. The orchard borders the mill.';
+const grows = 'The orchard grows quinces.';
+const borders = 'The orchard borders the mill.';
+
+async function fixture(storage: string) {
+  const store = storage === 'Azure' ? new AzureSpaceStore(clients) : memoryStore();
+  const spaceId = randomUUID();
+  await store.upsertSpace(privateSpace(owner, spaceId, 'Readings'));
+  const add = async (content: string) => (await store.addSource(owner, {
+    spaceId, title: 'Record', content, why, autoEnqueueExtract: false,
+  })).source.id;
+  const source = await add(text);
+  const other = await add('A second record. ' + text);
+  const entities = ['orchard', 'mill'].map(id =>
+    ({ id, name: id, kind: 'place', confidence: 1, derivedFrom: [source] }));
+
+  const claim = (statement: string, quotes = [{ sourceId: source, quote: grows }]): WorkCommitClaimInput =>
+    ({ subjectEntityId: 'orchard', statement, status: 'fact', confidence: 1, quotes });
+  const link = (relation = 'borders', sourceIds = [source]): WorkCommitLinkInput =>
+    ({ fromEntityId: 'orchard', toEntityId: 'mill', relation, reason: borders, sourceIds, confidence: 1 });
+  const facts = { claims: [claim('Quinces grow in the orchard')], links: [link()] };
+
+  let passes = 0;
+  async function lease(type: WorkItemType = 'reprocess_source', inputRefs = [source]) {
+    await store.enqueueWork(owner, { spaceId, type, inputRefs, payload: { pass: ++passes }, why });
+    const { workItem } = (await store.claimWork(owner, { spaceId }))!;
+    return (result: CommitWorkInput['result'], extra: Partial<CommitWorkInput> = {}) => store.commitWork(owner, {
+      spaceId, workItemId: workItem.id, leaseToken: workItem.leaseToken!, idempotencyKey: workItem.id, why, result,
+      ...extra,
+    });
+  }
+  async function read(result: CommitWorkInput['result'] = facts, type?: WorkItemType, inputRefs?: string[]) {
+    return (await lease(type, inputRefs))({ entities, ...result });
+  }
+  /** Every default view of the current facts must agree. Returns their IDs. */
+  async function current(query = 'quinces') {
+    const { claims } = await store.listClaims(owner, spaceId);
+    const entity = (await store.getEntity(owner, spaceId, 'orchard'))!;
+    const { outgoing } = await store.getConnections(owner, spaceId, 'orchard');
+    const { incoming } = await store.getConnections(owner, spaceId, 'mill');
+    const graph = await store.getGraph(owner, spaceId);
+    const overview = await store.getOverview(owner, spaceId);
+    const ids = (rows: { id: string }[]) => rows.map(({ id }) => id).sort();
+    const found = ids(claims), links = ids(outgoing);
+    for (const mode of ['lexical', 'hybrid_rrf'] as const) {
+      const { hits } = await store.search(owner, spaceId, query, { kinds: ['claim'], limit: 100, mode });
+      expect(ids(hits)).toEqual(found);
+    }
+    const evidence = await store.evidence(owner, spaceId, query, { limit: 100 });
+    expect(ids(evidence.claims.map(c => c.claim))).toEqual(found);
+    expect(ids(entity.claims)).toEqual(found);
+    expect(ids(entity.links)).toEqual(links);
+    expect(ids(incoming)).toEqual(links);
+    expect(ids(graph.edges)).toEqual(links);
+    expect(graph.nodes.find(n => n.id === 'orchard')?.claimCount).toBe(found.length);
+    expect(overview.counts).toMatchObject({ claims: found.length, links: links.length });
+    return { claims: found, links };
+  }
+  const getClaim = (id: string) => store.getClaim!(owner, spaceId, id);
+  const getLink = (id: string) => store.getLink!(owner, spaceId, id);
+  const questions = () => store.listReviews(owner, spaceId, 'open');
+  return { store, spaceId, source, other, entities, claim, link, facts, lease, read, current, getClaim, getLink, questions };
+}
+
+/** Change stored records directly, as an owner decision or an older release would have left them. */
+async function rewrite(store: AzureSpaceStore | InMemorySpaceStore, spaceId: string, kind: 'claim' | 'link',
+  id: string, change: (record: Record<string, unknown>) => void) {
+  if (store instanceof InMemorySpaceStore) {
+    const partition = store['partitions'].get(JSON.stringify([owner.tenantId, spaceId]))!;
+    const rows: Map<string, object> = kind === 'claim' ? partition.claims : partition.links;
+    const record = { ...rows.get(id)! };
+    change(record as Record<string, unknown>);
+    rows.set(id, record);
+    return;
+  }
+  const row = await clients.table.getEntity<{ data: string }>(owner.tenantId + '__' + spaceId, kind + '!' + id);
+  const record = JSON.parse(row.data);
+  change(record);
+  await clients.table.updateEntity(
+    { partitionKey: row.partitionKey!, rowKey: row.rowKey!, data: JSON.stringify(record) }, 'Merge');
+}
+
+describe.each(['memory', 'Azure'])('%s repeated readings of a source', storage => {
+  test.each(['reprocess_source', 'extract_source'] as const)('three %s runs leave one copy of each fact', async type => {
+    const f = await fixture(storage);
+    const runs = [await f.read(f.facts, 'extract_source')];
+    // An index built before a later run must not bring the old copies back.
+    if (f.store instanceof AzureSpaceStore) await rebuildSpaceIndex(f.store, owner.tenantId, f.spaceId);
+    for (let i = 0; i < 2; i++) runs.push(await f.read(f.facts, type));
+    const [first, second, third] = runs;
+    const expected = { claims: third!.savedClaimIds, links: third!.savedLinkIds };
+    expect(await f.current()).toEqual(expected);
+    if (f.store instanceof AzureSpaceStore) await rebuildSpaceIndex(f.store, owner.tenantId, f.spaceId);
+    expect(await f.current()).toEqual(expected);
+
+    expect(await f.getClaim(first!.savedClaimIds[0]!)).toMatchObject({
+      statement: f.facts.claims[0]!.statement, reviewState: 'superseded', supersededAt: expect.any(String),
+      supersededByWorkItemId: second!.workItemId, replacedByClaimIds: second!.savedClaimIds,
+    });
+    expect(await f.getClaim(second!.savedClaimIds[0]!)).toMatchObject({ replacedByClaimIds: third!.savedClaimIds });
+    expect(await f.getLink(first!.savedLinkIds[0]!)).toMatchObject({
+      relation: 'borders', reviewState: 'superseded', supersededAt: expect.any(String),
+      supersededByWorkItemId: second!.workItemId, replacedByLinkIds: second!.savedLinkIds,
+    });
+    expect((await f.getClaim(third!.savedClaimIds[0]!))!.reviewState).toBe('unreviewed');
+    expect(await f.getClaim('missing')).toBeNull();
+    expect(await f.getLink('missing')).toBeNull();
+
+    const list = async (opts: object) => (await f.store.listClaims(owner, f.spaceId, opts)).claims.length;
+    expect([await list({ includeSuperseded: true }), await list({ reviewState: 'superseded' }),
+      await list({ reviewState: 'unreviewed' })]).toEqual([3, 2, 1]);
+    expect(await f.questions()).toEqual([]);
+  });
+
+  test('links a reworded claim by its quote and records when nothing replaced a fact', async () => {
+    const f = await fixture(storage);
+    const first = await f.read({ ...f.facts, claims: [f.claim('Quinces grow'), f.claim('It borders the mill',
+      [{ sourceId: f.source, quote: borders }])] });
+    const second = await f.read({ claims: [f.claim('The orchard produces quinces')] });
+    expect(await f.getClaim(first.savedClaimIds[0]!)).toMatchObject({ replacedByClaimIds: second.savedClaimIds });
+    expect(await f.getClaim(first.savedClaimIds[1]!))
+      .toMatchObject({ replacedByClaimIds: [], supersededByWorkItemId: second.workItemId });
+    expect(await f.getLink(first.savedLinkIds[0]!)).toMatchObject({ reviewState: 'superseded', replacedByLinkIds: [] });
+    expect(await f.current()).toEqual({ claims: second.savedClaimIds, links: [] });
+  });
+
+  test('facts that also rest on another source stay active, are not duplicated, and raise one question', async () => {
+    const f = await fixture(storage);
+    const shared = {
+      claims: [...f.facts.claims, f.claim('Two records mention quinces',
+        [f.source, f.other].map(sourceId => ({ sourceId, quote: grows })))],
+      links: [...f.facts.links, f.link('adjoins', [f.source, f.other])],
+    };
+    const first = await f.read(shared);
+    const second = await f.read(shared);
+    const third = await f.read(shared);
+    expect(second.raisedReviewIds).toHaveLength(1);
+    expect(await f.questions()).toMatchObject([{
+      id: second.raisedReviewIds[0], kind: 'disambiguation', sourceIds: [f.source], workItemId: second.workItemId,
+      subjectIds: [first.savedClaimIds[1], first.savedLinkIds[1]],
+    }]);
+    // The third run changes nothing about the open question.
+    expect(third.raisedReviewIds).toEqual([]);
+    expect(third.savedClaimIds[1]).toBe(first.savedClaimIds[1]);
+    expect(await f.current()).toEqual({
+      claims: [...third.savedClaimIds].sort(), links: [...third.savedLinkIds].sort(),
+    });
+    expect((await f.getClaim(first.savedClaimIds[1]!))!.reviewState).toBe('unreviewed');
+    await f.store.resolveReview(owner, {
+      spaceId: f.spaceId, reviewId: second.raisedReviewIds[0]!, optionId: 'keep', why,
+    });
+    expect(await f.questions()).toEqual([]);
+  });
+
+  test.each(['reviewed', 'disputed'])('a claim the owner marked %s stays active and raises a question', async state => {
+    const f = await fixture(storage);
+    const first = await f.read();
+    for (const [kind, id] of [['claim', first.savedClaimIds[0]!], ['link', first.savedLinkIds[0]!]] as const)
+      await rewrite(f.store, f.spaceId, kind, id, r => { r.reviewState = state; });
+    const second = await f.read({ claims: [f.claim('Quinces are absent')], links: [f.link('overlooks')] });
+    expect((await f.getClaim(first.savedClaimIds[0]!))).toMatchObject({ reviewState: state });
+    expect((await f.getClaim(first.savedClaimIds[0]!))!.supersededAt).toBeUndefined();
+    expect(await f.questions()).toMatchObject([{ subjectIds: [first.savedClaimIds[0], first.savedLinkIds[0]],
+      sourceIds: [f.source] }]);
+    expect(await f.current()).toEqual({
+      claims: [first.savedClaimIds[0], second.savedClaimIds[0]].sort(),
+      links: [first.savedLinkIds[0], second.savedLinkIds[0]].sort(),
+    });
+  });
+
+  test('a failed run changes nothing', async () => {
+    const f = await fixture(storage);
+    const first = await f.read();
+    const before = [await f.current(), await f.getClaim(first.savedClaimIds[0]!), await f.getLink(first.savedLinkIds[0]!)];
+    const commit = await f.lease();
+    // The entity was last written by the first run, so an older baseline conflicts.
+    await expect(commit({ entities: f.entities, ...f.facts }, { expectedBaseSequence: 0 })).rejects.toThrow(/conflict/i);
+    await expect(commit({ ...f.facts, claims: [...f.facts.claims, f.claim('Invented', [{ sourceId: f.source, quote: 'No such text' }])] }))
+      .rejects.toThrow(/quote/i);
+    await expect(commit({ ...f.facts, links: [{ ...f.link(), toEntityId: 'missing' }] })).rejects.toThrow(/missing/i);
+    await expect(commit(f.facts, { leaseToken: 'wrong' })).rejects.toThrow(/lease/i);
+    expect([await f.current(), await f.getClaim(first.savedClaimIds[0]!), await f.getLink(first.savedLinkIds[0]!)])
+      .toEqual(before);
+    expect(await f.questions()).toEqual([]);
+    // The same lease still works.
+    const saved = await commit(f.facts);
+    expect(await f.current()).toEqual({ claims: saved.savedClaimIds, links: saved.savedLinkIds });
+  });
+
+  test('retires only facts of the source that was read, and only when the reading has facts', async () => {
+    const f = await fixture(storage);
+    const elsewhere = await f.read({ claims: [f.claim('Another note on quinces', [{ sourceId: f.other, quote: grows }])] },
+      'extract_source', [f.other]);
+    const first = await f.read();
+    const all = { claims: [...elsewhere.savedClaimIds, ...first.savedClaimIds].sort(), links: first.savedLinkIds };
+    await f.read({ summary: 'Nothing to report' });
+    expect(await f.current()).toEqual(all);
+    // Verification adds to a reading instead of replacing it.
+    const added = await f.read({ claims: [f.claim('Checked: quinces grow here')] }, 'verify_claims');
+    expect(await f.current()).toEqual({ ...all, claims: [...all.claims, ...added.savedClaimIds].sort() });
+    const again = await f.read(f.facts, 'reprocess_source', [f.source, f.other]);
+    expect(await f.current())
+      .toEqual({ claims: [...elsewhere.savedClaimIds, ...again.savedClaimIds].sort(), links: again.savedLinkIds });
+  });
+
+  test('a replaced claim stays replaced when an old dispute about it is settled', async () => {
+    const f = await fixture(storage);
+    const first = await f.read();
+    const second = await f.read({ claims: [{ ...f.claim('Quinces are gone'), contradictsClaimIds: first.savedClaimIds }] });
+    const third = await f.read();
+    const [review] = await f.questions();
+    await f.store.resolveReview(owner, {
+      spaceId: f.spaceId, reviewId: review!.id, optionId: review!.options[1]!.id, why,
+    });
+    expect(await f.getClaim(second.savedClaimIds[0]!)).toMatchObject({ replacedByClaimIds: third.savedClaimIds });
+    expect(await f.current()).toEqual({ claims: third.savedClaimIds, links: third.savedLinkIds });
+  });
+
+  test('links saved without a review state load as active and can be replaced', async () => {
+    const f = await fixture(storage);
+    const first = await f.read();
+    const id = first.savedLinkIds[0]!;
+    await rewrite(f.store, f.spaceId, 'link', id, r => { delete r.reviewState; });
+    expect((await f.getLink(id) as Partial<LinkRecord>).reviewState).toBeUndefined();
+    expect((await f.current()).links).toEqual([id]);
+    const second = await f.read();
+    expect((await f.current()).links).toEqual(second.savedLinkIds);
+    expect(await f.getLink(id)).toMatchObject({ reviewState: 'superseded', replacedByLinkIds: second.savedLinkIds });
+  });
+
+  test('replaces more earlier facts than one storage transaction can hold', async () => {
+    const f = await fixture(storage);
+    const many = {
+      claims: Array.from({ length: 54 }, (_, i) => f.claim('Quinces in row ' + i)),
+      links: Array.from({ length: 40 }, (_, i) => f.link('borders at gate ' + i)),
+    };
+    // Copies left by the behavior this replaces: 188 earlier facts.
+    const copies = [await f.read(many, 'custom'), await f.read(many, 'custom')];
+    const latest = await f.read(many);
+    const expected = { claims: [...latest.savedClaimIds].sort(), links: [...latest.savedLinkIds].sort() };
+    expect(await f.current()).toEqual(expected);
+    for (const copy of copies) for (const i of [0, 53])
+      expect(await f.getClaim(copy.savedClaimIds[i]!)).toMatchObject({
+        reviewState: 'superseded', supersededByWorkItemId: latest.workItemId, replacedByClaimIds: [latest.savedClaimIds[i]],
+      });
+    expect(await f.getLink(copies[0]!.savedLinkIds[39]!)).toMatchObject({ replacedByLinkIds: [latest.savedLinkIds[39]] });
+    const again = await f.read(many);
+    expect((await f.current()).claims).toEqual([...again.savedClaimIds].sort());
+  });
+});
+
+describe('Azure transactions', () => {
+  async function storedRows(spaceId: string) {
+    const rows: { rowKey: string; record: Record<string, unknown> }[] = [];
+    for await (const row of clients.table.listEntities<{ data: string }>({
+      queryOptions: { filter: `PartitionKey eq '${owner.tenantId}__${spaceId}'` },
+    })) rows.push({ rowKey: row.rowKey!, record: JSON.parse(row.data) });
+    return rows;
+  }
+  const head = async (spaceId: string) => (await storedRows(spaceId)).find(r => r.rowKey === 'head!')!.record;
+
+  test('a replacement that fits is one transaction', async () => {
+    const f = await fixture('Azure');
+    const first = await f.read();
+    const commit = await f.lease();
+    const submit = vi.spyOn(clients.table, 'submitTransaction');
+    try {
+      await commit(f.facts);
+      expect(submit).toHaveBeenCalledTimes(1);
+      const updated = submit.mock.calls[0]![0].filter(([kind]) => kind === 'update').map(([, row]) => row.rowKey);
+      expect(updated).toEqual(expect.arrayContaining(
+        ['claim!' + first.savedClaimIds[0], 'link!' + first.savedLinkIds[0]]));
+    } finally {
+      submit.mockRestore();
+    }
+    expect(await head(f.spaceId)).not.toHaveProperty('pendingReadings');
+  });
+
+  test('uses exactly 100 rows at most, then switches', async () => {
+    const f = await fixture('Azure');
+    // 48 new + 48 superseded + job, receipt, audit and head = 100. One more fact on each side does not fit.
+    for (const [count, calls] of [[48, 1], [49, 2]] as const) {
+      const claims = Array.from({ length: count }, (_, i) => f.claim(`Quinces ${count} row ${i}`));
+      await f.read({ claims }, 'custom');
+      const { claims: before } = await f.store.listClaims(owner, f.spaceId);
+      if (before.length > count) await f.read({ claims });
+      const commit = await f.lease();
+      const submit = vi.spyOn(clients.table, 'submitTransaction');
+      try {
+        await commit({ claims });
+        expect(submit).toHaveBeenCalledTimes(calls);
+        for (const [actions] of submit.mock.calls) expect(actions.length).toBeLessThanOrEqual(100);
+      } finally {
+        submit.mockRestore();
+      }
+      expect((await f.current()).claims).toHaveLength(count);
+    }
+  });
+
+  test('an interrupted large replacement is already complete for readers and is finished later', async () => {
+    const f = await fixture('Azure');
+    const many = { claims: Array.from({ length: 92 }, (_, i) => f.claim('Quinces in row ' + i)) };
+    const old = [await f.read(many, 'custom'), await f.read({ ...many, links: [f.link()] }, 'custom')];
+    await rebuildSpaceIndex(f.store as AzureSpaceStore, owner.tenantId, f.spaceId);
+    const commit = await f.lease();
+    // With the two entities, these are the 96 results one commit may hold.
+    const result = { ...many, links: [f.link(), f.link('overlooks')] };
+    const real = clients.table.submitTransaction.bind(clients.table);
+    let calls = 0;
+    // Storage is lost after the commit and one of the batches that follow it.
+    const submit = vi.spyOn(clients.table, 'submitTransaction').mockImplementation(async (...args) => {
+      if (++calls > 2) throw new Error('Connection lost');
+      return real(...args);
+    });
+    let latest;
+    try {
+      latest = await commit(result);
+    } finally {
+      submit.mockRestore();
+    }
+    expect(calls).toBe(3);
+    expect(await head(f.spaceId)).toHaveProperty('pendingReadings');
+    // A worker claiming now must not be handed the earlier facts whose rows are still unfinished.
+    await f.store.enqueueWork(owner, {
+      spaceId: f.spaceId, type: 'resolve_entities', inputRefs: ['orchard'], payload: {}, why,
+    });
+    const job = (await f.store.claimWork(owner, { spaceId: f.spaceId }))!;
+    const shown = job.entities![0]!.claims.map(c => c.id);
+    expect(latest.savedClaimIds).toEqual(expect.arrayContaining(shown));
+    expect(shown.length + job.omitted!.claims).toBe(latest.savedClaimIds.length);
+    const stale = (await storedRows(f.spaceId)).filter(r => r.record.reviewState === 'unreviewed' &&
+      /^(claim|link)!/.test(r.rowKey));
+    // 94 new facts and the 87 earlier ones that the first batch of 98 did not reach.
+    expect(stale).toHaveLength(94 + 87);
+
+    const expected = { claims: [...latest.savedClaimIds].sort(), links: [...latest.savedLinkIds].sort() };
+    const history = async () => [
+      ...await Promise.all(old.map(o => f.getClaim(o.savedClaimIds[91]!))), await f.getLink(old[1]!.savedLinkIds[0]!),
+    ];
+    const replaced = await history();
+    expect(replaced).toMatchObject([
+      { replacedByClaimIds: [latest.savedClaimIds[91]] }, { replacedByClaimIds: [latest.savedClaimIds[91]] },
+      { replacedByLinkIds: [latest.savedLinkIds[0]] },
+    ]);
+    // First with the index from before the commit, then with one built while rows are still unfinished.
+    expect(await f.current()).toEqual(expected);
+    await rebuildSpaceIndex(f.store as AzureSpaceStore, owner.tenantId, f.spaceId);
+    expect(await f.current()).toEqual(expected);
+    // Bookkeeping stays internal, and changing the space does not lose it.
+    const space = (await f.store.getSpace(owner.tenantId, f.spaceId))!;
+    expect(space).not.toHaveProperty('pendingReadings');
+    await f.store.upsertSpace({ ...space, name: 'Renamed' });
+    expect(await f.current()).toEqual(expected);
+    await backupSpace(f.store as AzureSpaceStore, owner.tenantId, f.spaceId);
+
+    // Any later commit in the space finishes the job.
+    await f.read({ summary: 'Checked' }, 'custom', []);
+    expect(await head(f.spaceId)).not.toHaveProperty('pendingReadings');
+    const superseded = (await storedRows(f.spaceId)).filter(r => r.record.reviewState === 'superseded');
+    expect(superseded).toHaveLength(185);
+    expect(await f.current()).toEqual(expected);
+    expect(await history()).toEqual(replaced);
+  });
+
+  test('a lost large commit changes nothing', async () => {
+    const f = await fixture('Azure');
+    const many = { claims: Array.from({ length: 90 }, (_, i) => f.claim('Quinces in row ' + i)) };
+    await f.read(many);
+    const before = await f.current();
+    const commit = await f.lease();
+    const submit = vi.spyOn(clients.table, 'submitTransaction').mockRejectedValueOnce(new Error('Connection lost'));
+    try {
+      await expect(commit(many)).rejects.toThrow('Connection lost');
+    } finally {
+      submit.mockRestore();
+    }
+    expect(await f.current()).toEqual(before);
+    expect(await head(f.spaceId)).not.toHaveProperty('pendingReadings');
+    const saved = await commit(many);
+    expect((await f.current()).claims).toEqual([...saved.savedClaimIds].sort());
+  });
+});
