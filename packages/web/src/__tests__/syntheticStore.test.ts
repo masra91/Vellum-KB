@@ -158,6 +158,19 @@ describe('Synthetic Study Store & Mutations', () => {
     }
   });
 
+  it('dismisses a question with a recorded reason and no answer source', () => {
+    const store = createSyntheticStore();
+    const space = 'personal-lab';
+    const before = store.listSources(space).sources.length;
+    const why = 'The existing record is sufficient.';
+    const { review } = store.resolveReview(space, 'rev-01', { optionId: 'dismiss', why });
+    expect(review).toMatchObject({ status: 'dismissed', resolution: { why, resolvedAt: expect.any(String) } });
+    expect(review.answerSourceId).toBeUndefined();
+    expect(store.listReviews(space, 'dismissed')).toContainEqual(review);
+    expect(store.listSources(space).sources).toHaveLength(before);
+    expect(store.listClaims(space).claims.find(c => c.id === 'clm-04')?.reviewState).toBe('disputed');
+  });
+
   it('adds an immutable source, auto-enqueues extraction, and logs to audit', () => {
     const store = createSyntheticStore();
     const beforeSources = store.listSources('personal-lab').sources.length;

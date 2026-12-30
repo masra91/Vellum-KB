@@ -5,6 +5,7 @@ import { hasScope } from './storeRecords.js';
 import { now, Operation } from './partition.js';
 import * as queue from './queue.js';
 import { answerExtraction, answerSource, repeatsAnswer, validateResolution } from './reviewAnswer.js';
+import { claimedByOther, clearQuestionClaim } from './questions.js';
 import { newUlid } from './ulid.js';
 import { repeatsEntityMerge } from './entityMerge.js';
 
@@ -31,11 +32,14 @@ export function resolveOpenReview(
   const d = op.data;
   const prev = d.reviews.get(i.reviewId);
   if (!prev) throw new Error('Review not found');
-  if (reviewResolutionScope(prev.kind, prev.options) === 'review_decide') {
-    const role = d.space.members.find(member => member.principalId === p.principalId)?.role;
+  const dismiss = i.optionId === 'dismiss';
+  const role = d.space.members.find(member => member.principalId === p.principalId)?.role;
+  if (reviewResolutionScope(prev.kind, prev.options) === 'review_decide' || dismiss) {
     if (!hasScope(p, 'review_decide') || !spaceMemberAllowsScope(role, 'review_decide'))
       throw new ReviewDecisionAccessError();
   }
+  if (claimedByOther(prev, p, new Date(Date.now()).toISOString()) && !(role === 'owner' && hasScope(p, 'review_decide')))
+    throw new Error('Question conflict: claimed by another companion');
   if (prev.status !== 'open') {
     const repeatsMerge = d.entityMerges.has(prev.id) && repeatsEntityMerge(prev, i);
     if (!repeatsAnswer(prev, i) && !repeatsMerge) throw new Error('Review already resolved');
@@ -53,10 +57,10 @@ export function resolveOpenReview(
   };
   const answerSourceId = i.answerText === undefined ? undefined : newUlid();
   const review: ReviewRecord = {
-    ...prev,
+    ...clearQuestionClaim(prev),
     ...(answerSourceId && { answerText: i.answerText, answerSourceId }),
     resolution,
-    status: i.optionId === 'dismiss' ? 'dismissed' : 'resolved',
+    status: dismiss ? 'dismissed' : 'resolved',
   };
   d.reviews.set(review.id, review);
   d.advance();
@@ -72,7 +76,9 @@ export function resolveOpenReview(
     op.seen.answerWorkItemId = queue.enqueueChild(op, answerExtraction(review, i.answerText, answerSourceId)).id;
   }
   const accepted = i.optionId === 'approve' || i.optionId === 'accept';
-  handlers.get(review.kind)?.({ op, principal: p, review, resolution, accepted });
+  // Dismissing a proposed merge declines it, so its handler still records the evidence considered.
+  if (!dismiss || review.kind === 'entity_merge')
+    handlers.get(review.kind)?.({ op, principal: p, review, resolution, accepted });
   const work = review.workItemId && d.work.get(review.workItemId);
   if (
     work &&

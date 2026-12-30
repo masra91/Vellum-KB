@@ -1,4 +1,7 @@
-import { answerExtraction, answerSource, repeatsAnswer, repeatsEntityMerge, reviewResolutionScope, validateResolution } from '@vellum/core';
+import {
+  answerExtraction, answerSource, claimedByOther, clearQuestionClaim, hasScope,
+  repeatsAnswer, repeatsEntityMerge, reviewResolutionScope, validateResolution,
+} from '@vellum/core';
 import type {
   PrincipalContext, ResolveReviewInput, ResolveReviewResult, ReviewRecord,
 } from '@vellum/core/contracts';
@@ -21,9 +24,13 @@ export async function resolveOpenReview(
 ): Promise<ResolveReviewResult> {
   const { reviewId, optionId, answerText, note, why } = x;
   t.subjects.reviewId = reviewId;
-  const r = t.get('review', reviewId);
-  check(r, 'Review not found');
-  if (reviewResolutionScope(r.kind, r.options) === 'review_decide') t.authorize(p, 'review_decide');
+  const previous = t.get('review', reviewId);
+  check(previous, 'Review not found');
+  const dismiss = optionId === 'dismiss';
+  if (reviewResolutionScope(previous.kind, previous.options) === 'review_decide' || dismiss) t.authorize(p, 'review_decide');
+  const owner = t.head.ownerId === p.principalId && hasScope(p, 'review_decide');
+  check(owner || !claimedByOther(previous, p, t.now), 'Question conflict: claimed by another companion');
+  const r = clearQuestionClaim(previous);
   t.require('review', reviewId);
   if (r.status !== 'open') {
     const repeatsMerge = repeatsEntityMerge(r, x);
@@ -36,7 +43,7 @@ export async function resolveOpenReview(
   validateResolution(r, x);
   t.bump();
   const i = r.subjectIds[0]!;
-  r.status = r.kind === 'entity_merge' && optionId === 'dismiss' ? 'dismissed' : 'resolved';
+  r.status = dismiss ? 'dismissed' : 'resolved';
   r.resolution = { optionId, note, why, resolvedBy: p.principalId, resolvedAt: t.now };
   if (answerText !== undefined) {
     // The review and head etags let only one answer commit. Each attempt needs a new ID, because
@@ -54,7 +61,9 @@ export async function resolveOpenReview(
     await reserve();
     await immutable(t.db.container, source.blobRef, Buffer.from(answerText));
   }
-  await handlers.get(r.kind)?.({ tx: t, principal: p, input: x, review: r, subjectId: i });
+  // Dismissing a proposed merge declines it, so its handler still records the evidence considered.
+  if (!dismiss || r.kind === 'entity_merge')
+    await handlers.get(r.kind)?.({ tx: t, principal: p, input: x, review: r, subjectId: i });
   t.put('review', r.id, r);
   if (
     r.workItemId &&

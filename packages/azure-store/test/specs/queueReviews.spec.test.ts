@@ -5,6 +5,8 @@ import {
   type AddSourceResult,
   type BrowsePage,
   type ClaimRecord,
+  type AskQuestionResult,
+  type ClaimQuestionResult,
   type ClaimWorkResult,
   type CommitWorkInput,
   type CommitWorkResult,
@@ -69,6 +71,8 @@ async function library(storage: string) {
   // Someone who may use this deployment, with every scope the scenarios need, but who is not a member of the library.
   person('outsider', null, ['read', 'read_sources', 'suggest', 'queue_read', 'queue_work', 'review_decide']);
   person('collaborator', 'editor', ['read', 'suggest']);
+  for (const name of ['companion-one', 'companion-two'])
+    person(name, 'editor', ['read', 'suggest', 'review_answer']);
   person('reader', 'reader', ['read', 'read_sources']);
   // Browser sessions and OAuth grants carry queue scopes wider than these roles.
   const session: PrincipalContext['scopes'] = [
@@ -1147,6 +1151,42 @@ bindFeature<ReviewWorld>(new URL('../../../../specs/behavior/07-directives-revie
   bind('an open merge review is raised', async w => {
     expect(w.mergeUpdate.raisedReviewIds).toHaveLength(1);
     expect(await w.library.reviews('open')).toMatchObject([{ id: w.mergeUpdate.raisedReviewIds[0] }]);
+  });
+  const standalone = { kind: 'missing_info', question: 'Where is the dispatch log?', why };
+  bind('a companion asks a standalone question and claims it', async w => {
+    const result = await w.library.tool<AskQuestionResult>('companion-one', 'kb_ask_question', standalone);
+    expect(result.status).toBe('created');
+    if (result.status !== 'created') throw Error('Expected a new question');
+    w.reviewId = result.review.id;
+    const { review } = await w.library.tool<ClaimQuestionResult>('companion-one', 'kb_claim_question', { reviewId: w.reviewId, why });
+    expect(review).toMatchObject({ claimedByPrincipalId: 'companion-one', claimExpiresAt: expect.any(String) });
+  });
+  bind('a second companion cannot see or claim that open question', async w => {
+    expect(await w.library.tool('companion-two', 'kb_list_reviews', { status: 'open' }))
+      .toMatchObject({ reviews: [] });
+    expect(await w.library.denied('companion-two', 'kb_claim_question', { reviewId: w.reviewId, why }))
+      .toMatch(/claimed by another companion/i);
+    expect(await w.library.reviews('open')).toMatchObject([{ id: w.reviewId }]);
+  });
+  bind('the owner dismisses the claimed question in the Viewer', async w => {
+    const body = await json<{ review: ReviewRecord }>(await resolve(w, 'dismiss'));
+    w.resolution = body.review;
+  });
+  bind("the question is dismissed with the owner's rationale and no answer source", async w => {
+    expect(await w.library.reviews('open')).toEqual([]);
+    expect(await w.library.reviews('dismissed')).toEqual([w.resolution]);
+    expect(w.resolution).toMatchObject({ status: 'dismissed', resolution: { why, note, resolvedBy: 'owner' } });
+    expect(w.resolution.answerSourceId).toBeUndefined();
+    expect(w.resolution.claimExpiresAt).toBeUndefined();
+  });
+  bind('a repeat question resurfaces only with confirmed new evidence', async w => {
+    const ask = (extra: object) => w.library.tool('companion-two', 'kb_ask_question', { ...standalone, ...extra });
+    expect(await ask({ confirmNew: true })).toMatchObject({
+      status: 'matches_found', matches: [{ id: w.reviewId, status: 'dismissed', resolution: { why, note } }],
+    });
+    const newSourceIds = [(await w.library.addSource('A second dispatch log was recovered from storage.')).source.id];
+    expect(await ask({ newSourceIds })).toMatchObject({ status: 'matches_found' });
+    expect(await ask({ newSourceIds, confirmNew: true })).toMatchObject({ status: 'created', review: { sourceIds: newSourceIds } });
   });
   return () => ({ claimIds: [] } as unknown as ReviewWorld);
 });

@@ -39,6 +39,8 @@ export const MCP_TOOL_PERMISSIONS = {
   queue_heartbeat: 'worker',
   queue_commit: 'worker',
   queue_fail: 'worker',
+  kb_ask_question: 'companion',
+  kb_claim_question: 'companion',
   kb_resolve_review: 'companion',
   queue_requeue_dead_letter: 'owner',
   audit_query: 'owner',
@@ -79,6 +81,10 @@ export function reviewResolutionScope(
     case 'contradiction':
     case 'disambiguation':
     case 'entity_merge':
+    case 'clarification':
+    case 'missing_permission':
+    case 'missing_info':
+    case 'explore_suggestion':
       return 'review_answer';
     default:
       return 'review_decide';

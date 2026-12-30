@@ -167,21 +167,21 @@ function relevantReviews(
   const named = new Set(strings(reviewId, reviewIds));
   const raisers = new Set(strings(parentWorkItemId, item.dependsOn));
   const inputs = new Set(item.inputRefs);
-  const found: Array<{ review: ReviewRecord & { resolution: object }; linked: boolean }> = [];
+  const found: Array<{ review: ReviewRecord; waiting: boolean; linked: boolean }> = [];
   for (const review of reviews) {
     const { resolution } = review;
     // Accepted directives are listed on their own, and a rejected one must not reach a worker as advice.
     if (review.kind === 'directive' || review.status === 'open' || !resolution || review.mergeUndoneAt) continue;
-    const linked = named.has(review.id) || (!!review.workItemId && raisers.has(review.workItemId));
+    const waiting = review.waitingWorkItemIds?.includes(item.id) ?? false;
+    const linked = waiting || named.has(review.id) || (!!review.workItemId && raisers.has(review.workItemId));
     if (linked || review.subjectIds.some(id => inputs.has(canonical(id)) || claimIds.has(id)) ||
         review.sourceIds.some(id => inputs.has(id)))
-      found.push({ review: review as ReviewRecord & { resolution: object }, linked });
+      found.push({ review, waiting, linked });
   }
   // Explicit links first, then the newest decision.
-  return found.sort((a, b) => Number(b.linked) - Number(a.linked) ||
+  return found.sort((a, b) => Number(b.waiting) - Number(a.waiting) || Number(b.linked) - Number(a.linked) ||
     byText(b.review.resolution!.resolvedAt, a.review.resolution!.resolvedAt) ||
-    byText(a.review.question, b.review.question) || byText(a.review.id, b.review.id))
-    .map(({ review }) => review);
+    byText(a.review.question, b.review.question) || byText(a.review.id, b.review.id));
 }
 
 function answeredQuestion(review: ReviewRecord): AnsweredQuestion {
@@ -235,9 +235,10 @@ function relevantDirectives(
 
 /**
  * Assemble everything a worker needs beyond the source text, within `maxBytes`. Space is given in order to:
- * accepted directives (up to a quarter of the limit), input entities, decided reviews (up to a quarter), claims of
- * input entities (one per entity in turn), any remaining directives and reviews, and finally entities mentioned in
- * the sources. A record is left out whole when it does not fit, so quotes are never cut.
+ * accepted directives (up to a quarter of the limit), decisions this job was explicitly waiting on, input entities,
+ * decided reviews (up to a quarter), claims of input entities (one per entity in turn), any remaining directives and
+ * reviews, and finally entities mentioned in the sources. A record is left out whole when it does not fit, so quotes
+ * are never cut.
  */
 export function workerContext(
   item: WorkItem, sourceTexts: readonly string[], records: WorkerContextRecords, maxBytes = WORKER_CONTEXT_MAX_BYTES,
@@ -308,6 +309,16 @@ export function workerContext(
   addDirectives(Math.floor(maxBytes / 4));
 
   let omittedLinks = 0;
+  const workerItem = { ...item, inputRefs: [...new Set([...item.inputRefs, ...inputIds])] };
+  const decided = relevantReviews(workerItem, claimIds, records.reviews, canonical);
+  let remainingReviews = decided.filter(({ review, waiting }) => {
+    if (!waiting) return true;
+    const answered = answeredQuestion(review);
+    if (!take(answered)) return true;
+    result.answeredQuestions.push(answered);
+    return false;
+  }).map(({ review }) => answeredQuestion(review));
+
   const included = new Map<string, WorkerInputEntity>();
   for (const entity of inputs) {
     const view: WorkerInputEntity = { ...workerEntity(entity), claims: [] };
@@ -321,10 +332,8 @@ export function workerContext(
     result.entities.push(view);
   }
 
-  const workerItem = { ...item, inputRefs: [...new Set([...item.inputRefs, ...inputIds])] };
-  let waiting = relevantReviews(workerItem, claimIds, records.reviews, canonical).map(answeredQuestion);
   const addReviews = (limit: number) => {
-    waiting = waiting.filter(review => {
+    remainingReviews = remainingReviews.filter(review => {
       if (!take(review, limit)) return true;
       result.answeredQuestions.push(review);
       return false;
@@ -347,7 +356,7 @@ export function workerContext(
   addDirectives(maxBytes);
   result.omitted.directives = directives.length;
   addReviews(maxBytes);
-  result.omitted.reviews = waiting.length;
+  result.omitted.reviews = remainingReviews.length;
 
   for (const entity of matched) {
     const view = workerEntity(entity);

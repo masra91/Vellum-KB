@@ -32,6 +32,7 @@ export const DEFAULT_DEV_PRINCIPAL: PrincipalContext = {
     'queue_read',
     'queue_work',
     'queue_admin',
+    'review_answer',
     'review_decide',
     'audit_read',
     'admin',

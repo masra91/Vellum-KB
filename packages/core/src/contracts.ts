@@ -431,11 +431,18 @@ export interface ReviewOption {
   effect?: string;
 }
 
+export const STANDALONE_QUESTION_KINDS = [
+  'clarification', 'missing_permission', 'missing_info', 'explore_suggestion',
+] as const;
+export type StandaloneQuestionKind = typeof STANDALONE_QUESTION_KINDS[number];
+export type ReviewKind = StandaloneQuestionKind | 'entity_merge' | 'contradiction' |
+  'directive' | 'source_approval' | 'disambiguation' | 'restore_claim';
+
 export interface ReviewRecord {
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
-  kind: 'entity_merge' | 'contradiction' | 'directive' | 'source_approval' | 'disambiguation';
+  kind: ReviewKind;
   status: 'open' | 'resolved' | 'dismissed';
   question: string;
   detail: string;
@@ -444,6 +451,11 @@ export interface ReviewRecord {
   options: ReviewOption[];
   raisedByConnection: string;
   workItemId?: string;
+  /** Queued jobs to hold until this question is decided. */
+  waitingWorkItemIds?: string[];
+  claimedByPrincipalId?: PrincipalId;
+  claimedByConnectionId?: string;
+  claimExpiresAt?: string;
   createdAt: string;
   /** The owner's exact words, also saved as the source `answerSourceId`. Never set on approvals. */
   answerText?: string;
@@ -790,6 +802,8 @@ export type AuditAction =
   | 'kb.source.file_ref'
   | 'kb.source.extract_text'
   | 'kb.directive.add'
+  | 'review.ask'
+  | 'review.claim'
   | 'review.resolve'
   | 'queue.enqueue'
   | 'queue.claim'
@@ -1120,10 +1134,41 @@ export interface AddDirectiveResult {
   auditEntryId: string;
 }
 
+export interface AskQuestionInput {
+  spaceId: SpaceId;
+  kind?: StandaloneQuestionKind;
+  question?: string;
+  detail?: string;
+  subjectIds?: string[];
+  sourceIds?: string[];
+  newSourceIds?: string[];
+  waitingWorkItemIds?: string[];
+  confirmNew?: boolean;
+  addDetailToReviewId?: string;
+  why: string;
+}
+
+export type AskQuestionResult = { auditEntryId: string } & (
+  { status: 'created' | 'detail_added'; review: ReviewRecord } |
+  { status: 'matches_found'; matches: ReviewRecord[] }
+);
+
+export interface ClaimQuestionInput {
+  spaceId: SpaceId;
+  reviewId: string;
+  leaseSeconds?: number;
+  why: string;
+}
+
+export interface ClaimQuestionResult {
+  review: ReviewRecord;
+  auditEntryId: string;
+}
+
 export interface ResolveReviewInput {
   spaceId: SpaceId;
   reviewId: string;
-  /** Required for `source_approval` and `directive`. Questions take this, `answerText`, or both.
+  /** Required for decisions. Questions take this, `answerText`, or both. The owner may use `dismiss` on a question.
    * Use `undo` with review_decide on a resolved, approved entity merge. */
   optionId?: string;
   /** The owner's answer to a question, saved verbatim as an accepted source. */
@@ -1200,6 +1245,8 @@ export interface SpaceStore {
   // Directives & Reviews
   addDirective(principal: PrincipalContext, input: AddDirectiveInput): Promise<AddDirectiveResult>;
   listReviews(principal: PrincipalContext, spaceId: SpaceId, status?: ReviewRecord['status']): Promise<ReviewRecord[]>;
+  askQuestion(principal: PrincipalContext, input: AskQuestionInput): Promise<AskQuestionResult>;
+  claimQuestion(principal: PrincipalContext, input: ClaimQuestionInput): Promise<ClaimQuestionResult>;
   resolveReview(principal: PrincipalContext, input: ResolveReviewInput): Promise<ResolveReviewResult>;
   undoEntityMerge(principal: PrincipalContext, spaceId: string, input: UndoEntityMergeInput): Promise<ResolveReviewResult>;
 

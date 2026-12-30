@@ -5,6 +5,7 @@ import {
   citationResult, entityConnections, entityKnowledge, graphView, hasScope as can, isSuperseded, matchesClaim,
   proposedDirective, uploadedSource, withoutLegacyLabels,
   withoutTextHistory, withUploadedText,
+  questionList,
 } from '@vellum/core';
 import type {
   SpaceStore,
@@ -30,6 +31,8 @@ import type {
   AddFileSourceResult,
   SourceFileDownload,
   AddDirectiveInput,
+  AskQuestionInput,
+  ClaimQuestionInput,
   ResolveReviewInput,
   UndoEntityMergeInput,
   EnqueueWorkInput,
@@ -81,6 +84,7 @@ import { directiveTargets, resolveDirective, resolveHeldClaim } from './reviewDi
 import { resolveContradiction } from './reviewContradiction.js';
 import { resolveEntityMerge, undoEntityMerge } from './reviewEntityMerge.js';
 import { applyPendingEntityMerge } from './entityMergeSettlement.js';
+import { askQuestion, claimQuestion } from './questions.js';
 
 const reviewHandlers: ReviewHandlers = new Map([
   ['source_approval', resolveSourceApproval],
@@ -642,9 +646,19 @@ export class AzureSpaceStore implements SpaceStore {
     );
   }
   listReviews(p: Principal, s: string, status?: ReviewRecord['status']) {
-    return this.run(p, s, 'kb.changes.read', 'List reviews', 'read', ['review'], async (t) =>
-      t.all('review').filter((r) => !status || r.status === status),
-    );
+    return this.run(p, s, 'kb.changes.read', 'List reviews', 'read', ['review'], async (t, scoped) => {
+      const owner = t.head.ownerId === scoped.principalId && can(scoped, 'review_decide');
+      return questionList(t.all('review'), scoped, t.now, can(scoped, 'review_answer') && !owner, status);
+    });
+  }
+  askQuestion(p: Principal, input: AskQuestionInput) {
+    const x = structuredClone(input);
+    return this.run(p, x.spaceId, 'review.ask', x.why, 'suggest', ['review', 'source', 'work'],
+      async t => askQuestion(t, x));
+  }
+  claimQuestion(p: Principal, input: ClaimQuestionInput) {
+    const x = { ...input };
+    return this.run(p, x.spaceId, 'review.claim', x.why, 'review_answer', ['review'], async t => claimQuestion(t, x));
   }
   async resolveReview(p: Principal, x: ResolveReviewInput) {
     if (x.optionId === 'undo') {

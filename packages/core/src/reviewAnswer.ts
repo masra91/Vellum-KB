@@ -1,20 +1,25 @@
 import type {
   EnqueueWorkInput, PrincipalContext, ResolveReviewInput, ReviewRecord, SourceRecord,
 } from './contracts.js';
+import { reviewResolutionScope } from './connections.js';
 
 /** Fits, with the question, in one stored row and whole in a worker's claim context. */
 export const MAX_ANSWER_CHARS = 10_000;
 const MAX_TITLE_CHARS = 500;
 
-/** Approvals are decisions between fixed options. Every other review is a question the owner can answer in words. */
+/** Question reviews can be answered in words. */
 export function takesAnswer(kind: ReviewRecord['kind']) {
-  return kind !== 'source_approval' && kind !== 'directive';
+  return reviewResolutionScope(kind) === 'review_answer';
 }
 
 type Resolution = Pick<ResolveReviewInput, 'optionId' | 'answerText'>;
 
 export function validateResolution(review: ReviewRecord, { optionId, answerText }: Resolution) {
   const question = takesAnswer(review.kind);
+  if (optionId === 'dismiss' && question) {
+    if (answerText !== undefined) throw new Error('Invalid answerText: dismissal does not accept an answer');
+    return;
+  }
   if (answerText !== undefined) {
     if (!question) throw new Error('Invalid answerText: this review is a decision. Choose one of its options.');
     if (!answerText.trim()) throw new Error('Invalid answerText: it must not be blank');

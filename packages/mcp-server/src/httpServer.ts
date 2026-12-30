@@ -774,6 +774,8 @@ async function handleApiRequest(
   if (!resolve && !(resource === 'queue' && action === 'requeue')) throw new HttpError(404, 'Not found');
   requireMethod(method, 'POST');
   if (resolve) {
+    // The Viewer uses this owner-scoped route for both answers and dismissals,
+    // including questions currently claimed by a companion.
     const input = await mutation('resolve_review', 'review_decide', RestResolveReviewBodySchema, 'review resolution');
     return sendJson(res, 200, await store.resolveReview(principal, { spaceId, reviewId: id, ...input }));
   }

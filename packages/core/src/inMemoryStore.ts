@@ -8,6 +8,7 @@ import type {
   SourceFileDownload,
   AddSourceInput,
   AddSourceResult,
+  AskQuestionInput,
   AuditAction,
   AuditEntry,
   AuditQueryFilter,
@@ -15,6 +16,7 @@ import type {
   BrowsePage,
   CitationRef,
   ClaimRecord,
+  ClaimQuestionInput,
   ClaimWorkInput,
   CommitWorkInput,
   ConnectionScope,
@@ -51,6 +53,7 @@ import { type AuditInput, auditFacts, canAccessSpace, now, Operation, Partition 
 import { sanitizeAuditEntry, sanitizeWorkItem } from './workErrors.js';
 import * as queue from './queue.js';
 import { ReviewDecisionAccessError, resolveOpenReview, type ReviewHandlers } from './reviewResolve.js';
+import { leaseQuestion, planQuestion, questionList } from './questions.js';
 import { resolveSourceApproval } from './reviewSourceApproval.js';
 import { directiveTargets, resolveDirective, resolveHeldClaim } from './reviewDirective.js';
 import { resolveContradiction } from './reviewContradiction.js';
@@ -799,9 +802,46 @@ export class InMemorySpaceStore implements SpaceStore {
   }
 
   async listReviews(p: PrincipalContext, spaceId: string, status?: ReviewRecord['status']) {
-    return this.run(p, spaceId, 'kb.changes.read', 'Inspect review decisions', (op) =>
-      [...op.data.reviews.values()].filter((r) => !status || status === r.status),
-    );
+    return this.run(p, spaceId, 'kb.changes.read', 'Inspect review decisions', ({ data, principal }) => {
+      const owner = data.space.ownerId === principal.principalId && hasScope(principal, 'review_decide');
+      return questionList(data.reviews.values(), principal, new Date(Date.now()).toISOString(),
+        hasScope(principal, 'review_answer') && !owner, status);
+    });
+  }
+
+  async askQuestion(p: PrincipalContext, input: AskQuestionInput) {
+    return this.run(p, input.spaceId, 'review.ask', input.why, op => {
+      const { data, principal } = op;
+      const role = data.space.members.find(member => member.principalId === principal.principalId)?.role;
+      if (!spaceMemberAllowsScope(role, 'suggest')) throw new ReviewDecisionAccessError();
+      const time = new Date(Date.now()).toISOString();
+      const result = planQuestion(input, {
+        reviews: [...data.reviews.values()], now: time, auditEntryId: op.auditId,
+        getWork: id => data.work.get(id),
+        hasSource: id => {
+          const source = data.sources.get(id)?.source;
+          return source?.status === 'accepted' || source?.status === 'pending_review';
+        },
+        stamp: () => ({ ...data.key, id: newUlid(), createdAt: time, raisedByConnection: principal.connectionId }),
+      });
+      op.seen.status = result.status;
+      if (result.status !== 'matches_found') {
+        op.subjects.reviewId = result.review.id;
+        data.reviews.set(result.review.id, result.review);
+        data.advance();
+      }
+      return result;
+    }, { write: true, scope: 'suggest' });
+  }
+
+  async claimQuestion(p: PrincipalContext, input: ClaimQuestionInput) {
+    return this.run(p, input.spaceId, 'review.claim', input.why, op => {
+      const review = leaseQuestion(op.data.reviews.get(input.reviewId), op.principal,
+        new Date(Date.now()).toISOString(), input.leaseSeconds);
+      op.data.reviews.set(review.id, review);
+      op.data.advance();
+      return { review, auditEntryId: op.auditId };
+    }, { write: true, scope: 'review_answer', subjects: { reviewId: input.reviewId } });
   }
 
   async resolveReview(p: PrincipalContext, i: ResolveReviewInput) {
