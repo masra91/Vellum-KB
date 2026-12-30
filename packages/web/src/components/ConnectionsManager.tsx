@@ -1,17 +1,13 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import type { McpConnectionRecord, SpacePermission, SpaceRecord } from '@vellum/core';
-import { SPACE_PERMISSIONS } from '../../../core/src/contracts.js';
-import { isConnectionActive } from '../../../core/src/connections.js';
+import type { McpConnectionRecord, SpacePermissionSet, SpaceRecord } from '@vellum/core';
+import { SPACE_PERMISSION_CHOICES, SPACE_PERMISSION_LABELS } from '../../../core/src/contracts.js';
+import { canonicalSpacePermission, isConnectionActive } from '../../../core/src/connections.js';
 import { vellumClient } from '../api/client';
 import { copyText } from '../lib/clipboard';
 import { errorMessage, isAbortError } from '../lib/errors';
 import { formatRelativeTime } from '../lib/format';
 import { EmptyState, ErrorBanner } from './Feedback';
 import { IconCopy } from './Icons';
-
-const permissionLabels: Record<SpacePermission, string> = {
-  none: 'None', read: 'Read', write: 'Write', admin: 'Admin',
-};
 
 type ManagerProps = {
   spaces: readonly SpaceRecord[];
@@ -147,7 +143,7 @@ export function ConnectionCard({ connection, spaces, onNotify, onUpdate }: Manag
     }
   }
 
-  function updatePermission(spaceId: string, permission: SpacePermission) {
+  function updatePermission(spaceId: string, permission: SpacePermissionSet) {
     const spacePermissions = Object.fromEntries(spaces.map((space) => [
       space.spaceId,
       space.spaceId === spaceId ? permission : (connection.spacePermissions[space.spaceId] ?? 'none'),
@@ -190,9 +186,12 @@ export function ConnectionCard({ connection, spaces, onNotify, onUpdate }: Manag
               <label className="connection-grants__row" key={spaceId}>
                 <span>{spaceName}<code className="muted-note">{spaceId}</code></span>
                 <select className="select" aria-label={`Permission for ${spaceName} (${spaceId})`}
-                  value={connection.spacePermissions[spaceId] ?? 'none'}
-                  onChange={(event) => updatePermission(spaceId, event.target.value as SpacePermission)}>
-                  {SPACE_PERMISSIONS.map((tier) => <option key={tier} value={tier}>{permissionLabels[tier]}</option>)}
+                  value={canonicalSpacePermission(connection.spacePermissions[spaceId])}
+                  onChange={(event) => updatePermission(spaceId, event.target.value as SpacePermissionSet)}>
+                  {SPACE_PERMISSION_CHOICES.map((permission) => (
+                    <option key={permission} value={permission}>{SPACE_PERMISSION_LABELS[permission]}</option>
+                  ))}
+                  {connection.spacePermissions[spaceId] === 'admin' && <option value="admin">{SPACE_PERMISSION_LABELS.admin}</option>}
                 </select>
               </label>
             ))}

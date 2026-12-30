@@ -1,14 +1,15 @@
 import {
   acceptedDirectives, committedClaim, committedEntity, heldClaimReview, rejectEntityConflicts, supersededClaim,
+  pinnedQuote,
   validateCommitBaseline, violatedCorrection,
 } from './storeRecords.js';
 import { directiveTargets } from './reviewDirective.js';
 import type { CommitWorkInput, CommitWorkResult, WorkCommitReviewInput } from './contracts.js';
 import { now, Operation } from './partition.js';
 import { newUlid } from './ulid.js';
-import { assertText, validateCommitResult } from './validators.js';
+import { assertText } from './validators.js';
 import { enqueueChild } from './queueEnqueue.js';
-import { commitFollowUps, saveExtraction } from './queueExtract.js';
+import { commitFollowUps, saveExtraction, validateVersionedResult } from './queueExtract.js';
 import { requireLease, transition } from './queueShared.js';
 
 export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult {
@@ -21,7 +22,7 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   const extracted = result.extractedText;
   if (item.type === 'extract_text' && !extracted) throw new Error('An extractedText result is required');
   if (extracted && !item.inputRefs.includes(extracted.sourceId)) throw new Error('Invalid extraction input reference');
-  validateCommitResult(result, d.sources, item.depth);
+  validateVersionedResult(d, result, item.depth);
   // Deciding these has effects of its own, so a worker must not word the question.
   if (result.reviews?.some(({ kind }) => kind === 'directive' || kind === 'source_approval'))
     throw new Error('Reserved review kind');
@@ -62,7 +63,9 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
     entities.forEach(requireEntity);
     const conflicts = claim.contradictsClaimIds ?? [];
     if (conflicts.some((cid) => !d.claims.has(cid))) throw new Error('Missing conflicting claim');
-    const saved = committedClaim(claim, { ...d.key, id, updatedAt: ts }, item.id, connection);
+    // Any extracted text is already saved, so this pins to the version just checked.
+    const quotes = claim.quotes.map((quote) => pinnedQuote(quote, d.sources.get(quote.sourceId)!.source));
+    const saved = committedClaim({ ...claim, quotes }, { ...d.key, id, updatedAt: ts }, item.id, connection);
     const correction = violatedCorrection(saved, accepted, d.claims.values(), targets);
     if (correction) heldReviews.push(heldClaimReview(saved, correction));
     d.saveClaim(correction ? supersededClaim(saved, correction.id, ts) : saved);

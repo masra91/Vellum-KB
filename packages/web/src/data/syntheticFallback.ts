@@ -1126,7 +1126,7 @@ export function createSyntheticStore() {
       { ...newConnectionRecord(owner, {
         connectionId: 'conn_demo_claude', kind: 'oauth', name: 'Claude',
         clientOrigin: 'https://claude.ai', clientLabel: 'Claude', expiresAt,
-        spacePermissions: { 'personal-lab': 'write', 'harbor-research': 'read' },
+        spacePermissions: { 'personal-lab': 'worker+companion', 'harbor-research': 'read' },
       }, connectionTime(24 * 6)), sessionGeneration: 2, reconnectedAt: connectionTime(24), lastUsedAt: connectionTime(2) },
       newConnectionRecord(owner, {
         connectionId: 'conn_demo_chatgpt', kind: 'oauth', name: 'ChatGPT',
@@ -1169,6 +1169,7 @@ export function createSyntheticStore() {
         'queue_work',
         'queue_admin',
         'audit_read',
+        'review_answer',
         'review_decide',
         'admin',
       ],

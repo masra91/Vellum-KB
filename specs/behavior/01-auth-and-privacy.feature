@@ -100,10 +100,10 @@ Feature: Auth, identity and privacy
     And the owner signs in with Microsoft
     When the owner reviews a new client's request to connect
     Then every library is offered with no access selected
-    When the owner allows reading in the first library, writing in the second and administration in the third
+    When the owner grants read-only, worker, and companion access in the first three libraries respectively
     Then the client can only read in the first library
-    And the client can read and add sources in the second library
-    And the client can also inspect the audit trail in the third library
+    And the client can process work and read in the second library
+    And the client can add sources and read in the third library
     And the fourth library stays closed to the client
     And a library created later stays closed to the client
 
@@ -121,6 +121,7 @@ Feature: Auth, identity and privacy
       | change                                |
       | "a library that was not offered"      |
       | "an access level that does not exist" |
+      | "a new legacy admin grant"            |
 
   Scenario: Changed permissions apply to the client's next request
     Given the owner signs in with Microsoft

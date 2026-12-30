@@ -4,9 +4,15 @@ Feature: MCP and HTTP contracts
   Background:
     Given the service hosts a private library
 
-  Scenario: An authenticated agent discovers the complete capability catalog
+  Scenario: A legacy admin agent discovers the complete capability catalog
     When the agent requests the MCP tool catalog
     Then exactly the 23 advertised library capabilities are available
+
+  Scenario: Tool discovery combines the roles of reachable spaces
+    Given an agent has the worker role in one library and the companion role in another
+    When the agent requests its tool list
+    Then the list contains both role sets and omits owner-only capabilities
+    And each role can be used only in the library that granted it
 
   Scenario: A connected agent uses a granted space ID in uppercase
     When the agent searches the granted space using its stored ID and again using uppercase

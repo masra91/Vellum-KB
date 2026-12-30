@@ -1,8 +1,8 @@
 import type {
-  AddDirectiveInput, CitationCheckResult, CitationRef, ClaimRecord, ConnectionScope, DirectiveAnchor, DirectiveRecord,
-  EnqueueWorkInput, EntityRecord, GraphResponse,
-  LinkRecord, PrincipalContext, QueueStats, ReviewRecord, SpaceRecord, WorkCommitClaimInput,
-  WorkCommitEntityInput, WorkCommitReviewInput, WorkItem, WorkItemStatus,
+  AddDirectiveInput, CitationCheckResult, CitationRef, ClaimQuote, ClaimRecord, ConnectionScope, DirectiveAnchor,
+  DirectiveRecord, EnqueueWorkInput, EntityRecord, ExtractedPageAnchor, GraphResponse,
+  LinkRecord, PrincipalContext, QueueStats, ReviewRecord, SourcePageAnchor, SourceRecord, SourceTextVersion, SpaceRecord,
+  WorkCommitClaimInput, WorkCommitEntityInput, WorkCommitReviewInput, WorkItem, WorkItemStatus,
 } from './contracts.js';
 import { payloadSha256, verifyQuoteInSource } from './validators.js';
 
@@ -205,6 +205,86 @@ export function restoredClaim(
       !subjectIds.includes(claim.supersededByDirectiveId)) return;
   const { supersededAt, supersededByDirectiveId, ...rest } = claim;
   return { ...rest, reviewState: 'reviewed', updatedAt };
+}
+
+/** Version 1 keeps the path used before texts were versioned. */
+export function textVersionFile(version: number) {
+  return version === 1 ? 'text.txt' : `text-v${version}.txt`;
+}
+
+/** Undefined while a file still awaits its first text. Notes have only ever one version. */
+export function currentTextVersion({ extractionVersion, extractionStatus }: SourceRecord) {
+  return extractionVersion ?? (!extractionStatus || extractionStatus === 'ready' ? 1 : undefined);
+}
+
+/** A file's text versions, oldest first. Text saved before versions were recorded is version 1. */
+export function textHistory(source: SourceRecord, legacySha256: string): SourceTextVersion[] {
+  if (source.textVersions) return source.textVersions;
+  const { textBlobRef, extractionMethod: method = 'backend_parser' } = source;
+  if (!textBlobRef || textBlobRef === source.blobRef || currentTextVersion(source) === undefined) return [];
+  return [{
+    version: 1, blobRef: textBlobRef, sha256: legacySha256, method,
+    // Only the upload itself reads a PDF text layer. Other text may have come from a job this record does not name.
+    ...(method === 'pdf_text_layer' && {
+      extractedAt: source.createdAt, extractedByPrincipalId: source.addedBy, extractedByConnectionId: source.connectionId,
+    }),
+    pageCount: source.pageCount, confidence: source.extractionConfidence,
+  }];
+}
+
+/** Locate page text in the full text, in order. */
+export function pageAnchors(pages: ExtractedPageAnchor[] | undefined, text: string): SourcePageAnchor[] | undefined {
+  let endOffset = 0;
+  return pages?.map(({ page, text: part, section }) => {
+    const startOffset = text.indexOf(part, endOffset);
+    if (startOffset < 0) throw new Error('Page text does not match extracted text');
+    endOffset = startOffset + part.length;
+    return { page, startOffset, endOffset, ...(section !== undefined && { section }) };
+  });
+}
+
+/** Record the text that was extracted while uploading a file. */
+export function withUploadedText(source: SourceRecord, text: string, sha256: string): SourceRecord {
+  if (source.extractionStatus !== 'ready') return source;
+  return {
+    ...source, extractionVersion: 1,
+    textVersions: [{
+      version: 1, blobRef: source.textBlobRef, sha256, method: source.extractionMethod!,
+      extractedAt: source.createdAt, extractedByPrincipalId: source.addedBy, extractedByConnectionId: source.connectionId,
+      pages: pageAnchors(source.pages, text), pageCount: source.pageCount, confidence: source.extractionConfidence,
+    }],
+  };
+}
+
+/** The file's own page count. Ignore a count that may only show how far an earlier transcription got. */
+export function filePageCount({ extractionMethod, pageCount }: SourceRecord, lastTranscribedPage?: number) {
+  return extractionMethod !== 'pdf_text_layer' && pageCount === lastTranscribedPage ? undefined : pageCount;
+}
+
+/** Summaries omit extraction history, as they do page anchors. */
+export function withoutTextHistory<T extends SourceRecord>({ textVersions, ...source }: T) {
+  return source;
+}
+
+/** Pin a quote from a file to the text it was checked against. */
+export function pinnedQuote(quote: ClaimQuote, source: SourceRecord): ClaimQuote {
+  const textVersion = quote.textVersion ?? (source.originalBlobRef ? currentTextVersion(source) : undefined);
+  return textVersion === undefined ? quote : { ...quote, textVersion };
+}
+
+/**
+ * Text versions to look for a quote in, in order. A quote pinned to a version, directly or
+ * by the claim it supports, must match that version. Quotes from before versions existed
+ * can only refer to version 1, so try that after the current text.
+ */
+export function citedTextVersions(
+  source: SourceRecord, { sourceId, quote, textVersion }: { sourceId: string; quote?: string; textVersion?: number },
+  claim?: ClaimRecord,
+): (number | undefined)[] {
+  const pinned = textVersion ?? claim?.quotes.find(q => q.sourceId === sourceId && q.quote === quote)?.textVersion;
+  if (pinned !== undefined) return [pinned];
+  const current = currentTextVersion(source);
+  return quote === undefined || current === undefined || current === 1 ? [current] : [current, 1];
 }
 
 export function citationResult(
