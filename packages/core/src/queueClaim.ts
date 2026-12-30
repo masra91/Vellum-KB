@@ -76,6 +76,7 @@ export function claim(op: Operation, input: ClaimWorkInput): ClaimWorkResult | n
         entities: d.entities.values(),
         claims: d.claims.values(),
         reviews: d.reviews.values(),
+        directives: d.directives.values(),
       }),
     };
   }

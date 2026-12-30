@@ -47,7 +47,7 @@ import { sanitizeAuditEntry, sanitizeWorkItem } from './workErrors.js';
 import * as queue from './queue.js';
 import { resolveOpenReview, type ReviewHandlers } from './reviewResolve.js';
 import { resolveSourceApproval } from './reviewSourceApproval.js';
-import { resolveDirective } from './reviewDirective.js';
+import { directiveTargets, resolveDirective, resolveHeldClaim } from './reviewDirective.js';
 import { resolveContradiction } from './reviewContradiction.js';
 import { resolveEntityMerge } from './reviewEntityMerge.js';
 import { newUlid } from './ulid.js';
@@ -56,7 +56,9 @@ import { entityCandidates, evidenceContext, sourcePassage, sourceTiming, sourceW
 import { checkedWebMetadata } from './webSource.js';
 import { searchKnowledge, searchMetadata } from './search.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
-import { citationResult, entityConnections, graphView, hasScope, proposedDirective } from './storeRecords.js';
+import {
+  citationResult, entityConnections, entityKnowledge, graphView, hasScope, proposedDirective,
+} from './storeRecords.js';
 import { assertText } from './validators.js';
 
 const partitionKey = (tenantId: string, spaceId: string) => JSON.stringify([tenantId, spaceId]);
@@ -80,6 +82,7 @@ const reviewHandlers: ReviewHandlers = new Map([
   ['source_approval', resolveSourceApproval],
   ['directive', resolveDirective],
   ['contradiction', resolveContradiction],
+  ['disambiguation', resolveHeldClaim],
   ['entity_merge', resolveEntityMerge],
 ]);
 
@@ -509,7 +512,8 @@ export class InMemorySpaceStore implements SpaceStore {
         },
       } : undefined,
       superseded,
-      visible: hit => sources || hit.kind !== 'source',
+      // A corrected claim is kept for history only.
+      visible: hit => hit.kind === 'claim' ? !d.claims.get(hit.id)?.supersededByDirectiveId : sources || hit.kind !== 'source',
       // Do not deserialize full JSON records (including page arrays) for every hit.
       read: request => d.index.read({ ...request, deferSnippets: true }, (kind, id) => searchMetadata(kind === 'source'
         ? d.sources.get(id)!.source : kind === 'entity' ? d.entities.get(id)! : d.claims.get(id)!)),
@@ -587,11 +591,11 @@ export class InMemorySpaceStore implements SpaceStore {
       const entity = candidates[0]?.entity;
       if (!entity) return null;
       op.subjects = { entityId: entity.id };
-      const claims = [...d.claims.values()].filter((c) => c.subjectEntityId === entity.id);
+      const knowledge = entityKnowledge(entity, d.claims.values(), d.directives.values(), directiveTargets(d));
       const links = [...d.links.values()].filter(
         (l) => [l.fromEntityId, l.toEntityId].includes(entity.id),
       );
-      return { entity, claims, links, candidates, ambiguous: candidates.length > 1 };
+      return { entity, ...knowledge, links, candidates, ambiguous: candidates.length > 1 };
     });
   }
 
@@ -646,7 +650,7 @@ export class InMemorySpaceStore implements SpaceStore {
           assertText(i.summary, 'Directive summary');
           op.requireRecord(i.targetId);
           const id = newUlid();
-          const directive = proposedDirective(d.key, p, i, id, now());
+          const directive = proposedDirective(d.key, p, i, id, now(), directiveTargets(d));
           d.directives.set(id, directive);
           const reviewId = newUlid();
           d.saveReview({
@@ -657,7 +661,7 @@ export class InMemorySpaceStore implements SpaceStore {
             question: 'Accept this directive?',
             detail: i.summary,
             subjectIds: [id, i.targetId],
-            sourceIds: d.sources.has(i.targetId) ? [i.targetId] : [],
+            sourceIds: directive.targetSourceIds ?? [],
             options: [
               { id: 'accept', label: 'Accept directive' },
               { id: 'reject', label: 'Reject directive' },

@@ -1,5 +1,9 @@
-import { committedClaim, committedEntity, rejectEntityConflicts, validateCommitBaseline } from './storeRecords.js';
-import type { CommitWorkInput, CommitWorkResult } from './contracts.js';
+import {
+  acceptedDirectives, committedClaim, committedEntity, heldClaimReview, rejectEntityConflicts, supersededClaim,
+  validateCommitBaseline, violatedCorrection,
+} from './storeRecords.js';
+import { directiveTargets } from './reviewDirective.js';
+import type { CommitWorkInput, CommitWorkResult, WorkCommitReviewInput } from './contracts.js';
 import { now, Operation } from './partition.js';
 import { newUlid } from './ulid.js';
 import { assertText, validateCommitResult } from './validators.js';
@@ -18,6 +22,9 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   if (item.type === 'extract_text' && !extracted) throw new Error('An extractedText result is required');
   if (extracted && !item.inputRefs.includes(extracted.sourceId)) throw new Error('Invalid extraction input reference');
   validateCommitResult(result, d.sources, item.depth);
+  // Deciding these has effects of its own, so a worker must not word the question.
+  if (result.reviews?.some(({ kind }) => kind === 'directive' || kind === 'source_approval'))
+    throw new Error('Reserved review kind');
   const entityIds = new Set<string>();
   const conflictingIds: string[] = [];
   const entityWrites = (result.entities ?? []).map((entity) => {
@@ -45,6 +52,9 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
     d.saveEntity(committedEntity(entity, prior, { ...d.key, id, updatedAt: ts }));
     return id;
   });
+  const targets = directiveTargets(d);
+  const accepted = acceptedDirectives(d.directives.values(), targets);
+  const heldReviews: WorkCommitReviewInput[] = [];
   const savedClaimIds = (result.claims ?? []).map((claim) => {
     const id = newUlid();
     const relatedEntityIds = claim.relatedEntityIds ?? [];
@@ -52,7 +62,10 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
     entities.forEach(requireEntity);
     const conflicts = claim.contradictsClaimIds ?? [];
     if (conflicts.some((cid) => !d.claims.has(cid))) throw new Error('Missing conflicting claim');
-    d.saveClaim(committedClaim(claim, { ...d.key, id, updatedAt: ts }, item.id, connection));
+    const saved = committedClaim(claim, { ...d.key, id, updatedAt: ts }, item.id, connection);
+    const correction = violatedCorrection(saved, accepted, d.claims.values(), targets);
+    if (correction) heldReviews.push(heldClaimReview(saved, correction));
+    d.saveClaim(correction ? supersededClaim(saved, correction.id, ts) : saved);
     return id;
   });
   const savedLinkIds = (result.links ?? []).map((link) => {
@@ -62,10 +75,10 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
     d.saveLink({ ...link, ...d.key, id, reviewState: 'unreviewed', createdAt: ts });
     return id;
   });
-  const reviews = [...(result.reviews ?? [])];
+  const reviews = [...(result.reviews ?? []), ...heldReviews];
   for (const id of savedClaimIds) {
     const claim = d.claims.get(id)!;
-    if (!claim.contradictsClaimIds?.length) continue;
+    if (!claim.contradictsClaimIds?.length || claim.reviewState === 'superseded') continue;
     reviews.push({
       kind: 'contradiction',
       question: 'How should these conflicting accounts be reconciled?',

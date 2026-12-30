@@ -73,7 +73,8 @@ async function populate(db: DatabaseSync, tx: Tx, since: number, includeGraph = 
     if (!s.originalBlobRef || s.textBlobRef)
       add.run('source', s.id, s.title, await tx.indexContent(s), JSON.stringify(searchMetadata(s)));
   }
-  const claims = tx.all('claim').filter(c => tx.row('claim', c.id)!.sequence > since);
+  // A corrected claim is kept for history only. An older snapshot's copy is masked by the newer row.
+  const claims = tx.all('claim').filter(c => !c.supersededByDirectiveId && tx.row('claim', c.id)!.sequence > since);
   if (claims.some(c => !tx.row('entity', c.subjectEntityId))) await tx.load('entity');
   const entities = new Map(tx.all('entity').map(e => [e.id, e]));
   for (const e of entities.values()) {

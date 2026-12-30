@@ -1,12 +1,13 @@
 import {
-  committedClaim, committedEntity, isOpenWork, rejectEntityConflicts, validateCommitBaseline,
-  validateConfidence as confidence,
+  acceptedDirectives, committedClaim, committedEntity, heldClaimReview, isOpenWork, rejectEntityConflicts,
+  supersededClaim, validateCommitBaseline, validateConfidence as confidence, violatedCorrection,
 } from '@vellum/core';
 import type { CommitWorkInput, CommitWorkResult, WorkItem, WorkItemStatus } from '@vellum/core/contracts';
 import { check, digest, id, immutable, segment, Tx } from './storage.js';
 import { makeWork } from './queueEnqueue.js';
 import { commitFollowUps, extraction, saveExtraction } from './queueExtract.js';
 import { leased, review, transition } from './queueShared.js';
+import { directiveTargets } from './reviewDirective.js';
 
 export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWorkResult> {
   const w = leased(tx, input);
@@ -100,13 +101,18 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     tx.put('entity', i, committedEntity(e, previous, { tenantId, spaceId, id: i, updatedAt: now }));
   });
   const raisedReviewIds = reviews.map((r) => review(tx, r, w.id));
+  const targets = directiveTargets(tx);
+  const accepted = acceptedDirectives(tx.all('directive'), targets);
+  const recorded = accepted.length ? tx.all('claim') : [];
   const savedClaimIds = claims.map((c) => {
     const i = id();
     confidence(c.confidence);
     const stamp = { tenantId, spaceId, id: i, updatedAt: now };
     const claim = committedClaim(c, stamp, w.id, tx.actor.connectionId);
-    tx.put('claim', i, claim);
-    if (c.contradictsClaimIds?.length)
+    const correction = violatedCorrection(claim, accepted, recorded, targets);
+    tx.put('claim', i, correction ? supersededClaim(claim, correction.id, now) : claim);
+    if (correction) raisedReviewIds.push(review(tx, heldClaimReview(claim, correction), w.id));
+    else if (c.contradictsClaimIds?.length)
       raisedReviewIds.push(
         review(
           tx,

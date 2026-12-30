@@ -65,3 +65,44 @@ Feature: Directives, reviews and contradictions
       | storage |
       | memory  |
       | Azure   |
+
+  Scenario Outline: An accepted correction takes effect everywhere
+    Given a private library backed by <storage>
+    And a worker records a claim supported by a source quotation
+    And a collaborator proposes a correction of that claim
+    When the owner accepts the directive with a rationale
+    Then the corrected claim no longer appears in search, evidence or the entity
+    And the entity lists the accepted correction
+    And the next worker on the source is told about the correction
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
+  Scenario Outline: Processing a source again does not undo a correction
+    Given a private library backed by <storage>
+    And a worker records a claim supported by a source quotation
+    And a collaborator proposes a correction of that claim
+    And the owner accepts the directive with a rationale
+    When a worker records the corrected claim again from the same source
+    Then the owner is asked about the repeated claim, with the correction cited
+    And the corrected claim no longer appears in search, evidence or the entity
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
+  Scenario Outline: A rejected correction changes nothing
+    Given a private library backed by <storage>
+    And a worker records a claim supported by a source quotation
+    And a collaborator proposes a correction of that claim
+    When the owner rejects the directive with a rationale
+    Then the claim still appears in search, evidence and the entity
+    And neither the entity nor the next worker mentions the correction
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
