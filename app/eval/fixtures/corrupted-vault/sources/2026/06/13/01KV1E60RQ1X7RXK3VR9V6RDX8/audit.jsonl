@@ -1,2 +1,0 @@
-{"action":"captured","id":"01KV1E60RQ1X7RXK3VR9V6RDX8","kind":"text","raw":"raw.md","contentHash":"sha256:e8b28e1938d69663cfe8d1f4802fe015ebd7e511de468a3f207f3ff696faa997","capturedAt":"2026-06-13T21:28:37.911Z","surface":"eval","captureBatch":"01KV1E60RQRQSSQCPTJQ0QCJ75","mimeType":"text/markdown"}
-{"action":"archived","id":"01KV1E60RQ1X7RXK3VR9V6RDX8","archivedAt":"2026-06-13T21:28:38.625Z","decision":{"kind":"text","class":"primary","scope":"global","sensitivity":"internal","sensitivityBy":"default"},"agent":{"via":"deterministic"}}
