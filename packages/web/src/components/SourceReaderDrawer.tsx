@@ -3,12 +3,13 @@ import { EmptyState, ErrorBanner } from './Feedback';
 import type { SourceRecord, WorkItem } from '@vellum/core';
 import { errorMessage, isAbortError } from '../lib/errors';
 import { vellumClient } from '../api/client';
-import { formatBytes, formatShortDate } from '../lib/format';
+import { formatBytes, formatCapturedAt, formatShortDate } from '../lib/format';
 import { isFileSource, isRasterImage } from '../lib/sourceFiles';
 import { useEscape, useFocusTrap } from '../lib/useFocusTrap';
 import { IconClose, IconDownload, IconShield } from './Icons';
 import { SourcePills } from './Pills';
 import { TabList } from './TabList';
+import { WebSourceLink } from './WebSource';
 
 interface SourceReaderDrawerProps {
   spaceId: string;
@@ -214,6 +215,15 @@ export const SourceReaderDrawer = React.memo(function SourceReaderDrawer({
                   <div>
                     <dt>Size &amp; Hash</dt>
                     <dd>{formatBytes(data.source.byteLength)} · {data.source.contentHash.slice(0, 14)}</dd>
+                  </div>
+                )}
+                {data.source.url && (
+                  <div className="is-wide"><dt>Web address</dt><dd><WebSourceLink url={data.source.url} /></dd></div>
+                )}
+                {data.source.capturedAt && (
+                  <div className="is-wide">
+                    <dt>Captured</dt>
+                    <dd><time dateTime={data.source.capturedAt}>{formatCapturedAt(data.source.capturedAt)}</time></dd>
                   </div>
                 )}
                 <div><dt>Origin</dt><dd>{data.source.origin}</dd></div>

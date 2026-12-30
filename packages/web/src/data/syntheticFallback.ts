@@ -28,6 +28,7 @@ import {
   ConnectionError, connectionReason, newConnectionRecord, updatedConnection,
 } from '../../../core/src/connections.js';
 import { newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError } from '../../../core/src/spaceCreation.js';
+import { webSourceMetadata } from '../../../core/src/webSource.js';
 import { claimCounts } from '../lib/records';
 import { fileMime, fileProblem, isRasterImage, type UploadFileInput } from '../lib/sourceFiles';
 import { demoFiles, extractDemoText } from './demoFiles';
@@ -137,10 +138,11 @@ function seed<Id extends string>(spaceId: string, auditPrefix: string, raw: Reco
 
   function source(id: Id, kind: SourceRecord['kind'], title: string, origin: string, preview: string,
     connectionId: string, contentHash: string, created: number,
-    { authoredByAgent = false, status = 'accepted' }: Partial<Pick<SourceRecord, 'authoredByAgent' | 'status'>> = {},
+    { authoredByAgent = false, status = 'accepted', ...web }:
+      Partial<Pick<SourceRecord, 'authoredByAgent' | 'status' | 'url' | 'capturedAt'>> = {},
   ): SourceRecord {
     return {
-      ...scope, id, title, kind, origin, status, authoredByAgent, connectionId,
+      ...scope, ...web, id, title, kind, origin, status, authoredByAgent, connectionId,
       contentHash, preview, createdAt: makeIso(created), addedBy: OWNER,
       byteLength: utf8Length(raw[id]), blobRef: `blobs/${spaceId}/${id}.txt`,
     };
@@ -349,7 +351,8 @@ function buildPersonalLabDataset(): SpaceDataset {
     source('src-09', 'article', 'Weather & Current Model — Marrow Bay Winter Crossings',
       'research/marrow-narrows-hydrodynamics.md',
       '4.6-knot ebb currents raise westbound drag 19%; Tide-Aware Dispatch trims peak draw 11% within 45s schedule tolerance.',
-      RESEARCH, 'sha256:c04d819e22b7', 26),
+      RESEARCH, 'sha256:c04d819e22b7', 26,
+      { url: 'https://hydrodynamics.example/marrow-narrows-winter', capturedAt: '2026-12-02T14:05:00Z' }),
     source('src-10', 'note', 'Procurement Memo — Shore Charger Thermal Cabling',
       'procurement/mcs-umbilical-quote.md',
       'Liquid-cooled MCS umbilical quoted at $312,000 per berth (14% under budget); heated reel sleeves required for freezing spray.',
@@ -357,7 +360,8 @@ function buildPersonalLabDataset(): SpaceDataset {
     source('src-11', 'clip', 'Clip — Nordic Electric Ferry Turnaround Study (2026)',
       'https://marine-electrification.example/nordic-turnaround-2026',
       '99.4% schedule reliability using automated pantographs + dockside buffer batteries; show headroom in crossing minutes.',
-      WEB, 'sha256:6b80e3f21a09', 11),
+      WEB, 'sha256:6b80e3f21a09', 11,
+      { url: 'https://marine-electrification.example/nordic-turnaround-2026', capturedAt: '2026-12-11T09:30:00Z' }),
     source('src-12', 'agent-note', 'Agent Draft — Cedar Point Microgrid Option',
       'agent://codex-worker/cedar-point-solar-draft',
       '900 kW rooftop solar canopy + tidal micro-turbine trial could offset 24% of Cedar Point auxiliary load; awaiting owner approval.',
@@ -1122,7 +1126,7 @@ export function createSyntheticStore() {
       { ...newConnectionRecord(owner, {
         connectionId: 'conn_demo_claude', kind: 'oauth', name: 'Claude',
         clientOrigin: 'https://claude.ai', clientLabel: 'Claude', expiresAt,
-        spacePermissions: { 'personal-lab': 'write', 'harbor-research': 'read' },
+        spacePermissions: { 'personal-lab': 'worker+companion', 'harbor-research': 'read' },
       }, connectionTime(24 * 6)), sessionGeneration: 2, reconnectedAt: connectionTime(24), lastUsedAt: connectionTime(2) },
       newConnectionRecord(owner, {
         connectionId: 'conn_demo_chatgpt', kind: 'oauth', name: 'ChatGPT',
@@ -1165,6 +1169,7 @@ export function createSyntheticStore() {
         'queue_work',
         'queue_admin',
         'audit_read',
+        'review_answer',
         'review_decide',
         'admin',
       ],
@@ -1326,6 +1331,7 @@ export function createSyntheticStore() {
       title: input.title?.trim() || input.file.name,
       kind: 'document',
       origin: input.file.name,
+      ...webSourceMetadata(input),
       status: 'accepted',
       authoredByAgent: false,
       addedBy: OWNER,
@@ -1518,6 +1524,7 @@ export function createSyntheticStore() {
           hits.push({
             kind: 'source', id: s.id, title: s.title, snippet: s.preview,
             rank, reviewState: s.status, sourceIds: [s.id],
+            url: s.url, capturedAt: s.capturedAt,
           });
         }
       }
@@ -1588,6 +1595,7 @@ export function createSyntheticStore() {
         title: input.title.trim(),
         kind: input.kind ?? 'note',
         origin: input.origin?.trim() || `manual://${sourceId}`,
+        ...webSourceMetadata(input),
         status: 'accepted',
         authoredByAgent: Boolean(input.authoredByAgent),
         addedBy: OWNER,

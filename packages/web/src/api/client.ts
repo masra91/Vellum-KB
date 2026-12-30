@@ -9,7 +9,7 @@ import type {
   GraphResponse,
   LinkRecord,
   McpConnectionRecord,
-  SpacePermission,
+  UpdateConnectionGrantsInput,
   PrincipalContext,
   QueueStats,
   ReviewRecord,
@@ -397,7 +397,7 @@ export class VellumApiClient {
   }
 
   async updateConnectionGrants(
-    connectionId: string, input: { name?: string; spacePermissions: Record<string, SpacePermission>; why?: string },
+    connectionId: string, input: Omit<UpdateConnectionGrantsInput, 'connectionId'>,
   ): Promise<McpConnectionRecord> {
     if (this.mode === 'live') {
       const path = `/api/connections/${encodeURIComponent(connectionId)}`;
@@ -481,7 +481,7 @@ export class VellumApiClient {
     if (this.mode === 'synthetic') {
       return this.synthetic.uploadFileSource(input);
     }
-    const { spaceId, file, title, why, autoEnqueue = true } = input;
+    const { spaceId, file, title, why, url, capturedAt, autoEnqueue = true } = input;
     const problem = fileProblem(file);
     if (problem) throw new Error(problem);
     const body = new FormData();
@@ -489,6 +489,8 @@ export class VellumApiClient {
     body.append('file', mime === file.type ? file : new File([file], file.name, { type: mime }));
     body.append('title', title?.trim() || file.name);
     body.append('why', why.trim());
+    if (url) body.append('url', url);
+    if (capturedAt) body.append('capturedAt', capturedAt);
     body.append('autoEnqueue', String(autoEnqueue));
     return this.post(spaceUrl(spaceId, 'files'), body, 120_000);
   }

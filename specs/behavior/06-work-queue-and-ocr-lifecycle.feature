@@ -53,6 +53,18 @@ Feature: Work queue and OCR lifecycle
       | memory  |
       | Azure   |
 
+  Scenario Outline: A follow-up task carries the owner's answer
+    Given a private library backed by <storage>
+    And a worker has claimed a task with a source
+    When the worker asks the owner a question and queues a follow-up check
+    And the owner answers the question
+    Then the follow-up check includes the question and the owner's answer
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
   Scenario Outline: A worker renews a lease and another worker recovers it after expiry
     Given a private library backed by <storage>
     And the owner queues a task
@@ -122,6 +134,25 @@ Feature: Work queue and OCR lifecycle
     When the worker submits the transcription
     Then the task is complete and is no longer claimable
     And readers can find the image by its transcription
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
+  Scenario Outline: A better transcription keeps earlier citations valid
+    Given a private library backed by <storage>
+    When the owner uploads a scanned image
+    Then a worker can claim text extraction for the image
+    When the worker submits the transcription
+    And the worker records a claim quoting the transcription
+    And the owner queues text extraction for the image
+    Then a worker can claim text extraction for the image
+    When the worker submits a better transcription
+    Then one task to reprocess the image is queued
+    And readers find the image by the better transcription and not the earlier one
+    And readers can still read the earlier transcription and verify its citation
+    And the original download still matches the upload
 
     Examples:
       | storage |

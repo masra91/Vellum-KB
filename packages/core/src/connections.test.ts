@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   allowedSpacesFromPermissions, canManageConnections, connectionName, effectiveSpacePermission, InMemorySpaceStore,
   isSpacePermission, MCP_TOOL_PERMISSIONS, newConnectionRecord, normalizeConnectionRecord, normalizeSpacePermissions,
-  principalForSpace, reconnectedConnection, scopesForSpacePermission, updatedConnection, SPACE_PERMISSIONS, unionScopesFromPermissions, type McpConnectionRecord, type PrincipalContext, type SpacePermission,
+  principalForSpace, reconnectedConnection, scopesForSpacePermission, updatedConnection, unionScopesFromPermissions, type McpConnectionRecord, type PrincipalContext, type SpacePermission,
   type UpdateConnectionGrantsInput,
 } from './index.js';
 
@@ -11,24 +11,29 @@ const owner: PrincipalContext = {
   allowedSpaces: ['*'], scopes: ['admin'],
 };
 const read = ['read', 'read_sources', 'queue_read'];
-const write = [...read, 'add_source', 'suggest', 'queue_work'];
+const worker = [...read, 'queue_work'];
+const companion = [...read, 'add_source', 'suggest', 'review_answer'];
+const combined = [...worker, 'add_source', 'suggest', 'review_answer'];
 
 describe('space permissions', () => {
-  test('tiers are cumulative and map 24 tools as 12 read, 9 write and 3 admin', () => {
-    const tools = Object.values(MCP_TOOL_PERMISSIONS);
-    expect(SPACE_PERMISSIONS.map(tier => tools.filter(tool => tool === tier).length)).toEqual([0, 12, 9, 3]);
-    expect(SPACE_PERMISSIONS.map(scopesForSpacePermission)).toEqual([
-      [], read, write, [...write, 'review_decide', 'queue_admin', 'audit_read', 'admin'],
-    ]);
+  test('worker and companion grant independent scopes', () => {
+    expect(Object.values(MCP_TOOL_PERMISSIONS)).toHaveLength(24);
+    expect(scopesForSpacePermission('none')).toEqual([]);
+    expect(scopesForSpacePermission('read')).toEqual(read);
+    expect(scopesForSpacePermission('worker')).toEqual(worker);
+    expect(scopesForSpacePermission('companion')).toEqual(companion);
+    expect(scopesForSpacePermission('worker+companion')).toEqual(combined);
+    expect(scopesForSpacePermission('write')).toEqual(combined);
+    expect(scopesForSpacePermission('admin')).toEqual([...combined, 'review_decide', 'queue_admin', 'audit_read', 'admin']);
     expect(scopesForSpacePermission('owner' as SpacePermission)).toEqual([]);
     scopesForSpacePermission('read').push('admin');
     expect(scopesForSpacePermission('read')).toEqual(read);
   });
 
-  test('normalizing drops none and rejects unknown tiers, unsafe spaces and non-objects', () => {
+  test('normalizing drops none and rejects unknown roles, unsafe spaces and non-objects', () => {
     expect(isSpacePermission('toString')).toBe(false);
-    const map = normalizeSpacePermissions({ alpha: 'read', beta: 'none', 'gamma-1': 'admin' });
-    expect({ ...map }).toEqual({ alpha: 'read', 'gamma-1': 'admin' });
+    const map = normalizeSpacePermissions({ alpha: 'read', beta: 'none', 'gamma-1': 'admin', delta: 'write' });
+    expect({ ...map }).toEqual({ alpha: 'read', 'gamma-1': 'admin', delta: 'worker+companion' });
     expect(Object.getPrototypeOf(map)).toBeNull();
     for (const input of [
       null, undefined, 'read', ['read'], { alpha: 'owner' }, { alpha: undefined }, { '*': 'admin' }, { '': 'read' },
@@ -40,16 +45,19 @@ describe('space permissions', () => {
   test('derives allowed spaces and the union of scopes', () => {
     expect(allowedSpacesFromPermissions({ beta: 'write', alpha: 'read', gamma: 'none' })).toEqual(['alpha', 'beta']);
     expect(unionScopesFromPermissions({})).toEqual([]);
-    expect(unionScopesFromPermissions({ alpha: 'read', beta: 'write' })).toEqual(write);
+    expect(unionScopesFromPermissions({ alpha: 'worker', beta: 'companion' })).toEqual(combined);
   });
 
   test('a map is authoritative: unlisted and inherited names are none whatever the flat grants say', () => {
     const mixed: PrincipalContext = {
-      ...owner, spacePermissions: { alpha: 'read', beta: 'admin', odd: 'root' as SpacePermission },
+      ...owner, spacePermissions: { alpha: 'worker', beta: 'companion', odd: 'root' as SpacePermission },
     };
     expect(['alpha', 'beta', 'gamma', 'odd', 'toString', '__proto__'].map(id => effectiveSpacePermission(mixed, id)))
-      .toEqual(['read', 'admin', 'none', 'none', 'none', 'none']);
-    expect(principalForSpace(mixed, 'alpha')).toMatchObject({ allowedSpaces: ['alpha'], scopes: read });
+      .toEqual(['worker', 'companion', 'none', 'none', 'none', 'none']);
+    const scoped = principalForSpace(mixed, 'alpha');
+    expect(scoped).toMatchObject({ allowedSpaces: ['alpha'], scopes: worker });
+    expect(principalForSpace(mixed, 'beta')).toMatchObject({ allowedSpaces: ['beta'], scopes: companion });
+    expect(principalForSpace(scoped, 'beta')).toMatchObject({ allowedSpaces: [], scopes: [] });
     expect(principalForSpace(mixed, 'gamma')).toMatchObject({ allowedSpaces: [], scopes: [] });
     expect(principalForSpace(owner, 'gamma')).toBe(owner);
     expect([canManageConnections(owner), canManageConnections(mixed)]).toEqual([true, false]);
@@ -57,7 +65,7 @@ describe('space permissions', () => {
 
   test('principals without a map keep their flat grants', () => {
     const legacy = { ...owner, allowedSpaces: ['alpha'], scopes: scopesForSpacePermission('write') };
-    expect([effectiveSpacePermission(legacy, 'alpha'), effectiveSpacePermission(legacy, 'beta')]).toEqual(['write', 'none']);
+    expect([effectiveSpacePermission(legacy, 'alpha'), effectiveSpacePermission(legacy, 'beta')]).toEqual(['worker+companion', 'none']);
   });
 
   test('names are trimmed, single-line and bounded', () => {
@@ -93,6 +101,17 @@ describe('lasting agents', () => {
     expect({ ...changed.permissionSources }).toEqual({ beta: 'owner' });
   });
 
+  test('an owner can retain or downgrade legacy admin in the same space', () => {
+    const legacy = { ...create(), spacePermissions: { alpha: 'admin' as const } };
+    const change = (record: McpConnectionRecord, spacePermissions: Record<string, SpacePermission>) =>
+      updatedConnection(record, { connectionId: record.connectionId, spacePermissions }, at);
+    expect(change(legacy, { alpha: 'admin', beta: 'worker' }).spacePermissions).toEqual({ alpha: 'admin', beta: 'worker' });
+    const downgraded = change(legacy, { alpha: 'companion' });
+    expect(downgraded.spacePermissions).toEqual({ alpha: 'companion' });
+    expect(() => change(downgraded, { alpha: 'admin' })).toThrow(/only be retained/);
+    expect(() => change(legacy, { beta: 'admin' })).toThrow(/only be retained/);
+  });
+
   test('older records read as the first sign-in with owner grants, and damaged ones are refused', () => {
     const { sessionGeneration: _, permissionSources: __, ...legacy } = create();
     expect(normalizeConnectionRecord(legacy)).toEqual({ ...legacy, sessionGeneration: 1, permissionSources: { alpha: 'owner' } });
@@ -119,7 +138,7 @@ describe('in-memory connections', () => {
     const id = created.connectionId;
     expect(await store.listConnections(owner)).toEqual([created]);
     created.spacePermissions.alpha = 'admin';
-    expect((await store.getConnection(owner, id))!.spacePermissions).toEqual({ alpha: 'write' });
+    expect((await store.getConnection(owner, id))!.spacePermissions).toEqual({ alpha: 'worker+companion' });
     await store.updateConnectionGrants(owner, { connectionId: id, spacePermissions: { alpha: 'none' }, name: 'Helper', why: 'Close' });
     expect(await store.getConnection(owner, id)).toMatchObject({ name: 'Helper', spacePermissions: {} });
     expect(await store.revokeConnection(owner, id, 'Done')).toMatchObject({ status: 'revoked', revokedAt: expect.any(String) });
@@ -129,7 +148,7 @@ describe('in-memory connections', () => {
       ['connection.revoke', '_global', 'Done'],
     ]);
     const saved = await Promise.all(audit.mock.results.map(result => result.value));
-    expect(saved[0]).toMatchObject({ serverSeen: { targetConnectionId: id, connectionId: 'viewer', spacePermissions: { alpha: 'write' } } });
+    expect(saved[0]).toMatchObject({ serverSeen: { targetConnectionId: id, connectionId: 'viewer', spacePermissions: { alpha: 'worker+companion' } } });
   });
 
   test('refuses grants for spaces that do not exist and invalid reasons without changing anything', async () => {

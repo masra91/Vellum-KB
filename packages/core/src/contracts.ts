@@ -32,12 +32,26 @@ export type ConnectionScope =
   | 'queue_work'
   | 'queue_admin'
   | 'audit_read'
+  | 'review_answer'
   | 'review_decide'
   | 'admin';
 
-/** What one connection may do in one space, in increasing order. */
-export const SPACE_PERMISSIONS = ['none', 'read', 'write', 'admin'] as const;
+/** Selectable per-space role sets. Worker and companion grant independent capabilities. */
+export const SPACE_PERMISSION_CHOICES = ['none', 'read', 'worker', 'companion', 'worker+companion'] as const;
+export type SpacePermissionSet = (typeof SPACE_PERMISSION_CHOICES)[number] | 'admin';
+
+/** Accepted values in stored records and requests. Legacy write is normalized on read and write. */
+export const SPACE_PERMISSIONS = [...SPACE_PERMISSION_CHOICES, 'admin', 'write'] as const;
 export type SpacePermission = (typeof SPACE_PERMISSIONS)[number];
+
+export const SPACE_PERMISSION_LABELS: Readonly<Record<SpacePermissionSet, string>> = {
+  none: 'No access',
+  read: 'Read only',
+  worker: 'Worker',
+  companion: 'Companion',
+  'worker+companion': 'Worker + Companion',
+  admin: 'Admin (legacy)',
+};
 
 export interface PrincipalContext {
   tenantId: TenantId;
@@ -60,7 +74,7 @@ export interface PrincipalContext {
   allowedSpaces: string[];
   scopes: ConnectionScope[];
   /**
-   * Per-space tiers of a managed connection. When present they are authoritative: an unlisted
+   * Per-space role sets of a managed connection. When present they are authoritative: an unlisted
    * space is `none`, and `scopes` is only the union across spaces, never authority in one space.
    */
   spacePermissions?: Record<SpaceId, SpacePermission>;
@@ -203,13 +217,49 @@ export interface ExtractedPageAnchor {
   section?: string;
 }
 
+/** Where a page starts and ends in the text of its version. */
+export interface SourcePageAnchor {
+  page: number;
+  startOffset: number;
+  endOffset: number;
+  section?: string;
+}
+
+/** One extraction of a file's text. Neither the entry nor its text changes once saved. */
+export interface SourceTextVersion {
+  version: number;
+  /** Blob path of this version's text (`text.txt` for version 1, then `text-v2.txt` and so on). */
+  blobRef?: string;
+  /** SHA-256 of the text itself, not of the original file. */
+  sha256: string;
+  method: ExtractionMethod;
+  /** The time and author are absent for a transcription saved before versions were recorded. */
+  extractedAt?: string;
+  extractedByPrincipalId?: PrincipalId;
+  extractedByConnectionId?: string;
+  /** The job that supplied the text. Absent when it was extracted on upload. */
+  workItemId?: string;
+  /** Absent when unknown, or when a long history leaves no room for them. */
+  pages?: SourcePageAnchor[];
+  pageCount?: number;
+  confidence?: number;
+}
+
 export interface SourceTiming {
   effectiveAt?: string;
   supersedesSourceId?: string;
   supersededBySourceId?: string;
 }
 
-export interface SourceRecord extends SourceTiming {
+/** Where and when a web source was captured. Absent on sources that predate these fields. */
+export interface WebSourceMetadata {
+  /** http(s) address of the captured page. */
+  url?: string;
+  /** ISO-8601 time the content was captured. */
+  capturedAt?: string;
+}
+
+export interface SourceRecord extends SourceTiming, WebSourceMetadata {
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -232,8 +282,12 @@ export interface SourceRecord extends SourceTiming {
   originalFilename?: string;
   /** Blob path to the immutable uploaded binary original (`sources/<id>/original`). */
   originalBlobRef?: string;
-  /** Blob path to the derived searchable text (`sources/<id>/text.txt` or legacy `raw.txt`). */
+  /** Blob path to the current searchable text (`sources/<id>/text.txt`, `text-v2.txt` or legacy `raw.txt`). */
   textBlobRef?: string;
+  /** Number of the current text version. A ready file without one has only version 1. */
+  extractionVersion?: number;
+  /** Every text version, oldest first. Absent on files saved before versions were recorded, and in summaries. */
+  textVersions?: SourceTextVersion[];
   /** Current text-extraction lifecycle state for binary/file sources. */
   extractionStatus?: ExtractionStatus;
   /** How the derived text was obtained. */
@@ -274,6 +328,8 @@ export interface ClaimQuote {
   quote: string;
   startOffset?: number;
   endOffset?: number;
+  /** The file text version that holds this quote. Recorded on commit when omitted. */
+  textVersion?: number;
 }
 
 export interface ClaimRecord {
@@ -368,6 +424,8 @@ export interface CitationRef {
   quote: string;
   claimId?: string;
   entityId?: string;
+  /** Check only this text version. Defaults to the version the claim cites, then the current text, then version 1. */
+  textVersion?: number;
 }
 
 export interface CitationCheckResult {
@@ -478,6 +536,48 @@ export interface ClaimWorkInput {
   why?: string;
 }
 
+/** An existing entity, handed to a worker so it can reuse the ID instead of creating a duplicate. */
+export interface WorkerEntity {
+  id: string;
+  name: string;
+  kind: string;
+  aliases: string[];
+  summary: string;
+  /** IDs of the sources the stored entity came from. A commit adds to the stored list. */
+  derivedFrom: string[];
+  /** Set when the summary, alias list or source list was shortened to fit. Do not write a shortened value back. */
+  shortened?: true;
+}
+
+export interface WorkerClaim {
+  id: string;
+  statement: string;
+  status: ClaimStatus;
+  confidence: number;
+  reviewState: ClaimRecord['reviewState'];
+  /** `fencedQuote` holds the verbatim quote inside untrusted-source delimiters. */
+  quotes: Array<{ sourceId: string; fencedQuote: string }>;
+}
+
+export interface WorkerInputEntity extends WorkerEntity {
+  claims: WorkerClaim[];
+}
+
+/** A review the owner has decided, relevant to the claimed job. */
+export interface AnsweredQuestion {
+  reviewId: string;
+  kind: ReviewRecord['kind'];
+  question: string;
+  detail: string;
+  chosenOptionId: string;
+  chosenOptionLabel: string;
+  resolutionNote?: string;
+  resolvedAt: string;
+  resolvedBy: PrincipalId;
+  /** Set when the question, detail, chosen option label or note was shortened to fit. */
+  shortened?: true;
+}
+
 export interface ClaimWorkResult {
   workItem: WorkItem;
   instructions: string;
@@ -486,6 +586,15 @@ export interface ClaimWorkResult {
     title: string;
     fencedContent: string;
   }>;
+  /** Entities named in `workItem.inputRefs`, with their active claims. */
+  entities: WorkerInputEntity[];
+  /** Other existing entities whose name or alias appears in the source text. */
+  matchedEntities: WorkerEntity[];
+  answeredQuestions: AnsweredQuestion[];
+  /** True when anything above was left out or shortened to stay within the size limit. */
+  contextTruncated: boolean;
+  /** Number of relevant records left out entirely. */
+  omitted: { entities: number; claims: number; reviews: number };
 }
 
 export interface HeartbeatWorkInput {
@@ -687,6 +796,8 @@ export interface PassageOptions {
   query?: string;
   startOffset?: number;
   maxChars?: number;
+  /** Read this text version instead of the current one. */
+  textVersion?: number;
 }
 
 export interface SearchOptions {
@@ -702,7 +813,7 @@ export interface SearchOptions {
   why?: string;
 }
 
-export interface SearchHitItem {
+export interface SearchHitItem extends WebSourceMetadata {
   kind: 'entity' | 'claim' | 'source';
   id: string;
   title: string;
@@ -745,7 +856,7 @@ export interface EvidenceBundle extends EvidenceStrength {
   claims: Array<{
     claim: ClaimRecord;
     subjectName: string;
-    quotes: Array<{
+    quotes: Array<WebSourceMetadata & {
       sourceId: string;
       sourceTitle: string;
       quote: string;
@@ -876,7 +987,7 @@ export interface ViewerOverviewResponse {
 // 6. SpaceStore Abstraction (implemented by InMemorySpaceStore & AzureSpaceStore)
 // ---------------------------------------------------------------------------
 
-export interface AddSourceInput extends SourceTiming {
+export interface AddSourceInput extends SourceTiming, WebSourceMetadata {
   spaceId: SpaceId;
   title: string;
   content: string;
@@ -895,7 +1006,7 @@ export interface AddSourceResult {
   auditEntryId: string;
 }
 
-export interface AddFileSourceInput {
+export interface AddFileSourceInput extends WebSourceMetadata {
   spaceId: SpaceId;
   filename: string;
   mimeType: string;
@@ -978,7 +1089,7 @@ export interface SpaceStore {
     sourceId: string,
     queryOrOffset: PassageOptions,
     why: string,
-  ): Promise<{ sourceId: string; title: string; passage: string; matched: boolean } | null>;
+  ): Promise<WebSourceMetadata & { sourceId: string; title: string; passage: string; matched: boolean } | null>;
 
   // Entities, Claims, Links, Search & Citations
   search(principal: PrincipalContext, spaceId: SpaceId, query: string, opts?: SearchOptions): Promise<SearchResponse>;

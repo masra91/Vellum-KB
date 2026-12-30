@@ -41,24 +41,27 @@ import type {
 import { newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError } from './spaceCreation.js';
 import {
   ConnectionError, connectionAudit, connectionReason, GLOBAL_AUDIT_SPACE, isGlobalAudit, newConnectionRecord,
-  ownsConnection, principalForSpace, requireConnectionManager, updatedConnection,
+  ownsConnection, principalForSpace, requireConnectionManager, spaceMemberAllowsScope, updatedConnection,
 } from './connections.js';
 import { currentAuditOutcome, withoutLegacyLabels } from './legacyRecords.js';
 import { buildSafeContentDisposition, prepareFileUpload } from './fileSources.js';
 import { type AuditInput, auditFacts, canAccessSpace, now, Operation, Partition } from './partition.js';
 import { sanitizeAuditEntry, sanitizeWorkItem } from './workErrors.js';
 import * as queue from './queue.js';
-import { resolveOpenReview, type ReviewHandlers } from './reviewResolve.js';
+import { ReviewDecisionAccessError, resolveOpenReview, type ReviewHandlers } from './reviewResolve.js';
 import { resolveSourceApproval } from './reviewSourceApproval.js';
 import { resolveDirective } from './reviewDirective.js';
 import { resolveContradiction } from './reviewContradiction.js';
 import { resolveEntityMerge } from './reviewEntityMerge.js';
 import { newUlid } from './ulid.js';
 import { changesPage, cursorScope, sourceSummary } from './pagination.js';
-import { entityCandidates, evidenceContext, sourcePassage, sourceTiming } from './recall.js';
+import { entityCandidates, evidenceContext, sourcePassage, sourceTiming, sourceWebFields } from './recall.js';
+import { checkedWebMetadata } from './webSource.js';
 import { searchKnowledge, searchMetadata } from './search.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
-import { citationResult, entityConnections, graphView, hasScope, proposedDirective } from './storeRecords.js';
+import {
+  citationResult, entityConnections, graphView, hasScope, proposedDirective, withoutTextHistory,
+} from './storeRecords.js';
 import { assertText } from './validators.js';
 
 const partitionKey = (tenantId: string, spaceId: string) => JSON.stringify([tenantId, spaceId]);
@@ -68,7 +71,6 @@ const scopes: Partial<Record<AuditAction, ConnectionScope>> = {
   'kb.source.upload_file': 'add_source',
   'kb.source.download_file': 'read_sources',
   'kb.directive.add': 'suggest',
-  'review.resolve': 'review_decide',
   'queue.enqueue': 'queue_work',
   'queue.claim': 'queue_work',
   'queue.heartbeat': 'queue_work',
@@ -397,7 +399,8 @@ export class InMemorySpaceStore implements SpaceStore {
       !canAccessSpace(p, current.space) ||
       !hasScope(p, scope) ||
       (write && role === 'reader') ||
-      (['review_decide', 'queue_admin'].includes(scope) && role !== 'owner')
+      (scope === 'queue_admin' && role !== 'owner') ||
+      ((scope === 'review_answer' || scope === 'review_decide') && !spaceMemberAllowsScope(role, scope))
     ) {
       const denial: AuditInput = {
         tenantId: p.tenantId,
@@ -434,7 +437,7 @@ export class InMemorySpaceStore implements SpaceStore {
       return write ? current.transaction(execute) : execute();
     } catch (error) {
       new Operation(current, p).event(
-        action,
+        error instanceof ReviewDecisionAccessError ? 'auth.denied' : action,
         why?.trim() || 'Missing required reason',
         subjects,
         { error: error instanceof Error ? error.message : 'Operation failed' },
@@ -463,6 +466,7 @@ export class InMemorySpaceStore implements SpaceStore {
           const source: SourceRecord = {
             ...d.key,
             ...sourceTiming(i, ref => d.sources.get(ref)?.source),
+            ...checkedWebMetadata(p, i.kind ?? 'note', i),
             id,
             title: i.title,
             kind: i.kind ?? 'note',
@@ -563,7 +567,8 @@ export class InMemorySpaceStore implements SpaceStore {
   async listSources(p: PrincipalContext, spaceId: string) {
     return this.run(p, spaceId, 'kb.source.read_passage', 'List source records', op => {
       const sources = Array.from(op.data.sources.values(), row => row.source);
-      return { sources: hasScope(op.principal, 'read_sources') ? sources : sources.map(source => sourceSummary(source)) };
+      return { sources: hasScope(op.principal, 'read_sources')
+        ? sources : sources.map(source => sourceSummary(withoutTextHistory(source))) };
     }, { scope: 'read' });
   }
 
@@ -576,9 +581,11 @@ export class InMemorySpaceStore implements SpaceStore {
     return this.run(p, spaceId, 'kb.source.read_passage', why, op => {
       const row = op.data.sources.get(sourceId);
       if (!row) return null;
-      const { start, length, ...passage } = sourcePassage(row.rawContent, sourceId, query);
-      op.seen = { start, length };
-      return { sourceId, title: row.source.title, ...passage };
+      const text = op.data.citedText(row.source, { ...query, sourceId });
+      if (text === undefined) return null;
+      const { start, length, ...passage } = sourcePassage(text, sourceId, query);
+      op.seen = { start, length, ...(query.textVersion !== undefined && { textVersion: query.textVersion }) };
+      return { sourceId, title: row.source.title, ...sourceWebFields(row.source), ...passage };
     }, { subjects: { sourceId } });
   }
 
@@ -630,11 +637,12 @@ export class InMemorySpaceStore implements SpaceStore {
         const quotes = claim.quotes.map(citation => {
           const { sourceId, quote } = citation;
           op.requireRecord(sourceId);
-          const { source, rawContent } = d.sources.get(sourceId)!;
+          const { source } = d.sources.get(sourceId)!;
+          // Claims without a version were saved when their source had only one.
           const fencedContext = canReadSources
-            ? evidenceContext(rawContent, sourceId, quote, citation.startOffset, citation.endOffset)
+            ? evidenceContext(d.textAt(sourceId, citation.textVersion ?? 1) ?? '', sourceId, quote, citation.startOffset, citation.endOffset)
             : fenceUntrustedSource(quote, sourceId);
-          return { sourceId, sourceTitle: source.title, quote, fencedContext };
+          return { sourceId, sourceTitle: source.title, ...sourceWebFields(source), quote, fencedContext };
         });
         return {
           claim,
@@ -717,7 +725,7 @@ export class InMemorySpaceStore implements SpaceStore {
       const d = op.data;
       const kinds = new Set(opts.kinds ?? ['source', 'entity', 'claim', 'audit']);
       return changesPage(cursorScope(op.principal, spaceId, d.space.headSequence), since, opts, {
-        sources: kinds.has('source') ? Array.from(d.sources.values(), s => s.source) : [],
+        sources: kinds.has('source') ? Array.from(d.sources.values(), s => withoutTextHistory(s.source)) : [],
         entities: kinds.has('entity') ? [...d.entities.values()] : [],
         claims: kinds.has('claim') ? [...d.claims.values()] : [],
         auditEntries: hasScope(op.principal, 'audit_read') && kinds.has('audit') ? d.audit : [],
@@ -732,7 +740,9 @@ export class InMemorySpaceStore implements SpaceStore {
         const { sourceId, claimId, entityId } = citation;
         const row = op.data.sources.get(sourceId);
         return citationResult(citation, !!row,
-          row?.source.status === 'accepted' ? row.rawContent : undefined,
+          row?.source.status === 'accepted'
+            ? op.data.citedText(row.source, citation, claimId === undefined ? undefined : op.data.claims.get(claimId))
+            : undefined,
           claimId === undefined ? undefined : op.data.claims.has(claimId),
           entityId === undefined ? undefined : op.data.entities.has(entityId));
       });
@@ -786,13 +796,14 @@ export class InMemorySpaceStore implements SpaceStore {
   }
 
   async resolveReview(p: PrincipalContext, i: ResolveReviewInput) {
+    const scope = hasScope(principalForSpace(p, i.spaceId), 'review_answer') ? 'review_answer' : 'review_decide';
     return this.run(
       p,
       i.spaceId,
       'review.resolve',
       i.why,
-      (op) => resolveOpenReview(op, p, i, reviewHandlers),
-      { write: true, subjects: { reviewId: i.reviewId } },
+      (op) => resolveOpenReview(op, op.principal, i, reviewHandlers),
+      { write: true, scope, subjects: { reviewId: i.reviewId } },
     );
   }
 

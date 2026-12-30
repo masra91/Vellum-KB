@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { AddFileSourceResult, SourceKind } from '@vellum/core';
+import { safeWebUrl } from '../../../core/src/webSource.js';
 import { errorMessage } from '../lib/errors';
 import { vellumClient } from '../api/client';
 import { formatBytes } from '../lib/format';
@@ -31,7 +32,7 @@ function savedMessage({ source, workItemId, workItemType }: AddFileSourceResult)
     : `Saved immutable source “${title}”.`;
 }
 
-const emptyDraft = { title: '', why: '', autoEnqueue: true };
+const emptyDraft = { title: '', why: '', url: '', capturedAt: '', autoEnqueue: true };
 
 export const AddSourceModal = React.memo(function AddSourceModal({
   open,
@@ -47,7 +48,7 @@ export const AddSourceModal = React.memo(function AddSourceModal({
   const draft = upload ? fileDraft : noteDraft;
   const updateDraft = (change: Partial<typeof draft>) =>
     (upload ? setFileDraft : setNoteDraft)((prev) => ({ ...prev, ...change }));
-  const { title, why, autoEnqueue } = draft;
+  const { title, why, url, capturedAt, autoEnqueue } = draft;
   const [kind, setKind] = useState<SourceKind>('note');
   const [origin, setOrigin] = useState('');
   const [content, setContent] = useState('');
@@ -95,16 +96,28 @@ export const AddSourceModal = React.memo(function AddSourceModal({
       setError(upload ? 'Select a file and enter an audit rationale.' : 'Enter a title, raw content and audit rationale.');
       return;
     }
+    if (url.trim() && !safeWebUrl(url)) {
+      setError('Enter a web address that starts with http:// or https://, without spaces or credentials.');
+      return;
+    }
+    // The picker reports local wall-clock time. Store it as an unambiguous ISO instant.
+    const captured = capturedAt ? new Date(capturedAt) : undefined;
+    if (captured && Number.isNaN(captured.getTime())) {
+      setError('Enter a valid capture date and time.');
+      return;
+    }
+    const web = { url: url.trim() || undefined, capturedAt: captured?.toISOString() };
     setSubmitting(true);
     setError(null);
     try {
       const result = upload && file
-        ? await vellumClient.uploadFileSource({ spaceId, file, title, why: why.trim(), autoEnqueue })
+        ? await vellumClient.uploadFileSource({ spaceId, file, title, why: why.trim(), autoEnqueue, ...web })
         : await vellumClient.addSource({
             spaceId,
             title: title.trim(),
             kind,
             origin: origin.trim() || undefined,
+            ...web,
             content: content.trim(),
             why: why.trim(),
             autoEnqueueExtract: autoEnqueue,
@@ -261,6 +274,19 @@ export const AddSourceModal = React.memo(function AddSourceModal({
                   </div>
                 </>
               )}
+
+              <div className="source-fields">
+                <div className="field">
+                  <label htmlFor="src-url" className="field__label">URL (optional)</label>
+                  <input id="src-url" className="input" inputMode="url" autoComplete="off" value={url}
+                    onChange={(e) => updateDraft({ url: e.target.value })} placeholder="https://…" />
+                </div>
+                <div className="field">
+                  <label htmlFor="src-captured" className="field__label">Captured at (optional)</label>
+                  <input id="src-captured" className="input" type="datetime-local" value={capturedAt}
+                    onChange={(e) => updateDraft({ capturedAt: e.target.value })} />
+                </div>
+              </div>
 
               <div className="field">
                 <label htmlFor="src-why" className="field__label">Audit rationale (mandatory “Why”)</label>

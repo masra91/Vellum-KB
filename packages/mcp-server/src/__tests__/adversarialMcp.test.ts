@@ -34,7 +34,7 @@ const calls = {
   kb_add_file_source: [['add_source'], { filename: 'x.txt', mimeType: 'text/plain', contentBase64: 'eA==', why }],
   kb_add_directive: [['suggest'], directive],
   kb_list_reviews: [read, {}],
-  kb_resolve_review: [['review_decide'], decision],
+  kb_resolve_review: [['review_answer', 'review_decide'], decision],
   queue_enqueue: [['queue_work', 'queue_admin'], task],
   queue_claim: [['queue_work'], {}],
   queue_heartbeat: [['queue_work'], lease],
