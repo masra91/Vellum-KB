@@ -1,11 +1,12 @@
 FROM node:24-slim AS build
 WORKDIR /srv
-COPY package.json tsconfig.base.json ./
+COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages/core/package.json packages/core/
 COPY packages/azure-store/package.json packages/azure-store/
+COPY packages/eval/package.json packages/eval/
 COPY packages/mcp-server/package.json packages/mcp-server/
 COPY packages/web/package.json packages/web/
-RUN npm install --no-audit --no-fund
+RUN npm ci --no-audit --no-fund
 COPY packages/ ./packages/
 RUN npm run build && npm prune --omit=dev --no-audit --no-fund
 
