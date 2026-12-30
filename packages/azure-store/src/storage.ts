@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { TableTransaction, type TableClient } from '@azure/data-tables';
 import {
-  currentAuditOutcome, hasScope, newUlid, payloadSha256 as hashInput, sanitizeWorkItem, sourceSummary,
+  currentAuditOutcome, newUlid, payloadSha256 as hashInput, sanitizeWorkItem, sourceSummary,
   withoutLegacyLabels,
 } from '@vellum/core';
 import type { ContainerClient } from '@azure/storage-blob';
@@ -19,6 +19,9 @@ import type {
   SpaceRecord,
   WorkItem,
 } from '@vellum/core/contracts';
+import { authorize, members } from './access.js';
+
+export { members };
 
 export type Storage = {
   table: TableClient;
@@ -144,15 +147,6 @@ export async function findRow<T extends object = Stored>(table: TableClient, pk:
     if (status(e) !== 404) throw e;
   }
 }
-export function members(p: PrincipalContext, space: SpaceRecord) {
-  if (
-    space.tenantId !== p.tenantId ||
-    !(p.allowedSpaces.includes(space.spaceId) || p.allowedSpaces.includes('*'))
-  )
-    return;
-  const member = space.members.find((m) => m.principalId === p.principalId);
-  if (member && (!p.allowedSpaces.includes('*') || member.role === 'owner')) return member;
-}
 export function publicSpace(h: Records['head']): SpaceRecord {
   const { auditSequence, indexHash, ...space } = h;
   return space;
@@ -200,23 +194,7 @@ export class Tx {
     return true;
   }
   authorize(p: PrincipalContext, scope: ConnectionScope) {
-    const m = members(p, this.head);
-    check(
-      m &&
-        (hasScope(p, scope) ||
-          (scope === 'queue_read' && p.scopes.includes('queue_work'))),
-      'Access denied',
-    );
-    const grants = {
-      reader: ['read', 'read_sources', 'queue_read'],
-      editor: ['read', 'read_sources', 'queue_read', 'suggest', 'add_source'],
-      worker: ['read', 'read_sources', 'queue_read', 'queue_work'],
-      owner: null,
-    };
-    check(
-      Object.hasOwn(grants, m.role) && (m.role === 'owner' || grants[m.role]?.includes(scope)),
-      'Access denied',
-    );
+    authorize(this.head, p, scope);
   }
   async load(...kinds: Kind[]) {
     return this.loadSince(undefined, ...kinds);

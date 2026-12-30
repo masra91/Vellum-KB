@@ -1,0 +1,133 @@
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
+import { ChangeKindSchema, SearchKindSchema, nonBlank, passageQuerySchema, whySchema } from './validation.js';
+import { connectionOverview, listChanges } from './responses.js';
+import { reachableSpaces } from './authTypes.js';
+import {
+  READ, cursor, defineTool, nonEmpty, optionalCount, optionalWhy, pageLimit, sinceTimestamp, sourceSubject, strict,
+  toolFailure, toolResult, untilTimestamp, type ToolContext,
+} from './toolShared.js';
+
+// Takes no space, so it has no space access check. It reports only spaces the store lists for this connection.
+export function registerStartTool(server: McpServer, { store, principal }: ToolContext) {
+  server.registerTool('kb_start', {
+    title: 'Start Here',
+    description: 'Call this first. Returns your identity, the spaces this connection can reach with your permission in each, and their open work and review counts.',
+    inputSchema: strict({}),
+    annotations: READ,
+  }, async () => {
+    try {
+      return toolResult(await connectionOverview(store, principal, await reachableSpaces(store, principal)));
+    } catch (err) {
+      return toolFailure(err);
+    }
+  });
+}
+
+export const recallTools = [
+  // Query and recall
+  defineTool('kb_search', ['read'], READ, {
+    title: 'Search Knowledge Base',
+    description: 'Search visible knowledge. Check abstentionRecommended and missingQueryTerms before answering. Use nextCursor with the same filters.',
+    fields: {
+      query: nonBlank('Enter the words or question to look up.'),
+      kinds: z.array(SearchKindSchema).optional().describe('Filter results to these record types.'),
+      currentOnly: z.boolean().optional().describe('Set this to true to limit results to current knowledge.'),
+      since: sinceTimestamp().optional(),
+      until: untilTimestamp().optional(),
+      sortBy: z.enum(['relevance', 'recency']).optional().describe('Choose whether to rank results by relevance or recency.'),
+      cursor: cursor(),
+      limit: pageLimit(),
+      why: optionalWhy(),
+    },
+    run: ({ spaceId, query, ...options }, { store, principal }) => store.search(principal, spaceId, query, options),
+  }),
+
+  defineTool('kb_evidence', ['read'], READ, {
+    title: 'Retrieve Evidence Bundle',
+    description: 'Return claims with verbatim fenced source quotes supporting a query.',
+    fields: {
+      query: nonBlank('Enter the words or question to look up.'),
+      limit: z.number().int().min(1).max(100).optional().describe('Set the maximum number of claims to include, from 1 to 100.'),
+      why: optionalWhy(),
+    },
+    run: ({ spaceId, query, limit, why }, { store, principal }) => store.evidence(principal, spaceId, query, { limit, why }),
+  }),
+
+  defineTool('kb_get_entity', ['read'], READ, {
+    title: 'Get Entity Details',
+    description: 'Fetch an entity by ID, name or alias. When ambiguous, inspect candidates and retry by ID.',
+    fields: {
+      entityIdOrName: nonBlank('Look up the entity by its ID, name, or alias.'),
+      why: optionalWhy(),
+    },
+    run: async (args, { store, principal }) => {
+      const found = await store.getEntity(principal, args.spaceId, args.entityIdOrName, args.why);
+      return found ?? { found: false, entity: null, claims: [], links: [] };
+    },
+    subjects: (args) => ({ entityId: args.entityIdOrName }),
+  }),
+
+  defineTool('kb_get_connections', ['read'], READ, {
+    title: 'Get Entity Connections',
+    description: 'List incoming and outgoing graph links for an entity.',
+    fields: {
+      entityId: nonBlank('Use the ID of the entity whose links you want.'),
+      why: optionalWhy(),
+    },
+    run: (args, { store, principal }) => store.getConnections(principal, args.spaceId, args.entityId, args.why),
+    subjects: (args) => ({ entityId: args.entityId }),
+  }),
+
+  defineTool('kb_get_source_passage', ['read_sources'], READ, {
+    title: 'Get Fenced Source Passage',
+    description: 'Read a fenced passage with read_sources. A quote takes precedence over a query-centered window.',
+    fields: {
+      sourceId: nonBlank('Use the ID of the immutable source.'),
+      quote: z.string().optional().describe('Provide a verbatim quote to find in the source.'),
+      query: passageQuerySchema,
+      startOffset: optionalCount('Start the passage at this zero-based character offset.'),
+      maxChars: z.number().int().min(1).max(20_000).optional().describe('Set the maximum passage length in characters, from 1 to 20,000.'),
+      why: whySchema(),
+    },
+    run: async ({ spaceId, sourceId, quote, query, startOffset, maxChars, why }, { store, principal }) => {
+      const passage = await store.getSourcePassage(principal, spaceId, sourceId,
+        { quote, query, startOffset, maxChars }, why);
+      return passage ?? { found: false, sourceId, passage: null };
+    },
+    subjects: sourceSubject,
+  }),
+
+  defineTool('kb_list_changes', ['read'], READ, {
+    title: 'List Recent Space Changes',
+    description: 'Page through visible knowledge changes then audits since an ISO-8601 timestamp. Default 50 items. Continue using nextCursor.',
+    fields: {
+      since: sinceTimestamp(),
+      kinds: z.array(ChangeKindSchema).optional().describe('Filter the change log to these record types.'),
+      limit: pageLimit(),
+      cursor: cursor(),
+      why: optionalWhy(),
+    },
+    run: ({ spaceId, since, ...options }, { store, principal }) => listChanges(store, principal, spaceId, since, options),
+  }),
+
+  defineTool('kb_check_citations', ['read'], READ, {
+    title: 'Verify Citations Against Immutable Sources',
+    description: 'Deterministically verify that quotes exist verbatim in their cited sources.',
+    fields: {
+      citations: z.array(strict({
+        sourceId: nonBlank('Use the ID of the immutable source.'), quote: nonEmpty('Copy the exact text you expect to find in the cited source.'),
+        claimId: nonBlank('Give the ID of the claim associated with the citation.').optional(), entityId: nonBlank('Give the ID of the entity associated with the citation.').optional(),
+      })).min(1).max(100).describe('Provide up to 100 citations to check against their sources.'),
+      why: optionalWhy(),
+    },
+    run: async (args, { store, principal }) => {
+      const results = await store.checkCitations(principal, args.spaceId, args.citations, args.why);
+      return {
+        spaceId: args.spaceId,
+        allValid: results.every((r) => r.valid),
+        results,
+      };
+    },
+  }),
+];
