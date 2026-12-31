@@ -3,8 +3,7 @@ import { pipeline } from 'node:stream/promises';
 import {
   buildSafeContentDisposition, downloadMimeType, connectionGeneration, effectiveSpacePermission,
   isConnectionActive, principalForSpace, requireWebMetadata, scopesForSpacePermission, webSourceMetadata,
-  type ArtifactGrant, type FileSourceMetadata, type PrincipalContext, type
-  SpaceStore,
+  type ArtifactGrant, type FileSourceMetadata, type PrincipalContext, type SpaceStore,
 } from '@vellum/core';
 import { isSpaceAllowed } from './authTypes.js';
 import { canReadFile, filePrincipal, type FileTarget, type UploadSource } from './fileTokens.js';
@@ -23,6 +22,7 @@ async function fileTokenStillGranted(store: SpaceStore, principal: PrincipalCont
     scopesForSpacePermission(effectiveSpacePermission({ ...principal, spacePermissions: connection.spacePermissions }, spaceId))
       .includes(principal.scopes[0]!);
 }
+
 // An upload grant is only issued to an agent. Its declared provenance cannot be changed by the POST,
 // and the article/clip rule holds even where the store cannot tell the agent from the local owner.
 function grantedUpload(input: FileSourceMetadata, granted: UploadSource = {}): FileSourceMetadata {

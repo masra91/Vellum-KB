@@ -8,8 +8,7 @@ import type { PrincipalContext } from '@vellum/core';
 import { afterAll, beforeAll, expect } from 'vitest';
 import {
   ALL_CONNECTION_SCOPES, createStaticBearerAuthResolver, startVellumServer, type AuthResolver,
-  type
-  StartedVellumServer, type VellumMcpToolName,
+  type StartedVellumServer, type VellumMcpToolName,
 } from '../index.js';
 import { Partition } from '../../../core/src/partition.js';
 import { StubSpaceStore } from './stubStore.js';

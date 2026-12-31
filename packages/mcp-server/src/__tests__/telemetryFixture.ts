@@ -4,8 +4,7 @@ import { InMemorySpanExporter } from '@opentelemetry/sdk-trace';
 import { expect, onTestFinished } from 'vitest';
 import {
   ALL_CONNECTION_SCOPES, createStaticBearerAuthResolver, createVellumTelemetry, startVellumServer,
-  type
-  VellumMcpToolName, type VellumServerOptions, type VellumTelemetry,
+  type VellumMcpToolName, type VellumServerOptions, type VellumTelemetry,
 } from '../index.js';
 
 // A placeholder shaped like a connection string. It is all zeros and identifies nothing.

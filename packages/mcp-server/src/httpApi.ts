@@ -1,8 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   canCreateSpace, MAX_SOURCE_APPROVALS, PAGE_MIN_BYTES, PAGE_MAX_BYTES, type ConnectionScope,
-  type
-  PrincipalContext,
+  type PrincipalContext,
 } from '@vellum/core';
 import { z } from 'zod';
 import {

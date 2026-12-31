@@ -1,8 +1,7 @@
 import { describe, expect } from 'vitest';
 import {
   ALLOWED_FILE_MIMES, MAX_FILE_UPLOAD_BYTES, type AddFileSourceResult, type AuditQueryResult,
-  type
-  ClaimWorkResult, type SearchResponse, type SourceRecord,
+  type ClaimWorkResult, type SearchResponse, type SourceRecord,
 } from '@vellum/core';
 import { base, proof, why } from './securityFixture.js';
 import { upload, path, it, hash, file, type UploadRef, type DownloadRef, seeded } from './fileTransferFixture.js';

@@ -10,6 +10,7 @@ import { FAKE_KEY } from './telemetryFixture.js';
 // loopback port and reports it. Telemetry, the exporters and the server itself are all real.
 const SERVER_PRELOAD = `
 import { registerHooks } from 'node:module';
+import { Server } from 'node:http';
 const backend = 'export const createAzureBackend = async () => '
   + '({ store: {}, authResolver: async () => null, origin: "http://127.0.0.1" });';
 registerHooks({

@@ -34,8 +34,10 @@ export interface HandlerOptions extends VellumServerOptions {
   // Undefined means use the listener. A malformed configured origin must never fall back.
   publicOrigin: string | null | undefined;
 }
+
 export const requestMethod = (req: IncomingMessage) => (req.method ?? 'GET').toUpperCase();
 const firstHeader = (value: string | string[] | undefined) => Array.isArray(value) ? value[0] : value;
+
 export class HttpError extends Error {
   constructor(
     readonly status: number, message: string, readonly headers?: Record<string, string>, readonly details?: string[],
@@ -237,6 +239,7 @@ export function requireBrowserProof(req: IncomingMessage, subject = 'requests') 
   if (req.headers.cookie && !req.headers.authorization && (!req.headers.origin || !req.headers['x-csrf-token']))
     throw new HttpError(403, 'Forbidden: cookie ' + subject + ' require Origin and CSRF token');
 }
+
 export function requireMethod(actual: string | undefined, expected: string, allow: string | null = expected) {
   if (actual !== expected) throw new HttpError(405, 'Method not allowed', allow ? { Allow: allow } : undefined);
 }

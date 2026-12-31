@@ -110,6 +110,7 @@ async function handleMcpRequest(
     await cleanup();
   }
 }
+
 function isWithinRealDir(realRoot: string, realTarget: string): boolean {
   return realTarget === realRoot || realTarget.startsWith(realRoot + path.sep);
 }
