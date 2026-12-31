@@ -277,7 +277,7 @@ export class Tx {
   async load(...kinds: Kind[]) {
     return this.loadSince(undefined, ...kinds);
   }
-  async loadPoint(kind: 'source' | 'claim' | 'entity' | 'entityMerge' | 'work', id: string) {
+  async loadPoint(kind: 'review' | 'source' | 'claim' | 'entity' | 'entityMerge' | 'work', id: string) {
     // Out-of-domain IDs cannot be stored. Match the old scan's missing result.
     if (!validSegment(id)) return;
     const row = await findRow(this.db.table, this.pk, key(kind, id));

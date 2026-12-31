@@ -905,6 +905,30 @@ async function managed(context: TestContext, storage = 'Azure') {
 }
 const mcpChallenge = 'Bearer resource_metadata="' + origin + '/.well-known/oauth-protected-resource/mcp", scope="vellum"';
 
+test('owner PATCH gates OAuth kb_add_source immediately per space for text and inline files', async context => {
+  const w = await managed(context);
+  const { access_token, connection } = await w.connect({ alpha: 'companion', beta: 'companion' }, 'Importer');
+  const add = (spaceId: string, file = false) => w.result<{ source: { status: string }; workItemId?: string }>(
+    access_token, 'kb_add_source', {
+      spaceId, title: 'Survey', why: 'Save the survey',
+      ...(file ? { contentBase64: Buffer.from('Field log').toString('base64'), mimeType: 'text/plain', originalFilename: 'log.txt' }
+        : { content: randomUUID() }),
+    });
+  const patch = (enabled: boolean) => w.api('/' + connection.connectionId, 'PATCH', {
+    spacePermissions: connection.spacePermissions, trustedDirectAdd: { alpha: enabled }, why: 'Change review policy',
+  });
+  expect((await add('alpha')).source.status).toBe('pending_review');
+  expect((await patch(true)).status).toBe(200);
+  expect((await w.consent()).html).toContain('Alpha: Companion (adds sources without review)');
+  for (const file of [false, true]) {
+    expect(await add('alpha', file)).toMatchObject({ source: { status: 'accepted' }, workItemId: expect.any(String) });
+    expect((await add('beta', file)).source.status).toBe('pending_review');
+  }
+  expect((await patch(false)).status).toBe(200);
+  expect((await add('alpha')).source.status).toBe('pending_review');
+  expect(w.audits('connection.update_grants')[0]?.serverSeen).toMatchObject({ trustedDirectAdd: { alpha: true } });
+});
+
 test('consent lists the owner spaces in order and records exactly the approved permissions', async (context) => {
   const w = await managed(context);
   const { html } = await w.consent();
