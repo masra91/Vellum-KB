@@ -1,26 +1,15 @@
 import {
-  currentTextVersion, filePageCount, newUlid, pageAnchors, textVersionFile,
+  agentExtractionPayload, MAX_EXTRACTION_BYTES, currentTextVersion, filePageCount, newUlid, pageAnchors, textVersionFile,
 } from '@vellum/core';
 import type {
   CommitWorkInput, EnqueueWorkInput, SourceRecord, WorkCommitExtractedTextInput, WorkItem,
 } from '@vellum/core/contracts';
 import { check, compactPages, digest, Tx } from './storage.js';
-import { MAX_FILE_BYTES } from './fileExtraction.js';
 import { makeWork } from './queueEnqueue.js';
 
 export function enqueueExtraction(t: Tx, source: SourceRecord, why: string) {
-  const ocr = source.extractionStatus === 'needs_ocr';
-  const type = ocr ? 'extract_text' : 'extract_source';
-  const payload = ocr
-    ? {
-        sourceId: source.id,
-        sha256: source.contentHash,
-        mimeType: source.mimeType,
-        originalFilename: source.originalFilename,
-        byteSize: source.byteLength,
-        extractionHint: 'Download the original and return extractedText with page anchors when available.',
-      }
-    : undefined;
+  const payload = agentExtractionPayload(source);
+  const type = payload ? 'extract_text' : 'extract_source';
   // Adding a source needs no work rows: nothing can reference its new ID yet.
   const { item } = makeWork(t, { type, spaceId: t.spaceId, inputRefs: [source.id], payload, why });
   t.subjects.workItemId = item.id;
@@ -73,7 +62,7 @@ export async function extraction(tx: Tx, w: WorkItem, result: WorkCommitExtracte
     typeof text === 'string' &&
       text.trim() &&
       !text.includes('\0') &&
-      Buffer.byteLength(text) <= MAX_FILE_BYTES &&
+      Buffer.byteLength(text) <= MAX_EXTRACTION_BYTES &&
       // Unicode mode matches only unpaired surrogates. Avoid a full UTF-8 round trip.
       !/[\ud800-\udfff]/u.test(text),
     'Invalid extracted text',

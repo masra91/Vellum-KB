@@ -62,7 +62,7 @@ export class Partition {
   /** File text that a newer version has replaced. The current text stays with its source. */
   private readonly earlierTexts = new Rows<string>(this.journal);
   readonly replacements = new Rows<SourceRecord>(this.journal);
-  readonly originals = new Rows<Uint8Array>(this.journal);
+  readonly originals = new Rows<Buffer[]>(this.journal);
   readonly skipExtraction = new Rows<true>(this.journal);
   readonly entities = new Rows<EntityRecord>(this.journal);
   private readonly entitySequences = new Rows<number>(this.journal);
@@ -171,7 +171,7 @@ export class Partition {
   insertFile(
     principal: PrincipalContext,
     input: Omit<AddFileSourceInput, 'bytes'>,
-    { bytes, file, extract }: ReturnType<typeof prepareFileUpload>,
+    { chunks, file, extract }: Omit<ReturnType<typeof prepareFileUpload>, 'bytes'>,
     id = newUlid(),
     createdAt = now(),
   ) {
@@ -184,7 +184,7 @@ export class Partition {
       authoredByAgent: input.authoredByAgent ?? input.kind === 'agent-note',
       blobRef: prefix + '/original', textBlobRef: prefix + '/text.txt', preview: extracted.text.slice(0, 240),
     }), extracted.text, textSha256(extracted.text));
-    this.originals.set(id, bytes);
+    this.originals.set(id, chunks);
     this.saveSource({ source, rawContent: extracted.text });
     return source;
   }

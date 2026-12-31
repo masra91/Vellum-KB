@@ -5,7 +5,7 @@ import type {
   AddDirectiveResult,
   AddFileSourceInput,
   AddFileSourceResult,
-  SourceFileDownload,
+  SourceFileDownload, FileUploadStream, FileSourceMetadata, SourceFileStream,
   AddSourceInput,
   AddSourceResult,
   AskQuestionInput,
@@ -48,7 +48,7 @@ import {
   ownsConnection, principalForSpace, requireConnectionManager, spaceMemberAllowsScope, updatedConnection,
 } from './connections.js';
 import { currentAuditOutcome, withoutLegacyLabels } from './legacyRecords.js';
-import { buildSafeContentDisposition, prepareFileUpload } from './fileSources.js';
+import { buildSafeContentDisposition, prepareFileUpload, FileChunks, streamFileUpload } from './fileSources.js';
 import { type AuditInput, auditFacts, canAccessSpace, now, Operation, Partition } from './partition.js';
 import { sanitizeAuditEntry, sanitizeWorkItem } from './workErrors.js';
 import * as queue from './queue.js';
@@ -506,22 +506,35 @@ export class InMemorySpaceStore implements SpaceStore {
   }
 
   async addFileSource(p: PrincipalContext, input: AddFileSourceInput): Promise<AddFileSourceResult> {
+    const { bytes, ...metadata } = input;
+    return this.saveFile(p, metadata, () => prepareFileUpload({ ...metadata, bytes }));
+  }
+
+  async addFileSourceStream(p: PrincipalContext, input: FileUploadStream): Promise<AddFileSourceResult> {
+    const blocks = new FileChunks();
+    const upload = await streamFileUpload(input, blocks);
+    return this.saveFile(p, upload.metadata, () => ({ ...upload, chunks: blocks.finish() }));
+  }
+
+  private saveFile(
+    p: PrincipalContext, input: FileSourceMetadata,
+    prepare: () => Omit<ReturnType<typeof prepareFileUpload>, 'bytes'>,
+  ): AddFileSourceResult {
     return this.run(
       p,
       input.spaceId,
       'kb.source.upload_file',
       input.why,
       (op) => {
-        const { bytes, ...metadata } = input;
         if (input.title !== undefined) assertText(input.title, 'Source title');
-        const upload = prepareFileUpload({ bytes, ...metadata });
+        const upload = prepare();
         const { file } = upload;
         const result = op.once<AddFileSourceResult>(
           'kb.source.upload_file',
           input.idempotencyKey,
-          { ...metadata, sha256: file.sha256 },
+          { ...input, sha256: file.sha256 },
           () => {
-            const source = op.data.insertFile(p, metadata, upload);
+            const source = op.data.insertFile(p, input, upload);
             op.data.advance();
             const { workItemId, workItemType } = scheduleSource(op, source, input.autoEnqueue);
             op.subjects = { sourceId: source.id, ...(workItemId && { workItemId }) };
@@ -541,17 +554,34 @@ export class InMemorySpaceStore implements SpaceStore {
     sourceId: string,
     why = 'Download immutable source file',
   ): Promise<SourceFileDownload | null> {
-    return this.run(
+    const result = await this.getSourceFileStream(p, spaceId, sourceId, why);
+    if (!result) return null;
+    const { downloadStream, ...file } = result;
+    const bytes = new Uint8Array(file.source.byteLength);
+    let offset = 0;
+    for await (const chunk of downloadStream) {
+      bytes.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return { ...file, bytes };
+  }
+
+  async getSourceFileStream(
+    p: PrincipalContext, spaceId: string, sourceId: string, why = 'Download immutable source file',
+  ): Promise<SourceFileStream | null> {
+    // Keep original chunks outside run()'s structured clone. Only detached slices leave the store.
+    let chunks: Buffer[] = [];
+    const file = this.run(
       p,
       spaceId,
       'kb.source.download_file',
       why,
       (op) => {
         const source = op.data.sources.get(sourceId)?.source;
-        const bytes = op.data.originals.get(sourceId);
+        const original = op.data.originals.get(sourceId);
         if (
           !source ||
-          !bytes ||
+          !original ||
           !source.originalFilename ||
           !source.mimeType ||
           source.status === 'blocked' ||
@@ -561,11 +591,10 @@ export class InMemorySpaceStore implements SpaceStore {
           return null;
         }
         const { mimeType, originalFilename: filename, contentHash: sha256, extractionStatus } = source;
-        op.seen = { sha256, mimeType, byteLength: bytes.byteLength, extractionStatus };
-        // run() clones the entire response, including the original byte array.
+        op.seen = { sha256, mimeType, byteLength: source.byteLength, extractionStatus };
+        chunks = original;
         return {
           source,
-          bytes,
           filename,
           mimeType,
           sha256,
@@ -574,6 +603,11 @@ export class InMemorySpaceStore implements SpaceStore {
       },
       { subjects: { sourceId } },
     );
+    async function* download() {
+      for (const chunk of chunks)
+        for (let i = 0; i < chunk.length; i += 65536) yield Buffer.from(chunk.subarray(i, i + 65536));
+    }
+    return file && { ...file, downloadStream: download() };
   }
 
   async listSources(p: PrincipalContext, spaceId: string) {
