@@ -99,14 +99,15 @@ export class FileTokens {
     }
   }
 
-  /** Provenance bound into a valid upload grant, if any. */
-  uploadSource(token: string, target: FileTarget): UploadSource | undefined {
-    return this.claims(token, target)?.source;
+  verify(token: string, target: FileTarget): PrincipalContext | null {
+    return this.verifyGrant(token, target)?.principal ?? null;
   }
 
-  verify(token: string, target: FileTarget): PrincipalContext | null {
+  /** Read identity and signed provenance together. A long body may outlive the grant. */
+  verifyGrant(token: string, target: FileTarget) {
     const claims = this.claims(token, target);
-    return claims && {
+    if (!claims) return null;
+    const principal: PrincipalContext = {
       tenantId: claims.tenantId,
       principalId: claims.principalId,
       connectionId: claims.connectionId,
@@ -117,6 +118,7 @@ export class FileTokens {
       allowedSpaces: [claims.spaceId],
       scopes: [target.kind === 'upload' ? 'add_source' : 'read_sources'],
     };
+    return { principal, source: claims.source };
   }
 }
 

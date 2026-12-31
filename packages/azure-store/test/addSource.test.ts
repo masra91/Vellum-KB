@@ -68,6 +68,75 @@ describe.each([
     return { store, server, client, call, add, sources, upload };
   }
 
+  it.each([
+    ['voice.mp3', 'audio/mpeg'], ['voice.m4a', 'audio/mp4'], ['voice.wav', 'audio/wav'],
+    ['voice.ogg', 'audio/ogg'], ['voice.flac', 'audio/flac'], ['movie.mp4', 'video/mp4'],
+    ['movie.mov', 'video/quicktime'], ['movie.webm', 'video/webm'],
+    ['photo.heic', 'image/heic'], ['photo.heif', 'image/heif'],
+    ['note.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+    ['data.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+    ['talk.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+    ['data.bin', 'application/octet-stream'], ['data.foo', 'application/x-unknown'],
+    ['drawing.svg', 'image/svg+xml'], ['script.js', 'application/javascript'], ['archive.zip', 'application/zip'],
+  ])('stores %s as an inert original with a signed download and agent work', async (filename, mime) => {
+    const w = await world();
+    const bytes = Buffer.from('PK\x03\x04\0<script>alert(1)</script>');
+    const added = await w.add({ ...inline(bytes, filename, mime), why });
+    const extractionStatus = /^image\/hei/.test(mime) ? 'needs_ocr' : 'pending_extraction';
+    expect(added).toMatchObject({ workItemType: 'extract_text', source: {
+      originalFilename: filename, mimeType: mime, extractionStatus, extractionMethod: 'none', preview: '',
+    } });
+    expect(await w.store.listWorkItems(owner, spaceId)).toMatchObject([{
+      type: 'extract_text', payload: { sourceId: added.source.id, mimeType: mime, extractionHint: expect.any(String) },
+    }]);
+    const result = await w.client.callTool({
+      name: 'kb_get_source_file_ref', arguments: { spaceId, sourceId: added.source.id },
+    });
+    const ref = JSON.parse((result.content as Array<{ text: string }>)[0]!.text);
+    expect(Date.parse(ref.expiresAt) - Date.now()).toBeLessThanOrEqual(300_000);
+    const response = await fetch(ref.downloadUrl + '?disposition=inline', {
+      headers: { 'X-Vellum-File-Token': ref.fileToken },
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-disposition')).toMatch(/^attachment;/);
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    if (!/^(audio|video)\/|^image\/hei/.test(mime))
+      expect(response.headers.get('content-type')).toBe('application/octet-stream');
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
+  });
+
+  it('offers a signed link for a 200 MiB video and respects the queue opt-out', async () => {
+    const w = await world();
+    const file = { mimeType: 'video/mp4', originalFilename: 'film.mp4', why, autoEnqueueExtract: false };
+    expect(await w.add({ ...file, byteLength: 200 * 1024 * 1024 })).toMatchObject({
+      uploadRequired: true, maxBytes: 256 * 1024 * 1024,
+    });
+    const grant = await w.add<Grant>({ ...file, contentBase64: big.toString('base64') });
+    expect(grant.uploadRequired).toBe(true);
+    const response = await w.upload(grant, big);
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({ source: { extractionStatus: 'pending_extraction' } });
+    expect(await w.store.listWorkItems(owner, spaceId)).toEqual([]);
+  });
+
+  it('discards already streamed blocks when late form metadata contradicts the grant', async () => {
+    const w = await world();
+    const size = 2 * 1024 * 1024;
+    const grant = await w.add<Grant>({
+      originalFilename: 'film.mp4', mimeType: 'video/mp4', byteLength: size, why,
+      kind: 'clip', url: 'https://example.org/film', capturedAt: '2026-12-10T00:00:00Z',
+    });
+    const form = new FormData();
+    form.set('file', new Blob([new Uint8Array(size)], { type: grant.mimeType }), grant.filename);
+    form.set('why', why);
+    form.set('url', 'https://example.org/other');
+    const response = await fetch(grant.uploadUrl, { method: 'POST', headers: grant.headers, body: form });
+    expect(response.status, await response.text()).toBe(400);
+    expect(await w.sources()).toEqual([]);
+    expect(await w.store.listWorkItems(owner, spaceId)).toEqual([]);
+    expect(await Array.fromAsync(clients.container.listBlobsFlat())).toEqual([]);
+  });
+
   it('adds text and a small file with the same fields and result shape', async () => {
     const w = await world();
     const text = await w.add({ ...metadata, content: 'Depth is five metres' });
@@ -133,8 +202,8 @@ describe.each([
   });
 
   it.each([
-    ['a disallowed MIME type', inline(Buffer.from('x'), 'a.svg', 'image/svg+xml')],
-    ['a disallowed MIME type when oversized', { byteLength: big.length, originalFilename: 'a.zip', mimeType: 'application/zip' }],
+    ['a malformed MIME type', inline(Buffer.from('x'), 'a.svg', 'image/')],
+    ['a malformed MIME type when oversized', { byteLength: big.length, originalFilename: 'a.zip', mimeType: 'zip' }],
     ['a traversal filename when oversized', { byteLength: big.length, originalFilename: '../a.txt', mimeType: 'text/plain' }],
     ['a declared size above the upload limit', { byteLength: MAX_FILE_UPLOAD_BYTES + 1, originalFilename: 'a.txt', mimeType: 'text/plain' }],
     ['oversized bytes with a false signature', inline(big, 'a.pdf', 'application/pdf')],

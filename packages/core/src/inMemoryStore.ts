@@ -5,7 +5,7 @@ import type {
   AddDirectiveResult,
   AddFileSourceInput,
   AddFileSourceResult,
-  SourceFileDownload,
+  SourceFileDownload, FileUploadStream, FileSourceMetadata, SourceFileStream,
   AddSourceInput,
   AddSourceResult,
   AskQuestionInput,
@@ -13,9 +13,7 @@ import type {
   AuditEntry,
   AuditQueryFilter,
   BrowseOptions,
-  BrowsePage,
   CitationRef,
-  ClaimRecord,
   ClaimQuestionInput,
   ClaimWorkInput,
   CommitWorkInput,
@@ -35,7 +33,6 @@ import type {
   SourceRecord,
   CreateConnectionInput,
   CreateSpaceInput,
-  EntityRecord,
   McpConnectionRecord,
   SpaceRecord,
   SpaceStore,
@@ -46,10 +43,10 @@ import type {
 import { newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError } from './spaceCreation.js';
 import {
   ConnectionError, connectionAudit, connectionReason, GLOBAL_AUDIT_SPACE, isGlobalAudit, newConnectionRecord,
-  directSourceAllowed, ownsConnection, principalForSpace, requireConnectionManager, spaceMemberAllowsScope, updatedConnection,
+  directSourceAllowed, ownsConnection, principalForSpace, requireConnectionManager, updatedConnection,
 } from './connections.js';
 import { currentAuditOutcome, withoutLegacyLabels } from './legacyRecords.js';
-import { buildSafeContentDisposition, prepareFileUpload } from './fileSources.js';
+import { buildSafeContentDisposition, prepareFileUpload, FileChunks, streamFileUpload } from './fileSources.js';
 import { type AuditInput, auditFacts, canAccessSpace, now, Operation, Partition } from './partition.js';
 import { sanitizeAuditEntry, sanitizeWorkItem } from './workErrors.js';
 import * as queue from './queue.js';
@@ -61,6 +58,7 @@ import { directiveTargets, resolveDirective, resolveHeldClaim } from './reviewDi
 import { resolveContradiction } from './reviewContradiction.js';
 import { resolveEntityMerge, undoEntityMerge } from './reviewEntityMerge.js';
 import { newUlid } from './ulid.js';
+import { browsePage } from './browse.js';
 import { changesPage, cursorScope, sourceSummary } from './pagination.js';
 import { activeEntities, activeEntity, entityCandidates, evidenceContext, sourcePassage, sourceTiming, sourceWebFields } from './recall.js';
 import { checkedWebMetadata } from './webSource.js';
@@ -68,9 +66,11 @@ import { searchKnowledge, searchMetadata } from './search.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
 import {
   citationResult, entityConnections, entityKnowledge, graphView, hasScope, isSuperseded, matchesClaim, visibleLink,
-  proposedDirective, withoutTextHistory,
+  deadLetterReason, memberHasScope, proposedDirective, queueStats, withoutTextHistory,
 } from './storeRecords.js';
 import { assertText } from './validators.js';
+
+export { browsePage };
 
 const partitionKey = (tenantId: string, spaceId: string) => JSON.stringify([tenantId, spaceId]);
 const scopes: Partial<Record<AuditAction, ConnectionScope>> = {
@@ -95,101 +95,6 @@ const reviewHandlers: ReviewHandlers = new Map([
   ['disambiguation', resolveHeldClaim],
   ['entity_merge', resolveEntityMerge],
 ]);
-
-const BROWSE_DEFAULT_LIMIT = 25;
-const BROWSE_MAX_LIMIT = 50;
-// Room is left under 32 KiB for the envelope and cursor.
-const BROWSE_ITEM_BYTES = 28 * 1024;
-const BROWSE_KINDS = ['note', 'article', 'meeting', 'clip', 'document', 'agent-note'];
-const BROWSE_STATUSES = {
-  sources: ['accepted', 'pending_review', 'blocked', 'deleted'],
-  entities: ['unreviewed', 'reviewed', 'disputed'],
-};
-
-function shorten(value: string, max: number) {
-  // Slice before splitting into code points: values can be megabytes long.
-  const points = Array.from(value.slice(0, max * 2 + 2));
-  return points.length > max ? points.slice(0, max - 1).join('') + '…' : value;
-}
-
-/**
- * Build one `browseSpace` page. Both adapters supply only rows their access checks allow.
- * Entity rows include merged ones, so that facts naming a retired ID count towards its survivor.
- * The cursor is a keyset position, not an offset, so writes during a walk do not shift it.
- */
-export function browsePage(
-  principal: PrincipalContext, spaceId: string, options: BrowseOptions,
-  rows: { sources: SourceRecord[]; entities: EntityRecord[]; claims: Iterable<ClaimRecord> },
-): BrowsePage {
-  const { target, kind, status, cursor, limit = BROWSE_DEFAULT_LIMIT } = options;
-  if (target !== 'sources' && target !== 'entities') throw new Error('Invalid target: use sources or entities');
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > BROWSE_MAX_LIMIT)
-    throw new Error(`Invalid page limit: use 1 to ${BROWSE_MAX_LIMIT}`);
-  if (status !== undefined && !BROWSE_STATUSES[target].includes(status))
-    throw new Error(`Invalid status for ${target}: use ${BROWSE_STATUSES[target].join(', ')}`);
-  if (target === 'sources' && kind !== undefined && !BROWSE_KINDS.includes(kind))
-    throw new Error(`Invalid kind for sources: use ${BROWSE_KINDS.join(', ')}`);
-
-  const fingerprint = createHash('sha256').update(JSON.stringify(
-    [cursorScope(principal, spaceId, 0), target, kind ?? null, status ?? null],
-  )).digest('base64url');
-  let after: { createdAt: string; id: string } | undefined;
-  if (cursor !== undefined) {
-    try {
-      const [scope, createdAt, id] = JSON.parse(Buffer.from(cursor, 'base64url').toString());
-      if (scope !== fingerprint || typeof createdAt !== 'string' || typeof id !== 'string') throw Error();
-      after = { createdAt, id };
-    } catch {
-      throw new Error('Invalid cursor for this query or space revision');
-    }
-  }
-  // Code unit order, independent of the server's locale.
-  const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
-  const order = (a: { createdAt: string; id: string }, b: { createdAt: string; id: string }) =>
-    compare(a.createdAt, b.createdAt) || compare(a.id, b.id);
-  const all: Array<SourceRecord | EntityRecord> = target === 'sources' ? rows.sources : activeEntities(rows.entities);
-  const matched = all.filter(row => (kind === undefined || row.kind === kind) &&
-    (status === undefined || ('status' in row ? row.status : row.reviewState) === status)).sort(order);
-  const remaining = after ? matched.filter(row => order(row, after) > 0) : matched;
-
-  const entitiesById = new Map(rows.entities.map(entity => [entity.id, entity]));
-  const canonical = (id: string) => activeEntity(i => entitiesById.get(i), id)?.id ?? id;
-  const facts = new Map<string, number>();
-  for (const claim of rows.claims) {
-    if (isSuperseded(claim)) continue;
-    const cited = target === 'sources'
-      ? [...claim.derivedFrom, ...claim.quotes.map(quote => quote.sourceId)]
-      : [claim.subjectEntityId, ...claim.relatedEntityIds].map(canonical);
-    for (const id of new Set(cited)) facts.set(id, (facts.get(id) ?? 0) + 1);
-  }
-  const summarize = (row: SourceRecord | EntityRecord) => 'status' in row ? {
-    id: row.id, title: shorten(row.title, 200), kind: row.kind, status: row.status,
-    origin: shorten(row.origin, 200), ingestedAt: row.createdAt,
-    extractionStatus: row.extractionStatus ?? 'ready' as const, factCount: facts.get(row.id) ?? 0,
-  } : {
-    id: row.id, name: shorten(row.name, 200), kind: shorten(row.kind, 80),
-    aliases: row.aliases.slice(0, 10).map(alias => shorten(alias, 80)), updatedAt: row.updatedAt,
-    reviewState: row.reviewState, factCount: facts.get(row.id) ?? 0,
-  };
-
-  const items: BrowsePage['items'] = [];
-  let bytes = 0;
-  for (const row of remaining.slice(0, limit)) {
-    const item = summarize(row);
-    bytes += Buffer.byteLength(JSON.stringify(item)) + 1;
-    // Always return one item so a walk makes progress.
-    if (items.length && bytes > BROWSE_ITEM_BYTES) break;
-    items.push(item);
-  }
-  const hasMore = items.length < remaining.length;
-  const last = remaining[items.length - 1];
-  return {
-    target, items, totalCount: matched.length, hasMore,
-    ...(hasMore && last && {
-      nextCursor: Buffer.from(JSON.stringify([fingerprint, last.createdAt, last.id])).toString('base64url'),
-    }),
-  };
-}
 
 // structuredClone preserves shared backing stores. V8's base serializer rejects
 // SharedArrayBuffer even through views, Map keys or cycles. Check the snapshot
@@ -407,14 +312,7 @@ export class InMemorySpaceStore implements SpaceStore {
     const key = partitionKey(p.tenantId, spaceId);
     const current = this.partitions.get(key);
     const role = current?.space.members.find((m) => m.principalId === p.principalId)?.role;
-    if (
-      !current ||
-      !canAccessSpace(p, current.space) ||
-      !hasScope(p, scope) ||
-      (write && role === 'reader') ||
-      (scope === 'queue_admin' && role !== 'owner') ||
-      ((scope === 'review_answer' || scope === 'review_decide') && !spaceMemberAllowsScope(role, scope))
-    ) {
+    if (!current || !canAccessSpace(p, current.space) || !memberHasScope(p, role, scope)) {
       const denial: AuditInput = {
         tenantId: p.tenantId,
         spaceId,
@@ -439,7 +337,7 @@ export class InMemorySpaceStore implements SpaceStore {
       if (action === 'queue.fail' && op.seen.deadLettered) {
         op.event(
           'queue.dead_letter',
-          op.seen.retryable ? 'Retry budget exhausted' : 'Worker reported a permanent failure',
+          deadLetterReason(op.seen.retryable === true),
           op.subjects,
           op.seen,
         );
@@ -508,25 +406,38 @@ export class InMemorySpaceStore implements SpaceStore {
   }
 
   async addFileSource(p: PrincipalContext, input: AddFileSourceInput): Promise<AddFileSourceResult> {
+    const { bytes, ...metadata } = input;
+    return this.saveFile(p, metadata, () => prepareFileUpload({ ...metadata, bytes }));
+  }
+
+  async addFileSourceStream(p: PrincipalContext, input: FileUploadStream): Promise<AddFileSourceResult> {
+    const blocks = new FileChunks();
+    const upload = await streamFileUpload(input, blocks);
+    return this.saveFile(p, upload.metadata, () => ({ ...upload, chunks: blocks.finish() }));
+  }
+
+  private saveFile(
+    p: PrincipalContext, input: FileSourceMetadata,
+    prepare: () => Omit<ReturnType<typeof prepareFileUpload>, 'bytes'>,
+  ): AddFileSourceResult {
     return this.run(
       p,
       input.spaceId,
       'kb.source.upload_file',
       input.why,
       (op) => {
-        const { bytes, ...metadata } = input;
         if (input.title !== undefined) assertText(input.title, 'Source title');
-        const upload = prepareFileUpload({ bytes, ...metadata });
+        const upload = prepare();
         const { file } = upload;
         const result = op.once<AddFileSourceResult>(
           'kb.source.upload_file',
           input.idempotencyKey,
-          { ...metadata, sha256: file.sha256 },
+          { ...input, sha256: file.sha256 },
           () => {
             // A signed transfer without a permission map cannot gain trust after issuance.
             const trustedDirectAdd = (p.spacePermissions !== undefined || p.trustedDirectAdd === true) &&
               directSourceAllowed(p, input.spaceId, this.connections.get(p.connectionId));
-            const source = op.data.insertFile({ ...p, trustedDirectAdd }, metadata, upload);
+            const source = op.data.insertFile({ ...p, trustedDirectAdd }, input, upload);
             op.data.advance();
             const { workItemId, workItemType } = scheduleSource(op, source, input.autoEnqueue);
             op.subjects = { sourceId: source.id, ...(workItemId && { workItemId }) };
@@ -546,17 +457,34 @@ export class InMemorySpaceStore implements SpaceStore {
     sourceId: string,
     why = 'Download immutable source file',
   ): Promise<SourceFileDownload | null> {
-    return this.run(
+    const result = await this.getSourceFileStream(p, spaceId, sourceId, why);
+    if (!result) return null;
+    const { downloadStream, ...file } = result;
+    const bytes = new Uint8Array(file.source.byteLength);
+    let offset = 0;
+    for await (const chunk of downloadStream) {
+      bytes.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return { ...file, bytes };
+  }
+
+  async getSourceFileStream(
+    p: PrincipalContext, spaceId: string, sourceId: string, why = 'Download immutable source file',
+  ): Promise<SourceFileStream | null> {
+    // Keep original chunks outside run()'s structured clone. Only detached slices leave the store.
+    let chunks: Buffer[] = [];
+    const file = this.run(
       p,
       spaceId,
       'kb.source.download_file',
       why,
       (op) => {
         const source = op.data.sources.get(sourceId)?.source;
-        const bytes = op.data.originals.get(sourceId);
+        const original = op.data.originals.get(sourceId);
         if (
           !source ||
-          !bytes ||
+          !original ||
           !source.originalFilename ||
           !source.mimeType ||
           source.status === 'blocked' ||
@@ -566,11 +494,10 @@ export class InMemorySpaceStore implements SpaceStore {
           return null;
         }
         const { mimeType, originalFilename: filename, contentHash: sha256, extractionStatus } = source;
-        op.seen = { sha256, mimeType, byteLength: bytes.byteLength, extractionStatus };
-        // run() clones the entire response, including the original byte array.
+        op.seen = { sha256, mimeType, byteLength: source.byteLength, extractionStatus };
+        chunks = original;
         return {
           source,
-          bytes,
           filename,
           mimeType,
           sha256,
@@ -579,6 +506,11 @@ export class InMemorySpaceStore implements SpaceStore {
       },
       { subjects: { sourceId } },
     );
+    async function* download() {
+      for (const chunk of chunks)
+        for (let i = 0; i < chunk.length; i += 65536) yield Buffer.from(chunk.subarray(i, i + 65536));
+    }
+    return file && { ...file, downloadStream: download() };
   }
 
   async listSources(p: PrincipalContext, spaceId: string) {
@@ -748,7 +680,7 @@ export class InMemorySpaceStore implements SpaceStore {
         sources: kinds.has('source') ? Array.from(d.sources.values(), s => withoutTextHistory(s.source)) : [],
         entities: kinds.has('entity') ? [...d.entities.values()] : [],
         claims: kinds.has('claim') ? [...d.claims.values()] : [],
-        auditEntries: hasScope(op.principal, 'audit_read') && kinds.has('audit') ? d.audit : [],
+        auditEntries: op.can('audit_read') && kinds.has('audit') ? d.audit : [],
       }, hasScope(op.principal, 'read_sources'));
     });
   }
@@ -820,8 +752,6 @@ export class InMemorySpaceStore implements SpaceStore {
   async askQuestion(p: PrincipalContext, input: AskQuestionInput) {
     return this.run(p, input.spaceId, 'review.ask', input.why, op => {
       const { data, principal } = op;
-      const role = data.space.members.find(member => member.principalId === principal.principalId)?.role;
-      if (!spaceMemberAllowsScope(role, 'suggest')) throw new ReviewDecisionAccessError();
       const time = new Date(Date.now()).toISOString();
       const result = planQuestion(input, {
         reviews: [...data.reviews.values()], now: time, auditEntryId: op.auditId,
@@ -968,20 +898,16 @@ export class InMemorySpaceStore implements SpaceStore {
       const items: WorkItem[] = [];
       for (const item of op.data.work.values()) {
         if (status && item.status !== status) continue;
-        const work = sanitizeWorkItem(item);
-        if (work.leasedByPrincipal === p.principalId && work.leasedByConnection === p.connectionId) items.push(work);
-        else {
-          const { leaseToken, ...safe } = work;
-          items.push(safe);
-        }
+        const { leaseToken, ...safe } = sanitizeWorkItem(item);
+        items.push(safe);
       }
       return items;
-    }, { scope: principalForSpace(p, spaceId).scopes.includes('queue_work') ? 'queue_work' : 'queue_read' });
+    }, { scope: 'queue_read' });
   }
 
   async getQueueStats(p: PrincipalContext, spaceId: string) {
     return this.run(p, spaceId, 'kb.changes.read', 'Count tasks by queue state', (op) => op.stats(), {
-      scope: principalForSpace(p, spaceId).scopes.includes('queue_work') ? 'queue_work' : 'queue_read',
+      scope: 'queue_read',
     });
   }
 
@@ -1015,7 +941,7 @@ export class InMemorySpaceStore implements SpaceStore {
   async getOverview(p: PrincipalContext, spaceId: string) {
     return this.run(p, spaceId, 'kb.changes.read', 'Load space overview', (op) => {
       const d = op.data;
-      const audit = hasScope(op.principal, 'audit_read') ? d.audit : [];
+      const audit = op.can('audit_read') ? d.audit : [];
       return {
         space: d.space,
         counts: {
@@ -1026,7 +952,7 @@ export class InMemorySpaceStore implements SpaceStore {
           openReviews: [...d.reviews.values()].filter((r) => r.status === 'open').length,
           auditEntries: audit.length,
         },
-        queue: op.stats(),
+        queue: op.can('queue_read') ? op.stats() : queueStats(spaceId, []),
         recentAudit: audit.slice(-10).reverse().map(sanitizeAuditEntry),
       };
     });

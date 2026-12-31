@@ -4,11 +4,6 @@ import { now, Operation } from './partition.js';
 import { releaseLease } from './storeRecords.js';
 import { newUlid } from './ulid.js';
 
-export function after(seconds: number) {
-  if (!Number.isFinite(seconds) || seconds <= 0) throw new Error('Lease duration must be positive');
-  return new Date(Date.now() + seconds * 1000).toISOString();
-}
-
 export function transition(item: WorkItem, status: WorkItemStatus): WorkItem {
   return releaseLease(sanitizeWorkItem(item), status, now(), newUlid());
 }

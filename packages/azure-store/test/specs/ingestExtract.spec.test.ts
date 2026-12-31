@@ -132,10 +132,10 @@ const addition = (response: Response, status = 201) => json<AddSourceResult>(res
 
 function invalidFile(problem: string): File {
   switch (problem) {
-    case 'an unsupported type': return file('field.bin', 'application/octet-stream', 'plain text');
+    case 'a malformed type': return file('field.bin', 'invalid', 'plain text');
     case 'a mismatched header': return file('field.pdf', 'application/pdf', wiringScan());
     case 'executable bytes': return file('field.txt', 'text/plain', Buffer.from([0x4d, 0x5a, 0, 0]));
-    case 'an SVG image': return file('field.svg', 'image/svg+xml', '<svg/>');
+    case 'SVG disguised as text': return file('field.txt', 'text/plain', '<svg/>');
     case 'a script extension': return file('field.js', 'text/plain', 'Plain words');
     case 'script contents': return file('field.txt', 'text/plain', 'console.log("sample")');
     case 'archive bytes': return file('field.txt', 'text/plain', Buffer.from([0x50, 0x4b, 3, 4]));
@@ -162,7 +162,7 @@ bindFeature<Ingest>(new URL('../../../../specs/behavior/02-source-ingest-and-fil
     w.library.request('/sources/' + w.added.source.id + '/file' + (preview ? '?disposition=inline' : ''));
   const checkDownload = async (w: Ingest) => {
     expect(w.response.status).toBe(200);
-    expect(w.response.headers.get('content-type')).toBe(w.original.mimeType);
+    expect(w.response.headers.get('content-type')).toBe(w.original.mimeType === 'text/html' ? 'application/octet-stream' : w.original.mimeType);
     expect(Buffer.from(await w.response.arrayBuffer())).toEqual(w.original.bytes);
   };
   const checkFraming = (response: Response, disposition: string, framing: string) => {
@@ -172,6 +172,28 @@ bindFeature<Ingest>(new URL('../../../../specs/behavior/02-source-ingest-and-fil
       expect(response.headers.get('content-security-policy')).toBe("frame-ancestors 'self'");
   };
   bind('the owner has a private library in Azure', async w => { w.library = await library('Azure'); });
+  bind('a private {storage} library for media', async (w, _, storage) => {
+    if (storage !== 'Azure') w.library = await library(storage);
+  });
+  bind('the owner uploads {file} as {mime} by {transport}', async (w, _, name, mime, transport) => {
+    w.original = file(name, mime, mime === 'image/svg+xml' ? '<svg onload="alert(1)"/>' : Buffer.from([0, 255, 1]));
+    w.added = await addition(await w.library.upload(w.original, transport));
+  });
+  bind('an agent is asked to extract text from the original', async w => {
+    const { owner, spaceId, store } = w.library;
+    expect(w.added.source).toMatchObject({ extractionStatus: 'pending_extraction', preview: '' });
+    expect(await store.listWorkItems(owner, spaceId)).toMatchObject([{
+      type: 'extract_text', payload: { mimeType: w.original.mimeType, sourceId: w.added.source.id },
+    }]);
+  });
+  bind('a preview request returns the unchanged file as a safe attachment', async w => {
+    const response = await download(w, true);
+    checkFraming(response, 'attachment', 'denied');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    if (!/^(audio|video)\//.test(w.original.mimeType))
+      expect(response.headers.get('content-type')).toBe('application/octet-stream');
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(w.original.bytes);
+  });
   bind('the owner adds a text source', async w => { w.added = await addition(await w.library.addText(quote)); });
   bind('an untrusted agent adds a text source', async w => {
     w.added = await addition(await w.library.addText(quote, w.library.agent));

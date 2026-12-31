@@ -302,9 +302,9 @@ test('invalid signatures, types, encodings, sizes and filenames leave zero new r
     { bytes: Buffer.from('alert("x")'), mimeType: 'application/pdf' },
     { bytes: executable, mimeType: 'application/pdf' },
     { bytes: png.bytes, mimeType: 'text/plain' },
-    { mimeType: 'image/svg+xml' },
-    { mimeType: 'application/javascript' },
-    { mimeType: 'application/zip' },
+    { mimeType: 'image/' },
+    { mimeType: 'application/javascript; bad' },
+    { mimeType: 'application/zip\r\nX: header' },
     { mimeType: 'text/html', bytes: Buffer.from('<svg onload="x()"></svg>') },
     { mimeType: 'text/plain', bytes: Buffer.from('#!/bin/bash') },
     { mimeType: 'text/plain', bytes: Buffer.from([0xff, 0xfe]) },
@@ -640,9 +640,9 @@ test('safe disposition requires explicit preview for PDF and raster signatures o
   expect(() => buildSafeContentDisposition('bad\r\nX: header', 'image/png', true)).toThrow();
 });
 
-test('the exact 10 MiB limit succeeds and the store snapshots mutable upload bytes', async () => {
+test('the exact 10 MiB extraction limit succeeds and the store snapshots mutable upload bytes', async () => {
   const { store, input, spaceId } = await fixture();
-  const bytes = Buffer.alloc(MAX_FILE_BYTES, 0x61);
+  const bytes = Buffer.alloc(10 * 1024 * 1024, 0x61);
   const expected = hash(bytes);
   const pending = store.addFileSource(owner, {
     ...input,
@@ -653,10 +653,10 @@ test('the exact 10 MiB limit succeeds and the store snapshots mutable upload byt
   bytes[0] = 0;
   const { source } = await pending;
   expect(source.contentHash).toBe(expected);
-  expect(source.byteLength).toBe(MAX_FILE_BYTES);
+  expect(source.byteLength).toBe(10 * 1024 * 1024);
   const original = await store.getSourceFile(owner, spaceId, source.id, why);
   expect(hash(original!.bytes)).toBe(expected);
-  expect((await store.getSource(owner, spaceId, source.id))?.rawContent.length).toBe(MAX_FILE_BYTES);
+  expect((await store.getSource(owner, spaceId, source.id))?.rawContent.length).toBe(10 * 1024 * 1024);
 }, 30000);
 
 test('failed upload EGT leaves no source, receipt or work and GC reclaims only the abandoned pair', async () => {

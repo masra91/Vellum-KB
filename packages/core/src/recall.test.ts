@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import {
   DEFAULT_DEV_PRINCIPAL, InMemorySpaceStore, UNTRUSTED_SOURCE_DELIMITER_NOTE,
+  browsePage, entityCandidates, type ClaimRecord,
   evidenceContext, fenceUntrustedSource, searchKnowledge, sourcePassage, type AddSourceInput, type EntityRecord,
 } from './index.js';
 import { Partition } from './partition.js';
@@ -220,4 +221,56 @@ it('rechecks spellings and short codes when a search caller edits an entity in p
   expect(find('GP')).toBe(0);
   expect(find('PL')).toBe(1);
   partition.index.close();
+});
+
+it('refreshes normalized labels and follows only live merge chains on both iterators and arrays', () => {
+  const survivor = { id: 'live', name: 'Café Nord', aliases: ['Nôrd', 'C^ode'] };
+  const entities = [survivor, ...[
+    ['old', 'middle'], ['middle', 'live'], ['loop-a', 'loop-b'], ['loop-b', 'loop-a'], ['dangling', 'absent'],
+  ].map(([id, mergedIntoEntityId]) => ({ id: id!, name: 'retired', aliases: [], mergedIntoEntityId }))];
+  for (const read of [() => entities.values(), () => entities]) {
+    survivor.name = 'Café Nord';
+    survivor.aliases[0] = 'Nôrd';
+    const find = (query: string | string[]) => entityCandidates(read(), query).map(c => c.matchType);
+    expect(find('  cafe\u0301   NORD ')).toEqual(['exact_name']);
+    expect(find('nord')).toEqual(['alias']);
+    expect(find('code')).toEqual(['alias']);
+    expect(find('old')).toEqual(['id']);
+    for (const input of [['old'], ['cafe'], 'loop-a', 'dangling', 'retired']) expect(find(input)).toEqual([]);
+    survivor.name = 'Pont Sud';
+    survivor.aliases[0] = 'Allée';
+    expect(find('nord')).toEqual([]);
+    expect(find(['allee'])).toEqual(['alias']);
+    expect(find('sud')).toEqual(['partial']);
+  }
+});
+
+it('counts convergent merged references once per active claim across byte-limited keyset pages', () => {
+  const fields = { tenantId: owner.tenantId, spaceId, reviewState: 'reviewed' as const, derivedFrom: ['s'],
+    createdAt: since, updatedAt: since };
+  const entities: EntityRecord[] = Array.from({ length: 15 }, (_, i) => ({
+    ...fields, id: String(i).padStart(2, '0'), kind: 'site', name: '港'.repeat(205), version: 1,
+    aliases: Array(10).fill('🌊'.repeat(85)), summary: '', tags: [],
+  }));
+  const retired = (id: string, mergedIntoEntityId: string) =>
+    ({ ...entities[0]!, id, kind: 'other', mergedIntoEntityId });
+  entities.push(retired('old', 'middle'), retired('middle', '14'), retired('gone', 'gone'));
+  const claim: ClaimRecord = {
+    ...fields, id: 'fact', subjectEntityId: 'old', relatedEntityIds: ['middle', '14', 'gone', '00'],
+    createdByConnection: 'a', status: 'fact', statement: 'proof', quotes: [{ sourceId: 's', quote: 'proof' }],
+  };
+  const claims = [claim, { ...claim, id: 'job', supersededByWorkItemId: 'new' },
+    { ...claim, id: 'correction', supersededByDirectiveId: 'new' }];
+  const walk = (cursor?: string) => browsePage(owner, spaceId, { target: 'entities', kind: 'site', limit: 50, cursor },
+    { sources: [], entities, claims: claims.values() });
+  const first = walk();
+  expect(first.hasMore).toBe(true);
+  const second = walk(first.nextCursor);
+  const last = walk(second.nextCursor);
+  expect(last).toMatchObject({ totalCount: 15, hasMore: false });
+  const pages = [first, second, last];
+  for (const page of pages) expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(32 * 1024);
+  const items = pages.flatMap(page => page.items);
+  expect(items.map(i => i.id)).toEqual(entities.slice(0, 15).map(e => e.id));
+  expect(items.filter(i => i.factCount)).toMatchObject([{ id: '00', factCount: 1 }, { id: '14', factCount: 1 }]);
 });

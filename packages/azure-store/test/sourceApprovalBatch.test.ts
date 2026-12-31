@@ -65,6 +65,27 @@ describe.each(['memory', 'Azure'])('%s source approval', backend => {
     expect(await store.listWorkItems(owner, spaceId)).toHaveLength(50);
   }, 60000);
 
+  it('checks owner trust for streamed files at submission and honors signed transfer limits', async () => {
+    const { store, agent, connectionId } = await setup();
+    const fields = { spaceId, filename: 'survey.txt', mimeType: 'text/plain', why };
+    const upload = async (principal: PrincipalContext) => {
+      const result = await store.addFileSourceStream!(principal, {
+        ...fields, maxBytes: 1024, metadata: () => fields,
+        chunks: (async function* () { yield Buffer.from('survey'); })(),
+      });
+      return result.source.status;
+    };
+    const { spacePermissions: _permissions, ...signed } = agent;
+    const grants = { connectionId, spacePermissions, why };
+    expect(await upload(agent)).toBe('pending_review');
+    await store.updateConnectionGrants(owner, { ...grants, trustedDirectAdd: { survey: true } });
+    expect(await upload(agent)).toBe('accepted');
+    expect(await upload({ ...signed, trustedDirectAdd: false })).toBe('pending_review');
+    expect(await upload({ ...signed, trustedDirectAdd: true })).toBe('accepted');
+    await store.updateConnectionGrants(owner, { ...grants, trustedDirectAdd: { survey: false } });
+    expect(await upload({ ...signed, trustedDirectAdd: true })).toBe('pending_review');
+  });
+
   it('only lets the owner trust a writing connection in one space and clears trust on downgrade', async () => {
     const { store, agent, add, connectionId } = await setup();
     const grants = { connectionId, spacePermissions, why, trustedDirectAdd: { survey: true } };
