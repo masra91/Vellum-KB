@@ -301,7 +301,7 @@ const views = {
   search: 'main input[type=search]',
   sources: '.source-card',
   claims: '.claims-list .claim-card',
-  reviews: '.review-card',
+  reviews: '.review-list > .review-card',
   queue: '.queue-kpi-grid',
   audit: '.audit-verify-grid',
   signin: '.signin-grid',
@@ -357,6 +357,7 @@ async function responsiveJourney(page, url) {
       for (const [view, selector] of Object.entries(views)) {
         await page.goto(url + '/#' + view);
         await expect(page.locator(selector).first()).toBeVisible();
+        if (view === 'reviews') await expect(page.getByLabel('Select all pending sources')).toBeVisible();
         if (view === 'search') {
           await page.getByLabel('Search study', { exact: true }).fill('ferry');
           await expect(page.locator('.claim-card').first()).toBeVisible();
@@ -574,6 +575,11 @@ async function connectionsJourney(page) {
   await expect(trust).not.toBeChecked();
   await trust.check();
   await expect(trust).toBeChecked();
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    await assertViewerLayout(page, 'connection trust ' + width);
+  }
+  await page.setViewportSize(desktop);
   await personal.selectOption('companion');
   await expect(page.locator('.toast')).toHaveText('Updated permissions for Claude.');
   await nav(page, 'Overview').click();
