@@ -80,7 +80,8 @@ const WorkCommitReviewSchema = strict({
   kind: ReviewKindSchema.describe('Choose the category of decision the reviewer needs to make.'),
   question: nonEmpty('Ask the question the reviewer needs to answer.'),
   detail: nonEmpty('Give the context the reviewer needs to decide.'),
-  subjectIds: references('List the IDs of the records affected by the decision.'),
+  subjectIds: references('List the IDs of the records affected by the decision. ' +
+    'An entity_merge review pairs two entities, the one to keep first, so raise one review for each pair.'),
   sourceIds: references('List the IDs of sources the reviewer should consult.'),
   options: z.array(ReviewOptionSchema).min(1).describe('Provide at least one choice for the reviewer.'),
 });

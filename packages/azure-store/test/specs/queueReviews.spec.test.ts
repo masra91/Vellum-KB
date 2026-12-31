@@ -3,6 +3,7 @@ import { afterEach, expect, vi } from 'vitest';
 import {
   type AddDirectiveResult,
   type AddSourceResult,
+  type BrowsePage,
   type ClaimRecord,
   type AskQuestionResult,
   type ClaimQuestionResult,
@@ -759,6 +760,9 @@ type ReviewWorld = {
   option: string;
   rejected: Response;
   channel: string;
+  mergeSources: string[];
+  mergeCommit: CommitWorkResult;
+  mergeUpdate: CommitWorkResult;
 };
 
 bindFeature<ReviewWorld>(new URL('../../../../specs/behavior/07-directives-reviews-and-contradictions.feature', import.meta.url), bind => {
@@ -1049,6 +1053,104 @@ bindFeature<ReviewWorld>(new URL('../../../../specs/behavior/07-directives-revie
       .toMatch(/already resolved/i);
     expect((await w.library.request('/reviews/' + w.reviewId + '/resolve', post(other))).status).toBe(409);
     expect(await w.library.reviews('resolved')).toEqual([w.resolution]);
+  });
+  const bridge = 'larch-bridge', crossing = 'toll-crossing', oldName = 'Toll Crossing';
+  function mergeProposal(sourceIds: string[], subjectIds = [bridge, crossing]) {
+    return {
+      kind: 'entity_merge' as const, subjectIds, sourceIds,
+      question: 'Do the bridge and crossing refer to the same place?', detail: 'Compare the two survey records.',
+      options: [{ id: 'approve', label: 'Merge' }, { id: 'reject', label: 'Keep separate' }],
+    };
+  }
+  async function commitMergeWork(w: ReviewWorld, result: CommitWorkInput['result'], inputRefs = w.mergeSources) {
+    await w.library.enqueue(inputRefs);
+    return w.library.tool<CommitWorkResult>('worker-one', 'queue_commit', submission((await w.library.take()).workItem, result));
+  }
+  const lookup = (w: ReviewWorld, entityIdOrName: string) =>
+    w.library.tool<EntityLookup>('reader', 'kb_get_entity', { entityIdOrName });
+  const resolveMerge = (w: ReviewWorld, optionId: string) =>
+    w.library.tool<Answered>('owner', 'kb_resolve_review', { reviewId: w.reviewId, ...decision(optionId) });
+
+  bind('a worker asks to merge two entities with separate quoted facts', async w => {
+    const quotes = ['The east deck uses oak beams.', 'The west deck has an iron rail.'];
+    w.mergeSources = [];
+    for (const quote of quotes) w.mergeSources.push((await w.library.addSource(quote)).source.id);
+    const [first, second] = w.mergeSources;
+    w.mergeCommit = await commitMergeWork(w, {
+      entities: [
+        { id: bridge, name: 'Larch Bridge', kind: 'place', derivedFrom: [first!] },
+        { id: crossing, name: oldName, kind: 'place', derivedFrom: [second!] },
+      ],
+      claims: quotes.map((quote, i) => ({
+        subjectEntityId: [bridge, crossing][i]!, statement: quote, status: 'fact',
+        quotes: [{ sourceId: w.mergeSources[i]!, quote }],
+      })),
+      reviews: [mergeProposal([first!])],
+    });
+    w.reviewId = w.mergeCommit.raisedReviewIds[0]!;
+    expect(await w.library.reviews('open')).toMatchObject([{ id: w.reviewId }]);
+  });
+  bind('the owner approves the entity merge', async w => {
+    expect((await resolveMerge(w, 'approve')).review.resolution).toMatchObject({ optionId: 'approve', why });
+  });
+  bind('the old name and ID find the survivor and both sets of evidence', async w => {
+    const wanted = w.mergeCommit.savedClaimIds.slice().sort();
+    for (const input of [oldName, crossing]) {
+      const found = await lookup(w, input);
+      expect(found.entity).toMatchObject({ id: bridge, aliases: [oldName], derivedFrom: w.mergeSources });
+      expect(found.claims.map(({ id }) => id).sort()).toEqual(wanted);
+    }
+    const search = await w.library.tool<SearchResponse>('reader', 'kb_search', { query: oldName, kinds: ['entity'] });
+    expect(search.hits.map(hit => hit.id)).toEqual([bridge]);
+    const evidence = await w.library.tool<EvidenceBundle>('reader', 'kb_evidence', { query: oldName });
+    expect(evidence.claims.map(({ claim }) => claim.id).sort()).toEqual(wanted);
+  });
+  bind('browsing lists only the survivor', async w => {
+    const { items } = await w.library.tool<BrowsePage>('reader', 'kb_browse', { target: 'entities' });
+    expect(items.map(item => item.id)).toEqual([bridge]);
+  });
+  bind('a worker updates the retired ID', async w => {
+    w.resolution = (await w.library.reviews('resolved'))[0]!;
+    w.workId = (await w.library.enqueue([crossing])).id;
+    const taken = await w.library.take();
+    expect(taken.entities).toMatchObject([{ id: bridge }]);
+    w.mergeUpdate = await w.library.tool<CommitWorkResult>('worker-one', 'queue_commit', submission(taken.workItem, {
+      entities: [{ id: crossing, name: oldName, kind: 'place', derivedFrom: [w.mergeSources[1]!], summary: 'Surveyed twice.' }],
+    }));
+  });
+  bind('the commit returns the survivor ID and the redirection', async w => {
+    expect(w.mergeUpdate).toMatchObject({ savedEntityIds: [bridge], redirectedEntityIds: { [crossing]: bridge } });
+  });
+  bind('the owner undoes the approved entity merge', async w => {
+    const result = await json<Answered>(await resolve(w, 'undo'));
+    expect(result.review).toMatchObject({ mergeUndoneAt: expect.any(String), resolution: w.resolution.resolution });
+  });
+  bind('both entities and their original claims are independently visible', async w => {
+    for (const [i, id] of [bridge, crossing].entries()) {
+      const found = await lookup(w, id);
+      expect(found.entity).toMatchObject({ id, aliases: [], derivedFrom: [w.mergeSources[i]] });
+      expect(found.claims.map(claim => claim.id)).toEqual([w.mergeCommit.savedClaimIds[i]]);
+    }
+  });
+  bind('the owner declines the entity merge', async w => {
+    expect((await resolveMerge(w, 'reject')).review).toMatchObject({
+      declinedEntityMerge: { pair: [bridge, crossing], sourceIds: w.mergeSources.slice().sort() },
+    });
+  });
+  bind('a worker proposes the reversed pair with the same evidence', async w => {
+    w.mergeUpdate = await commitMergeWork(w, { reviews: [mergeProposal(w.mergeSources, [crossing, bridge])] });
+  });
+  bind('no new merge review is raised', async w => {
+    expect(w.mergeUpdate.raisedReviewIds).toEqual([]);
+    expect(await w.library.reviews('open')).toEqual([]);
+  });
+  bind('the worker proposes the pair with a new source', async w => {
+    const { source } = await w.library.addSource('A third survey identifies the crossings.');
+    w.mergeUpdate = await commitMergeWork(w, { reviews: [mergeProposal([source.id])] });
+  });
+  bind('an open merge review is raised', async w => {
+    expect(w.mergeUpdate.raisedReviewIds).toHaveLength(1);
+    expect(await w.library.reviews('open')).toMatchObject([{ id: w.mergeUpdate.raisedReviewIds[0] }]);
   });
   const standalone = { kind: 'missing_info', question: 'Where is the dispatch log?', why };
   bind('a companion asks a standalone question and claims it', async w => {

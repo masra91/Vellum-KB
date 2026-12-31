@@ -1,6 +1,6 @@
 import {
   answerExtraction, answerSource, claimedByOther, clearQuestionClaim, hasScope,
-  repeatsAnswer, reviewResolutionScope, validateResolution,
+  repeatsAnswer, repeatsEntityMerge, reviewResolutionScope, validateResolution,
 } from '@vellum/core';
 import type {
   PrincipalContext, ResolveReviewInput, ResolveReviewResult, ReviewRecord,
@@ -17,7 +17,7 @@ export interface ReviewDecision {
 }
 
 /** The effect of a decision on one kind of review. Kinds without a handler only record the decision. */
-export type ReviewHandlers = ReadonlyMap<ReviewRecord['kind'], (decision: ReviewDecision) => void>;
+export type ReviewHandlers = ReadonlyMap<ReviewRecord['kind'], (decision: ReviewDecision) => void | Promise<void>>;
 
 export async function resolveOpenReview(
   t: Tx, p: PrincipalContext, x: ResolveReviewInput, handlers: ReviewHandlers, reserve: () => Promise<void>,
@@ -33,7 +33,9 @@ export async function resolveOpenReview(
   const r = clearQuestionClaim(previous);
   t.require('review', reviewId);
   if (r.status !== 'open') {
-    check(repeatsAnswer(r, x), 'Review already resolved');
+    const repeatsMerge = repeatsEntityMerge(r, x);
+    if (repeatsMerge) await t.loadPoint('entityMerge', reviewId);
+    check(repeatsAnswer(r, x) || (repeatsMerge && t.visible('entityMerge', reviewId)), 'Review already resolved');
     t.outcome = 'idempotent_replay';
     t.subjects.sourceId = r.answerSourceId;
     return { review: r, auditEntryId: t.auditId, idempotentReplay: true };
@@ -59,8 +61,10 @@ export async function resolveOpenReview(
     await reserve();
     await immutable(t.db.container, source.blobRef, Buffer.from(answerText));
   }
+  // Dismissing a proposed merge declines it, so its handler still records the evidence considered.
+  if (!dismiss || r.kind === 'entity_merge')
+    await handlers.get(r.kind)?.({ tx: t, principal: p, input: x, review: r, subjectId: i });
   t.put('review', r.id, r);
-  if (!dismiss) handlers.get(r.kind)?.({ tx: t, principal: p, input: x, review: r, subjectId: i });
   if (
     r.workItemId &&
     !t.all('review').some((other) => other.workItemId === r.workItemId && other.status === 'open')

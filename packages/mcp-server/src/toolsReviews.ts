@@ -80,8 +80,9 @@ export const reviewTools = [
     description: 'Record the owner’s decision on an open review item. Questions accept one of the offered options, ' +
       'a free-text answer in the owner’s own words, or both; sending the same answer again returns the saved one. ' +
       'Source approvals, directives, and claim restores require owner approval authority. ' +
-      'The owner can dismiss a question with optionId dismiss and a rationale.',
-    fields: { reviewId: nonBlank('Use the ID of the open review item to resolve.'), ...reviewFields },
+      'The owner can dismiss a question with optionId dismiss and a rationale. ' +
+      'Use optionId undo on an approved entity merge with owner approval authority to restore both entities.',
+    fields: { reviewId: nonBlank('Use the ID of the review item to resolve or undo.'), ...reviewFields },
     run: (args, { store, principal }) => store.resolveReview(principal, args),
     subjects: (args) => ({ reviewId: args.reviewId }),
   }),

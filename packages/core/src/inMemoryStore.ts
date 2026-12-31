@@ -26,6 +26,7 @@ import type {
   ListClaimsOptions,
   PrincipalContext,
   ResolveReviewInput,
+  UndoEntityMergeInput,
   ReviewRecord,
   ChangesOptions,
   PassageOptions,
@@ -56,15 +57,15 @@ import { leaseQuestion, planQuestion, questionList } from './questions.js';
 import { resolveSourceApproval } from './reviewSourceApproval.js';
 import { directiveTargets, resolveDirective, resolveHeldClaim } from './reviewDirective.js';
 import { resolveContradiction } from './reviewContradiction.js';
-import { resolveEntityMerge } from './reviewEntityMerge.js';
+import { resolveEntityMerge, undoEntityMerge } from './reviewEntityMerge.js';
 import { newUlid } from './ulid.js';
 import { changesPage, cursorScope, sourceSummary } from './pagination.js';
-import { entityCandidates, evidenceContext, sourcePassage, sourceTiming, sourceWebFields } from './recall.js';
+import { activeEntities, activeEntity, entityCandidates, evidenceContext, sourcePassage, sourceTiming, sourceWebFields } from './recall.js';
 import { checkedWebMetadata } from './webSource.js';
 import { searchKnowledge, searchMetadata } from './search.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
 import {
-  citationResult, entityConnections, entityKnowledge, graphView, hasScope, isSuperseded, matchesClaim,
+  citationResult, entityConnections, entityKnowledge, graphView, hasScope, isSuperseded, matchesClaim, visibleLink,
   proposedDirective, withoutTextHistory,
 } from './storeRecords.js';
 import { assertText } from './validators.js';
@@ -111,6 +112,7 @@ function shorten(value: string, max: number) {
 
 /**
  * Build one `browseSpace` page. Both adapters supply only rows their access checks allow.
+ * Entity rows include merged ones, so that facts naming a retired ID count towards its survivor.
  * The cursor is a keyset position, not an offset, so writes during a walk do not shift it.
  */
 export function browsePage(
@@ -143,17 +145,19 @@ export function browsePage(
   const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
   const order = (a: { createdAt: string; id: string }, b: { createdAt: string; id: string }) =>
     compare(a.createdAt, b.createdAt) || compare(a.id, b.id);
-  const all: Array<SourceRecord | EntityRecord> = target === 'sources' ? rows.sources : rows.entities;
+  const all: Array<SourceRecord | EntityRecord> = target === 'sources' ? rows.sources : activeEntities(rows.entities);
   const matched = all.filter(row => (kind === undefined || row.kind === kind) &&
     (status === undefined || ('status' in row ? row.status : row.reviewState) === status)).sort(order);
   const remaining = after ? matched.filter(row => order(row, after) > 0) : matched;
 
+  const entitiesById = new Map(rows.entities.map(entity => [entity.id, entity]));
+  const canonical = (id: string) => activeEntity(i => entitiesById.get(i), id)?.id ?? id;
   const facts = new Map<string, number>();
   for (const claim of rows.claims) {
     if (isSuperseded(claim)) continue;
     const cited = target === 'sources'
       ? [...claim.derivedFrom, ...claim.quotes.map(quote => quote.sourceId)]
-      : [claim.subjectEntityId, ...claim.relatedEntityIds];
+      : [claim.subjectEntityId, ...claim.relatedEntityIds].map(canonical);
     for (const id of new Set(cited)) facts.set(id, (facts.get(id) ?? 0) + 1);
   }
   const summarize = (row: SourceRecord | EntityRecord) => 'status' in row ? {
@@ -604,7 +608,7 @@ export class InMemorySpaceStore implements SpaceStore {
     const sources = hasScope(p, 'read_sources');
     const result = searchKnowledge({
       scope: cursorScope(p, spaceId, headSequence),
-      visibleEntities: [...d.entities.values()],
+      visibleEntities: activeEntities(d.entities.values()),
       superseded,
       // A corrected claim is kept for history only.
       visible: hit => hit.kind === 'claim'
@@ -657,7 +661,7 @@ export class InMemorySpaceStore implements SpaceStore {
   }
 
   async listEntities(p: PrincipalContext, spaceId: string) {
-    return this.run(p, spaceId, 'kb.entity.read', 'List knowledge entities', (op) => ({ entities: [...op.data.entities.values()] }));
+    return this.run(p, spaceId, 'kb.entity.read', 'List knowledge entities', (op) => ({ entities: activeEntities(op.data.entities.values()) }));
   }
 
   async listClaims(
@@ -670,9 +674,10 @@ export class InMemorySpaceStore implements SpaceStore {
       spaceId,
       'kb.evidence',
       'List recorded claims',
-      (op) => ({
-        claims: [...op.data.claims.values()].filter((c) => matchesClaim(c, opts)),
-      }),
+      ({ data }) => {
+        const entityId = opts.entityId && (activeEntity(id => data.entities.get(id), opts.entityId)?.id ?? opts.entityId);
+        return { claims: [...data.claims.values()].filter(c => matchesClaim(c, { ...opts, entityId })) };
+      },
       { subjects: opts.entityId ? { entityId: opts.entityId } : {} },
     );
   }
@@ -699,7 +704,7 @@ export class InMemorySpaceStore implements SpaceStore {
       op.subjects = { entityId: entity.id };
       const knowledge = entityKnowledge(entity, d.claims.values(), d.directives.values(), directiveTargets(d));
       const links = [...d.links.values()].filter(
-        (l) => !isSuperseded(l) && [l.fromEntityId, l.toEntityId].includes(entity.id),
+        (l) => visibleLink(l) && [l.fromEntityId, l.toEntityId].includes(entity.id),
       );
       return { entity, ...knowledge, links, candidates, ambiguous: candidates.length > 1 };
     });
@@ -707,7 +712,8 @@ export class InMemorySpaceStore implements SpaceStore {
 
   async getConnections(p: PrincipalContext, spaceId: string, entityId: string, why = 'Trace entity relationships') {
     return this.run(p, spaceId, 'kb.connections.read', why,
-      op => entityConnections(entityId, op.data.links.values()), { subjects: { entityId } });
+      ({ data }) => entityConnections(activeEntity(id => data.entities.get(id), entityId)?.id ?? entityId, data.links.values()),
+      { subjects: { entityId } });
   }
 
   async getGraph(p: PrincipalContext, spaceId: string) {
@@ -842,6 +848,12 @@ export class InMemorySpaceStore implements SpaceStore {
   }
 
   async resolveReview(p: PrincipalContext, i: ResolveReviewInput) {
+    const target = this.partitions.get(partitionKey(p.tenantId, i.spaceId))?.reviews.get(i.reviewId);
+    // Other reviews may offer an option of their own named undo.
+    if (i.optionId === 'undo' && target?.kind === 'entity_merge') {
+      if (i.answerText !== undefined) throw new Error('Invalid answerText for merge undo');
+      return this.undoEntityMerge(p, i.spaceId, i);
+    }
     const scope = hasScope(principalForSpace(p, i.spaceId), 'review_answer') ? 'review_answer' : 'review_decide';
     return this.run(
       p,
@@ -851,6 +863,12 @@ export class InMemorySpaceStore implements SpaceStore {
       (op) => resolveOpenReview(op, op.principal, i, reviewHandlers),
       { write: true, scope, subjects: { reviewId: i.reviewId } },
     );
+  }
+
+  async undoEntityMerge(p: PrincipalContext, spaceId: string, input: UndoEntityMergeInput) {
+    return this.run(p, spaceId, 'review.resolve', input.why, op => undoEntityMerge(op, input), {
+      write: true, scope: 'review_decide', subjects: { reviewId: input.reviewId },
+    });
   }
 
   async enqueueWork(p: PrincipalContext, input: EnqueueWorkInput): ReturnType<SpaceStore['enqueueWork']> {
@@ -988,9 +1006,9 @@ export class InMemorySpaceStore implements SpaceStore {
         space: d.space,
         counts: {
           sources: d.sources.size,
-          entities: d.entities.size,
+          entities: activeEntities(d.entities.values()).length,
           claims: [...d.claims.values()].filter((c) => !isSuperseded(c)).length,
-          links: [...d.links.values()].filter((l) => !isSuperseded(l)).length,
+          links: [...d.links.values()].filter(visibleLink).length,
           openReviews: [...d.reviews.values()].filter((r) => r.status === 'open').length,
           auditEntries: audit.length,
         },

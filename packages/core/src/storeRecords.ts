@@ -5,7 +5,7 @@ import type {
   SourceTextVersion, SpaceRecord, Supersession,
   WorkCommitClaimInput, WorkCommitEntityInput, WorkCommitLinkInput, WorkCommitReviewInput, WorkItem, WorkItemStatus,
 } from './contracts.js';
-import { entityCandidates } from './recall.js';
+import { activeEntities, activeEntity, entityCandidates } from './recall.js';
 import { RESTORE_CLAIM } from './connections.js';
 import { payloadSha256, verifyQuoteInSource } from './validators.js';
 
@@ -35,19 +35,23 @@ export function graphView(
     const id = claim.subjectEntityId;
     if (!isSuperseded(claim)) counts.set(id, (counts.get(id) ?? 0) + 1);
   }
-  const nodes = entities.map(({ id, kind, name, summary, tags, reviewState, derivedFrom }) => ({
+  const nodes = activeEntities(entities).map(({ id, kind, name, summary, tags, reviewState, derivedFrom }) => ({
     id, kind, name, summary, tags, reviewState,
     claimCount: counts.get(id) ?? 0, sourceCount: derivedFrom.length,
   }));
-  const edges = [...links].filter(link => !isSuperseded(link)).map(({ id, fromEntityId: from, toEntityId: to, relation, reason }) =>
+  const edges = [...links].filter(visibleLink).map(({ id, fromEntityId: from, toEntityId: to, relation, reason }) =>
     ({ id, from, to, relation, reason }));
   return { spaceId, nodes, edges };
+}
+
+export function visibleLink(link: LinkRecord) {
+  return !link.collapsedByEntityMerge && !isSuperseded(link);
 }
 
 export function entityConnections(entityId: string, visible: Iterable<LinkRecord>) {
   const incoming: LinkRecord[] = [], outgoing: LinkRecord[] = [];
   for (const link of visible) {
-    if (isSuperseded(link)) continue;
+    if (!visibleLink(link)) continue;
     if (link.toEntityId === entityId) incoming.push(link);
     if (link.fromEntityId === entityId) outgoing.push(link);
   }
@@ -113,8 +117,10 @@ export function acceptedDirectives(directives: Iterable<DirectiveRecord>, record
 /** Match by name and kind only once the original entity is gone, so a namesake is never affected. */
 export function targetsEntity({ targetEntity: target }: DirectiveRecord, entity: EntityRecord, records: DirectiveTargets) {
   if (!target) return false;
-  return target.id === entity.id || (!records.entity(target.id) &&
-    target.name === normalized(entity.name) && target.kind === normalized(entity.kind));
+  if (target.id === entity.id) return true;
+  const anchored = records.entity(target.id);
+  if (anchored) return activeEntity(records.entity, anchored.id)?.id === entity.id;
+  return target.name === normalized(entity.name) && target.kind === normalized(entity.kind);
 }
 
 /** An entity as `getEntity` returns it: active claims, and the accepted directives about it. */
@@ -411,11 +417,12 @@ export class EntityMatchConflictError extends CommitConflictError {
   constructor(currentSequence: number, readonly matches: EntityMatch[]) {
     super(currentSequence, [], 'Likely entity matches found. Retry under the same lease. ' +
       `Reuse existing IDs with expectedBaseSequence ${currentSequence}, confirm a distinct entity with a reason, ` +
-      'or raise an entity_merge review.');
+      'or raise an entity_merge review for each new and matching pair.');
   }
 }
 
-type EntityWrite = { entity: WorkCommitEntityInput; id: string; prior?: EntityRecord };
+/** `proposedIndex` is the write's position in the submitted `result.entities`. */
+type EntityWrite = { entity: WorkCommitEntityInput; id: string; prior?: EntityRecord; proposedIndex: number };
 
 /** Inspect the same pending writes in both stores, before either one saves results. */
 export function inspectEntityCreations(
@@ -434,10 +441,10 @@ export function inspectEntityCreations(
   });
   if (!unchecked.length) return { matches, distinctEntities };
 
-  const visible = new Map(Array.from(existing(), ({ id, name, kind, aliases, summary }) =>
+  const visible = new Map(activeEntities(existing()).map(({ id, name, kind, aliases, summary }) =>
     [id, { id, name, kind, aliases, summary } as EntityMatchCandidate]));
   // Match against the space as this commit would leave it, including updates to stored entities.
-  writes.forEach(({ entity, id, prior }, proposedIndex) => {
+  writes.forEach(({ entity, id, prior, proposedIndex }) => {
     const { name, kind, aliases = prior?.aliases ?? [], summary = prior?.summary ?? '' } = entity;
     visible.set(id, { id, name, kind, aliases, summary, ...(!prior && { proposedIndex }) });
   });

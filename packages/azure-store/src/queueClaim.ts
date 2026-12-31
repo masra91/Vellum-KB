@@ -1,5 +1,6 @@
 import {
-  fenceUntrustedSource, newUlid, scansForEntities, waitingWorkBlockedBy, workerContext, workerInstructions, workOrder,
+  fenceUntrustedSource, isActiveEntityMerge, newUlid, scansForEntities, waitingWorkBlockedBy, workerContext,
+  workerInstructions, workOrder,
 } from '@vellum/core';
 import type { ClaimWorkInput, WorkItem } from '@vellum/core/contracts';
 import { id, Tx } from './storage.js';
@@ -17,7 +18,7 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
     );
   if (!ready.length) return null;
   // Reviews decide which jobs are waiting on an owner, so one context read covers every ready job.
-  // Claims matter only for entity inputs, and the other entities only for jobs that scan source text.
+  // Claims and links matter only for entity inputs, and the other entities only for jobs that scan source text.
   // Raw source bytes are only read for the job we can lease.
   await loadWorkInputs(tx, ready);
   const hasEntityInput = ready.some(w => w.inputRefs.some(ref => tx.visible('entity', ref)));
@@ -28,10 +29,12 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
     undefined,
     'review',
     'directive',
-    ...(hasEntityInput ? (['claim'] as const) : []),
+    ...(hasEntityInput ? (['claim', 'link'] as const) : []),
     ...(hasScannedSource ? (['entity'] as const) : []),
   );
   const reviews = tx.all('review');
+  // Earlier decisions can name an entity that has since been merged into an input. Load the pointers to follow.
+  if (hasEntityInput && !hasScannedSource && reviews.some(isActiveEntityMerge)) await tx.load('entity');
   const blocked = waitingWorkBlockedBy(reviews);
   const candidates = ready.filter(w => !blocked.has(w.id)).sort(workOrder);
   let expired = 0;
@@ -110,6 +113,7 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
       ...workerContext(workItem, sourceTexts, {
         entities: tx.all('entity'),
         claims: tx.all('claim'),
+        links: tx.all('link'),
         reviews,
         directives: accepted,
       }),

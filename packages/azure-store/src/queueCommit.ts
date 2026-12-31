@@ -1,16 +1,15 @@
 import {
-  acceptedDirectives, committedClaim, committedEntity, earlierReading, EntityMatchConflictError,
-  heldClaimReview, inspectEntityCreations, isOpenWork, pinnedQuote, rejectEntityConflicts, rereadReviews,
-  rereadSources, restatedClaim, restatedLink, supersedeClaims, supersededClaim, supersedeLinks,
-  validateCommitBaseline, violatedCorrection,
+  acceptedDirectives, commitEntityIds, committedClaim, committedEntity, earlierReading, EntityMatchConflictError,
+  heldClaimReview, inspectEntityCreations, isOpenWork, pinnedQuote, redirectCommitEntities, rejectEntityConflicts,
+  rereadReviews, rereadSources, restatedClaim, restatedLink, supersedeClaims, supersededClaim, supersedeLinks,
+  suppressEntityMerge, validateCommitBaseline, validateMergeReviews, violatedCorrection, type FactRow,
 } from '@vellum/core';
 import type { ClaimRecord, CommitWorkInput, CommitWorkResult, LinkRecord, WorkItem, WorkItemStatus } from '@vellum/core/contracts';
 import { check, digest, findRow, id, immutable, segment, Tx } from './storage.js';
 import { makeWork } from './queueEnqueue.js';
 import { commitFollowUps, extraction, saveExtraction } from './queueExtract.js';
 import {
-  leased, loadKnowledge, maxBatchBytes, pendingReadings, putSuperseded, review, rowBytes, setPendingReadings, transition,
-  type SupersededRow,
+  leased, loadKnowledge, maxBatchBytes, pendingReadings, putFact, review, rowBytes, setPendingReadings, transition,
 } from './queueShared.js';
 import { directiveTargets } from './reviewDirective.js';
 
@@ -21,12 +20,15 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   const baseline = input.expectedBaseSequence ?? w.baseSequence;
   validateCommitBaseline(baseline, headSequence);
   const {
-    entities = [],
-    links = [],
     reviews = [],
     followUpWork = [],
     extractedText,
   } = input.result;
+  for (const { name, kind, derivedFrom } of input.result.entities ?? [])
+    check(name.trim() && kind.trim() && derivedFrom.length, 'Missing entity fields or provenance');
+  validateMergeReviews(reviews);
+  const entity = (id: string) => tx.get('entity', id);
+  const { entities, links, claims: redirectedClaims, redirects } = redirectCommitEntities(input.result, entity, () => tx.all('entity'));
   check(w.type !== 'extract_text' || extractedText, 'Missing extracted text');
   // Reserve work, receipt, audit and head, plus source and extraction audit for OCR.
   const maxItems = extractedText ? 94 : 96;
@@ -38,8 +40,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   }
   const fresh = new Set<string>();
   const conflictingIds: string[] = [];
-  const entityWrites = entities.map((entity) => {
-    check(entity.name.trim() && entity.kind.trim() && entity.derivedFrom.length, 'Missing entity fields or provenance');
+  const entityWrites = entities.map(({ entity, proposedIndex }) => {
     entity.derivedFrom.forEach(source);
     const i = segment(entity.id ?? id());
     check(!fresh.has(i) && !tx.row('source', i) && !tx.row('claim', i), 'Duplicate identifier');
@@ -52,7 +53,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
       if (row.sequence > baseline) conflictingIds.push(i);
     }
     fresh.add(i);
-    return { entity, id: i, prior };
+    return { entity, id: i, prior, proposedIndex };
   });
   rejectEntityConflicts(conflictingIds, headSequence);
   const { matches, distinctEntities } = inspectEntityCreations(entityWrites, () => tx.all('entity'), reviews);
@@ -65,7 +66,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   }
   const updated = extractedText && await extraction(tx, w, extractedText);
   if (updated) await tx.publishCurrentText(tx.get('source', updated.id)!);
-  const claims = (input.result.claims ?? []).map((c) => ({ ...c, quotes: c.quotes.map((quote) => {
+  const claims = redirectedClaims.map((c) => ({ ...c, quotes: c.quotes.map((quote) => {
     const cited = quote.sourceId === updated?.id ? updated : tx.get('source', quote.sourceId);
     return cited ? pinnedQuote(quote, cited) : quote;
   }) }));
@@ -111,7 +112,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
         tx.require(tx.row('entity', i) ? 'entity' : tx.row('claim', i) ? 'claim' : 'source', i);
   }
   const reread = rereadSources(w, claims, links);
-  if (reread.length) await loadKnowledge(tx, undefined, 'link', 'review');
+  if (reread.length || reviews.some(r => r.kind === 'entity_merge')) await loadKnowledge(tx, undefined, 'link', 'review');
   const earlierClaims = earlierReading(reread.length ? tx.all('claim') : [], reread);
   const earlierLinks = earlierReading(reread.length ? tx.all('link') : [], reread);
   const questions = rereadReviews(
@@ -122,7 +123,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     tx.put('entity', i, committedEntity(entity, prior, { tenantId, spaceId, id: i, updatedAt: now }));
     return i;
   });
-  const raisedReviewIds = [...reviews, ...questions].map((r) => review(tx, r, w.id));
+  const raisedReviewIds: string[] = [];
   const targets = directiveTargets(tx);
   const accepted = acceptedDirectives(tx.all('directive'), targets);
   const recorded = accepted.length ? tx.all('claim') : [];
@@ -173,11 +174,17 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
       relation: l.relation,
       reason: l.reason,
       sourceIds: l.sourceIds,
+      ...(l.collapsedByEntityMerge && { collapsedByEntityMerge: l.collapsedByEntityMerge }),
     };
     tx.put('link', i, link);
     newLinks.push(link);
     return i;
   });
+  const decisions = tx.all('review');
+  const requestedReviews = [...reviews, ...questions].filter(r => !suppressEntityMerge(r, entity, decisions, () => ({
+    claims: tx.all('claim'), links: tx.all('link'),
+  })));
+  raisedReviewIds.unshift(...requestedReviews.map(r => review(tx, r, w.id)));
   const outcome: WorkItemStatus = raisedReviewIds.length ? 'needs_review' : 'done';
   // This job's row still says leased. Match follow-ups against the status it is about to have.
   const open = children.length
@@ -191,7 +198,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     return item.id;
   });
   const stamp = { at: now, workItemId: w.id };
-  const superseded: SupersededRow[] = [
+  const superseded: FactRow[] = [
     ...supersedeClaims(earlierClaims.retired, [...newClaims, ...earlierClaims.kept], stamp)
       .map(record => ({ kind: 'claim' as const, record })),
     ...supersedeLinks(earlierLinks.retired, [...newLinks, ...earlierLinks.kept], stamp)
@@ -202,7 +209,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     const { actions } = tx.tx;
     const bytes = [...actions, ...superseded].reduce((sum, row) => sum + rowBytes(row), 0);
     if (actions.length + superseded.length + 4 <= 100 && bytes <= maxBatchBytes)
-      for (const row of superseded) putSuperseded(tx, row);
+      for (const row of superseded) putFact(tx, row);
     else setPendingReadings(tx, [...pendingReadings(tx), { ...stamp, sequence: commitSequence, sourceIds: reread }]);
     tx.seen.supersededCount = superseded.length;
   }
@@ -229,7 +236,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     workItemId: w.id,
     commitSequence,
     idempotentReplay: false,
-    savedEntityIds: ids,
+    ...commitEntityIds(ids, redirects),
     savedClaimIds,
     savedLinkIds,
     raisedReviewIds,

@@ -1,10 +1,11 @@
 import {
-  earlierReading, isSuperseded, queueStats, releaseLease, supersedeClaims, supersedeLinks, type ReadingStamp,
+  earlierReading, isSuperseded, queueStats, releaseLease, supersedeClaims, supersedeLinks, type ReadingStamp, type FactRow,
 } from '@vellum/core';
 import type {
-  ClaimRecord, LinkRecord, QueueStats, ReviewRecord, SpaceRecord, WorkItem, WorkItemStatus,
+  QueueStats, ReviewRecord, SpaceRecord, WorkItem, WorkItemStatus,
 } from '@vellum/core/contracts';
 import { check, digest, id, publicSpace, retry, system, Tx, type Storage } from './storage.js';
+import { applyPendingEntityMerge } from './entityMergeSettlement.js';
 
 // Idle queues need no knowledge rows. For one distinct reference, check both
 // possible kinds in parallel. Larger batches still use a single range query.
@@ -16,7 +17,10 @@ export async function loadWorkInputs(tx: Tx, items: Pick<WorkItem, 'inputRefs'>[
       first = ref;
     }
   }
-  if (first !== undefined) await Promise.all([tx.loadPoint('source', first), tx.loadPoint('entity', first)]);
+  if (first !== undefined) {
+    await Promise.all([tx.loadPoint('source', first), tx.loadPoint('entity', first)]);
+    if (tx.get('entity', first)?.mergedIntoEntityId) await tx.load('entity');
+  }
 }
 
 export function stats(tx: Tx): QueueStats {
@@ -101,24 +105,21 @@ export interface PendingReading extends ReadingStamp {
   sequence: number;
   sourceIds: string[];
 }
-type Head = Tx['head'] & { pendingReadings?: PendingReading[] };
-export type SupersededRow = { kind: 'claim'; record: ClaimRecord } | { kind: 'link'; record: LinkRecord };
 
 export function pendingReadings(tx: Tx): PendingReading[] {
-  return (tx.head as Head).pendingReadings ?? [];
+  return tx.head.pendingReadings ?? [];
 }
 export function setPendingReadings(tx: Tx, readings: PendingReading[]) {
-  (tx.head as Head).pendingReadings = readings.length ? readings : undefined;
+  tx.head.pendingReadings = readings.length ? readings : undefined;
 }
 export function spaceRecord(tx: Tx): SpaceRecord {
-  const { pendingReadings: _, ...space } = publicSpace(tx.head) as Head;
-  return space;
+  return publicSpace(tx.head);
 }
 
 /** Show loaded rows as every committed reading left them. Returns the rows storage has not caught up on. */
 export function applyPendingReadings(tx: Tx) {
-  const changed: SupersededRow[] = [];
-  function overlay(row: SupersededRow, sequence: number) {
+  const changed: FactRow[] = [];
+  function overlay(row: FactRow, sequence: number) {
     const { kind, record } = row;
     const stored = tx.row(kind, record.id)!;
     // Keep the stored ETag, and a sequence that puts the change after any older search index.
@@ -147,16 +148,20 @@ type Kinds = Parameters<Tx['load']>;
 export async function loadKnowledge(tx: Tx, since: number | undefined, ...kinds: Kinds) {
   await tx.loadSince(since, ...kinds);
   const facts = kinds.filter(kind => kind === 'claim' || kind === 'link');
-  if (!facts.length || !pendingReadings(tx).length) return;
-  // A partial load skips rows that have not been rewritten yet.
-  if (since !== undefined && pendingReadings(tx).some(r => r.sequence > since)) await tx.load(...facts);
-  applyPendingReadings(tx);
+  if (!facts.length) return;
+  const merge = tx.head.pendingEntityMerge;
+  const readings = pendingReadings(tx);
+  // An index delta also needs physical rows the committed projections would update.
+  if (since !== undefined && ((merge && merge.sequence > since) || readings.some(r => r.sequence > since)))
+    await tx.load(...facts);
+  if (merge) await applyPendingEntityMerge(tx);
+  if (readings.length) applyPendingReadings(tx);
 }
 
-/** Queue the superseded version of a row. The added fields fit in the space Tx.put keeps free. */
-export function putSuperseded(tx: Tx, { kind, record }: SupersededRow) {
+/** Persist a projected fact. The storage format leaves room for the added fields. */
+export function putFact(tx: Tx, { kind, record }: FactRow, sequence = tx.head.headSequence) {
   const { rowKey, etag } = tx.row(kind, record.id)!;
-  const row = { rowKey, data: JSON.stringify(record), sequence: tx.head.headSequence };
+  const row = { rowKey, data: JSON.stringify(record), sequence };
   check(row.data.length <= 32768, 'Table property exceeds 64 KiB');
   tx.tx.updateEntity({ partitionKey: tx.pk, ...row }, 'Replace', { etag });
   tx.rows.set(rowKey, { ...row, etag });
@@ -166,28 +171,36 @@ export function putSuperseded(tx: Tx, { kind, record }: SupersededRow) {
 export const maxBatchBytes = 3 * 1024 * 1024;
 export const rowBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value)) + 4096;
 
-/** Rewrite the rows of readings that were too large for one transaction, then forget those readings. */
+/** Persist the oldest committed projection, then continue until the head is clear. */
 export async function settleReplacements(db: Storage, tenantId: string, spaceId: string) {
   let more = true;
   while (more) {
     more = await retry(async () => {
       const tx = new Tx(db, tenantId, spaceId, system);
-      if (!(await tx.open()) || !pendingReadings(tx).length) return false;
+      if (!(await tx.open())) return false;
+      const merge = tx.head.pendingEntityMerge;
+      if (!merge && !pendingReadings(tx).length) return false;
       await tx.load('claim', 'link');
-      const rows = applyPendingReadings(tx);
-      // Reserve the head and audit rows. Rewriting the head makes concurrent readers retry.
+      // An entity merge predates any pending readings. Keep its true sequence when rewriting
+      // rows so the newer reading will still see them as earlier facts.
+      const rows = merge ? await applyPendingEntityMerge(tx) : applyPendingReadings(tx);
+      const maxFacts = merge ? 97 : 98; // Leave room for the head and audit, plus a slot for merge batches.
       let count = 0, bytes = 0;
       for (const row of rows) {
         bytes += rowBytes(row.record);
-        if (count === 98 || bytes > maxBatchBytes) break;
-        putSuperseded(tx, row);
+        if (count === maxFacts || bytes > maxBatchBytes) break;
+        putFact(tx, row, merge?.sequence);
         count++;
       }
       const done = count === rows.length;
-      if (done) setPendingReadings(tx, []);
-      tx.seen = { operation: 'Finish replacing earlier facts', supersededCount: count };
-      await tx.finish('kb.changes.read', 'Finish replacing earlier facts', { writeHead: true });
-      return !done;
+      if (done) {
+        if (merge) tx.head.pendingEntityMerge = undefined;
+        else setPendingReadings(tx, []);
+      }
+      const operation = merge ? 'Finish moving merged entity facts' : 'Finish replacing earlier facts';
+      tx.seen = { operation, ...(merge ? { movedCount: count } : { supersededCount: count }) };
+      await tx.finish('kb.changes.read', operation, { writeHead: true });
+      return !done || Boolean(merge && pendingReadings(tx).length);
     });
   }
 }

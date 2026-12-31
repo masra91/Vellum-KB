@@ -1,5 +1,5 @@
 import {
-  ConnectionError, connectionReason, isGlobalAudit, normalizeSpacePermissions, principalForSpace, requireConnectionManager,
+  activeEntities, activeEntity, visibleLink, ConnectionError, connectionReason, isGlobalAudit, normalizeSpacePermissions, principalForSpace, requireConnectionManager,
   newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError,
   browsePage, changesPage, checkedWebMetadata, cursorScope, entityCandidates, evidenceContext, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming, sourceWebFields,
   citationResult, entityConnections, entityKnowledge, graphView, hasScope as can, isSuperseded, matchesClaim,
@@ -34,6 +34,7 @@ import type {
   AskQuestionInput,
   ClaimQuestionInput,
   ResolveReviewInput,
+  UndoEntityMergeInput,
   EnqueueWorkInput,
   ClaimWorkInput,
   HeartbeatWorkInput,
@@ -81,7 +82,8 @@ import { resolveOpenReview, type ReviewHandlers } from './reviewResolve.js';
 import { resolveSourceApproval } from './reviewSourceApproval.js';
 import { directiveTargets, resolveDirective, resolveHeldClaim } from './reviewDirective.js';
 import { resolveContradiction } from './reviewContradiction.js';
-import { resolveEntityMerge } from './reviewEntityMerge.js';
+import { resolveEntityMerge, undoEntityMerge } from './reviewEntityMerge.js';
+import { applyPendingEntityMerge } from './entityMergeSettlement.js';
 import { askQuestion, claimQuestion } from './questions.js';
 
 const reviewHandlers: ReviewHandlers = new Map([
@@ -128,6 +130,13 @@ function submitSource(t: Tx, source: SourceRecord, why: string, autoEnqueue?: bo
     );
   } else if (autoEnqueue !== false) return enqueueExtraction(t, source, why);
 }
+async function resolveEntityId(tx: Tx, id: string) {
+  await tx.loadPoint('entity', id);
+  if (!tx.get('entity', id)?.mergedIntoEntityId) return id;
+  await tx.load('entity');
+  return activeEntity(i => tx.get('entity', i), id)?.id ?? id;
+}
+
 export class AzureSpaceStore implements SpaceStore {
   constructor(readonly db: Storage) {}
   async createSpace(principal: Principal, input: CreateSpaceInput) {
@@ -154,6 +163,7 @@ export class AzureSpaceStore implements SpaceStore {
       const t = new Tx(this.db, space.tenantId, space.spaceId, system);
       const exists = await t.open();
       const unsettled = exists ? pendingReadings(t) : [];
+      const pendingEntityMerge = exists ? t.head.pendingEntityMerge : undefined;
       if (onlyCreate && exists) return;
       check(
         space.members.some((m) => m.principalId === space.ownerId && m.role === 'owner') &&
@@ -165,6 +175,7 @@ export class AzureSpaceStore implements SpaceStore {
         headSequence: exists ? t.head.headSequence : 0,
         indexSequence: exists ? t.head.indexSequence : 0,
         indexHash: exists ? t.head.indexHash : undefined,
+        pendingEntityMerge,
       };
       setPendingReadings(t, unsettled);
       t.seen.operation = 'space.upsert';
@@ -501,23 +512,29 @@ export class AzureSpaceStore implements SpaceStore {
     });
   }
   listEntities(p: Principal, s: string) {
-    return this.run(p, s, 'kb.entity.read', 'List entities', 'read', ['entity'], async (t) => ({ entities: t.all('entity') }));
+    return this.run(p, s, 'kb.entity.read', 'List entities', 'read', ['entity'], async t => ({
+      entities: activeEntities(t.all('entity')),
+    }));
   }
   listClaims(
     p: Principal,
     s: string,
     o: ListClaimsOptions = {},
   ) {
-    return this.run(p, s, 'kb.entity.read', 'List claims', 'read', ['claim'], async (t) => ({
-      claims: t.all('claim').filter((c) => matchesClaim(c, o)),
-    }));
+    return this.run(p, s, 'kb.entity.read', 'List claims', 'read', ['claim'], async t => {
+      const entityId = o.entityId ? await resolveEntityId(t, o.entityId) : undefined;
+      return { claims: t.all('claim').filter(c => matchesClaim(c, { ...o, entityId })) };
+    });
   }
   getClaim(p: Principal, s: string, i: string, reason = 'Read claim') {
     return this.run(p, s, 'kb.evidence', reason, 'read', [], async (t) => {
       t.subjects.claimId = i;
       // A pending replacement is described by the claims around it.
       if (pendingReadings(t).length) await loadKnowledge(t, undefined, 'claim');
-      else await t.loadPoint('claim', i);
+      else {
+        await t.loadPoint('claim', i);
+        if (t.head.pendingEntityMerge && t.visible('claim', i)) await applyPendingEntityMerge(t);
+      }
       return t.get('claim', i) ?? null;
     });
   }
@@ -536,14 +553,14 @@ export class AzureSpaceStore implements SpaceStore {
       return {
         entity, candidates, ambiguous: candidates.length > 1,
         ...entityKnowledge(entity, t.all('claim'), t.all('directive'), directiveTargets(t)),
-        links: t.all('link').filter((l) => !isSuperseded(l) && [l.fromEntityId, l.toEntityId].includes(entity.id)),
+        links: t.all('link').filter((l) => visibleLink(l) && [l.fromEntityId, l.toEntityId].includes(entity.id)),
       };
     });
   }
   getConnections(p: Principal, s: string, i: string, reason = 'Read connections') {
     return this.run(p, s, 'kb.connections.read', reason, 'read', ['link'], async (t) => {
       t.subjects.entityId = i;
-      return entityConnections(i, t.all('link'));
+      return entityConnections(await resolveEntityId(t, i), t.all('link'));
     });
   }
   getGraph(p: Principal, s: string) {
@@ -583,7 +600,11 @@ export class AzureSpaceStore implements SpaceStore {
           first.claimId !== undefined && t.loadPoint('claim', first.claimId),
           first.entityId !== undefined && t.loadPoint('entity', first.entityId),
         ]);
-      } else if (first) await t.load(...knowledge);
+        if (first.claimId !== undefined) {
+          if (pendingReadings(t).length) await loadKnowledge(t, undefined, 'claim');
+          else if (t.head.pendingEntityMerge) await applyPendingEntityMerge(t);
+        }
+      } else if (first) await loadKnowledge(t, undefined, ...knowledge);
       const results = [];
       for (const citation of refs) {
         const src = t.get('source', citation.sourceId);
@@ -639,19 +660,51 @@ export class AzureSpaceStore implements SpaceStore {
     const x = { ...input };
     return this.run(p, x.spaceId, 'review.claim', x.why, 'review_answer', ['review'], async t => claimQuestion(t, x));
   }
-  resolveReview(p: Principal, x: ResolveReviewInput) {
+  async resolveReview(p: Principal, x: ResolveReviewInput) {
     const reserve = this.budget(p);
     const scope = can(principalForSpace(p, x.spaceId), 'review_answer') ? 'review_answer' : 'review_decide';
-    return this.run(
+    let tx!: Tx;
+    const result = await this.run(
       p,
       x.spaceId,
       'review.resolve',
       x.why,
       scope,
       ['review', 'source', 'directive', 'claim', 'entity', 'work'],
-      async (t, scoped) => resolveOpenReview(t, scoped, x, reviewHandlers, reserve),
+      async (t, scoped) => {
+        tx = t;
+        // Other reviews may offer an option of their own named undo.
+        if (x.optionId === 'undo' && t.get('review', x.reviewId)?.kind === 'entity_merge') {
+          t.authorize(scoped, 'review_decide');
+          check(x.answerText === undefined, 'Invalid answerText for merge undo');
+          await t.load('entityMerge');
+          return undoEntityMerge(t, x);
+        }
+        return resolveOpenReview(t, scoped, x, reviewHandlers, reserve);
+      },
     );
+    await this.settleFacts(tx);
+    return result;
   }
+
+  async undoEntityMerge(p: Principal, spaceId: string, input: UndoEntityMergeInput) {
+    let tx!: Tx;
+    const result = await this.run(p, spaceId, 'review.resolve', input.why, 'review_decide',
+      ['review', 'entity', 'entityMerge'], async t => {
+        tx = t;
+        t.subjects.reviewId = input.reviewId;
+        return undoEntityMerge(t, input);
+      });
+    await this.settleFacts(tx);
+    return result;
+  }
+
+  private async settleFacts(tx: Tx) {
+    // The transaction already stands. A later write can resume if storage is unavailable here.
+    if (tx.head.pendingEntityMerge || pendingReadings(tx).length)
+      await settleReplacements(this.db, tx.tenantId, tx.spaceId).catch(() => {});
+  }
+
   enqueueWork(p: Principal, x: EnqueueWorkInput) {
     const reserve = this.budget(p);
     const scope = can(principalForSpace(p, x.spaceId), 'queue_work') ? 'queue_work' : 'queue_admin';
@@ -702,8 +755,7 @@ export class AzureSpaceStore implements SpaceStore {
       });
     });
     await publish(tx, tx.get('work', x.workItemId)!);
-    // The commit already stands, and reads already honor it. If this stops, the next commit resumes it.
-    if (pendingReadings(tx).length) await settleReplacements(this.db, tx.tenantId, tx.spaceId).catch(() => {});
+    await this.settleFacts(tx);
     return result;
   }
   failWork(p: Principal, x: FailWorkInput) {
@@ -798,9 +850,9 @@ export class AzureSpaceStore implements SpaceStore {
       return {
         space: spaceRecord(t),
         counts: {
-          sources: t.count('source'), entities: t.count('entity'),
+          sources: t.count('source'), entities: activeEntities(t.all('entity')).length,
           claims: t.all('claim').filter(c => !isSuperseded(c)).length,
-          links: t.all('link').filter(l => !isSuperseded(l)).length,
+          links: t.all('link').filter(visibleLink).length,
           openReviews: t.all('review').filter(r => r.status === 'open').length, auditEntries: audit.length,
         },
         queue: stats(t),
