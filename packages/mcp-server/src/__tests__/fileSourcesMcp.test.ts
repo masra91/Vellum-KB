@@ -463,6 +463,53 @@ describe('scoped capabilities and live authorization', () => {
     ).toBeGreaterThan(0);
   });
 
+  it('limits a leased upload to the signed target and serves converted HTML as a safe attachment', async ({ lab }) => {
+    const { source } = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_source', file);
+    const sourceId = source.id;
+    await lab.invoke('alpha', 'queue_enqueue', { type: 'convert_document', inputRefs: [sourceId], why });
+    const { workItem } = await lab.invoke<ClaimWorkResult>('alpha', 'queue_claim', { capabilities: ['convert_document'], why });
+    const args = { ...proof(workItem), sourceId, method: 'html_convert', artifactKind: 'converted', why };
+    expect(await lab.invoke('writer', 'kb_request_upload', args, 'denied')).toMatchObject({ code: 'FORBIDDEN_SCOPE' });
+    const ref = await lab.invoke<UploadRef>('alpha', 'kb_request_upload', args);
+    const send = (url = ref.uploadUrl, token = ref.uploadToken) =>
+      fetch(url, { method: 'POST', headers: { ...headers, 'X-Vellum-Upload-Token': token }, body: 'data' });
+    expect((await send(lab.url + upload)).status).toBe(401);
+    expect((await send(ref.uploadUrl.replace(sourceId, 'other'))).status).toBe(401);
+    expect((await send(ref.uploadUrl.replace(spaceId, 'annex'))).status).toBe(401);
+    expect((await send(ref.uploadUrl, ref.uploadToken + 'x')).status).toBe(401);
+    const expired = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(ref.expiresAt));
+    try {
+      expect((await send()).status).toBe(401);
+    } finally {
+      expired.mockRestore();
+    }
+    const lookup = vi.spyOn(lab.store, 'getConnection').mockResolvedValueOnce({
+      ...principals.alpha, status: 'active', spacePermissions: { [spaceId]: 'companion' },
+      name: 'Survey', kind: 'bearer', clientOrigin: 'local', clientLabel: 'Survey', createdAt: '', updatedAt: '',
+    });
+    expect((await send()).status).toBe(401);
+    lookup.mockRestore();
+    const body = new FormData();
+    body.append('file', new Blob(['<html>converted</html>'], { type: 'text/html' }), 'converted.html');
+    body.append('why', why);
+    const posted = await fetch(ref.uploadUrl, { method: 'POST', headers: { 'X-Vellum-Upload-Token': ref.uploadToken }, body });
+    expect(posted.status).toBe(201);
+    const { artifactId } = await posted.json() as { artifactId: string };
+    await lab.invoke('alpha', 'queue_commit', {
+      ...proof(workItem), why, idempotencyKey: 'convert', result: { artifacts: [artifactId] },
+    });
+    const download = await lab.invoke<DownloadRef>('alpha', 'kb_get_source_file_ref', { sourceId, artifactId });
+    const get = (url: string) => fetch(url, { headers: { 'X-Vellum-File-Token': download.fileToken } });
+    expect((await get(download.downloadUrl.replace(artifactId, 'other'))).status).toBe(401);
+    const response = await get(download.downloadUrl + '?disposition=inline');
+    expect(response.headers.get('content-disposition')).toMatch(/^attachment/);
+    expect(response.headers.get('content-type')).toBe('application/octet-stream');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(response.headers.get('content-security-policy')).toContain('sandbox');
+    expect(await response.text()).toBe('<html>converted</html>');
+    expect(await lab.store.getSource(principals.alpha, spaceId, sourceId)).toMatchObject({ rawContent: 'Ferry log' });
+  });
+
   it('binds signed grants to kind, source, space, identity and expiry with no credential fallback', async ({ lab }) => {
     const ref = await lab.invoke<UploadRef>('alpha', 'kb_request_upload', { why });
     const send = (token: string, override = ref.uploadUrl) =>

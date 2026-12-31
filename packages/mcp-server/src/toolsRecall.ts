@@ -114,7 +114,7 @@ export const recallTools = [
 
   defineTool('kb_get_source_passage', ['read_sources'], READ, {
     title: 'Get Fenced Source Passage',
-    description: 'Read a fenced passage with read_sources. A quote takes precedence over a query-centered window.',
+    description: 'Read a fenced passage with read_sources. Model descriptions and derived files appear separately. Only source text supports quotes.',
     fields: {
       sourceId: nonBlank('Use the ID of the immutable source.'),
       quote: z.string().optional().describe('Provide a verbatim quote to find in the source.'),

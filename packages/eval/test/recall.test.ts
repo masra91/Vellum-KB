@@ -21,7 +21,7 @@ describe('retrieval metrics and guards', () => {
     expect(() => separation([], [1])).toThrow();
   });
   it('rejects any non-allowlisted tool and detects nested canaries', () => {
-    for (const name of ['cat','grep','Read','Bash','kb_shell','kb_add_source','mcp__other__kb_search'])
+    for (const name of ['cat','grep','Read','Bash','kb_shell','kb_add_source','kb_request_upload','mcp__other__kb_search'])
       expect(() => assertMcpOnlyTools([name])).toThrow();
     expect(() => assertNoLeaks('{"note":"SECRET"}', ['SECRET'])).toThrow(/Partition/);
     expect(() => assertNoLeaks('Se[cr]et', ['SECRET'])).toThrow(/Partition/);
@@ -75,7 +75,10 @@ it('runs every class over live Streamable HTTP and generates a comparable scorec
   try {
     const rows = await deterministicEval(h.client, h.questions, h.since);
     const { audit, advertised } = h.client;
-    expect(advertised).toEqual([...EVAL_TOOLS, 'kb_start', 'kb_browse', 'kb_entity_page', 'queue_enqueue', 'queue_heartbeat', 'queue_fail'].sort());
+    // The queue worker can discover leased file uploads. The evaluator still has no upload call.
+    expect(advertised).toEqual([
+      ...EVAL_TOOLS, 'kb_start', 'kb_browse', 'kb_entity_page', 'kb_request_upload', 'queue_enqueue', 'queue_heartbeat', 'queue_fail',
+    ].sort());
     const tools = [...new Set(audit.map(c => c.tool))].sort();
     expect(tools).toEqual([...EVAL_TOOLS].sort());
     expect(audit.every(c => c.tokens === Math.ceil(c.bytes / 4) && c.ms > 0 && c.bytes > 0)).toBe(true);

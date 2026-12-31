@@ -1,4 +1,5 @@
 import {
+  descriptionMismatch, workerOutputs,
   acceptedDirectives, commitEntityIds, committedClaim, committedEntity, contradictionReview, earlierReading, EntityMatchConflictError,
   heldClaimReview, inspectEntityCreations, isOpenWork, pinnedQuote, redirectCommitEntities, rejectEntityConflicts,
   rereadReviews, rereadSources, restatedClaim, restatedLink, supersedeClaims, supersededClaim, supersedeLinks,
@@ -31,7 +32,8 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   const { entities, links, claims: redirectedClaims, redirects } = redirectCommitEntities(input.result, entity, () => tx.all('entity'));
   check(w.type !== 'extract_text' || extractedText, 'Missing extracted text');
   // Reserve work, receipt, audit and head, plus source and extraction audit for OCR.
-  const maxItems = extractedText ? 94 : 96;
+  const outputs = workerOutputs(w, input.result, tx.pendingFiles(w.id), id => tx.visibleSource(id), now);
+  const maxItems = (extractedText ? 94 : 96) - outputs.size;
   const items = entities.length + (input.result.claims?.length ?? 0) + links.length + reviews.length;
   check(items + followUpWork.length <= maxItems, 'EGT exceeds 100 entities');
   function source(ref: string) {
@@ -77,19 +79,14 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     check(c.statement.trim() && c.quotes.length, 'Missing statement or claim quote');
     for (const { sourceId, quote, startOffset, endOffset, textVersion } of c.quotes) {
       source(sourceId);
+      const cited = tx.get('source', sourceId)!;
       const raw = updated?.id === sourceId && textVersion === updated.extractionVersion
-        ? extractedText!.text : await tx.textAt(tx.get('source', sourceId)!, textVersion);
-      check(raw !== undefined, 'Invalid source text version');
-      const offset = startOffset ?? (endOffset === undefined ? raw.indexOf(quote) : endOffset - quote.length);
-      check(
-        typeof quote === 'string' &&
-          quote.trim() &&
-          Number.isSafeInteger(offset) &&
-          offset >= 0 &&
-          raw.startsWith(quote, offset) &&
-          (endOffset === undefined || endOffset === offset + quote.length),
-        'Quote does not match source',
-      );
+        ? extractedText!.text : await tx.textAt(cited, textVersion);
+      const offset = startOffset ?? (endOffset === undefined ? raw?.indexOf(quote) ?? -1 : endOffset - quote.length);
+      if (raw === undefined || typeof quote !== 'string' || !quote.trim() || !Number.isSafeInteger(offset) ||
+          offset < 0 || !raw.startsWith(quote, offset) || (endOffset !== undefined && endOffset !== offset + quote.length))
+        throw new Error(descriptionMismatch(await tx.withDescriptions(cited), quote, input.result.description) ??
+          (raw === undefined ? 'Invalid source text version' : 'Quote does not match source'));
     }
     c.contradictsClaimIds?.forEach((i) => tx.require('claim', i));
   }
@@ -118,6 +115,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   const questions = rereadReviews(
     earlierClaims.kept, earlierLinks.kept, reread, reread.length ? tx.all('review') : []);
   const commitSequence = tx.bump();
+  for (const record of outputs.values()) await tx.putWorkerSource(record);
   const base = { tenantId, spaceId, createdAt: now, reviewState: 'unreviewed' as const };
   const ids = entityWrites.map(({ entity, id: i, prior }) => {
     tx.put('entity', i, committedEntity(entity, prior, { tenantId, spaceId, id: i, updatedAt: now }));
@@ -205,7 +203,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   const bytes = Buffer.from(JSON.stringify(input.result));
   const resultArtifactRef = tx.prefix + 'artifacts/' + w.id + '-' + w.attempt + '.json';
   const staged = tx.prefix + 'staging/' + id();
-  if (updated && extractedText) saveExtraction(tx, updated, extractedText, staged, commitSequence, input.why);
+  if (updated && extractedText) await saveExtraction(tx, updated, extractedText, staged, commitSequence, input.why);
   await immutable(tx.db.container, staged, bytes);
   const completed = {
     ...w,

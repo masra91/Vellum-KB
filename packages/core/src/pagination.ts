@@ -50,7 +50,11 @@ export function pageSize(limit: number | undefined, fallback: number) {
 
 /** Neither full page text nor compact Azure offsets belong in a summary. */
 export function sourceSummary({ pages, pageRanges, ...summary }: SourceRecord & { pageRanges?: unknown }, readSources = false): SourceRecord {
-  if (!readSources) summary.preview = '';
+  if (!readSources) {
+    summary.preview = '';
+    delete summary.sourceDescriptions;
+    delete summary.artifacts;
+  }
   return summary;
 }
 

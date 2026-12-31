@@ -17,7 +17,7 @@ import {
   sanitizeAuditEntry,
   scopesForSpacePermission,
   webSourceMetadata,
-  type FileSourceMetadata,
+  type ArtifactGrant, type FileSourceMetadata,
   type ClaimRecord,
   type ConnectionScope,
   type PrincipalContext,
@@ -93,7 +93,7 @@ const MIME_TYPES: Readonly<Record<string, string>> = {
 };
 
 const MCP_URL = new URL('/mcp', 'http://localhost');
-const FILE_ROUTE = /^\/api\/spaces\/([^/]+)\/(?:files|sources\/([^/]+)\/file)$/;
+const FILE_ROUTE = /^\/api\/spaces\/([^/]+)\/(?:files|sources\/([^/]+)\/(?:file|(artifacts)(?:\/([^/]+))?))$/;
 const SEARCH_PARAMS = new Set(['q', 'kinds', 'currentOnly', 'sortBy', 'limit', 'cursor', 'since', 'until']);
 const CLAIM_REVIEW_STATES = ['unreviewed', 'reviewed', 'disputed', 'superseded'] satisfies ClaimRecord['reviewState'][];
 const AUTH_ROUTE = /^\/(?:(?:auth|oauth)(?:\/|$)|\.well-known\/)/;
@@ -411,7 +411,7 @@ async function handleFileRequest(
 ) {
   const { store } = options;
   const { spaceId, kind } = target;
-  const upload = kind === 'upload';
+  const upload = kind !== 'download';
   requireMethod(req.method, upload ? 'POST' : 'GET');
   const header = req.headers[upload ? 'x-vellum-upload-token' : 'x-vellum-file-token'];
   const params = url.searchParams;
@@ -423,7 +423,9 @@ async function handleFileRequest(
 
   let principal: PrincipalContext | null;
   let granted: UploadSource | undefined;
+  let artifact: ArtifactGrant | undefined;
   if (token === undefined) {
+    if (target.kind === 'artifact' || (target.kind === 'download' && target.artifactId)) return rejectToken();
     principal = await authenticateRequest(req, res, options);
     if (!principal) return;
   } else {
@@ -432,6 +434,7 @@ async function handleFileRequest(
     if (!grant || !await fileTokenStillGranted(store, grant.principal, spaceId)) return rejectToken();
     principal = grant.principal;
     granted = grant.source;
+    artifact = grant.artifact;
     // Never combine a capability with a different explicit bearer identity.
     if (req.headers.authorization !== undefined) {
       const bearer = await authenticateRequest(req, res, options);
@@ -443,10 +446,11 @@ async function handleFileRequest(
       principal.trustedDirectAdd = principal.trustedDirectAdd && bearer.trustedDirectAdd === true;
     }
   }
-  await requireRestAccess(store, principal, 'file_' + kind, [upload ? 'add_source' : 'read_sources'], spaceId);
+  const scope = kind === 'artifact' ? 'queue_work' : upload ? 'add_source' : 'read_sources';
+  await requireRestAccess(store, principal, 'file_' + kind, [scope], spaceId);
   principal = await filePrincipal(store, principal, target);
-  if (target.kind === 'upload') {
-    if (!store.addFileSourceStream) throw new HttpError(501, 'File uploads not supported by this store');
+  if (target.kind !== 'download') {
+    if (target.kind === 'artifact' && !artifact) return rejectToken();
     try {
       validateSameOriginIfPresent(req, options.publicOrigin);
       // Session resolvers validate the actual CSRF proof against the signed session.
@@ -473,17 +477,22 @@ async function handleFileRequest(
     }
     let validated = false;
     try {
-      const input = await readFileUpload(req, spaceId, options.maxFileUploadBytes);
-      const result = await store.addFileSourceStream(principal, {
+      const input = await readFileUpload(req, spaceId, options.maxFileUploadBytes, artifact ? 'artifact' : 'source');
+      const stream = {
         ...input,
         metadata() {
           const posted = input.metadata();
-          const fields = token === undefined ? posted : grantedUpload(posted, granted);
+          const fields = token === undefined || artifact ? posted : grantedUpload(posted, granted);
           validated = true;
           return fields;
         },
-      });
-      return sendCreated(res, result);
+      };
+      if (artifact) {
+        if (!store.uploadArtifact) throw new HttpError(501, 'Artifact uploads unavailable');
+        return sendJson(res, 201, await store.uploadArtifact(principal, artifact, stream));
+      }
+      if (!store.addFileSourceStream) throw new HttpError(501, 'File uploads not supported by this store');
+      return sendCreated(res, await store.addFileSourceStream(principal, stream));
     } catch (error) {
       // Drain on early rejection without destroying the socket before the 413 is sent.
       req.resume();
@@ -497,12 +506,14 @@ async function handleFileRequest(
     spaceId,
     target.sourceId,
     req.headers['x-vellum-why']?.toString().trim() || 'Download immutable source file',
+    target.artifactId,
   );
-  if (!file || !canReadFile(principal, target, file.source)) throw new HttpError(404, 'Source file not found');
+  if (!file || file.artifact?.artifactId !== target.artifactId || !canReadFile(principal, target, file.source))
+    throw new HttpError(404, 'Source file not found');
   const disposition = buildSafeContentDisposition(
     file.filename,
     file.mimeType,
-    params.get('disposition') === 'inline',
+    !target.artifactId && params.get('disposition') === 'inline',
   );
   if (disposition.startsWith('inline;')) {
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
@@ -513,7 +524,7 @@ async function handleFileRequest(
   if (mimeType === 'application/octet-stream')
     res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; frame-ancestors 'none'");
   res.setHeader('Content-Type', mimeType);
-  res.setHeader('Content-Length', file.source.byteLength);
+  res.setHeader('Content-Length', file.artifact?.byteLength ?? file.source.byteLength);
   res.setHeader('ETag', '"' + file.sha256 + '"');
   await pipeline(file.downloadStream, res);
 }
@@ -988,9 +999,11 @@ export function createVellumHttpHandler(
         const filePath = FILE_ROUTE.exec(pathname);
         if (filePath) {
           const spaceId = safeDecodeSegment(filePath[1]!);
-          const target: FileTarget = filePath[2]
-            ? { kind: 'download', spaceId, sourceId: safeDecodeSegment(filePath[2]) }
-            : { kind: 'upload', spaceId };
+          const sourceId = filePath[2] && safeDecodeSegment(filePath[2]);
+          const artifactId = filePath[4] && safeDecodeSegment(filePath[4]);
+          const target: FileTarget = !sourceId ? { kind: 'upload', spaceId }
+            : filePath[3] && !artifactId ? { kind: 'artifact', spaceId, sourceId }
+            : { kind: 'download', spaceId, sourceId, artifactId };
           await handleFileRequest(req, res, url, options, target);
           return;
         }

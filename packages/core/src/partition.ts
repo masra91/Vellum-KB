@@ -1,3 +1,4 @@
+import type { PendingArtifact } from './workerOutputs.js';
 import { createHash } from 'node:crypto';
 import { citedTextVersions, currentTextVersion, memberHasScope, queueStats, withUploadedText } from './storeRecords.js';
 import type {
@@ -65,6 +66,8 @@ export class Partition {
   /** File text that a newer version has replaced. The current text stays with its source. */
   private readonly earlierTexts = new Rows<string>(this.journal);
   readonly replacements = new Rows<SourceRecord>(this.journal);
+  readonly pendingFiles = new Rows<PendingArtifact[]>(this.journal);
+  readonly artifactBytes = new Rows<Buffer[]>(this.journal);
   readonly originals = new Rows<Buffer[]>(this.journal);
   readonly skipExtraction = new Rows<true>(this.journal);
   readonly entities = new Rows<EntityRecord>(this.journal);
@@ -182,7 +185,8 @@ export class Partition {
   }
   saveSource(row: SourceContent) {
     this.changed('source', row.source);
-    if (row.source.status === 'accepted' && (!row.source.extractionStatus || row.source.extractionStatus === 'ready'))
+    const { status, extractionStatus, sourceDescriptions } = row.source;
+    if (status === 'accepted' && (!extractionStatus || extractionStatus === 'ready' || sourceDescriptions?.length))
       this.index.upsertSource(row.source, row.rawContent);
     this.sources.set(row.source.id, row);
     if (row.source.status === 'accepted' && row.source.supersedesSourceId)
@@ -243,6 +247,12 @@ export class Partition {
     this.reviews.set(review.id, review);
   }
   saveWork(work: WorkItem) {
+    if (work.leaseToken !== this.work.get(work.id)?.leaseToken) {
+      for (const { artifactId, sourceId } of this.pendingFiles.get(work.id) ?? [])
+        if (!this.sources.get(sourceId)?.source.artifacts?.some(a => a.artifactId === artifactId))
+          this.artifactBytes.delete(artifactId);
+      this.pendingFiles.delete(work.id);
+    }
     this.changed('work_item', work);
     this.work.set(work.id, work);
   }
