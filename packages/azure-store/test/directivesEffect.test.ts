@@ -90,6 +90,9 @@ describe.each(['memory', 'Azure'])('%s accepted directives', storage => {
     expect(await f.visible()).toEqual([f.wrongId, f.otherId].sort());
 
     const { id } = await f.direct(f.wrongId, 'accept');
+    expect(await f.store.getEntityPage(owner, f.spaceId, { entityId: bridge })).toMatchObject({
+      directives: [{ id, kind: 'correction' }], facts: [{ id: f.otherId }],
+    });
     expect(await f.visible()).toEqual([f.otherId]);
     expect(await f.claim(f.wrongId)).toMatchObject({
       reviewState: 'superseded', supersededByDirectiveId: id, supersededAt: expect.any(String), statement: wrong,

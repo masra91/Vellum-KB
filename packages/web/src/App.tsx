@@ -34,6 +34,8 @@ import { useEscape, useFocusTrap } from './lib/useFocusTrap';
 import { AuditView, AUDIT_PAGE_LIMIT } from './views/AuditView';
 import { ConnectView } from './views/ConnectView';
 import { EntitiesClaimsView, type EntitiesClaimsTab } from './views/EntitiesClaimsView';
+import { EntityPageView } from './views/EntityPageView';
+import { entityHref } from './lib/entityHref';
 import { GraphView } from './views/GraphView';
 import { OverviewView } from './views/OverviewView';
 import { QueueView } from './views/QueueView';
@@ -74,10 +76,10 @@ const NAV_ITEMS = [
   { id: 'connect', label: 'Connect MCP', icon: <IconPlug /> },
 ] as const;
 
-export type AppViewId = typeof NAV_ITEMS[number]['id'] | 'signin';
-type RouteOptions = { tab?: EntitiesClaimsTab; entity?: string };
+export type AppViewId = typeof NAV_ITEMS[number]['id'] | 'signin' | 'entity';
+type RouteOptions = { tab?: EntitiesClaimsTab; entity?: string; space?: string };
 
-const VALID_VIEWS = new Set<string>([...NAV_ITEMS.map(({ id }) => id), 'signin']);
+const VALID_VIEWS = new Set<string>([...NAV_ITEMS.map(({ id }) => id), 'signin', 'entity']);
 
 function readHashRoute(): { view: AppViewId } & RouteOptions {
   if (typeof window === 'undefined') return { view: 'overview' };
@@ -91,7 +93,7 @@ function readHashRoute(): { view: AppViewId } & RouteOptions {
       ? tabParam
       : undefined;
   const entity = params.get('entity') ?? undefined;
-  return { view, tab, entity };
+  return { view, tab, entity, space: view === 'entity' ? params.get('space') ?? undefined : undefined };
 }
 
 export const App: React.FC = () => {
@@ -136,7 +138,7 @@ export const App: React.FC = () => {
   const showCreateSpace = Boolean(principal && (session?.mode === 'synthetic' || canCreateSpace(principal)));
   const creatingSpace = showCreateSpace && createSpaceOpen;
   const bundle = isAuthenticated && loadedBundle?.spaceId === spaceId ? loadedBundle : null;
-  const spaceReady = Boolean(bundle);
+  const spaceReady = Boolean(bundle || (view === 'entity' && isAuthenticated && spaceId));
   const activeSpace = bundle?.overview.space ?? spaces.find((space) => space.spaceId === spaceId);
 
   useEffect(() => {
@@ -197,9 +199,10 @@ export const App: React.FC = () => {
         const spList = await vellumClient.listSpaces(controller.signal);
         if (controller.signal.aborted) return;
 
-        const firstId = spList.some((s) => s.spaceId === 'personal-lab')
-          ? 'personal-lab'
-          : (spList[0]?.spaceId ?? '');
+        const requested = readHashRoute().space;
+        const firstId = spList.find(s => s.spaceId === requested)?.spaceId ??
+          spList.find(s => s.spaceId === 'personal-lab')?.spaceId ?? spList[0]?.spaceId ?? '';
+        if (requested && firstId !== requested) setSelectedEntityId(null);
         setSpaces(spList);
         activeSpaceRef.current = firstId;
         setSpaceId(firstId);
@@ -220,12 +223,14 @@ export const App: React.FC = () => {
     setBootAttempt((attempt) => attempt + 1);
   }, []);
 
+  // A direct page URL needs only the read endpoint, even without queue or audit access.
+  const deferBundle = view === 'entity' && !bundle;
   useEffect(() => {
-    if (!session?.authenticated || !spaceId) return;
+    if (!session?.authenticated || !spaceId || deferBundle) return;
     setBundle(null);
     void loadSpaceData(spaceId);
     return () => loadAbortRef.current?.abort();
-  }, [session?.authenticated, spaceId, loadSpaceData]);
+  }, [session?.authenticated, spaceId, loadSpaceData, deferBundle]);
 
   // Sync theme to document root & localStorage
   useEffect(() => {
@@ -241,11 +246,30 @@ export const App: React.FC = () => {
     }
   }, [theme]);
 
+  // Invalidate old requests immediately, before the next space's effects run.
+  const resetSpace = useCallback((nextId: string) => {
+    loadAbortRef.current?.abort();
+    loadAbortRef.current = null;
+    activeSpaceRef.current = nextId;
+    setSpaceId(nextId);
+    setBundle(null);
+    setLoadError(null);
+    setReaderSourceId(null);
+    setPaletteOpen(false);
+    setAddSourceOpen(false);
+    setCreateSpaceOpen(false);
+    setSearchSeed('');
+    notify(null);
+  }, []);
+
   const applyRoute = useCallback((nextView: AppViewId, opts?: RouteOptions) => {
+    const requested = opts?.space;
+    if (requested && requested !== activeSpaceRef.current && spaces.some(s => s.spaceId === requested))
+      resetSpace(requested);
     setView(nextView);
     if (opts?.tab) setClaimsTab(opts.tab);
-    setSelectedEntityId(opts?.entity ?? null);
-  }, []);
+    setSelectedEntityId(requested && requested !== activeSpaceRef.current ? null : opts?.entity ?? null);
+  }, [spaces, resetSpace]);
 
   useEffect(() => {
     const onHash = () => {
@@ -294,22 +318,6 @@ export const App: React.FC = () => {
     }
   }, [applyRoute, reducedMotion]);
 
-  // Invalidate old requests immediately, before the next space's effects run.
-  const resetSpace = useCallback((nextId: string) => {
-    loadAbortRef.current?.abort();
-    loadAbortRef.current = null;
-    activeSpaceRef.current = nextId;
-    setSpaceId(nextId);
-    setBundle(null);
-    setLoadError(null);
-    setReaderSourceId(null);
-    setPaletteOpen(false);
-    setAddSourceOpen(false);
-    setCreateSpaceOpen(false);
-    setSearchSeed('');
-    notify(null);
-  }, []);
-
   const handleSignOut = useCallback(async () => {
     const res = await vellumClient.logout();
     if (!res.ok) {
@@ -353,6 +361,9 @@ export const App: React.FC = () => {
     window.history.replaceState(null, '', hash);
   }, []);
   const openConnect = useCallback(() => navigate('connect'), [navigate]);
+  const openEntity = useCallback((id: string) => {
+    window.location.hash = entityHref(id, spaceId);
+  }, [spaceId]);
   const inspectEntity = useCallback((entity: string) => navigate('graph', { entity }), [navigate]);
   const openAddSource = useCallback(() => setAddSourceOpen(true), []);
   const jumpToReviews = useCallback(() => navigate('reviews'), [navigate]);
@@ -382,7 +393,7 @@ export const App: React.FC = () => {
   function changeSpace(nextId: string) {
     if (nextId === spaceId) return;
     resetSpace(nextId);
-    navigate(view);
+    navigate(view === 'entity' ? 'overview' : view);
   }
 
   function onSpaceCreated(space: SpaceRecord) {
@@ -631,6 +642,9 @@ export const App: React.FC = () => {
               sessionGen={sessionGen} />
           ) : session && (!isAuthenticated || view === 'signin') ? (
             <SignInView session={session} onNotify={notify} onSignOut={handleSignOut} onConnect={openConnect} />
+          ) : session && spaceId && view === 'entity' ? (
+            <EntityPageView key={JSON.stringify([spaceKey, selectedEntityId])}
+              spaceId={spaceId} entityId={selectedEntityId} />
           ) : !session || !bundle ? (
             <div className="empty-state" style={{ paddingTop: 96 }}>
               <LatticeMark size={40} stroke="var(--viridian)" />
@@ -648,7 +662,7 @@ export const App: React.FC = () => {
                   theme={theme}
                   displayName={displayName}
                   onNavigate={navigate}
-                  onSelectEntityInGraph={inspectEntity}
+                  onOpenEntity={openEntity}
                   onOpenAddSource={openAddSource}
                 />
               )}
@@ -669,7 +683,7 @@ export const App: React.FC = () => {
                 <SearchView
                   spaceId={spaceId}
                   initialQuery={searchSeed}
-                  onSelectHit={handleSelectSearchHit}
+                  onSelectHit={hit => hit.kind === 'entity' ? openEntity(hit.id) : handleSelectSearchHit(hit)}
                 />
               )}
 

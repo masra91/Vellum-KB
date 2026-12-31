@@ -8,6 +8,7 @@ import { TabList } from '../components/TabList';
 import type { ClaimRecord, ClaimStatus, EntityRecord, SourceRecord } from '@vellum/core';
 import { ENTITY_KINDS } from '../lib/format';
 import { IconArrowRight } from '../components/Icons';
+import { entityHref } from '../lib/entityHref';
 import { ClaimPills, EntityPills, EntityTags } from '../components/Pills';
 
 const kindLabels = { all: 'All kinds', ...Object.fromEntries(ENTITY_KINDS.map((kind) => [kind, kind])) };
@@ -145,7 +146,9 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
                 <EntityPills entity={ent} />
               </div>
 
-              <h2 className="entity-card__name">{ent.name}</h2>
+              <h2 className="entity-card__name">
+                <a href={entityHref(ent.id, ent.spaceId)}>{ent.name}</a>
+              </h2>
               <p className="record-summary">
                 {ent.summary}
               </p>
@@ -184,13 +187,9 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
                     <ClaimPills claim={claim} />
                   </div>
                   {subject && (
-                    <button
-                      type="button"
-                      className="btn btn--ghost btn--sm"
-                      onClick={() => onInspectInGraph(subject.id)}
-                    >
+                    <a className="btn btn--ghost btn--sm" href={entityHref(subject.id, subject.spaceId)}>
                       {subject.name} →
-                    </button>
+                    </a>
                   )}
                 </div>
 

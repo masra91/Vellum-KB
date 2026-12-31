@@ -7,7 +7,7 @@ import {
   descriptionMismatch, withUploadedText,
   artifactLease, checkArtifactTarget, passageOutputs, pendingArtifact,
   directSourceAllowed, requireSourceApproval, runSourceApprovalBatch,
-  questionList, describeFileUpload, downloadMimeType, streamFileUpload,
+  questionList, readEntityPage, describeFileUpload, downloadMimeType, streamFileUpload,
 } from '@vellum/core';
 import type {
   ArtifactGrant, SourceArtifact, SpaceStore,
@@ -23,6 +23,7 @@ import type {
   AuditEntry,
   AuditQueryFilter,
   BrowseOptions,
+  EntityPageOptions,
   ConnectionScope,
   EvidenceBundle,
   SourceRecord,
@@ -646,6 +647,19 @@ export class AzureSpaceStore implements SpaceStore {
       t.seen = { linkId: i };
       return t.get('link', i) ?? null;
     });
+  }
+  getEntityPage(p: Principal, s: string, options: EntityPageOptions) {
+    return this.run(p, s, 'kb.entity.read', 'Read entity page', 'read',
+      ['entity', 'claim', 'link', 'directive', 'review', 'source'], async (t, scoped) => {
+        const page = readEntityPage(scoped, options, {
+          ...directiveTargets(t), ownerId: t.head.ownerId, source: id => t.visibleSource(id),
+          entities: t.all('entity'), claims: t.all('claim'), links: t.all('link'),
+          directives: t.all('directive'), reviews: t.all('review'),
+        });
+        if (page.status === 'found') t.subjects.entityId = page.entity.id;
+        t.seen = { entityPage: page.status };
+        return page;
+      });
   }
   getEntity(p: Principal, s: string, i: string, reason = 'Read entity') {
     return this.run(p, s, 'kb.entity.read', reason, 'read', ['entity', 'claim', 'link', 'directive'], async (t) => {

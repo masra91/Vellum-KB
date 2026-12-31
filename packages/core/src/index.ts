@@ -23,3 +23,4 @@ export * from './sourceApprovalBatch.js';
 export { contradictionReview, disputedClaim } from './reviewContradiction.js';
 export * from './questions.js';
 export * from './webSource.js';
+export * from './readEntityPage.js';

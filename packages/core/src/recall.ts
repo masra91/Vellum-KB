@@ -88,7 +88,7 @@ function normalizedLabels(entity: EntityMatchFields) {
 }
 
 /** A lookup accepts IDs and partial matches. A list of proposed names and aliases requires equality. */
-export function entityCandidates<T extends EntityMatchFields>(visible: Iterable<T>, input: string | readonly string[]) {
+export function entityCandidates<T extends EntityMatchFields>(visible: Iterable<T>, input: string | readonly string[], { matchIds = true } = {}) {
   const needle = typeof input === 'string' ? normalizeEntityName(input) : undefined;
   const names = new Set(typeof input === 'string' ? [needle!] : input.map(normalizeEntityName));
   names.delete('');
@@ -99,7 +99,7 @@ export function entityCandidates<T extends EntityMatchFields>(visible: Iterable<
   const transient = Array.isArray(visible);
   const entities: T[] = transient ? visible : [...visible];
   let exact: string | undefined;
-  if (typeof input === 'string') {
+  if (matchIds && typeof input === 'string') {
     const merged = new Map<string, string>();
     for (const entity of entities)
       if (entity.mergedIntoEntityId) merged.set(entity.id, entity.mergedIntoEntityId);

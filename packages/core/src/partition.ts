@@ -229,7 +229,7 @@ export class Partition {
     const source = withUploadedText(uploadedSource(principal, input, file, extracted, {
       ...sourceTiming(input, ref => this.sources.get(ref)?.source),
       ...this.key, id, createdAt, title: input.title ?? file.filename,
-      authoredByAgent: input.authoredByAgent ?? input.kind === 'agent-note',
+      authoredByAgent: input.authoredByAgent ?? principal.authMethod === 'api_token',
       blobRef: prefix + '/original', textBlobRef: prefix + '/text.txt', preview: extracted.text.slice(0, 240),
     }), extracted.text, textSha256(extracted.text));
     this.originals.set(id, chunks);
