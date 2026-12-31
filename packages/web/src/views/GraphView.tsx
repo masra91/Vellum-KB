@@ -582,7 +582,7 @@ export const GraphView = React.memo(function GraphView({
             </div>
           </div>
 
-          <a className="btn btn--sm" href={entityHref(entity.id, entity.spaceId)}>Read entity page →</a>
+          <a className="btn btn--sm" href={entityHref(entity.id, entity.spaceId)}>Open entity →</a>
 
           {/* Verified Claims with Verbatim Quotes */}
           <div>
@@ -591,7 +591,7 @@ export const GraphView = React.memo(function GraphView({
             </h3>
             {claims.length === 0 ? (
               <p className="muted-note">
-                No claims recorded directly on this entity yet.
+                No claims for this entity yet.
               </p>
             ) : (
               <div className="stack">
@@ -604,7 +604,7 @@ export const GraphView = React.memo(function GraphView({
                       {claim.statement}
                     </p>
                     <ClaimQuotes claim={claim} sources={sourceById} onOpenSource={onOpenSource}>
-                      <span>Verbatim quote</span>
+                      <span>Exact quote</span>
                     </ClaimQuotes>
                   </div>
                 ))}
@@ -633,10 +633,10 @@ export const GraphView = React.memo(function GraphView({
             </div>
           </div>
 
-          {/* Provenance Sources */}
+          {/* Sources */}
           <div>
             <h3 className="inspector-section__title">
-              Provenance Sources ({entity.derivedFrom.length})
+              Sources ({entity.derivedFrom.length})
             </h3>
             <div className="chip-group">
               <SourceButtons ids={entity.derivedFrom} sources={sourceById} onOpenSource={onOpenSource} />
@@ -658,7 +658,7 @@ export const GraphView = React.memo(function GraphView({
               className="graph-search-input"
               value={graphSearch}
               onChange={(e) => setGraphSearch(e.target.value)}
-              placeholder="Highlight nodes…"
+              placeholder="Find entities…"
               aria-label="Highlight nodes in graph"
             />
             <div className="chip-group" role="group" aria-label="Filter entity kinds">
@@ -678,7 +678,7 @@ export const GraphView = React.memo(function GraphView({
               aria-pressed={showEdgeLabels}
               onClick={() => setShowEdgeLabels((v) => !v)}
             >
-              Edge labels
+              Link labels
             </button>
           </div>
         </div>
@@ -720,22 +720,25 @@ export const GraphView = React.memo(function GraphView({
           </svg>
         </div>
 
-        {/* Bottom-left Legend Pill */}
-        <div className="graph-legend" aria-label="Graph legend">
-          {legend}
-          <span className="graph-legend__item" style={{ color: 'var(--oxide-ink)' }}>
-            ◌ Disputed
-          </span>
-        </div>
+        {/* In-flow footer: legend and controls wrap instead of overlapping. */}
+        <div className="graph-footer">
+          {/* Legend Pill */}
+          <div className="graph-legend" aria-label="Graph legend">
+            {legend}
+            <span className="graph-legend__item" style={{ color: 'var(--oxide-ink)' }}>
+              ◌ Disputed
+            </span>
+          </div>
 
-        {/* Bottom-right Zoom & Fit Controls */}
-        <div className="graph-controls" role="group" aria-label="Graph viewport controls">
-          <button type="button" className="graph-controls__btn" onClick={() => zoomBy(1.18)}
-            aria-label="Zoom in" title="Zoom in">+</button>
-          <button type="button" className="graph-controls__btn" onClick={() => zoomBy(0.84)}
-            aria-label="Zoom out" title="Zoom out">−</button>
-          <button type="button" className="graph-controls__btn" onClick={fitGraph} title="Fit visible nodes">Fit</button>
-          <button type="button" className="graph-controls__btn" onClick={resetGraph} title="Reset layout and filters">Reset</button>
+          {/* Zoom & Fit Controls */}
+          <div className="graph-controls" role="group" aria-label="Graph viewport controls">
+            <button type="button" className="graph-controls__btn" onClick={() => zoomBy(1.18)}
+              aria-label="Zoom in" title="Zoom in">+</button>
+            <button type="button" className="graph-controls__btn" onClick={() => zoomBy(0.84)}
+              aria-label="Zoom out" title="Zoom out">−</button>
+            <button type="button" className="graph-controls__btn" onClick={fitGraph} title="Fit visible nodes">Fit</button>
+            <button type="button" className="graph-controls__btn" onClick={resetGraph} title="Reset layout and filters">Reset</button>
+          </div>
         </div>
       </div>
 

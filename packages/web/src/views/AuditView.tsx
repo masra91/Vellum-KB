@@ -140,7 +140,7 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
       }
     } catch (err) {
       if (signal.aborted || (!cursor && isAbortError(err))) return;
-      setError(errorMessage(err, cursor ? 'Unable to load more audit entries.' : 'Unable to query audit trail.'));
+      setError(errorMessage(err, cursor ? 'Could not load more entries. Try again.' : 'Could not load the audit log. Refresh and try again.'));
     } finally {
       if (!signal.aborted) setLoading(null);
     }
@@ -182,9 +182,9 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
   return (
     <div className="view-enter">
       <PageHeader
-        eyebrow="Mandatory Append-Only Ledger"
-        title="Audit Explorer"
-        subtitle="Every read, ingest, review decision, queue transition, and auth denial records a human-readable “Why” alongside authoritative Server Seen facts vs. self-reported Agent Claimed metadata."
+        eyebrow="Activity"
+        title="Audit log"
+        subtitle="See why actions happened, what Vellum verified, and what agents reported."
       >
         <div className="page-header__actions">
           <span className="pill pill--mono pill--viridian" data-testid="audit-matched-count">
@@ -203,7 +203,7 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
       <div className="vellum-card vellum-card--pad" style={{ marginBottom: 16 }}>
         <div className="filter-bar" style={{ marginBottom: 10 }}>
           <SearchField label="Search audit trail text" value={text} onChange={(v) => change('text', v)}
-            placeholder="Search rationale (“Why”) or server facts…" />
+            placeholder="Search reasons or verified details…" />
 
           <input
             className="input"
@@ -225,10 +225,9 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
 
         <div className="chip-group" style={{ gap: 10 }}>
           {(['since', 'until'] as const).map((key) => (
-            <label key={key} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.78rem', color: 'var(--stone)' }}>
+            <label key={key} className="audit-date">
               <span>{key === 'since' ? 'Since' : 'Until'}</span>
               <input type="datetime-local" className="input"
-                style={{ width: 'auto', padding: '5px 8px', fontSize: '0.78rem' }}
                 value={fields[key]} onChange={(e) => change(key, e.target.value)}
                 aria-label={`Filter audit entries ${key} timestamp`} />
             </label>
@@ -236,7 +235,7 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
 
           {loading === 'query' && (
             <span className="font-mono" style={{ fontSize: '0.74rem', color: 'var(--stone)' }}>
-              Querying server…
+              Loading audit entries…
             </span>
           )}
         </div>
@@ -248,7 +247,7 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
 
       {entries.length === 0 ? (
         <EmptyState title="No matching audit entries">
-          Try clearing a filter or widening the time range to inspect the append-only ledger.
+          Clear filters or try a wider date range.
         </EmptyState>
       ) : (
         <div className="audit-list stack">{rows}</div>
@@ -302,7 +301,7 @@ const AuditRow = React.memo(function AuditRow({ entry, expanded, onToggle }: {
             aria-expanded={expanded}
             onClick={() => onToggle(entry.id)}
           >
-            {expanded ? 'Hide verification' : 'Verify Server vs Agent'}
+            {expanded ? 'Hide records' : 'Compare records'}
           </button>
         </div>
       </div>
@@ -326,8 +325,8 @@ const AuditRow = React.memo(function AuditRow({ entry, expanded, onToggle }: {
 
       {expanded && (
         <div className="audit-verify-grid paired-grid">
-          <Verification side="server" title="Server Seen" note="Authoritative · Verified" data={entry.serverSeen} />
-          <Verification side="agent" title="Agent Claimed" note="Self-reported · Unverified" data={entry.agentClaimed} />
+          <Verification side="server" title="Server Seen" note="Verified" data={entry.serverSeen} />
+          <Verification side="agent" title="Agent Claimed" note="Unverified" data={entry.agentClaimed} />
         </div>
       )}
     </article>
@@ -348,7 +347,7 @@ function Verification({ side, title, note, data }: {
       </div>
       <pre className="audit-verify-box__pre">
         {side === 'agent' && !data
-          ? 'No agent-claimed metadata (human or server-originated action).'
+          ? 'No agent report for this action.'
           : JSON.stringify(data, null, 2)}
       </pre>
     </div>

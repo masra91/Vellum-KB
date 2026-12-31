@@ -318,6 +318,7 @@
 
 /* Filter toolbar */
 .filter-bar { gap: 10px; margin-bottom: 16px; }
+.filter-bar .input, .filter-bar .select { min-width: 0; max-width: 100%; }
 
 .filter-bar__search {
   position: relative;

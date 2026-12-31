@@ -198,7 +198,6 @@ button.vellum-card, .palette-item { width: 100%; }
   width: 100%;
   position: relative;
   min-height: 220px;
-  margin-bottom: 52px;
   cursor: grab;
   touch-action: none;
 }
@@ -225,14 +224,19 @@ button.vellum-card, .palette-item { width: 100%; }
 .graph-node:focus:not(:focus-visible) { outline: none; }
 .graph-node__ring-pulse { animation: focusRingPulse 2.4s ease-in-out infinite; }
 
-.graph-controls, .graph-legend {
-  position: absolute;
-  bottom: 12px;
+.graph-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 4px 12px 12px;
   z-index: 10;
 }
 
 .graph-controls {
-  right: 12px;
+  flex-wrap: wrap;
+  max-width: 100%;
+  margin-left: auto;
   gap: 4px;
   padding: 5px;
   border-radius: 11px;
@@ -255,7 +259,7 @@ button.vellum-card, .palette-item { width: 100%; }
 .graph-controls__btn:hover { background: var(--nav-hover-bg); color: var(--ink); }
 
 .graph-legend {
-  left: 12px;
+  max-width: 100%;
   flex-wrap: wrap;
   gap: 10px;
   padding: 7px 12px;
@@ -569,6 +573,16 @@ button.vellum-card, .palette-item { width: 100%; }
 }
 
 /* ---- Audit Explorer ---- */
+.audit-date {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  font-size: 0.78rem;
+  color: var(--stone);
+}
+.audit-date .input { width: auto; min-width: 0; max-width: 100%; padding: 5px 8px; font-size: 0.78rem; }
 .audit-row__why { font-size: 0.92rem; }
 .audit-verify-grid { padding-top: 8px; }
 .audit-verify-box { overflow: hidden; }

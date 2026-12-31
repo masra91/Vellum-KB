@@ -76,7 +76,7 @@ export function useStudy(
       if (!signal.aborted) setBundle(data);
     } catch (err) {
       if (signal.aborted || isAbortError(err)) return;
-      setLoadError(errorMessage(err, 'Unable to load space data from server.'));
+      setLoadError(errorMessage(err, 'Could not load the space. Refresh and try again.'));
     }
   }, []);
 
@@ -112,7 +112,7 @@ export function useStudy(
       } catch (err) {
         if (controller.signal.aborted || isAbortError(err)) return;
         if (err instanceof ServerUnreachableError) setOfflineError(err.message);
-        else setLoadError(errorMessage(err, 'Unable to initialize Vellum session.'));
+        else setLoadError(errorMessage(err, 'Could not open your session. Refresh and try again.'));
       }
     })();
 
@@ -189,7 +189,7 @@ export function useStudy(
   const handleSignOut = useCallback(async () => {
     const res = await vellumClient.logout();
     if (!res.ok) {
-      const errMsg = res.error ?? 'Sign-out failed on the server.';
+      const errMsg = res.error ?? 'Could not sign out. Try again.';
       notify(errMsg);
       return errMsg;
     }
@@ -203,8 +203,8 @@ export function useStudy(
     navigate('signin');
     notify(
       res.mode === 'live'
-        ? 'Signed out and cleared local session state.'
-        : 'Signed out of standalone synthetic session.',
+        ? 'Signed out.'
+        : 'Signed out of the sample study.',
     );
     return null;
   }, [navigate, resetSpace, notify]);

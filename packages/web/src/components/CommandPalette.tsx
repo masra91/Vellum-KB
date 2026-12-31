@@ -84,7 +84,7 @@ export const CommandPalette = React.memo(function CommandPalette({
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Instant Knowledge Search"
+      aria-label="Quick search"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -115,7 +115,7 @@ export const CommandPalette = React.memo(function CommandPalette({
           <FilterChips label="Filter result kind" labels={KIND_LABELS} value={kindFilter} onChange={setKindFilter} />
           {result && (
             <span className="font-mono mono-caption" role="status">
-              {result.hits.length} {result.hits.length === 1 ? 'hit' : 'hits'} · {result.elapsedMs.toFixed(1)}ms
+              {result.hits.length} {result.hits.length === 1 ? 'result' : 'results'} · {result.elapsedMs.toFixed(1)}ms
             </span>
           )}
         </div>
@@ -129,13 +129,13 @@ export const CommandPalette = React.memo(function CommandPalette({
         <div className="palette-results stack" id="search-options" role="listbox" aria-label="Search results">
           {!trimmedQuery ? (
             <EmptyState title={`Start typing to search ${spaceName}`} card={false} style={{ padding: '28px 16px' }}>
-              Try searching for &ldquo;ferry&rdquo;, &ldquo;Cascadia&rdquo;, &ldquo;Substation 4&rdquo;, or &ldquo;Ed25519&rdquo;.
+              Enter a name, keyword, or phrase.
             </EmptyState>
           ) : loading ? (
             <EmptyState title="Searching…" card={false} style={{ padding: '28px 16px' }} />
           ) : hits.length === 0 ? (
-            <EmptyState title="No matching records" card={false} style={{ padding: '28px 16px' }}>
-              Try another keyword or clear a kind filter.
+            <EmptyState title="No matches" card={false} style={{ padding: '28px 16px' }}>
+              Try another keyword or clear filters.
             </EmptyState>
           ) : (
             hits.map((hit, idx) => (

@@ -4,6 +4,7 @@ import { safeWebUrl } from '../../../core/src/webSource.js';
 import { vellumClient } from '../api/client';
 import { EmptyState, ErrorBanner } from '../components/Feedback';
 import { entityHref } from '../lib/entityHref';
+import { EXTRACTION_METHOD_LABELS } from '../lib/sourceFiles';
 import '../styles/entityPage.css';
 
 const day = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
@@ -17,7 +18,7 @@ function Attribution({ source }: { source: PageSource }) {
   const url = safeWebUrl(source.url);
   return (
     <div className="entity-page__source">
-      <strong>{labels[attribution]}</strong>{extractionMethod && ` (${extractionMethod.replaceAll('_', ' ')})`}
+      <strong>{labels[attribution]}</strong>{extractionMethod && ` (${EXTRACTION_METHOD_LABELS[extractionMethod]})`}
       {attribution === 'model_extraction' && capturedAt
         ? <> · Captured <DateLine date={capturedAt} /> · Extracted <DateLine date={date} /></>
         : <>{capturedAt ? ' as of ' : ' · '}<DateLine date={capturedAt ?? date} /></>}
@@ -126,9 +127,9 @@ export function EntityPageView({ spaceId, entityId }: { spaceId: string; entityI
     <button className="btn btn--sm" onClick={() => { setFailed(false); setAttempt(n => n + 1); }}>Retry</button>
   </ErrorBanner>;
   if (!entityId?.trim() || result?.status === 'not_found') return <EmptyState title="Entity not found">
-    <a href="#claims?tab=entities">Browse entities in this space</a>
+    <a href="#claims?tab=entities">Browse entities</a>
   </EmptyState>;
-  if (!result) return <EmptyState title="Opening the entity page…" role="status" />;
+  if (!result) return <EmptyState title="Loading entity…" role="status" />;
   if (result.status === 'ambiguous') return <EmptyState title="Choose an entity">
     {result.candidates.map(c => <a key={c.id} href={entityHref(c.id, spaceId)}>{c.name} ({c.kind}) </a>)}
   </EmptyState>;

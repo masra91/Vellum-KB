@@ -1,4 +1,4 @@
-import type { ExtractionStatus, SourceRecord } from '@vellum/core';
+import type { ExtractionMethod, ExtractionStatus, SourceRecord } from '@vellum/core';
 
 export interface UploadFileInput {
   spaceId: string;
@@ -12,9 +12,17 @@ export interface UploadFileInput {
 
 export const EXTRACTION_LABELS: Record<ExtractionStatus, string> = {
   ready: 'Text extracted',
-  needs_ocr: 'Pending OCR',
-  pending_extraction: 'Pending extraction',
+  needs_ocr: 'Image text pending',
+  pending_extraction: 'Text pending',
   failed: 'Extraction failed',
+};
+
+export const EXTRACTION_METHOD_LABELS: Record<ExtractionMethod, string> = {
+  inline_text: 'Plain text',
+  backend_parser: 'Server text parser',
+  pdf_text_layer: 'PDF text layer',
+  agent_ocr: 'Agent transcription (OCR)',
+  none: 'None',
 };
 
 const formats = new Map([
@@ -73,7 +81,7 @@ export function fileProblem(file: File): string | null {
   if (!file.name.trim() || /[\/\\\x00-\x1f\x7f]|\.\./.test(file.name)) return 'Choose a file with a simple filename.';
   const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
   if (!file.name.includes('.') || !formats.has(ext) || formats.get(ext) !== fileMime(file)) {
-    return 'Unsupported file or mismatched type. Choose a PDF, raster image, TXT, MD, JSON, CSV or HTML file.';
+    return 'Unsupported file or mismatched type. Choose a PDF, PNG, JPG, WebP, GIF, TXT, MD, JSON, CSV, or HTML file.';
   }
   return null;
 }

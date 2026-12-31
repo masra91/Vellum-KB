@@ -600,7 +600,7 @@ test.for([
   );
   expect(consent.headers.get('referrer-policy')).toBe('strict-origin');
   const html = await consent.text();
-  expect(html).toContain('stays active while used and expires after 30 days without use');
+  expect(html).toContain('Access expires after 30 days of inactivity');
   const proof = /name="proof" value="([^"]+)"/.exec(html)?.[1]!;
   const result = await request(target, {
     headers: { cookie, origin },
@@ -653,7 +653,7 @@ test('consent page is styled only by its hashed stylesheet and keeps the guarded
   expect(html).toContain('>https://claude.ai</');
   expect(html).toContain('>' + claudeRedirect + '</code>');
   expect(html).toContain('<code>space</code>');
-  expect(html).toContain('stays active while used and expires after 30 days without use');
+  expect(html).toContain('Access expires after 30 days of inactivity');
   const select = /<select id="space-0" name="space_space">([\s\S]*?)<\/select>/.exec(html)?.[1];
   expect([...select!.matchAll(/<option value="([^"]+)"(?: selected)?>([^<]+)<\/option>/g)].map(match => match.slice(1))).toEqual([
     ['none', 'No access'], ['read', 'Read only'], ['worker', 'Worker'],

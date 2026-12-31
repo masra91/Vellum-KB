@@ -31,7 +31,7 @@ export function Sidebar({
     if (item.id === 'reviews' && reviewCount > 0) {
       badge = <span className="nav-badge nav-badge--ember">{reviewCount}</span>;
     } else if (item.id === 'queue') {
-      if (deadLetter > 0) badge = <span className="nav-badge nav-badge--oxide">{`${deadLetter} DLQ`}</span>;
+      if (deadLetter > 0) badge = <span className="nav-badge nav-badge--oxide">{`${deadLetter} failed`}</span>;
       else if (activeCount > 0) badge = <span className="nav-badge nav-badge--neutral">{activeCount}</span>;
     }
     const enabled = isAuthenticated || item.id === 'connect';
@@ -139,10 +139,10 @@ export function Sidebar({
             <span>
               {session?.mode === 'live'
                 ? isAuthenticated
-                  ? 'Live MCP Server'
-                  : 'Live Server · Signed Out'
+                  ? 'Live study'
+                  : 'Live · Signed out'
                 : session?.mode === 'synthetic'
-                  ? 'Synthetic Study Mode'
+                  ? 'Sample study'
                   : loadError || offlineError ? 'Not connected' : 'Connecting…'}
             </span>
           </div>
@@ -160,7 +160,7 @@ export function Sidebar({
               <span className="account-meta column">
                 <span className="account-meta__name truncate">{displayName}</span>
                 <span className="account-meta__role truncate">
-                  {isAuthenticated ? 'Sign-In & MCP Tokens' : 'Sign in required'}
+                  {isAuthenticated ? 'Account settings' : 'Sign in required'}
                 </span>
               </span>
             </button>
@@ -169,8 +169,8 @@ export function Sidebar({
               type="button"
               className="theme-btn"
               onClick={toggleTheme}
-              aria-label={theme === 'light' ? 'Switch to night-study dark theme' : 'Switch to warm-vellum light theme'}
-              title={theme === 'light' ? 'Night-study dark theme' : 'Warm-vellum light theme'}
+              aria-label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
+              title={theme === 'light' ? 'Dark theme' : 'Light theme'}
             >
               {theme === 'light' ? <IconMoon size={16} /> : <IconSun size={16} />}
             </button>

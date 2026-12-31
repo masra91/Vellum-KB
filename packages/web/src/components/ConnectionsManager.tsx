@@ -44,7 +44,7 @@ export function ConnectionsManager({ spaces, onNotify }: ManagerProps) {
 
   return (
     <section className="connections-manager stack" aria-labelledby="connections-heading">
-      <h2 id="connections-heading" className="connect-panel__title">Connections Manager</h2>
+      <h2 id="connections-heading" className="connect-panel__title">Connections</h2>
       {load.status === 'loading' && <p className="muted-note" role="status">Loading connections…</p>}
       {load.status === 'error' && (
         <ErrorBanner>
@@ -65,7 +65,7 @@ export function ConnectionsManager({ spaces, onNotify }: ManagerProps) {
         </div>
       ) : (
         <EmptyState title="No connections yet">
-          Use the setup guide below to connect ChatGPT, Claude, or a CLI client.
+          Use the setup guide below to connect an app.
         </EmptyState>
       ))}
     </section>
@@ -156,7 +156,7 @@ export function ConnectionCard({ connection, spaces, onNotify, onUpdate }: Manag
       <div className="split-row wrap connection-card__header">
         <h3 id={heading}>{name}</h3>
         <div className="chip-group">
-          <span className="pill pill--slate">{connection.kind === 'oauth' ? 'OAuth' : 'Bearer'}</span>
+          <span className="pill pill--slate">{connection.kind === 'oauth' ? 'OAuth' : 'Access token'}</span>
           <span ref={statusPill} tabIndex={-1}
             className={`pill ${active ? 'pill--viridian' : 'pill--stone'}`}>{status}</span>
         </div>
@@ -176,7 +176,7 @@ export function ConnectionCard({ connection, spaces, onNotify, onUpdate }: Manag
         <div><dt>Owner</dt><dd><code>{connection.principalId}</code></dd></div>
       </dl>
       {!active && connection.kind === 'oauth' && (
-        <p className="muted-note">To reconnect this agent, sign in again from its client and choose it on the approval page. It keeps this ID, its history and its permissions.</p>
+        <p className="muted-note">Sign in from the app and select this agent. It keeps its ID, history and permissions.</p>
       )}
       {active && (
         <>
@@ -214,7 +214,7 @@ export function ConnectionCard({ connection, spaces, onNotify, onUpdate }: Manag
           <div className="connection-card__actions stack">
             {confirming ? (
               <>
-                <p>Revoke access for {name}? Existing tokens will stop working immediately.</p>
+                <p>Revoke access for {name}? Its access ends immediately.</p>
                 <div className="chip-group">
                   <button type="button" className="btn btn--sm btn--danger" ref={confirmButton}
                     disabled={Boolean(saving)} onClick={() => void save('revoke', () => vellumClient.revokeConnection(connectionId))}>

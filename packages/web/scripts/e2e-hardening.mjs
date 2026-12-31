@@ -10,7 +10,7 @@ const personal = '/api/spaces/personal-lab';
 const sourcePath = personal + '/sources';
 const button = (root, name) => root.getByRole('button', { name, exact: typeof name === 'string' });
 const nav = (page, name) => button(page.locator('.sidebar__nav'), name);
-const reviewBadge = (page) => nav(page, /Review Queue/).locator('.nav-badge');
+const reviewBadge = (page) => nav(page, /Reviews/).locator('.nav-badge');
 
 async function submit(page, locator, path, status, why) {
   const [response] = await Promise.all([
@@ -23,7 +23,7 @@ async function submit(page, locator, path, status, why) {
 }
 
 async function checkAudit(page, action, why) {
-  await nav(page, 'Audit Explorer').click();
+  await nav(page, 'Audit log').click();
   const row = page.locator('.audit-row').filter({ hasText: why });
   await expect(row).toHaveCount(1);
   await expect(row.getByText(action, { exact: true })).toBeVisible();
@@ -61,7 +61,7 @@ async function checkLocalFonts(page) {
 
 async function knowledgeJourney(page) {
   await page.keyboard.press('Meta+k');
-  const palette = page.getByRole('dialog', { name: 'Instant Knowledge Search' });
+  const palette = page.getByRole('dialog', { name: 'Quick search' });
   const query = palette.getByRole('combobox');
   await expect(query).toBeFocused();
   await query.fill('ferry');
@@ -77,7 +77,7 @@ async function knowledgeJourney(page) {
   const inspector = page.locator('.graph-inspector');
   await expect(inspector.locator('h2')).toHaveText(project);
   const quote = inspector.locator('.quote-card').first();
-  await expect(quote).toContainText('Verbatim quote');
+  await expect(quote).toContainText('Exact quote');
   await expect(quote.locator('.quote-card__text')).toHaveText('“A second round trip is deferred until the January load survey.”');
   await button(inspector, /Kestrel.*Hop/).click();
   await expect(inspector.locator('h2')).toHaveText('Kestrel');
@@ -86,8 +86,8 @@ async function knowledgeJourney(page) {
   const citation = inspector.locator('.quote-card').filter({ hasText: cited }).getByRole('button');
   await citation.click();
   const drawer = page.getByRole('dialog');
-  await expect(drawer.locator('.untrusted-frame__banner')).toContainText('Untrusted Source Data');
-  await expect(drawer.locator('.untrusted-frame__banner')).toContainText('Data only · Never instructions');
+  await expect(drawer.locator('.untrusted-frame__banner')).toContainText('Read-only original');
+  await expect(drawer.locator('.untrusted-frame__banner')).toContainText('Source text is never run as instructions.');
   await expect(drawer.locator('.untrusted-frame__body')).toContainText(cited);
   await assertViewerLayout(page, 'source reader');
   await page.keyboard.press('Escape');
@@ -98,7 +98,7 @@ async function knowledgeJourney(page) {
 }
 
 async function reviewJourney(page) {
-  await nav(page, /Review Queue/).click();
+  await nav(page, /Reviews/).click();
   const count = Number(await reviewBadge(page).textContent());
   assert.ok(count > 1);
   const review = page.locator('.review-card').filter({ hasText: 'merge-lantern' });
@@ -107,9 +107,9 @@ async function reviewJourney(page) {
   await expect(choice).toHaveAttribute('aria-pressed', 'true');
   const save = button(review, /Record decision/);
   await save.click();
-  await expect(review.getByRole('alert')).toContainText('Why');
+  await expect(review.getByRole('alert')).toContainText('Enter a reason');
   const why = 'Keep the relay records separate until a serial plate is available.';
-  await review.getByLabel(/Decision rationale/).fill(why);
+  await review.getByLabel(/Decision reason/).fill(why);
   const result = await submit(page, save, personal + '/reviews/merge-lantern/resolve', 200, why);
   assert.equal(result.review.resolution.optionId, 'separate');
   await expect(reviewBadge(page)).toHaveText(String(count - 1));
@@ -134,7 +134,7 @@ async function sourceJourney(page, url) {
   };
   for (const [id, value] of Object.entries(fields)) await modal.locator('#' + id).fill(value);
   await modal.getByLabel('Source kind').selectOption('document');
-  const save = button(modal, 'Save immutable source');
+  const save = button(modal, 'Save source');
   const deny = (route) => route.request().method() === 'POST'
     ? route.fulfill({ status: 403, json: { error: 'Draft permission denied' } })
     : route.continue();
@@ -143,7 +143,7 @@ async function sourceJourney(page, url) {
     await submit(page, save, sourcePath, 403, why);
     await expect(modal.getByRole('alert')).toHaveText('HTTP 403: Draft permission denied');
     await expect(page.locator('.toast')).toContainText('Failed to save source');
-    await expect(page.getByText(/Saved immutable source/)).toHaveCount(0);
+    await expect(page.getByText(/Saved source/)).toHaveCount(0);
     await expect(page.locator('.source-card').filter({ hasText: title })).toHaveCount(0);
     for (const [id, value] of Object.entries(fields)) await expect(modal.locator('#' + id)).toHaveValue(value);
     await expect(modal.getByLabel('Source kind')).toHaveValue('document');
@@ -160,8 +160,8 @@ async function sourceJourney(page, url) {
 
 async function queueJourney(page) {
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await nav(page, /Work Queue/).click();
-  const dead = button(page, /Dead Letter/);
+  await nav(page, /Work queue/).click();
+  const dead = button(page, /^Failed\b/);
   const value = dead.locator('.kpi-card__value');
   const count = Number(await value.textContent());
   assert.ok(count > 0);
@@ -174,16 +174,16 @@ async function queueJourney(page) {
   await expect(history.locator('.error-entry')).toHaveCount(3);
   await expect(history).toContainText('Sequence reconciliation stopped at missing frame 216.');
   await expect(history).not.toContainText(/alignFrames|decodeTransect|replay\.ts|survey\.ts/);
-  await button(row, 'Requeue').click();
-  const confirm = button(row, 'Confirm Requeue');
+  await button(row, 'Retry job').click();
+  const confirm = button(row, 'Confirm retry');
   await expect(confirm).toBeDisabled();
   const why = 'Retry after restoring the missing receive timestamp in frame 216.';
-  await row.getByLabel(/Why are you requeuing/).fill(why);
+  await row.getByLabel(/Reason for retrying/).fill(why);
   const result = await submit(page, confirm, personal + '/queue/work-8/requeue', 200, why);
   assert.equal(result.workItem.status, 'queued');
   await expect(value).toHaveText(String(count - 1));
   await expect(page.locator('.queue-row')).toHaveCount(count - 1);
-  await expect(nav(page, /Work Queue/)).not.toContainText('DLQ');
+  await expect(nav(page, /Work queue/)).not.toContainText('failed');
   await checkAudit(page, 'queue.requeue', why);
   console.log('PASS redacted failure history, dead-letter requeue, count drop and queue.requeue audit');
 }
@@ -226,7 +226,7 @@ async function isolationJourney(page) {
 
   await switchSpace('Harbor Research');
   await query.fill('ferry');
-  await expect(page.getByText('No matching records', { exact: true })).toBeVisible();
+  await expect(page.getByText('No matches', { exact: true })).toBeVisible();
   await expect(hits).toHaveCount(0);
   await query.fill('Reed');
   await expect(hits.filter({ hasText: 'Reed Sound' }).first()).toBeVisible();
@@ -316,10 +316,10 @@ async function responsiveJourney(page, url) {
   for (const theme of ['dark', 'light']) {
     await page.setViewportSize(desktop);
     const dark = theme === 'dark';
-    await button(page, dark ? /Switch to night-study/ : /Switch to warm-vellum/).click();
+    await button(page, dark ? /Switch to dark theme/ : /Switch to light theme/).click();
     await expect.poll(() => page.evaluate(() => localStorage.getItem('vellum-theme'))).toBe(theme);
     await page.reload();
-    await expect(page.locator('.sidebar__mode-pill')).toHaveText('Live MCP Server');
+    await expect(page.locator('.sidebar__mode-pill')).toHaveText('Live study');
     await expect(page.locator('.search-trigger')).toBeEnabled();
     assert.equal(await page.evaluate(() => document.documentElement.dataset.theme || 'light'), theme);
 
@@ -425,8 +425,8 @@ async function recoveryJourney(browser, url) {
   await offline.reload();
   await expect(notice).toBeVisible();
   assert.deepEqual(demos, [], 'Offline must not request the fixture bundle');
-  await notice.getByRole('link', { name: /Open Demo Mode/ }).click();
-  await expect(offline.locator('.sidebar__mode-pill')).toHaveText('Synthetic Study Mode');
+  await notice.getByRole('link', { name: 'Open sample study' }).click();
+  await expect(offline.locator('.sidebar__mode-pill')).toHaveText('Sample study');
   assert.equal(new URL(offline.url()).searchParams.get('demo'), '1');
   await offline.close();
   console.log('PASS offline and maintenance states, Retry recovery and explicit demo link');
@@ -439,10 +439,10 @@ async function recoveryJourney(browser, url) {
     route.fulfill({ status: 401, json: { error: 'Authentication required' } }));
   await expired.locator('.account-btn').click();
   await button(expired, 'Sign out').click();
-  await expect(expired.locator('.sidebar__mode-pill')).toHaveText('Live Server · Signed Out');
-  await expect(expired.locator('.account-meta__name')).toHaveText('Signed Out');
+  await expect(expired.locator('.sidebar__mode-pill')).toHaveText('Live · Signed out');
+  await expect(expired.locator('.account-meta__name')).toHaveText('Signed out');
   await expect(expired.getByRole('heading', { name: 'Sign in to Vellum' }).first()).toBeVisible();
-  await expect(expired.getByText('Active Principal Context')).toHaveCount(0);
+  await expect(expired.getByText('Account details', { exact: true })).toHaveCount(0);
   await expect(expired.locator('.topbar__space-chip')).toHaveCount(0);
   await expired.evaluate(() => { location.hash = '#sources'; });
   await expect(expired.locator('.source-card')).toHaveCount(0);
@@ -451,11 +451,11 @@ async function recoveryJourney(browser, url) {
   expired.on('request', (request) => {
     if (new URL(request.url()).pathname === '/api/connections') privateRequests.push(request.url());
   });
-  await nav(expired, 'Connect MCP').click();
+  await nav(expired, 'Connect apps').click();
   await expect(expired.locator('.connect-endpoint')).toHaveText(url + '/mcp');
   await expect(expired.locator('.connect-space-id')).toHaveCount(0);
   await expect(button(expired, 'Copy ID')).toHaveCount(0);
-  await expect(expired.getByRole('heading', { name: 'Connections Manager' })).toHaveCount(0);
+  await expect(expired.getByRole('heading', { name: 'Connections' })).toHaveCount(0);
   assert.deepEqual(privateRequests, []);
   await expired.close();
   console.log('PASS expired-session 401 sign-out clears private data and returns to sign-in');
@@ -474,10 +474,10 @@ async function recoveryJourney(browser, url) {
     await button(refused, 'Sign out').click();
     await checked;
     if (ended) {
-      await expect(refused.locator('.sidebar__mode-pill')).toHaveText('Live Server · Signed Out');
+      await expect(refused.locator('.sidebar__mode-pill')).toHaveText('Live · Signed out');
     } else {
       await expect(refused.getByRole('alert')).toHaveText('HTTP 403');
-      await expect(refused.locator('.sidebar__mode-pill')).not.toContainText('Signed Out');
+      await expect(refused.locator('.sidebar__mode-pill')).not.toContainText('Signed out');
     }
     await refused.evaluate(() => { location.hash = '#sources'; });
     if (ended) await expect(refused.locator('.source-card')).toHaveCount(0);
@@ -496,7 +496,7 @@ async function demoSpaceJourney(page) {
   await expect(create).toBeFocused();
   await create.click();
   await dialog.getByLabel('Space name').fill('Personal Lab');
-  const slug = dialog.getByLabel('Slug / ID (optional)');
+  const slug = dialog.getByLabel('Space ID (optional)');
   await expect(slug).toHaveValue('personal-lab');
   await button(dialog, 'Create space').click();
   await expect(dialog.getByRole('alert')).toContainText('Space already exists');
@@ -518,9 +518,9 @@ async function demoSpaceJourney(page) {
 
 async function connectJourney(page) {
   await page.locator('.account-btn').click();
-  await button(page, 'Connect MCP clients →').click();
+  await button(page, 'Connect apps →').click();
   await expect(page).toHaveURL(/#connect$/);
-  await expect(nav(page, 'Connect MCP')).toHaveAttribute('aria-current', 'page');
+  await expect(nav(page, 'Connect apps')).toHaveAttribute('aria-current', 'page');
   const endpoint = new URL(page.url()).origin + '/mcp';
   await expect(page.locator('.connect-endpoint')).toHaveText(endpoint);
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -556,7 +556,7 @@ async function connectJourney(page) {
 }
 
 async function connectionsJourney(page) {
-  const manager = page.getByRole('region', { name: 'Connections Manager' });
+  const manager = page.getByRole('region', { name: 'Connections' });
   const claude = manager.getByRole('article', { name: 'Claude' });
   const chatgpt = manager.getByRole('article', { name: 'ChatGPT' });
   await expect(manager.getByRole('article')).toHaveCount(2);
@@ -583,7 +583,7 @@ async function connectionsJourney(page) {
   await personal.selectOption('companion');
   await expect(page.locator('.toast')).toHaveText('Updated permissions for Claude.');
   await nav(page, 'Overview').click();
-  await nav(page, 'Connect MCP').click();
+  await nav(page, 'Connect apps').click();
   await expect(personal).toHaveValue('companion');
   await expect(harbor).toHaveValue('read');
   await expect(trust).toBeChecked();
@@ -632,12 +632,12 @@ await withServer(async (url) => {
     });
     if (standalone) {
       await page.goto(url + '/?demo=1#sources');
-      await expect(page.locator('.sidebar__mode-pill')).toHaveText('Synthetic Study Mode');
+      await expect(page.locator('.sidebar__mode-pill')).toHaveText('Sample study');
       const why = await fileJourney(page);
       await checkAudit(page, 'kb.source.upload_file', why);
       await nav(page, 'Sources').click();
       await fileLayouts(page);
-      await button(page, /Switch to night-study/).click();
+      await button(page, /Switch to dark theme/).click();
       await fileLayouts(page);
       await page.setViewportSize(desktop);
       await page.goto(url + '/?demo=1#overview');
@@ -651,7 +651,7 @@ await withServer(async (url) => {
       return;
     }
     await page.goto(url + '/#overview');
-    await expect(page.locator('.sidebar__mode-pill')).toHaveText('Live MCP Server');
+    await expect(page.locator('.sidebar__mode-pill')).toHaveText('Live study');
     await expect(page.locator('.kpi-grid')).toBeVisible();
     await expect(button(page, 'New space')).toHaveCount(0);
     await assertViewerLayout(page, 'initial overview');
@@ -673,7 +673,7 @@ await withServer(async (url) => {
     page.on('request', trackConnections);
     await connectJourney(page);
     page.off('request', trackConnections);
-    await expect(page.getByRole('heading', { name: 'Connections Manager' })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Connections' })).toHaveCount(0);
     assert.deepEqual(pinnedConnectionRequests, []);
     console.log('PASS space-pinned principal sees setup without requesting private connections');
     await responsiveJourney(page, url);
@@ -681,7 +681,7 @@ await withServer(async (url) => {
     assert.deepEqual(demos, [], 'Live sessions must not request the fixture bundle');
     await page.goto(url + '/?demo=1#overview');
     await expect(page.locator('.kpi-grid')).toBeVisible();
-    await expect(page.locator('.sidebar__mode-pill')).toHaveText('Synthetic Study Mode');
+    await expect(page.locator('.sidebar__mode-pill')).toHaveText('Sample study');
     assert.equal(demos.length, 1);
     assert.deepEqual(errors, []);
     console.log('PASS demo chunk requested once, only after explicitly opening demo mode');

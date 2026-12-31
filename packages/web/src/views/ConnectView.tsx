@@ -31,7 +31,7 @@ const TOOLS = Object.entries(MCP_TOOL_PERMISSIONS);
 const TOOL_ROLES = [
   { capability: 'any', name: 'All connections', detail: 'Shows the spaces you can reach and your role in each.' },
   { capability: 'read', name: 'Read only', detail: 'Available with every space grant.' },
-  { capability: 'worker', name: 'Worker', detail: 'Process jobs and enqueue work.' },
+  { capability: 'worker', name: 'Worker', detail: 'Run and queue jobs.' },
   { capability: 'companion', name: 'Companion', detail: 'Add sources, suggest changes, and ask, claim or answer questions.' },
   { capability: 'owner', name: 'Owner only', detail: 'Dismiss questions and decide source approvals, directives and claim restores with kb_resolve_review. Existing Admin (legacy) grants retain these capabilities.' },
 ].map((group) => ({
@@ -89,11 +89,11 @@ function ClientSteps({ client, endpoint, copied, onCopy }: {
   copied: string | null;
   onCopy: CopyHandler;
 }) {
-  const address = <>Paste the endpoint above, with <strong>no trailing slash</strong>.</>;
-  const oauth = <>Choose <strong>OAuth</strong> with automatic registration (DCR). {BLANK_CLIENT}</>;
+  const address = <>Paste the URL above with <strong>no trailing slash</strong>.</>;
+  const oauth = <>Choose <strong>OAuth</strong> with automatic registration. {BLANK_CLIENT}</>;
   const consent = <>Sign in with Microsoft, choose <strong>No access, Read only, Worker, Companion, or Worker + Companion</strong> for each space on the
     consent screen, and approve the connection.</>;
-  const renewal = <>Access renews automatically while the connection is used. Sign in again after 30 days without use.</>;
+  const renewal = <>Access renews with use. Sign in again after 30 days of inactivity.</>;
 
   if (client === 'chatgpt' || client === 'claude') {
     return (
@@ -134,7 +134,7 @@ function ClientSteps({ client, endpoint, copied, onCopy }: {
   const config = JSON.stringify({ mcpServers: { vellum: { type: 'streamable-http', url: endpoint } } }, null, 2);
   return (
     <>
-      <h2 className="connect-panel__title">Connect a coding agent or CLI</h2>
+      <h2 className="connect-panel__title">Connect a coding tool</h2>
       <div className="connect-snippets">
         <Snippet title="Claude Code" code={`claude mcp add --transport http vellum ${endpoint}`}
           copyKey="claude-code" copied={copied} onCopy={onCopy} />
@@ -143,10 +143,8 @@ function ClientSteps({ client, endpoint, copied, onCopy }: {
         <Snippet title="Cursor / .mcp.json" code={config} copyKey="mcp-json" copied={copied} onCopy={onCopy} />
       </div>
       <p>
-        <strong>OAuth 2.1:</strong> the client registers itself (DCR), opens your browser for Microsoft sign-in and consent,
-        then receives the result on a loopback callback protected by PKCE <code>S256</code>. {BLANK_CLIENT}{' '}
-        The server accepts loopback callbacks ending in <code>/callback</code> or <code>/oauth/callback</code>; if your
-        client is refused at registration, use a Bearer token.
+        <strong>OAuth 2.1:</strong> Choose automatic registration and sign in with Microsoft when your browser opens. Use PKCE <code>S256</code> if prompted. {BLANK_CLIENT}{' '}
+        Use a loopback callback ending in <code>/callback</code> or <code>/oauth/callback</code>; if registration fails, use a Bearer token.
       </p>
       <p>{consent}</p>
       <p>
@@ -190,13 +188,13 @@ export const ConnectView = React.memo(function ConnectView({
   return (
     <div className="view-enter connect-view">
       <PageHeader
-        eyebrow="Model Context Protocol"
-        title="Connect MCP clients"
-        subtitle="Bring your Vellum knowledge base into an assistant, coding agent or script."
+        eyebrow="App connections"
+        title="Connect apps"
+        subtitle="Use Vellum in an assistant, coding tool, or script."
       />
 
       <section className="vellum-card connect-card stack" aria-labelledby="connect-endpoint-heading">
-        <h2 id="connect-endpoint-heading" className="connect-panel__title">MCP endpoint</h2>
+        <h2 id="connect-endpoint-heading" className="connect-panel__title">Connection URL</h2>
         <div className="connect-endpoint-row">
           <code className="connect-endpoint">{endpoint}</code>
           <CopyButton copyKey="endpoint" text={endpoint} label="URL" copied={copied} onCopy={onCopy} primary>
@@ -205,7 +203,7 @@ export const ConnectView = React.memo(function ConnectView({
         </div>
         <p className="muted-note">Use the address exactly as shown, with <strong>no trailing slash</strong>.</p>
         <p className="muted-note">
-          The Azure server scales to zero when idle. If auto-detect briefly times out on the first wake, select{' '}
+          If auto-detect times out while Vellum is starting, choose{' '}
           <strong>OAuth → Automatic registration (DCR)</strong>.
         </p>
         {activeSpace && (
@@ -218,9 +216,8 @@ export const ConnectView = React.memo(function ConnectView({
                 Copy ID
               </CopyButton>
             </div>
-            <p className="muted-note">MCP tools take <code>spaceId</code>, which a connection with only one space can leave out.
-              This ID names {activeSpace.name}. You choose per-space permissions
-              during OAuth consent{canManageConnections ? ' or in Connections Manager below' : ''}.</p>
+            <p className="muted-note">Use this ID for {activeSpace.name} in MCP tools. Apps with one space can omit <code>spaceId</code>.
+              Set permissions when you approve the connection{canManageConnections ? ' or in Connections below' : ''}.</p>
           </div>
         )}
       </section>
@@ -228,8 +225,8 @@ export const ConnectView = React.memo(function ConnectView({
       {canManageConnections && <ConnectionsManager key={sessionGen} spaces={spaces} onNotify={onNotify} />}
 
       <section className="connect-clients stack" aria-labelledby="connect-guide-heading">
-        <h2 id="connect-guide-heading" className="connect-panel__title">Connect MCP Setup Guide</h2>
-        <p className="muted-note">After setup, owners can change permissions or revoke access immediately in Connections Manager.</p>
+        <h2 id="connect-guide-heading" className="connect-panel__title">Setup guide</h2>
+        <p className="muted-note">Owners can change permissions or revoke access immediately in Connections.</p>
         <div className="connect-tabs">
           <TabList label="Choose your client" value={client} onChange={setClient} tabs={CLIENT_TABS}
             controls="connect-panel" />
@@ -244,10 +241,10 @@ export const ConnectView = React.memo(function ConnectView({
         <section className="vellum-card connect-card stack" aria-labelledby="connect-auth-heading">
           <h2 id="connect-auth-heading" className="connect-panel__title">How sign-in works</h2>
           <ul className="connect-steps">
-            <li>Streamable HTTP transport with OAuth 2.1 (PKCE <code>S256</code>).</li>
-            <li>Stateless Dynamic Client Registration (RFC 7591): no client secret to manage.</li>
-            <li>15-minute access tokens and rotating refresh tokens. Connections expire after 30 days without use.</li>
-            <li>Bearer token fallback for headless or non-OAuth clients.</li>
+            <li>Apps connect over Streamable HTTP and can sign in with OAuth.</li>
+            <li>Automatic registration handles setup. Leave Client Secret blank.</li>
+            <li>Access renews with use. Connections expire after 30 days of inactivity.</li>
+            <li>Scripts and apps without OAuth can use access tokens.</li>
           </ul>
         </section>
 

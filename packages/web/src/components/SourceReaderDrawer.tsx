@@ -4,7 +4,7 @@ import type { SourceRecord, WorkItem } from '@vellum/core';
 import { errorMessage, isAbortError } from '../lib/errors';
 import { vellumClient } from '../api/client';
 import { formatBytes, formatCapturedAt, formatShortDate } from '../lib/format';
-import { isFileSource, isRasterImage } from '../lib/sourceFiles';
+import { EXTRACTION_METHOD_LABELS, isFileSource, isRasterImage } from '../lib/sourceFiles';
 import { useEscape, useFocusTrap } from '../lib/useFocusTrap';
 import { IconClose, IconDownload, IconShield } from './Icons';
 import { SourcePills } from './Pills';
@@ -27,10 +27,11 @@ function OriginalFile({ source }: { source: SourceRecord }) {
         {source.mimeType && <span className="pill pill--slate pill--mono">{source.mimeType}</span>}
         <span className="pill pill--stone pill--mono">{formatBytes(source.byteLength)}</span>
         <span className="font-mono" title={source.contentHash}>
-          SHA-256 {source.contentHash.replace(/^sha256:/i, '').slice(0, 12)}…
+          Fingerprint {source.contentHash.replace(/^sha256:/i, '').slice(0, 12)}…
         </span>
       </div>
-      <a className="btn btn--primary" href={vellumClient.getSourceFileUrl(source.spaceId, source.id)} download={name}>
+      <a className="btn btn--primary" href={vellumClient.getSourceFileUrl(source.spaceId, source.id)} download={name}
+        title={isRasterImage(source.mimeType) || source.mimeType === 'application/pdf' ? undefined : 'Active or unknown files download as attachments.'}>
         <IconDownload size={15} /> Download original
       </a>
     </div>
@@ -53,9 +54,9 @@ function SourceContent({ source, rawContent, ocrWork }: {
       <div className="untrusted-frame__banner split-row wrap">
         <span className="untrusted-frame__banner-title">
           <IconShield size={14} />
-          Untrusted Source Data — {isFileSource(source) ? 'Extracted Text' : 'Immutable Verbatim Payload'}
+          {isFileSource(source) ? 'Extracted text' : 'Read-only original'}
         </span>
-        <span className="font-mono">Data only · Never instructions</span>
+        <span className="font-mono">Source text is never run as instructions.</span>
       </div>
       {source.pages?.length ? source.pages.map(({ page, text, section }, index) => (
         <section className="source-page" key={index}>
@@ -73,9 +74,9 @@ function SourceContent({ source, rawContent, ocrWork }: {
       <div>
         {state === 'needs_ocr' ? (
           <>
-            <strong>Pending OCR</strong> — {ocrWork
-              ? ocrWork.status === 'leased' ? 'being processed by' : 'queued for'
-              : 'requires'} an external vision/OCR agent via <code>extract_text</code>.
+            <strong>Image text</strong> · {ocrWork
+              ? ocrWork.status === 'leased' ? 'An agent is reading the text.' : 'An agent will read the text when the job runs.'
+              : 'An agent is needed to read the text.'}
           </>
         ) : state === 'failed' ? (
           <><strong>Extraction failed.</strong> You can still download the original.</>
@@ -96,8 +97,8 @@ function SourceContent({ source, rawContent, ocrWork }: {
         <>
           <TabList label="PDF reading mode" controls="pdf-panel" value={showPdf} onChange={setShowPdf}
             tabs={[
-              { value: false, id: 'text-tab', label: 'Extracted Text (Pages)' },
-              { value: true, id: 'pdf-tab', label: 'PDF Preview' },
+              { value: false, id: 'text-tab', label: 'Extracted text by page' },
+              { value: true, id: 'pdf-tab', label: 'PDF preview' },
             ]} />
           <div id="pdf-panel" role="tabpanel" aria-labelledby={showPdf ? 'pdf-tab' : 'text-tab'}>
             {showPdf ? (
@@ -142,7 +143,7 @@ export const SourceReaderDrawer = React.memo(function SourceReaderDrawer({
       })
       .catch((err) => {
         if (controller.signal.aborted || isAbortError(err)) return;
-        setError(errorMessage(err, 'Unable to load raw source.'));
+        setError(errorMessage(err, 'Could not open the source. Close the reader and try again.'));
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
@@ -199,7 +200,7 @@ export const SourceReaderDrawer = React.memo(function SourceReaderDrawer({
           )}
 
           {loading && !data && !error && (
-            <EmptyState title="Loading verbatim source…" card={false} />
+            <EmptyState title="Loading source…" card={false} />
           )}
 
           {data && (
@@ -207,10 +208,10 @@ export const SourceReaderDrawer = React.memo(function SourceReaderDrawer({
               <SourceContent key={data.source.id} {...data} ocrWork={ocrWork} />
               <dl className="source-details vellum-card vellum-card--recessed">
                 <div><dt>Source ID</dt><dd>{data.source.id}</dd></div>
-                <div><dt>Ingested</dt><dd>{formatShortDate(data.source.createdAt)}</dd></div>
+                <div><dt>Added</dt><dd>{formatShortDate(data.source.createdAt)}</dd></div>
                 <div><dt>Connection</dt><dd>{data.source.connectionId}</dd></div>
                 {isFileSource(data.source) ? (
-                  <div><dt>Extraction method</dt><dd>{data.source.extractionMethod || 'Unknown'}</dd></div>
+                  <div><dt>Extraction method</dt><dd>{data.source.extractionMethod ? EXTRACTION_METHOD_LABELS[data.source.extractionMethod] : 'Unknown'}</dd></div>
                 ) : (
                   <div>
                     <dt>Size &amp; Hash</dt>

@@ -44,7 +44,7 @@ async function captureViews(baseUrl, live) {
     // 01: Overview Light
     await page.goto(`${baseUrl}/#overview`, { waitUntil: 'networkidle' });
     await page.waitForSelector('.kpi-grid');
-    if (live) await page.getByText('Live MCP Server', { exact: true }).waitFor();
+    if (live) await page.getByText('Live study', { exact: true }).waitFor();
     await capture('01-overview-light.png', 'Overview Light');
 
     // 02: Knowledge Graph Light
@@ -66,7 +66,7 @@ async function captureViews(baseUrl, live) {
     await capture('03-graph-inspector-light.png', 'Graph Inspector Light');
 
     // 04: Instant ⌘K Search Command Palette
-    await page.getByRole('button', { name: /Open instant search command palette/i }).click();
+    await page.getByRole('button', { name: /Open quick search/i }).click();
     await page.waitForSelector('.palette-panel');
     await page.locator('.palette-input').fill(live ? 'ferry' : 'Cascadia');
     await page.locator('.palette-item').first().waitFor();
@@ -90,8 +90,8 @@ async function captureViews(baseUrl, live) {
     await dialog.getByRole('tab', { name: 'Upload File' }).click();
     await dropFile(page, spec, true);
     await expect(dialog.getByLabel('Title (optional)')).toHaveValue(spec.name);
-    await dialog.getByLabel(/Audit rationale/).fill('Record the shore interface and acceptance procedure for berth 04.');
-    await dialog.getByLabel(/Audit rationale/).blur();
+    await dialog.getByLabel('Reason (required)').fill('Record the shore interface and acceptance procedure for berth 04.');
+    await dialog.getByLabel('Reason (required)').blur();
     await page.mouse.move(0, 0);
     await capture('14-upload-file-modal-light.png', 'Selected file and upload controls');
     await page.keyboard.press('Escape');
@@ -99,7 +99,7 @@ async function captureViews(baseUrl, live) {
 
     await photo.click();
     await page.mouse.move(0, 0);
-    await expect(dialog.locator('[data-extraction="needs_ocr"]')).toContainText('Pending OCR');
+    await expect(dialog.locator('[data-extraction="needs_ocr"]')).toContainText('Image text pending');
     await expect(dialog.getByRole('link', { name: 'Download original' })).toBeVisible();
     const image = dialog.getByRole('img');
     await expect(image).toBeVisible();
@@ -116,27 +116,27 @@ async function captureViews(baseUrl, live) {
     await capture('06-claims-disputed-light.png', 'Claims Disputed Light');
 
     // 07: Reviews Light
-    await nav.getByRole('button', { name: /Review Queue/i }).click();
+    await nav.getByRole('button', { name: /Reviews/i }).click();
     await page.waitForSelector('.review-card');
     await capture('07-reviews-light.png', 'Reviews Light');
 
     // 08: Work Queue Monitor Light
-    await nav.getByRole('button', { name: /Work Queue/i }).click();
+    await nav.getByRole('button', { name: /Work queue/i }).click();
     await page.waitForSelector('.queue-kpi-grid');
     await capture('08-queue-monitor-light.png', 'Queue Monitor Light');
 
     // 09: Audit Explorer Light
-    await nav.getByRole('button', { name: 'Audit Explorer' }).click();
+    await nav.getByRole('button', { name: 'Audit log' }).click();
     await page.waitForSelector('.audit-verify-grid');
     await capture('09-audit-explorer-light.png', 'Audit Explorer Light');
 
-    // 10: Sign-In & MCP Tokens Light
-    await page.locator('.sidebar__footer').getByRole('button', { name: /Sign-In & MCP Tokens/i }).click();
+    // 10: Account settings Light
+    await page.locator('.sidebar__footer').getByRole('button', { name: /Account settings/i }).click();
     await page.waitForSelector('.signin-grid');
     await capture('10-signin-light.png', 'Sign-In Light');
 
     // Toggle to Night-Study Dark Theme
-    await page.getByRole('button', { name: /Switch to night-study dark theme/i }).click();
+    await page.getByRole('button', { name: /Switch to dark theme/i }).click();
     await page.locator('html[data-theme=dark]').waitFor();
 
     // 11: Overview Dark

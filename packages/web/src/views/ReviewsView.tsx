@@ -56,7 +56,7 @@ export const ReviewsView = React.memo(function ReviewsView({
       return;
     }
     if (!why) {
-      update(id, { error: 'Please enter a short “Why” rationale — Vellum records every decision in the immutable audit trail.' });
+      update(id, { error: 'Enter a reason. Vellum records it in the audit log.' });
       return;
     }
 
@@ -67,9 +67,9 @@ export const ReviewsView = React.memo(function ReviewsView({
         optionId: optionId || undefined, answerText, note: draft?.note?.trim() || undefined, why,
       });
       update(id, { answer: '', why: '', note: '' });
-      onSuccess(`${dismissal ? 'Question dismissed' : 'Decision recorded'} & logged to Audit Explorer (${res.auditEntryId}).`);
+      onSuccess(`${dismissal ? 'Question dismissed' : 'Decision recorded'}. Audit entry ${res.auditEntryId}.`);
     } catch (err) {
-      const msg = errorMessage(err, 'Unable to resolve review.');
+      const msg = errorMessage(err, 'Could not save the decision. Try again.');
       // Preserve user draft rationale & note on error
       update(id, { error: msg });
       onError(`Unable to record review decision: ${msg}`);
@@ -161,13 +161,13 @@ export const ReviewsView = React.memo(function ReviewsView({
               {(['why', 'note'] as const).map((key) => (
                 <div key={key} className="field">
                   <label htmlFor={`${key}-${rev.id}`} className="field__label">
-                    {key === 'why' ? 'Decision rationale (“Why” — required for Audit Trail)' : 'Optional follow-up note'}
+                    {key === 'why' ? 'Decision reason (required)' : 'Optional follow-up note'}
                   </label>
                   <textarea id={`${key}-${rev.id}`} required={key === 'why'} className="textarea"
                     style={{ minHeight: 62 }} value={draft?.[key] ?? ''}
                     onChange={(e) => update(rev.id, { [key]: e.target.value })}
                     placeholder={key === 'why'
-                      ? 'Explain why you chose this resolution so future agents and audits understand the reasoning…'
+                      ? 'Why did you choose this?'
                       : 'Optional nuance or next step…'} />
                 </div>
               ))}
@@ -184,7 +184,7 @@ export const ReviewsView = React.memo(function ReviewsView({
                 disabled={busyId !== null}
                 onClick={() => void handleResolve(rev, chosenOption)}
               >
-                {busyId === rev.id ? 'Recording decision…' : 'Record decision & log audit'}
+                {busyId === rev.id ? 'Recording decision…' : 'Record decision'}
               </button>
             </div>
           </>
@@ -239,9 +239,9 @@ export const ReviewsView = React.memo(function ReviewsView({
   return (
     <div className="view-enter">
       <PageHeader
-        eyebrow="Human-in-the-Loop Governance"
-        title="Review Queue"
-        subtitle="Verified facts auto-commit unreviewed; entity merges, contradictions, directives, and untrusted agent drafts pause here for your explicit judgment."
+        eyebrow="Decisions"
+        title="Reviews"
+        subtitle="Review merges, contradictions, guidance, and agent-submitted sources."
       >
         <TabList label="Review queue filter" value={tab} onChange={setTab} tabs={[
           { value: 'open', label: 'Open', count: openList.length, tone: 'ember' },
@@ -255,10 +255,10 @@ export const ReviewsView = React.memo(function ReviewsView({
           onSuccess={onSuccess} onOpenSource={onOpenSource} renderReview={renderReview} />
       )}
       {shown.length === 0 ? (
-        <EmptyState title={tab === 'open' ? 'No open decisions waiting' : 'No resolved reviews yet'}>
+        <EmptyState title={tab === 'open' ? 'No pending reviews' : 'No resolved reviews yet'}>
           {tab === 'open'
-            ? 'Your knowledge study is settled. Any future contradiction or entity merge proposed by an agent will appear here.'
-            : 'Resolved decisions appear here with your recorded rationale and timestamp.'}
+            ? 'New review requests appear here.'
+            : 'Completed reviews show your reason and the date.'}
         </EmptyState>
       ) : (
         <div className="review-list stack">
