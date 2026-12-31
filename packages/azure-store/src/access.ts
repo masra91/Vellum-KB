@@ -1,6 +1,6 @@
 import { memberHasScope } from '@vellum/core';
 import type { ConnectionScope, PrincipalContext, SpaceRecord } from '@vellum/core/contracts';
-import { check } from './storage.js';
+import { check } from './storageShared.js';
 
 export function members(p: PrincipalContext, space: SpaceRecord) {
   if (
