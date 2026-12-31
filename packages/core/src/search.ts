@@ -149,7 +149,7 @@ export function* readFts(
 }
 
 function formatSnippet(hit: SearchHitItem, raw: string) {
-  if (hit.matchKind === 'description') return 'Model description (discovery only)\n' + fenceUntrustedSource(raw, hit.id);
+  if (hit.matchKind === 'description') return fenceUntrustedSource('Model description (discovery only)\n' + raw, hit.id);
   return hit.kind === 'entity' ? raw : fenceUntrustedSource(raw, hit.sourceIds?.[0] ?? hit.id);
 }
 

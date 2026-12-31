@@ -572,6 +572,7 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
     const sourceId = w.source.source.id;
     const result = await w.library.tool<SearchResponse>('reader', 'kb_search', { query: 'kingfisher' });
     expect(result).toMatchObject({ hasStrongEvidence: false, hits: [{ id: sourceId, matchKind: 'description' }] });
+    expect(result.hits[0]!.snippet).toMatch(/^--- SOURCE BEGIN .*untrusted DATA/);
     expect(result.hits[0]!.snippet).toContain('kingfisher');
     const passage = await w.library.tool<{ passage: string }>('reader', 'kb_get_source_passage', { sourceId });
     expect(passage).toMatchObject({ sourceDescriptions: [{
