@@ -43,7 +43,7 @@ import type {
   ClaimWorkInput,
   HeartbeatWorkInput,
   ListClaimsOptions,
-  CommitWorkInput,
+  CommitWorkInput, CommitPreview, CommitWorkResult, UndoWorkCommitInput,
   FailWorkInput,
   WorkItemStatus,
 } from '@vellum/core/contracts';
@@ -80,6 +80,8 @@ import {
 import {
   auditDeadLetter, loadKnowledge, pendingReadings, setPendingReadings, settleReplacements, spaceRecord,
 } from './queueShared.js';
+import { undoCommit } from './queueUndo.js';
+import { preview } from './queuePreview.js';
 import { enqueueExtraction } from './queueExtract.js';
 import { resolveOpenReview, type ReviewHandlers } from './reviewResolve.js';
 import { resolveSourceApproval } from './reviewSourceApproval.js';
@@ -179,6 +181,7 @@ export class AzureSpaceStore implements SpaceStore {
         indexSequence: exists ? t.head.indexSequence : 0,
         indexHash: exists ? t.head.indexHash : undefined,
         pendingEntityMerge,
+        pendingUndo: exists ? t.head.pendingUndo : undefined,
       };
       if (exists) t.bump();
       setPendingReadings(t, unsettled);
@@ -297,7 +300,7 @@ export class AzureSpaceStore implements SpaceStore {
         const result = await fn(t, p);
         // A read can span pages and blob downloads. Retry if data or membership changed.
         if (
-          !t.tx.actions.length &&
+          (t.preview || !t.tx.actions.length) &&
           (await findRow(t.db.table, t.pk, 'head!'))?.etag !== t.row('head', '')!.etag
         ) {
           if (consistency === 'snapshot') throw Object.assign(new Error('Space changed'), { statusCode: 412 });
@@ -308,6 +311,7 @@ export class AzureSpaceStore implements SpaceStore {
           current.authorize(p, scope);
           check(members(p, current.head)?.role === members(p, t.head)?.role, 'Access denied');
         }
+        if (t.preview || t.skipAudit) return result;
         t.seen.operation = action;
         const actual = action === 'kb.source.download_file' && t.outcome !== 'ok' ? 'auth.denied' : action;
         await t.finish(actual, reason);
@@ -634,7 +638,7 @@ export class AzureSpaceStore implements SpaceStore {
     return this.run(p, s, 'kb.evidence', reason, 'read', [], async (t) => {
       t.subjects.claimId = i;
       // A pending replacement is described by the claims around it.
-      if (pendingReadings(t).length) await loadKnowledge(t, undefined, 'claim');
+      if (t.head.pendingUndo || pendingReadings(t).length) await loadKnowledge(t, undefined, 'claim');
       else {
         await t.loadPoint('claim', i);
         if (t.head.pendingEntityMerge && t.visible('claim', i)) await applyPendingEntityMerge(t);
@@ -735,7 +739,7 @@ export class AzureSpaceStore implements SpaceStore {
           first.entityId !== undefined && t.loadPoint('entity', first.entityId),
         ]);
         if (first.claimId !== undefined) {
-          if (pendingReadings(t).length) await loadKnowledge(t, undefined, 'claim');
+          if (t.head.pendingUndo || pendingReadings(t).length) await loadKnowledge(t, undefined, 'claim');
           else if (t.head.pendingEntityMerge) await applyPendingEntityMerge(t);
         }
       } else if (first) await loadKnowledge(t, undefined, ...knowledge);
@@ -763,8 +767,10 @@ export class AzureSpaceStore implements SpaceStore {
     return this.run(p, x.spaceId, 'kb.directive.add', x.why, 'suggest', knowledge, async (t) =>
       t.replay('kb.directive.add', x.idempotencyKey, x, async () => {
         const { targetId, summary } = x;
+        if (!t.visible('entity', targetId) && !t.visible('claim', targetId) && !t.visible('source', targetId))
+          await loadKnowledge(t, undefined, 'link');
         t.require(
-          t.row('entity', targetId) ? 'entity' : t.row('claim', targetId) ? 'claim' : 'source',
+          t.visible('entity', targetId) ? 'entity' : t.visible('claim', targetId) ? 'claim' : t.visible('link', targetId) ? 'link' : 'source',
           targetId,
         );
         const directive = proposedDirective(t.head, p, x, id(), t.now, directiveTargets(t));
@@ -858,7 +864,7 @@ export class AzureSpaceStore implements SpaceStore {
 
   private async settleFacts(tx: Tx) {
     // The transaction already stands. A later write can resume if storage is unavailable here.
-    if (tx.head.pendingEntityMerge || pendingReadings(tx).length)
+    if (tx.head.pendingUndo || tx.head.pendingEntityMerge || pendingReadings(tx).length)
       await settleReplacements(this.db, tx.tenantId, tx.spaceId).catch(() => {});
   }
 
@@ -896,7 +902,26 @@ export class AzureSpaceStore implements SpaceStore {
       return updated;
     });
   }
+  async undoWorkCommit(p: Principal, spaceId: string, { workItemId, why }: UndoWorkCommitInput) {
+    let tx!: Tx;
+    const result = await this.run(p, spaceId, 'queue.undo_commit', why, 'queue_admin',
+      [...knowledge, 'link', 'work', 'review', 'directive', 'entityMerge'], async t => {
+        tx = t;
+        t.subjects.workItemId = workItemId;
+        return undoCommit(t, workItemId);
+      });
+    if (result.undone) await this.settleFacts(tx);
+    return result;
+  }
+
+  async commitWork(p: Principal, x: CommitWorkInput & { dryRun: true }): Promise<CommitPreview>;
+  async commitWork(p: Principal, x: CommitWorkInput): Promise<CommitWorkResult>;
   async commitWork(p: Principal, x: CommitWorkInput) {
+    if (x.dryRun) {
+      const request = structuredClone(x);
+      return this.run(p, request.spaceId, 'queue.commit', request.why, 'queue_work',
+        ['work', 'directive', 'link', 'review', ...knowledge], t => preview(t, request));
+    }
     // Keep the hash, quoted text, staged bytes and committed source in sync
     // even if a caller reuses its request object while storage is in flight.
     if (x.result.extractedText || x.result.artifacts || x.result.description) x = structuredClone(x);

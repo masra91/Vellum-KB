@@ -56,7 +56,7 @@ export function validateVersionedResult(d: Partition, result: CommitWorkInput['r
   const target = extracted && d.sources.get(extracted.sourceId);
   if (target) {
     const { source } = target;
-    nextVersion = (currentTextVersion(source) ?? 0) + 1;
+    nextVersion = d.nextVersion(source);
     const pageCount = filePageCount(source, source.pages?.at(-1)?.page);
     if (pageCount !== source.pageCount)
       sources = new Map(sources).set(source.id, { ...target, source: { ...source, pageCount } });
@@ -104,7 +104,7 @@ export function saveExtraction(
   const history = textHistory(source, textSha256(row.rawContent));
   if (!source.textVersions && history[0])
     history[0] = { ...history[0], pages: pageAnchors(source.pages, row.rawContent) };
-  const version = (currentTextVersion(source) ?? 0) + 1;
+  const version = d.nextVersion(source);
   const pageCount = filePageCount(source, source.pages?.at(-1)?.page) ?? pages?.at(-1)?.page;
   const blobRef = source.originalBlobRef!.slice(0, -'original'.length) + textVersionFile(version);
   const { principalId, connectionId } = op.principal;

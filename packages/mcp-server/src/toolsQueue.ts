@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { STANDALONE_QUESTION_KINDS, type CommitWorkResult, type QueueStats } from '@vellum/core';
+import { STANDALONE_QUESTION_KINDS, type CommitPreview, type CommitWorkResult, type QueueStats } from '@vellum/core';
 import { WorkItemStatusSchema, idempotencyKey, nonBlank, whySchema } from './validation.js';
 import { queueStatus, redactSensitiveText, sanitizeWorkItem, withSafeWorkItem } from './responses.js';
 import {
@@ -31,7 +31,7 @@ const WorkItemTypeSchema = z.enum([
 const ClaimQuoteSchema = strict({
   sourceId: nonEmpty('Give the ID of the source being quoted.'),
   quote: nonEmpty('Copy the supporting text verbatim from the source. Never cite model descriptions.'),
-  textVersion: z.number().int().positive().optional().describe('Choose the numbered extraction that contains this quote.'),
+  textVersion: z.number().int().positive().optional().describe('Pin the quote to a saved text version. Omit to use the current text.'),
   startOffset: optionalCount('Give the zero-based character offset where the quote starts.'),
   endOffset: optionalCount('Give the exclusive character offset where the quote ends.'),
 });
@@ -67,7 +67,7 @@ const WorkCommitClaimSchema = strict({
   subjectEntityId: nonEmpty('Give the ID of the entity the claim is about.'),
   statement: nonEmpty('State the claim supported by the quoted evidence.'),
   status: ClaimStatusSchema.describe('Classify the claim as a fact, interpretation, or hypothesis.'),
-  quotes: z.array(ClaimQuoteSchema).min(1).describe('Supply at least one verbatim quote supporting the claim.'),
+  quotes: z.array(ClaimQuoteSchema).describe('Supply at least one verbatim quote supporting the claim.'),
   relatedEntityIds: references('List the IDs of other entities connected to the claim.').optional(),
   contradictsClaimIds: references('List the IDs of existing claims this claim contradicts.').optional(),
 });
@@ -164,6 +164,7 @@ export const queueTools = [
     fields: {
       ...leaseFields(),
       idempotencyKey: idempotencyKey(),
+      dryRun: z.boolean().optional().describe('Check every field without saving, consuming the key or releasing the lease. Returns problems and fixes.'),
       expectedBaseSequence: optionalCount('Copy the claimed work item’s baseSequence, such as 42, so the commit conflicts if an entity it updates was written later.'),
       why: whySchema(),
       result: strict({
@@ -187,9 +188,9 @@ export const queueTools = [
     run: (args, { store, principal }) => store.commitWork(principal, args),
     queue: {
       operation: 'commit',
-      measure: (data: CommitWorkResult, telemetry) => {
+      measure: (data: CommitWorkResult | CommitPreview, telemetry) => {
         // A replay saved nothing new.
-        if (data.idempotentReplay) return;
+        if ('dryRun' in data || data.idempotentReplay) return;
         telemetry.recordCommitItems('entity', data.savedEntityIds.length);
         telemetry.recordCommitItems('claim', data.savedClaimIds.length);
         telemetry.recordCommitItems('link', data.savedLinkIds.length);
@@ -247,6 +248,17 @@ export const queueTools = [
       return withSafeWorkItem(requeued);
     },
     queue: { operation: 'requeue', workType: (_args, data) => data?.workItem?.type },
+    subjects: workSubject,
+  }),
+
+  defineTool('queue_undo_commit', ['queue_admin', 'admin'], { ...WRITE, destructiveHint: true, idempotentHint: true }, {
+    title: 'Undo Work Item Commit',
+    description: 'Undo a committed job and restore the previous facts, or list the dependent records that prevent undo. Requires queue_admin.',
+    fields: {
+      workItemId: nonBlank('Give the ID of the committed work item whose results should be undone.'),
+      why: whySchema(),
+    },
+    run: ({ spaceId, workItemId, why }, { store, principal }) => store.undoWorkCommit(principal, spaceId, { workItemId, why }),
     subjects: workSubject,
   }),
 ];

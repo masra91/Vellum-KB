@@ -1,10 +1,10 @@
 import {
-  earlierReading, isSuperseded, newUlid, queueStats, releaseLease, supersedeClaims, supersedeLinks, type ReadingStamp, type FactRow,
+  undoFacts, earlierReading, isSuperseded, newUlid, queueStats, releaseLease, supersedeClaims, supersedeLinks, type ReadingStamp, type FactRow,
 } from '@vellum/core';
 import type {
   QueueStats, ReviewRecord, SpaceRecord, WorkItem, WorkItemStatus,
 } from '@vellum/core/contracts';
-import { check, digest, id, publicSpace, retry, system, Tx, type Storage } from './storage.js';
+import { check, digest, id, publicSpace, retry, system, Tx, type Storage, type Stored } from './storage.js';
 import { applyPendingEntityMerge } from './entityMergeSettlement.js';
 
 // Idle queues need no knowledge rows. For one distinct reference, check both
@@ -27,9 +27,9 @@ export function stats(tx: Tx): QueueStats {
   return queueStats(tx.spaceId, tx.all('work'));
 }
 
-export function transition(tx: Tx, w: WorkItem, status: WorkItemStatus) {
+export function transition(tx: Tx, w: WorkItem, status: WorkItemStatus, history?: Pick<Stored, 'undoData' | 'undoHash'>) {
   const updated = releaseLease(w, status, tx.now, id());
-  tx.put('work', w.id, updated);
+  tx.put('work', w.id, updated, history);
   return updated;
 }
 
@@ -151,17 +151,32 @@ export function applyPendingReadings(tx: Tx) {
   return changed;
 }
 
+function applyPendingUndo(tx: Tx) {
+  const stamp = tx.head.pendingUndo!;
+  const rows = undoFacts(
+    tx.all('claim').filter(c => tx.row('claim', c.id)!.sequence < stamp.sequence),
+    tx.all('link').filter(l => tx.row('link', l.id)!.sequence < stamp.sequence), stamp);
+  for (const { kind, record } of rows) {
+    const stored = tx.row(kind, record.id)!;
+    record.updatedSequence = stamp.sequence;
+    tx.rows.set(stored.rowKey, { ...stored, data: JSON.stringify(record), sequence: stamp.sequence });
+  }
+  return rows;
+}
+
 type Kinds = Parameters<Tx['load']>;
 /** Use this instead of Tx.load wherever claims or links are read. */
 export async function loadKnowledge(tx: Tx, since: number | undefined, ...kinds: Kinds) {
   await tx.loadSince(since, ...kinds);
   const facts = kinds.filter(kind => kind === 'claim' || kind === 'link');
   if (!facts.length) return;
+  const undo = tx.head.pendingUndo;
   const merge = tx.head.pendingEntityMerge;
   const readings = pendingReadings(tx);
   // An index delta also needs physical rows the committed projections would update.
-  if (since !== undefined && ((merge && merge.sequence > since) || readings.some(r => r.sequence > since)))
+  if (since !== undefined && ((undo && undo.sequence > since) || (merge && merge.sequence > since) || readings.some(r => r.sequence > since)))
     await tx.load(...facts);
+  if (undo) applyPendingUndo(tx);
   if (merge) await applyPendingEntityMerge(tx);
   if (readings.length) applyPendingReadings(tx);
 }
@@ -187,11 +202,12 @@ export async function settleReplacements(db: Storage, tenantId: string, spaceId:
       const tx = new Tx(db, tenantId, spaceId, system);
       if (!(await tx.open())) return false;
       const merge = tx.head.pendingEntityMerge;
-      if (!merge && !pendingReadings(tx).length) return false;
+      const undo = tx.head.pendingUndo;
+      if (!undo && !merge && !pendingReadings(tx).length) return false;
       await tx.load('claim', 'link');
       // An entity merge predates any pending readings. Keep its true sequence when rewriting
       // rows so the newer reading will still see them as earlier facts.
-      const rows = merge ? await applyPendingEntityMerge(tx) : applyPendingReadings(tx);
+      const rows = undo ? applyPendingUndo(tx) : merge ? await applyPendingEntityMerge(tx) : applyPendingReadings(tx);
       const maxFacts = merge ? 97 : 98; // Leave room for the head and audit, plus a slot for merge batches.
       let count = 0, bytes = 0;
       for (const row of rows) {
@@ -202,13 +218,14 @@ export async function settleReplacements(db: Storage, tenantId: string, spaceId:
       }
       const done = count === rows.length;
       if (done) {
-        if (merge) tx.head.pendingEntityMerge = undefined;
+        if (undo) tx.head.pendingUndo = undefined;
+        else if (merge) tx.head.pendingEntityMerge = undefined;
         else setPendingReadings(tx, []);
       }
-      const operation = merge ? 'Finish moving merged entity facts' : 'Finish replacing earlier facts';
+      const operation = undo ? 'Finish undoing committed facts' : merge ? 'Finish moving merged entity facts' : 'Finish replacing earlier facts';
       tx.seen = { operation, ...(merge ? { movedCount: count } : { supersededCount: count }) };
       await tx.finish('kb.changes.read', operation, { writeHead: true });
-      return !done || Boolean(merge && pendingReadings(tx).length);
+      return !done || Boolean((merge || undo) && pendingReadings(tx).length);
     });
   }
 }

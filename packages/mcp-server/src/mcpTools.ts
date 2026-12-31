@@ -33,7 +33,7 @@ export const VELLUM_MCP_TOOL_NAMES = [
   'kb_ask_question',
   'kb_claim_question',
   'kb_resolve_review',
-  // Transactional Queue (7)
+  // Transactional Queue (8)
   'queue_enqueue',
   'queue_claim',
   'queue_heartbeat',
@@ -41,6 +41,7 @@ export const VELLUM_MCP_TOOL_NAMES = [
   'queue_fail',
   'queue_status',
   'queue_requeue_dead_letter',
+  'queue_undo_commit',
   // Mandatory Audit (1)
   'audit_query',
 ] as const;

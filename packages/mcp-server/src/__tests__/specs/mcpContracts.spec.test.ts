@@ -168,11 +168,11 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../../specs/behavi
       if (w.contract) return w.contract.listTools();
       w.response = await w.lab.request('alpha', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' });
     });
-    bind('exactly the 26 advertised library capabilities are available', async w => {
+    bind('exactly the 27 advertised library capabilities are available', async w => {
       expect(w.response!.status).toBe(200);
       const { result } = await w.response!.json() as { result: ListToolsResult };
       expect(result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual([...VELLUM_MCP_TOOL_NAMES].sort());
-      expect(result.tools).toHaveLength(26);
+      expect(result.tools).toHaveLength(27);
       for (const tool of result.tools) expect(tool.inputSchema.additionalProperties, tool.name).toBe(false);
     });
     const large = Buffer.alloc(512 * 1024 + 1, 'a');
@@ -233,7 +233,7 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../../specs/behavi
     bind('the agent requests its tool list', async w => { w.toolCatalog = (await w.agent!.listTools()).tools; });
     bind('the list contains both role sets and omits owner-only capabilities', w => {
       expect(w.toolCatalog.map(tool => tool.name)).toEqual(
-        VELLUM_MCP_TOOL_NAMES.filter(name => name !== 'audit_query' && name !== 'queue_requeue_dead_letter'),
+        VELLUM_MCP_TOOL_NAMES.filter(name => name !== 'audit_query' && name !== 'queue_requeue_dead_letter' && name !== 'queue_undo_commit'),
       );
     });
     bind('each role can be used only in the library that granted it', async w => {

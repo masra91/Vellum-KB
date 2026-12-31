@@ -1,3 +1,4 @@
+import type { CommitHistory } from './commitUndo.js';
 import type { PendingArtifact } from './workerOutputs.js';
 import { createHash } from 'node:crypto';
 import { citedTextVersions, currentTextVersion, memberHasScope, queueStats, withUploadedText } from './storeRecords.js';
@@ -65,6 +66,10 @@ export class Partition {
   readonly sources = new Rows<SourceContent>(this.journal);
   /** File text that a newer version has replaced. The current text stays with its source. */
   private readonly earlierTexts = new Rows<string>(this.journal);
+  readonly highestTextVersion = new Rows<number>(this.journal);
+  nextVersion(source: SourceRecord) {
+    return Math.max(currentTextVersion(source) ?? 0, this.highestTextVersion.get(source.id) ?? 0) + 1;
+  }
   readonly replacements = new Rows<SourceRecord>(this.journal);
   readonly pendingFiles = new Rows<PendingArtifact[]>(this.journal);
   readonly artifactBytes = new Rows<Buffer[]>(this.journal);
@@ -76,6 +81,8 @@ export class Partition {
   readonly entityMerges = new Rows<EntityMergeHistory & { snapshot: EntityMergeSnapshot }>(this.journal);
   readonly reviews = new Rows<ReviewRecord>(this.journal);
   readonly directives = new Rows<DirectiveRecord>(this.journal);
+  readonly commitHistory = new Rows<CommitHistory>(this.journal);
+  readonly archivedEntities = new Rows<EntityRecord>(this.journal);
   readonly work = new Rows<WorkItem>(this.journal);
   readonly receipts = new Rows<{ hash: string; response: unknown; subjectIds: AuditEntry['subjectIds'] }>(this.journal);
   audit: AuditEntry[] = [];
@@ -175,6 +182,13 @@ export class Partition {
     this.index.upsertEntity(entity);
     this.entities.set(entity.id, entity);
   }
+  archiveEntity(id: string) {
+    const entity = { ...this.entities.get(id)! };
+    this.changed('entity', entity);
+    this.archivedEntities.set(id, entity);
+    this.entities.delete(id);
+    this.index.deleteEntity(id);
+  }
   entitySequence(id: string) {
     return this.entities.get(id)!.updatedSequence!;
   }
@@ -269,6 +283,7 @@ export function canAccessSpace(p: PrincipalContext, space: SpaceRecord): boolean
 
 export class Operation {
   readonly auditId = newUlid();
+  skipAudit = false;
   outcome: AuditEntry['outcome'] = 'ok';
   subjects: AuditEntry['subjectIds'] = {};
   seen: Record<string, unknown> = {};

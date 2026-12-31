@@ -43,6 +43,7 @@ const calls = {
   queue_commit: [['queue_work'], { ...lease, result: {}, idempotencyKey: 'commit', why }],
   queue_fail: [['queue_work'], { ...lease, error: 'retry', retryable: true }],
   queue_status: [['queue_read', 'queue_work'], {}],
+  queue_undo_commit: [['queue_admin', 'admin'], { workItemId: 'work', why }],
   queue_requeue_dead_letter: [['queue_admin'], { workItemId: 'work', why }],
   audit_query: [['audit_read'], {}],
 } satisfies Record<VellumMcpToolName, [string[], object]>;
@@ -247,7 +248,7 @@ it('redacts before failWork and on MCP and REST reads of legacy work and audit r
   expect(legacyWork.errors[0]!.message).toBe(failure);
 });
 
-it.each(['beta', 'annex'] as const)('keeps all 26 tools isolated from real %s records and leases', async (actor) => {
+it.each(['beta', 'annex'] as const)('keeps all 27 tools isolated from real %s records and leases', async (actor) => {
   const lab = await startLab();
   const { store, invoke } = lab;
   const foreign = principals[actor];
@@ -299,6 +300,7 @@ it.each(['beta', 'annex'] as const)('keeps all 26 tools isolated from real %s re
     ['queue_fail', { ...proof(active), error: 'rejected', retryable: false, why }],
     ['queue_commit', { ...proof(active), result: {}, why, idempotencyKey: 'foreign' }],
     ['queue_requeue_dead_letter', { workItemId: dead.id, why }],
+    ['queue_undo_commit', { workItemId: active.id, why }],
   ] as const) {
     expect(await invoke('alpha', name, args, 'denied')).toMatchObject({ code: 'TOOL_ERROR' });
   }

@@ -362,6 +362,7 @@ export function queuedWork(
   return {
     tenantId, spaceId, id: nextId(), type: input.type, status: 'queued', depth, priority: input.priority ?? 0,
     inputRefs: input.inputRefs, instructionVersion: input.instructionVersion ?? 'v1', payload: input.payload ?? {},
+    ...(input.parentWorkItemId && { parentWorkItemId: input.parentWorkItemId }),
     dependsOn: input.dependsOn ?? [], baseSequence: headSequence, attempt: 0, maxAttempts, availableAt: now,
     etag: nextId(), idempotencyKey: input.idempotencyKey, errors: [], createdBy, createdAt: now, updatedAt: now,
   };
@@ -450,6 +451,7 @@ export function inspectEntityCreations(
   reviews: readonly WorkCommitReviewInput[] = [],
 ) {
   const matches: EntityMatch[] = [];
+  const matchedIndexes: number[] = [];
   const distinctEntities: { id: string; reason: string }[] = [];
   // An ID the space does not hold yet creates an entity, whether or not the caller chose it.
   const unchecked = writes.filter(({ entity, id, prior }) => {
@@ -459,7 +461,7 @@ export function inspectEntityCreations(
     if (!prior) distinctEntities.push({ id, reason });
     return false;
   });
-  if (!unchecked.length) return { matches, distinctEntities };
+  if (!unchecked.length) return { matches, distinctEntities, matchedIndexes };
 
   const visible = new Map(activeEntities(existing()).map(({ id, name, kind, aliases, summary }) =>
     [id, { id, name, kind, aliases, summary } as EntityMatchCandidate]));
@@ -468,14 +470,16 @@ export function inspectEntityCreations(
     const { name, kind, aliases = prior?.aliases ?? [], summary = prior?.summary ?? '' } = entity;
     visible.set(id, { id, name, kind, aliases, summary, ...(!prior && { proposedIndex }) });
   });
-  for (const { entity: { name, kind, aliases = [] }, id } of unchecked) {
+  for (const { entity: { name, kind, aliases = [] }, id, proposedIndex } of unchecked) {
     const candidates = entityCandidates(visible.values(), [name, ...aliases])
       .filter(match => match.entity.id !== id).map(match => match.entity);
     const merges = reviews.filter(review => review.kind === 'entity_merge' && review.subjectIds.includes(id));
-    if (candidates.some(candidate => !merges.some(review => review.subjectIds.includes(candidate.id))))
+    if (candidates.some(candidate => !merges.some(review => review.subjectIds.includes(candidate.id)))) {
+      matchedIndexes.push(proposedIndex);
       matches.push({ proposedName: name, proposedKind: kind, candidates });
+    }
   }
-  return { matches, distinctEntities };
+  return { matches, distinctEntities, matchedIndexes };
 }
 
 type CommitStamp = Pick<EntityRecord, 'tenantId' | 'spaceId' | 'id' | 'updatedAt'>;
@@ -581,7 +585,7 @@ export function supersedeClaims(
     [claimFact(c), ...c.quotes.map(q => JSON.stringify([q.sourceId, spaced(q.quote)]))]);
   return retired.map(claim => ({
     ...claim, reviewState: 'superseded', updatedAt: at, supersededAt: at, supersededByWorkItemId: workItemId,
-    replacedByClaimIds: find(claim),
+    replacedByClaimIds: find(claim), previousUpdatedAt: claim.updatedAt,
   }));
 }
 export function supersedeLinks(
@@ -590,7 +594,7 @@ export function supersedeLinks(
   const find = counterparts(current, link => [linkFact(link)]);
   return retired.map(link => ({
     ...link, reviewState: 'superseded', supersededAt: at, supersededByWorkItemId: workItemId,
-    replacedByLinkIds: find(link),
+    replacedByLinkIds: find(link), ...(link.reviewState === undefined && { previouslyUnmarked: true }),
   }));
 }
 
