@@ -24,6 +24,7 @@ export const MCP_TOOL_PERMISSIONS = {
   kb_search: 'read',
   kb_evidence: 'read',
   kb_get_entity: 'read',
+  kb_entity_page: 'read',
   kb_get_connections: 'read',
   kb_get_source_passage: 'read',
   kb_get_source_file_ref: 'read',
@@ -44,6 +45,7 @@ export const MCP_TOOL_PERMISSIONS = {
   kb_claim_question: 'companion',
   kb_resolve_review: 'companion',
   queue_requeue_dead_letter: 'owner',
+  queue_undo_commit: 'owner',
   audit_query: 'owner',
 } as const;
 

@@ -68,6 +68,30 @@ async function fixture(storage: string) {
 const ids = (records: { id: string }[]) => records.map(({ id }) => id).sort();
 
 describe.each(['memory', 'Azure'])('%s entity merge', storage => {
+  test('C10 dependency 3 refuses stale survivor snapshots after a merge undo', async () => {
+    const f = await fixture(storage);
+    await f.resolve('merge');
+    const { workItemId } = await f.commit({ entities: [{ ...f.entities[0]!, summary: 'New survey' }] });
+    await f.resolve('undo');
+    const lookup = () => f.store.getEntity(owner, f.spaceId, survivor);
+    const split = await lookup();
+    expect(split!.entity.aliases).toEqual(f.entities[0]!.aliases);
+    expect(await f.store.undoWorkCommit(owner, f.spaceId, { workItemId, why })).toMatchObject({
+      undone: false, code: 'DEPENDENT_WORK', dependentReviewIds: [f.reviewId],
+    });
+    expect(await lookup()).toEqual(split);
+  });
+
+  test('C10 blocks undo until an approved merge is reversed', async () => {
+    const f = await fixture(storage);
+    await f.resolve('merge');
+    const undo = () => f.store.undoWorkCommit(owner, f.spaceId, { workItemId: f.seed.workItemId, why });
+    expect(await undo()).toMatchObject({ undone: false, dependentReviewIds: [f.reviewId] });
+    await f.resolve('undo');
+    expect(await undo()).toMatchObject({ undone: true });
+    expect((await f.store.getGraph(owner, f.spaceId)).nodes).toEqual([]);
+  });
+
   test('publishes the review, both entities and every rerouted fact on merge and undo', async () => {
     const f = await fixture(storage);
     let afterSequence = f.seed.commitSequence;
@@ -91,6 +115,11 @@ describe.each(['memory', 'Azure'])('%s entity merge', storage => {
     if (directive.reviewId) await f.resolve('accept', directive.reviewId);
     if (store instanceof AzureSpaceStore) await rebuildSpaceIndex(store, owner.tenantId, spaceId);
     await f.resolve('merge');
+    expect(await store.getEntityPage(owner, spaceId, { entityId: retired })).toMatchObject({
+      status: 'found', resolvedFromEntityId: retired, entity: { id: survivor },
+      directives: [{ id: directive.directive.id }], facts: [{}, {}],
+      connections: [{ entityId: neighbor }, { entityId: neighbor }],
+    });
     const old = (await store.getEntity(owner, spaceId, retired))!;
     expect(old.entity).toMatchObject({ id: survivor, aliases: ['Northern Span', retiredName, 'Ferry Road'],
       derivedFrom: [f.first, f.second], version: 2 });
@@ -119,6 +148,31 @@ describe.each(['memory', 'Azure'])('%s entity merge', storage => {
         id: seed.savedLinkIds[0], fromEntityId: survivor, toEntityId: neighbor, sourceIds: [f.second],
       })]),
     }]);
+  });
+
+  test('keeps a dated fact, guidance and a retired subject’s open question under a small byte limit', async () => {
+    const f = await fixture(storage);
+    const { store, spaceId } = f;
+    const long = '水🌊"'.repeat(600);
+    await f.commit({
+      entities: [{ ...f.entities[0]!, summary: 'North bank ' + long }],
+      reviews: [{ ...f.proposal(), kind: 'disambiguation', subjectIds: [retired],
+        question: 'Which crossing? ' + long, detail: long }],
+    });
+    const { reviewId } = await store.addDirective(owner, {
+      spaceId, kind: 'guidance', targetId: retired, summary: 'Keep the survey ' + long, payload: {}, why,
+    });
+    if (reviewId) await f.resolve('accept', reviewId);
+    await f.resolve('merge');
+    const page = await store.getEntityPage(owner, spaceId, { entityId: survivor, maxBytes: 2048 });
+    expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(2048);
+    expect(page).toMatchObject({
+      truncated: true, entity: { summary: expect.stringMatching(/^North bank .*…$/u) },
+      directives: [{ summary: expect.stringMatching(/^Keep the survey .*…$/u) }],
+      openQuestions: [{ kind: 'disambiguation', question: expect.stringMatching(/^Which crossing.*…$/u) }],
+      facts: expect.arrayContaining([expect.objectContaining({ date: expect.any(String) })]),
+    });
+    expect(JSON.stringify(page)).not.toMatch(/\\u[dD][89a-fA-F][\da-fA-F]{2}/);
   });
 
   test('redirects updates and C4 entity matches, then undoes only the original moves', async () => {
@@ -171,6 +225,9 @@ describe.each(['memory', 'Azure'])('%s entity merge', storage => {
     await f.resolve('accept');
     await f.resolve('approve', laterReview);
 
+    expect(await store.getEntityPage(owner, spaceId, { entityId: retired })).toMatchObject({
+      resolvedFromEntityId: retired, entity: { id: neighbor }, connections: [], openQuestions: [],
+    });
     expect((await store.getEntity(owner, spaceId, retired))?.entity.id).toBe(neighbor);
     expect((await store.getEntity(owner, spaceId, retiredName))?.entity.id).toBe(neighbor);
     const added = await f.commit({ claims: [f.claim(retired, 'The bridge has a restored walkway')] });

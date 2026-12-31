@@ -17,6 +17,8 @@ export { type ChangedRecord, changeGeneration, InvalidChangeQueryError, cursorSc
 export { activeEntities, activeEntity, sourceTiming, sourcePassage, entityCandidates, evidenceContext, sourceWebFields } from './recall.js';
 export * from './search.js';
 export * from './storeRecords.js';
+export * from './commitPreview.js';
+export * from './commitUndo.js';
 export * from './entityMerge.js';
 export * from './reviewAnswer.js';
 export * from './sourceApprovalBatch.js';
@@ -24,3 +26,4 @@ export { contradictionReview, disputedClaim } from './reviewContradiction.js';
 export * from './questions.js';
 export * from './webSource.js';
 export * from './generations.js';
+export * from './readEntityPage.js';

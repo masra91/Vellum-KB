@@ -23,6 +23,7 @@ const calls = {
   kb_browse: [read, { target: 'sources' }],
   kb_search: [read, { query: 'survey' }],
   kb_evidence: [read, { query: 'survey' }],
+  kb_entity_page: [read, { entityId: 'site' }],
   kb_get_entity: [read, { entityIdOrName: 'site' }],
   kb_get_connections: [read, { entityId: 'site' }],
   kb_get_source_passage: [['read_sources'], { sourceId: 'source' }],
@@ -42,6 +43,7 @@ const calls = {
   queue_commit: [['queue_work'], { ...lease, result: {}, idempotencyKey: 'commit', why }],
   queue_fail: [['queue_work'], { ...lease, error: 'retry', retryable: true }],
   queue_status: [['queue_read', 'queue_work'], {}],
+  queue_undo_commit: [['queue_admin', 'admin'], { workItemId: 'work', why }],
   queue_requeue_dead_letter: [['queue_admin'], { workItemId: 'work', why }],
   audit_query: [['audit_read'], {}],
 } satisfies Record<VellumMcpToolName, [string[], object]>;
@@ -246,7 +248,7 @@ it('redacts before failWork and on MCP and REST reads of legacy work and audit r
   expect(legacyWork.errors[0]!.message).toBe(failure);
 });
 
-it.each(['beta', 'annex'] as const)('keeps all 25 tools isolated from real %s records and leases', async (actor) => {
+it.each(['beta', 'annex'] as const)('keeps all 27 tools isolated from real %s records and leases', async (actor) => {
   const lab = await startLab();
   const { store, invoke } = lab;
   const foreign = principals[actor];
@@ -279,6 +281,7 @@ it.each(['beta', 'annex'] as const)('keeps all 25 tools isolated from real %s re
   expect(await invoke('alpha', 'queue_status')).toMatchObject({ items: [], stats: { leased: 0, queued: 0, deadLetter: 0 } });
   expect(await invoke('alpha', 'queue_claim', { why })).toMatchObject({ claimed: false, workItem: null });
   expect(await invoke('alpha', 'audit_query', { action: 'kb.source.add' })).toMatchObject({ totalMatched: 0 });
+  expect(await invoke('alpha', 'kb_entity_page', { entityId: row.entityId })).toEqual({ status: 'not_found' });
   expect(await invoke('alpha', 'kb_get_entity', { entityIdOrName: row.entityId })).toMatchObject({ found: false });
   expect(await invoke('alpha', 'kb_get_connections', { entityId: row.entityId })).toEqual({ incoming: [], outgoing: [] });
   expect(await invoke('alpha', 'kb_get_source_passage', { sourceId: row.sourceId }))
@@ -297,6 +300,7 @@ it.each(['beta', 'annex'] as const)('keeps all 25 tools isolated from real %s re
     ['queue_fail', { ...proof(active), error: 'rejected', retryable: false, why }],
     ['queue_commit', { ...proof(active), result: {}, why, idempotencyKey: 'foreign' }],
     ['queue_requeue_dead_letter', { workItemId: dead.id, why }],
+    ['queue_undo_commit', { workItemId: active.id, why }],
   ] as const) {
     expect(await invoke('alpha', name, args, 'denied')).toMatchObject({ code: 'TOOL_ERROR' });
   }

@@ -8,6 +8,7 @@ import { vellumClient } from '../api/client';
 import { ENTITY_KINDS, getKindStyle } from '../lib/format';
 import { computeFitViewport, graphLayout, type PositionedNode } from '../lib/graphLayout';
 import { IconClose } from '../components/Icons';
+import { entityHref } from '../lib/entityHref';
 import { ClaimPills, EntityPills, EntityTags } from '../components/Pills';
 
 interface GraphViewProps {
@@ -580,6 +581,8 @@ export const GraphView = React.memo(function GraphView({
               <EntityTags entity={entity} />
             </div>
           </div>
+
+          <a className="btn btn--sm" href={entityHref(entity.id, entity.spaceId)}>Read entity page →</a>
 
           {/* Verified Claims with Verbatim Quotes */}
           <div>

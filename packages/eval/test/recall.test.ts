@@ -47,7 +47,9 @@ it('authenticates the actual endpoint, locks down writes and pins file origin', 
     await expect(connectMcp({ url: 'https://example.invalid/mcp', token: 'no' }, [])).rejects.toThrow(/loopback/);
     const reader = await connectMcp(h.agentEndpoint, [], READ_TOOLS);
     try {
-      expect(reader.advertised).toEqual([...READ_TOOLS, 'kb_start', 'kb_browse', 'kb_get_source_file_ref'].sort());
+      // This token omits queue_read, so queue_status is hidden.
+      expect(reader.advertised).toHaveLength(12);
+      expect(reader.advertised).toEqual([...READ_TOOLS, 'kb_start', 'kb_browse', 'kb_entity_page', 'kb_get_source_file_ref'].sort());
       await expect(reader.call('queue_claim')).rejects.toThrow(/allowlist/);
       const attempt = await fetch(h.agentEndpoint.url, {
         method: 'POST', headers: { Authorization: 'Bearer ' + h.agentEndpoint.token,
@@ -76,8 +78,9 @@ it('runs every class over live Streamable HTTP and generates a comparable scorec
     const rows = await deterministicEval(h.client, h.questions, h.since);
     const { audit, advertised } = h.client;
     // The queue worker can discover leased file uploads. The evaluator still has no upload call.
+    expect(advertised).toHaveLength(20); // Worker plus audit_read
     expect(advertised).toEqual([
-      ...EVAL_TOOLS, 'kb_start', 'kb_browse', 'kb_request_upload', 'queue_enqueue', 'queue_heartbeat', 'queue_fail',
+      ...EVAL_TOOLS, 'kb_start', 'kb_browse', 'kb_entity_page', 'kb_request_upload', 'queue_enqueue', 'queue_heartbeat', 'queue_fail',
     ].sort());
     const tools = [...new Set(audit.map(c => c.tool))].sort();
     expect(tools).toEqual([...EVAL_TOOLS].sort());

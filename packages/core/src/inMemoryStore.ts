@@ -13,10 +13,11 @@ import type {
   AuditEntry,
   AuditQueryFilter,
   BrowseOptions,
+  EntityPageOptions,
   CitationRef,
   ClaimQuestionInput,
   ClaimWorkInput,
-  CommitWorkInput,
+  CommitWorkInput, CommitPreview, CommitWorkResult, UndoWorkCommitInput,
   ConnectionScope,
   EnqueueWorkInput,
   FailWorkInput,
@@ -41,7 +42,7 @@ import type {
   WorkItemStatus,
 } from './contracts.js';
 import {
-  activateGeneration, beginGeneration, compareGraphs, generationList, generationScope, readerSpace, requireBuilding,
+  activateGeneration, beginGeneration, compareGraphs, jobGeneration, generationList, generationScope, readerSpace, requireBuilding,
 } from './generations.js';
 import { newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError } from './spaceCreation.js';
 import {
@@ -52,7 +53,9 @@ import { currentAuditOutcome, withoutLegacyLabels } from './legacyRecords.js';
 import { buildSafeContentDisposition, prepareFileUpload, FileChunks, streamFileUpload } from './fileSources.js';
 import { type AuditInput, auditFacts, canAccessSpace, now, Operation, Partition } from './partition.js';
 import { sanitizeAuditEntry, sanitizeWorkItem } from './workErrors.js';
+import { previewCommit } from './commitPreview.js';
 import { requireLease } from './queueShared.js';
+import { validateVersionedResult } from './queueExtract.js';
 import { artifactLease, checkArtifactTarget, passageOutputs, pendingArtifact } from './workerOutputs.js';
 import * as queue from './queue.js';
 import { ReviewDecisionAccessError, resolveOpenReview, type ReviewHandlers } from './reviewResolve.js';
@@ -73,6 +76,7 @@ import {
   citationResult, entityConnections, entityKnowledge, graphView, hasScope, isSuperseded, matchesClaim, visibleLink,
   deadLetterReason, memberHasScope, proposedDirective, queueStats, withoutTextHistory,
 } from './storeRecords.js';
+import { readEntityPage } from './readEntityPage.js';
 import { assertText } from './validators.js';
 
 export { browsePage };
@@ -89,6 +93,7 @@ const scopes: Partial<Record<AuditAction, ConnectionScope>> = {
   'queue.heartbeat': 'queue_work',
   'queue.commit': 'queue_work',
   'queue.fail': 'queue_work',
+  'queue.undo_commit': 'queue_admin',
   'queue.requeue': 'queue_admin',
   'audit.query': 'audit_read',
 };
@@ -344,6 +349,7 @@ export class InMemorySpaceStore implements SpaceStore {
     const execute = () => {
       assertText(why, 'Audit why');
       const result = structuredClone(apply(op));
+      if (op.skipAudit) return result;
       op.event(action, why, op.subjects, op.seen, op.outcome, op.auditId, agent);
       if (action === 'queue.fail' && op.seen.deadLettered) {
         op.event(
@@ -395,7 +401,7 @@ export class InMemorySpaceStore implements SpaceStore {
             origin: i.origin ?? 'manual',
             tags: i.tags,
             status: accepted ? 'accepted' : 'pending_review',
-            authoredByAgent: i.authoredByAgent ?? i.kind === 'agent-note',
+            authoredByAgent: i.authoredByAgent ?? p.authMethod === 'api_token',
             addedBy: p.principalId,
             connectionId: p.connectionId,
             contentHash: createHash('sha256').update(i.content).digest('hex'),
@@ -679,6 +685,20 @@ export class InMemorySpaceStore implements SpaceStore {
     });
   }
 
+  async getEntityPage(p: PrincipalContext, spaceId: string, options: EntityPageOptions) {
+    return this.run(p, spaceId, 'kb.entity.read', 'Read entity page', op => {
+      const d = op.data;
+      const page = readEntityPage(op.principal, options, {
+        ...directiveTargets(d), ownerId: d.space.ownerId, source: id => d.sources.get(id)?.source,
+        entities: d.entities.values(), claims: d.claims.values(), links: d.links.values(),
+        directives: sharedDirectives(d), reviews: d.visibleReviews(),
+      });
+      if (page.status === 'found') op.subjects.entityId = page.entity.id;
+      op.seen = { entityPage: page.status };
+      return page;
+    });
+  }
+
   async getEntity(p: PrincipalContext, spaceId: string, name: string, why = 'Inspect entity and related claims') {
     return this.run(p, spaceId, 'kb.entity.read', why, (op) => {
       const d = op.data;
@@ -940,9 +960,35 @@ export class InMemorySpaceStore implements SpaceStore {
     });
   }
 
+  async undoWorkCommit(p: PrincipalContext, spaceId: string, { workItemId, why }: UndoWorkCommitInput) {
+    return this.run(p, spaceId, 'queue.undo_commit', why, op => queue.undoCommit(op, workItemId),
+      { write: true, subjects: { workItemId } });
+  }
+
+  async commitWork(p: PrincipalContext, input: CommitWorkInput & { dryRun: true }): Promise<CommitPreview>;
+  async commitWork(p: PrincipalContext, input: CommitWorkInput): Promise<CommitWorkResult>;
   async commitWork(p: PrincipalContext, input: CommitWorkInput) {
     const i = structuredClone(input);
     return this.run(p, i.spaceId, 'queue.commit', i.why, op => {
+      if (i.dryRun) {
+        op.skipAudit = true;
+        const d = op.data;
+        const file = i.result.extractedText && d.sources.get(i.result.extractedText.sourceId);
+        const key = JSON.stringify([p.principalId, p.connectionId, 'queue.commit', i.idempotencyKey]);
+        const item = d.work.get(i.workItemId);
+        return d.withGeneration(item ? jobGeneration(item) : d.generationId, () => previewCommit(i, {
+          space: d.space, work: d.work, claims: d.claims, entities: d.entities, directives: sharedDirectives(d),
+          source: id => d.sources.get(id)?.source, text: q => d.textAt(q.sourceId, q.textVersion),
+          sequence: id => d.entitySequence(id), hasRecord: id => d.has(id), lease: () => requireLease(op, i),
+          pendingFiles: d.pendingFiles.get(i.workItemId) ?? [],
+          usedKey: d.receipts.has(key), checkChild: assertPrivatePayload,
+          nextVersion: file && d.nextVersion(file.source),
+          extraction: () => {
+            validateVersionedResult(d, { extractedText: i.result.extractedText }, 0);
+            if (!file || !d.originals.has(file.source.id)) throw Error('Invalid extraction source');
+          },
+        }));
+      }
       assertText(i.idempotencyKey, 'Idempotency key');
       for (const work of i.result.followUpWork ?? []) assertPrivatePayload(work);
       return op.once('queue.commit', i.idempotencyKey, i, () => queue.commit(op, i));

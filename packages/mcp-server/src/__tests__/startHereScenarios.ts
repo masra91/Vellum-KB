@@ -15,7 +15,7 @@ const why = 'Exercise the start-here flow';
 const lease = { workItemId: 'missing', leaseToken: 'missing', why };
 // Valid arguments for every space tool, with spaceId left out.
 const spaceToolArgs: Record<Exclude<VellumMcpToolName, 'kb_start'>, Record<string, unknown>> = {
-  kb_search: { query: 'x' }, kb_evidence: { query: 'x' }, kb_get_entity: { entityIdOrName: 'x' },
+  kb_search: { query: 'x' }, kb_evidence: { query: 'x' }, kb_get_entity: { entityIdOrName: 'x' }, kb_entity_page: { entityId: 'x' },
   kb_get_connections: { entityId: 'x' }, kb_get_source_passage: { sourceId: 'x' },
   kb_get_source_file_ref: { sourceId: 'x' }, kb_list_changes: { since: at },
   kb_browse: { target: 'sources' }, kb_check_citations: { citations: [{ sourceId: 'x', quote: 'x' }] }, kb_list_reviews: {}, queue_status: {},
@@ -27,7 +27,7 @@ const spaceToolArgs: Record<Exclude<VellumMcpToolName, 'kb_start'>, Record<strin
   kb_ask_question: { kind: 'clarification', question: 'What should the revised date be?', why },
   kb_claim_question: { reviewId: 'x', why },
   kb_resolve_review: { reviewId: 'x', optionId: 'x', why },
-  queue_requeue_dead_letter: { workItemId: 'x', why }, audit_query: {},
+  queue_requeue_dead_letter: { workItemId: 'x', why }, queue_undo_commit: { workItemId: 'x', why }, audit_query: {},
 };
 
 const noSpaces = {
@@ -38,7 +38,7 @@ const noSpaces = {
 function expectDescribedSchema(schema: unknown, location: string) {
   if (!schema || typeof schema !== 'object') return;
   for (const [key, value] of Object.entries(schema)) {
-    expect(key, location).not.toBe('$ref');
+    expect(['$ref', '$defs'], location).not.toContain(key);
     if (key === 'properties') {
       for (const [property, definition] of Object.entries(value as Record<string, { description?: string }>)) {
         expect(definition.description?.trim(), location + '.' + property).toBeTruthy();
@@ -241,14 +241,14 @@ export function startHereScenarios(createStore: () => SpaceStore) {
     kb_ask_question: ['companion'], kb_claim_question: ['companion'],
     queue_enqueue: ['worker'], queue_claim: ['worker'], queue_heartbeat: ['worker'],
     queue_commit: ['worker'], queue_fail: ['worker'],
-    queue_requeue_dead_letter: [], audit_query: [],
+    queue_requeue_dead_letter: [], queue_undo_commit: [], audit_query: [],
   };
   const allows = (name: VellumMcpToolName, role: SpacePermissionSet) => name === 'kb_start' || role === 'admin' ||
     (role !== 'none' && (!abilities[name] ||
       abilities[name].some(required => role === required || role === 'worker+companion')));
 
   test.each([
-    ['none', 1], ['read', 12], ['worker', 18], ['companion', 18], ['worker+companion', 23], ['admin', 25],
+    ['none', 1], ['read', 13], ['worker', 19], ['companion', 19], ['worker+companion', 24], ['admin', 27],
   ] as const)('lists and authorizes the %s catalog with %i tools', async (permission, count) => {
     const { agent, connect } = await world();
     const spaceId = 'field-notes';
@@ -352,12 +352,12 @@ export function startHereScenarios(createStore: () => SpaceStore) {
     }
   });
 
-  test('lists 26 described tools, none of which requires spaceId', async () => {
+  test('lists 27 described tools, none of which requires spaceId', async () => {
     const { agent, connect } = await world();
     const { client } = await connect(agent({ 'field-notes': 'admin' }));
     const { tools } = await client.listTools();
     expect(tools.map(tool => tool.name)).toEqual([...VELLUM_MCP_TOOL_NAMES]);
-    expect(tools).toHaveLength(25);
+    expect(tools).toHaveLength(27);
     for (const tool of tools) {
       expectDescribedSchema(tool.inputSchema, tool.name);
       expect(tool.inputSchema.additionalProperties, tool.name).toBe(false);

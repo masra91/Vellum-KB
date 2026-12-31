@@ -9,7 +9,8 @@ import { AzureSpaceStore } from '../src/azureSpaceStore.js';
 import { backupSpace, gcOrphanBlobs, rebuildSpaceIndex, restoreSpaceFromBackup } from '../src/maintenance.js';
 import { emulator } from './emulator.js';
 import { privateSpace } from './space.js';
-import { memoryStore } from './specs/harness.js';
+import { createLocalDevAuthResolver } from '../../mcp-server/src/index.js';
+import { connect, json, memoryStore, post, serve } from './specs/harness.js';
 
 const clients = emulator();
 const recovery = emulator();
@@ -98,6 +99,124 @@ async function makeLegacy(f: Awaited<ReturnType<typeof fixture>>, id: string) {
 }
 
 describe.each(['memory', 'Azure'])('%s text versions', storage => {
+  test('C10 previews pinned evidence, restores the old text and can extract again', async () => {
+    const f = await fixture(storage);
+    const { id } = await f.upload();
+    await f.extract(id, first);
+    await f.enqueue({ type: 'extract_text', inputRefs: [id] });
+    const item = (await f.claim()).workItem;
+    const input = f.submission(item, { extractedText: { sourceId: id, text: second }, ...f.circuit(id, 'rated 43 V', 1) });
+    const preview = await f.store.commitWork(owner, { ...input, dryRun: true });
+    expect(preview).toMatchObject({ valid: true, problems: [] });
+    expect((await f.source(id)).rawContent).toBe(first);
+    const saved = await f.store.commitWork(owner, input);
+    expect((await f.source(id)).rawContent).toBe(second);
+    expect(await f.store.undoWorkCommit(owner, f.spaceId, { workItemId: saved.workItemId, why }))
+      .toMatchObject({ undone: true });
+    expect((await f.source(id)).rawContent).toBe(first);
+    const changes = await f.store.listChanges(owner, f.spaceId, { afterSequence: saved.commitSequence });
+    expect(changes.items.map(i => i.id).sort()).toEqual([
+      id, 'circuit', saved.workItemId, ...saved.enqueuedWorkIds, ...saved.savedClaimIds,
+    ].sort());
+    expect(changes.sources).toMatchObject([{ id, updatedSequence: saved.commitSequence + 1, extractionVersion: 1 }]);
+    expect(await f.found('October')).toEqual([]);
+    await f.reextract(id, third);
+    expect((await f.source(id)).rawContent).toBe(third);
+  });
+
+  test('undo protects shared text cited by a rebuild even outside its lease inputs', async () => {
+    const f = await fixture(storage);
+    const { id } = await f.upload();
+    const ocr = await f.extract(id, first);
+    const { generation } = await f.store.startRebuildGeneration(owner, { spaceId: f.spaceId, why, enqueue: false });
+    await f.enqueue({ type: 'custom', inputRefs: [], targetGenerationId: generation.id });
+    const job = (await f.claim('custom')).workItem;
+    const saved = await f.store.commitWork(owner, { ...f.submission(job, f.circuit(id, first, 1)), model: 'beta' });
+    expect(await f.store.undoWorkCommit(owner, f.spaceId, { workItemId: ocr.workItemId, why }))
+      .toMatchObject({ undone: false, dependentClaimIds: saved.savedClaimIds, dependentWorkItemIds: [job.id] });
+  });
+
+  test('API token sources default to agent authorship and respect explicit attribution', async () => {
+    const f = await fixture(storage);
+    for (const authoredByAgent of [undefined, false]) {
+      const input = { spaceId: f.spaceId, why, authoredByAgent };
+      const note = await f.store.addSource(owner, { ...input, title: 'Scan note', content: first });
+      const file = await f.store.addFileSource(owner, { ...input, ...image });
+      expect(note.source.authoredByAgent).toBe(authoredByAgent ?? true);
+      expect(file.source.authoredByAgent).toBe(authoredByAgent ?? true);
+    }
+  });
+
+  test('an OCR clip retains capture and extraction metadata on MCP and REST entity pages', async () => {
+    const f = await fixture(storage);
+    const web = { url: 'https://example.org/river', capturedAt: '2025-02-01T17:01:01Z' };
+    const { source: { id } } = await f.store.addFileSource(owner, {
+      ...image, ...web, kind: 'clip', spaceId: f.spaceId, why,
+    });
+    await f.extract(id, first, { extractedText: { sourceId: id, text: first, method: 'agent_ocr' } });
+    await f.enqueue({ type: 'describe_media', inputRefs: [id] });
+    await f.commit('describe_media', {
+      description: { sourceId: id, method: 'vision', text: 'A kestrel above the circuit' },
+      entities: [{ ...f.circuit(id, first).entities![0]!, summary: 'Original' }],
+    });
+    const page = (entityId: string) => f.store.getEntityPage(owner, f.spaceId, { entityId });
+    const before = await page('circuit');
+    expect(await f.found('kestrel')).toEqual([id]);
+    expect(await f.valid({ sourceId: id, quote: 'kestrel' })).toBe(false);
+    const result = f.circuit(id, 'rated 43 V');
+    result.entities!.push({ id: 'relay', name: 'Relay', kind: 'asset', derivedFrom: [id] });
+    result.links = [{ fromEntityId: 'circuit', toEntityId: 'relay', relation: 'feeds',
+      reason: 'Wiring diagram', sourceIds: [id] }];
+    result.entities![0]!.summary = 'Updated';
+    const input = f.submission((await f.claim('extract_source')).workItem, result);
+    expect(await f.store.commitWork(owner, { ...input, result: f.circuit(id, 'kestrel'), dryRun: true }))
+      .toMatchObject({ valid: false, problems: [{
+        field: 'result.claims[0].quotes[0].quote', message: expect.stringMatching(/descriptions cannot be cited/i),
+      }] });
+    expect(await page('circuit')).toEqual(before);
+    const saved = await f.store.commitWork(owner, input);
+
+    const { url } = await serve({ store: f.store, auth: createLocalDevAuthResolver(owner) });
+    const client = await connect(url, 'Bearer local');
+    const response = await client.callTool({
+      name: 'kb_entity_page', arguments: { spaceId: f.spaceId, entityId: 'circuit' },
+    });
+    expect(response.isError).toBeFalsy();
+    const [item] = response.content as Array<{ text: string }>;
+    const mcp = JSON.parse(item!.text);
+    const rest = await json(await fetch(url + '/api/spaces/' + f.spaceId + '/entities/circuit/page'));
+    const date = (await f.source(id)).source.textVersions![0]!.extractedAt;
+    const source = { sourceId: id, attribution: 'model_extraction', extractionMethod: 'agent_ocr', date, ...web };
+    expect(rest).toEqual(mcp);
+    expect(JSON.stringify(mcp)).not.toMatch(/sourceDescriptions|kestrel/);
+    expect(mcp).toMatchObject({
+      entity: { summary: 'Updated' },
+      facts: [{ quotes: [{ ...source, quote: 'rated 43 V', textVersion: 1 }] }],
+      connections: [{ entityId: 'relay', sources: [source] }],
+    });
+    const { spaceId, store } = f;
+    const { generation } = await store.startRebuildGeneration(owner, { spaceId, why });
+    const job = (await f.claim('extract_source')).workItem;
+    const rebuild = { ...f.submission(job, f.circuit(id, 'rated 43 V', 1)), model: 'beta' };
+    expect(await store.commitWork(owner, { ...rebuild, result: f.circuit(id, 'kestrel', 1), dryRun: true }))
+      .toMatchObject({ valid: false, problems: [{ message: expect.stringMatching(/descriptions cannot be cited/i) }] });
+    const rebuilt = await store.commitWork(owner, rebuild);
+    await store.switchGeneration(owner, { spaceId, generationId: generation.id, why });
+    expect(await f.found('kestrel')).toEqual([id]);
+    expect(await page('circuit')).toMatchObject({ facts: [{ quotes: [{ ...source, textVersion: 1 }] }], connections: [] });
+    await store.switchGeneration(owner, { spaceId, generationId: 'gen_0', why });
+    const undo = { workItemId: rebuilt.workItemId, why };
+    expect(await json(await fetch(url + '/api/spaces/' + spaceId + '/work/' + undo.workItemId + '/undo', post({ why }))))
+      .toMatchObject({ undone: true, idempotentReplay: false });
+    const replay = await client.callTool({ name: 'queue_undo_commit', arguments: { spaceId, ...undo } });
+    expect(JSON.parse((replay.content as Array<{ text: string }>)[0]!.text)).toMatchObject({ undone: true, idempotentReplay: true });
+    expect(await page('circuit')).toEqual(mcp);
+    expect(await f.found('kestrel')).toEqual([id]);
+    await f.store.undoWorkCommit(owner, f.spaceId, { workItemId: saved.workItemId, why });
+    expect(await page('circuit')).toEqual(before);
+    expect(await page('relay')).toEqual({ status: 'not_found' });
+  });
+
   test('eight full descriptions leave room for both OCR versions and remain discovery only', async () => {
     const f = await fixture(storage);
     const { store, spaceId } = f;
@@ -202,6 +321,9 @@ describe.each(['memory', 'Azure'])('%s text versions', storage => {
     expect(await f.jobs('reprocess_source')).toEqual([]);
 
     const saved = await f.reextract(id, second);
+    expect(await f.store.getEntityPage(owner, f.spaceId, { entityId: 'circuit' })).toMatchObject({
+      facts: [{ quotes: [{ sourceId: id, textVersion: 1, attribution: 'model_extraction', extractionMethod: 'agent_ocr' }] }],
+    });
     expect(await f.jobs('extract_source')).toHaveLength(1);
     expect(await f.jobs('reprocess_source')).toMatchObject([
       { id: saved.enqueuedWorkIds[0], status: 'queued', inputRefs: [id], payload: { textVersion: 2 } },

@@ -1,5 +1,5 @@
 import {
-  committedClaim, committedEntity, earlierReading, EntityMatchConflictError,
+  currentTextVersion, committedClaim, committedEntity, earlierReading, EntityMatchConflictError,
   heldClaimReview, inspectEntityCreations, pinnedQuote, rejectEntityConflicts, rereadReviews,
   rereadSources, restatedClaim, restatedLink, supersedeClaims, supersededClaim, supersedeLinks,
   validateCommitBaseline, violatedCorrection,
@@ -8,7 +8,8 @@ import { commitEntityIds, redirectCommitEntities, suppressEntityMerge, validateM
 import { contradictionReview } from './reviewContradiction.js';
 import { directiveTargets, sharedDirectives } from './reviewDirective.js';
 import type { WorkItem, ExtractionRunMetadata, CommitWorkInput, CommitWorkResult, WorkCommitReviewInput } from './contracts.js';
-import { extractionRun } from './generations.js';
+import { extractionRun, jobGeneration } from './generations.js';
+import { commitHistory, planUndo } from './commitUndo.js';
 import { now, Operation } from './partition.js';
 import { newUlid } from './ulid.js';
 import { assertText } from './validators.js';
@@ -62,6 +63,7 @@ function save(op: Operation, input: CommitWorkInput, item: WorkItem, run: Extrac
   if (matches.length) throw new EntityMatchConflictError(headSequence, matches);
   const ts = now();
   const connection = op.principal.connectionId;
+  const previousSource = extracted && d.sources.get(extracted.sourceId)?.source;
   for (const [id, source] of outputs) d.saveSource({ ...d.sources.get(id)!, source });
   if (extracted) saveExtraction(op, item, extracted, input.why);
   function requireEntity(id: string) {
@@ -109,7 +111,7 @@ function save(op: Operation, input: CommitWorkInput, item: WorkItem, run: Extrac
     const id = newUlid();
     const { fromEntityId, toEntityId, relation, reason, sourceIds, collapsedByEntityMerge } = link;
     d.saveLink({
-      ...d.key, ...provenance, id, fromEntityId, toEntityId, relation, reason, sourceIds, reviewState: 'unreviewed', createdAt: ts,
+      ...d.key, ...provenance, id, workItemId: item.id, fromEntityId, toEntityId, relation, reason, sourceIds, reviewState: 'unreviewed', createdAt: ts,
       ...(collapsedByEntityMerge && { collapsedByEntityMerge }),
     });
     newLinkIds.push(id);
@@ -152,6 +154,10 @@ function save(op: Operation, input: CommitWorkInput, item: WorkItem, run: Extrac
   const followUps = commitFollowUps(item, result.followUpWork, transcribed).map((work) => enqueueChild(op, work));
   const enqueuedWorkIds = followUps.map(({ id }) => id);
   const alreadyOpenWorkIds = followUps.filter(({ alreadyOpen }) => alreadyOpen).map(({ id }) => id);
+  d.commitHistory.set(item.id, commitHistory(entityWrites,
+    followUps.filter(f => !f.alreadyOpen).map(f => f.id),
+    [...savedClaimIds.filter(id => !newClaimIds.includes(id)), ...savedLinkIds.filter(id => !newLinkIds.includes(id))],
+    previousSource));
   // Only record a spent token. Live lease credentials never enter the audit stream.
   op.seen.leaseToken = item.leaseToken;
   op.seen.checksPassed = ['lease', 'baseSequence', 'quotes', 'references', 'depth'];
@@ -171,4 +177,45 @@ function save(op: Operation, input: CommitWorkInput, item: WorkItem, run: Extrac
     idempotentReplay: false,
     auditEntryId: op.auditId,
   };
+}
+
+export function undoCommit(op: Operation, workItemId: string) {
+  const item = op.data.work.get(workItemId);
+  if (!item) throw Error('Committed work item not found');
+  return op.data.withGeneration(jobGeneration(item), () => undoInGraph(op, workItemId));
+}
+
+function undoInGraph(op: Operation, workItemId: string) {
+  const d = op.data;
+  const { result, change } = planUndo(workItemId, {
+    graphFacts: id => d.graphRecords(id),
+    merge: id => d.entityMerges.get(id), jobs: [...d.work.values()], history: id => d.commitHistory.get(id),
+    claims: [...d.claims.values()], links: [...d.links.values()], reviews: [...d.visibleReviews()],
+    directives: [...sharedDirectives(d), ...[...d.directives.values()].filter(d => d.status === 'pending_review')],
+    targets: directiveTargets(d),
+  }, now(), op.auditId);
+  if (!change) {
+    op.skipAudit = true;
+    return result;
+  }
+  d.advance();
+  const { before, reviews, jobs, facts } = change;
+  for (const id of before.created) d.archiveEntity(id);
+  for (const e of before.previous) d.saveEntity({ ...e });
+  if (before.source) {
+    const source = { ...before.source };
+    const version = currentTextVersion(source);
+    const rawContent = version ? d.textAt(source.id, version) : '';
+    d.highestTextVersion.set(source.id, d.nextVersion(d.sources.get(source.id)!.source) - 1);
+    if (rawContent === undefined) throw Error('Missing prior text');
+    d.index.deleteSource(source.id);
+    d.saveSource({ source, rawContent });
+  }
+  for (const row of facts) {
+    if (row.kind === 'claim') d.saveClaim(row.record);
+    else d.saveLink(row.record);
+  }
+  for (const r of reviews) d.saveReview(r);
+  for (const w of jobs) d.saveWork(w);
+  return result;
 }

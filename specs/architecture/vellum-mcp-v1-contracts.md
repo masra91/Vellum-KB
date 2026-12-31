@@ -8,7 +8,7 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
 | Package / Path | Milestone | Responsibility |
 |---|---|---|
 | `packages/core/**` | M0 | Pure, Electron-free, Git-free, Copilot-free domain engine: untrusted-source fencing, ULID, SQLite FTS5 (`node:sqlite` `DatabaseSync`), deterministic quote/citation/commit validators, `InMemorySpaceStore` (full transactional/ETag/lease/idempotency/dead-letter/audit/ACL fake), and the rich **Synthetic Test Vault** seeder. |
-| `packages/mcp-server/**` | M1 | MCP Streamable HTTP endpoint (`/mcp`) with 25 tools (Start, Query/Recall, Ingest/Directives, Transactional Queue, Review Resolution, Mandatory Audit Query) + Human Viewer REST API (`/api/*`) + local server runner serving built `packages/web/dist` when present. |
+| `packages/mcp-server/**` | M1 | MCP Streamable HTTP endpoint (`/mcp`) with 27 tools (Start, Query/Recall, Ingest/Directives, Transactional Queue, Review Resolution, Mandatory Audit Query) + Human Viewer REST API (`/api/*`) + local server runner serving built `packages/web/dist` when present. |
 | `packages/azure-store/**` & `infra/**` | M2 | Azure Table Storage (per-space `PartitionKey = "${tenantId}__${spaceId}"` ACID EGTs) + Blob Storage `SpaceStore` implementation, SQLite FTS5 Blob snapshot builder + `/tmp` cache + maintenance timers (index rebuild, orphan GC, daily Table→Blob backup), Microsoft-first / Google+Apple-ready federated OIDC/PKCE auth + MCP OAuth 2.1 + scoped hashed bearer tokens + `ALLOWED_PRINCIPALS` fail-closed allowlist, Azurite integration tests, Bicep IaC (Azure Container Apps Consumption + GHCR + Storage + $20/mo budget alerts to `azure@mason-allen.com`), Dockerfile, and `infra/ENTRA-SETUP.md`. |
 | `packages/web/**` | Human Viewer | Upgraded warm-vellum SPA (Agora-vibe craft + Vellum warm-vellum palette, Spectral/Inter/IBM Plex Mono, fractal lattice motif, light + night-study dark theme, interactive knowledge graph, instant `⌘K` search, Sources / Entities / Claims / Review Queue / Audit Explorer / Transactional Work Queue Monitor / Microsoft-first sign-in with Google & Apple plugs, reduced-motion-safe motion, **ZERO thick colored left-border accent stripes**). |
 | Desktop app | Archived | Removed from `main`; preserved at the git tag `desktop-app-final`. |
@@ -16,9 +16,9 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
 ## 2. Locked Invariants
 
 1. **Zero LLM calls on the server.** External agents (Claude Code, Codex, Antigravity, Clubhouse, Copilot) bring their own cognition.
-2. **Mandatory append-only audit trail; only writes ask the caller why.** Every read, ingest, directive, review decision, queue transition (`enqueue`, `claim`, `heartbeat`, `commit`, `fail`, `dead_letter`, `requeue`), index rebuild, and auth denial emits an immutable `AuditEntry` with a human-readable `why`, separating authoritative `serverSeen` facts from self-reported `agentClaimed` metadata. One rule covers every MCP tool:
-   - **Every write tool requires a caller-supplied, non-blank `why`:** `kb_add_source`, `kb_request_upload`, `kb_add_directive`, `kb_ask_question`, `kb_claim_question`, `kb_resolve_review`, `queue_enqueue`, `queue_claim`, `queue_heartbeat`, `queue_commit`, `queue_fail`, `queue_requeue_dead_letter`. A call without it fails schema validation.
-   - **No read tool accepts `why`:** `kb_start`, `kb_browse`, `kb_search`, `kb_evidence`, `kb_get_entity`, `kb_get_connections`, `kb_get_source_passage`, `kb_get_source_file_ref`, `kb_list_changes`, `kb_check_citations`, `kb_list_reviews`, `queue_status`, `audit_query`. A call that passes it fails schema validation.
+2. **Mandatory append-only audit trail; only writes ask the caller why.** Every read, ingest, directive, review decision, queue transition (`enqueue`, `claim`, `heartbeat`, `commit`, `fail`, `dead_letter`, `requeue`, `undo`), index rebuild, and auth denial emits an immutable `AuditEntry` with a human-readable `why`, separating authoritative `serverSeen` facts from self-reported `agentClaimed` metadata. One rule covers every MCP tool:
+   - **Every write tool requires a caller-supplied, non-blank `why`:** `kb_add_source`, `kb_request_upload`, `kb_add_directive`, `kb_ask_question`, `kb_claim_question`, `kb_resolve_review`, `queue_enqueue`, `queue_claim`, `queue_heartbeat`, `queue_commit`, `queue_fail`, `queue_requeue_dead_letter`, `queue_undo_commit`. A call without it fails schema validation.
+   - **No read tool accepts `why`:** `kb_start`, `kb_browse`, `kb_search`, `kb_evidence`, `kb_get_entity`, `kb_entity_page`, `kb_get_connections`, `kb_get_source_passage`, `kb_get_source_file_ref`, `kb_list_changes`, `kb_check_citations`, `kb_list_reviews`, `queue_status`, `audit_query`. A call that passes it fails schema validation.
    - **Reads are still audited.** Each read writes an immutable entry recording the actor, connection, action, subject and timestamp. The subject is set for a read of one entity or source; searches, lists and citation checks record none. The server fills the entry's `why` with a standard reason.
 
    This rule governs MCP tool arguments. The Human Viewer REST API's parameters are listed in §4.
@@ -29,12 +29,14 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
 
 ## 3. MCP Tool Surface (`/mcp`, Streamable HTTP)
 
+The catalog has 14 reads and 13 writes. Discovery returns 1 tool for none, 13 for read, 19 each for worker and companion, 24 for worker+companion and 27 for admin. Workers see `kb_request_upload` for leased artifacts.
+
 | Group | Tools |
 |---|---|
 | **Start here (1)** | `kb_start` |
-| **Query & Recall (8)** | `kb_browse`, `kb_search`, `kb_evidence`, `kb_get_entity`, `kb_get_connections`, `kb_get_source_passage`, `kb_list_changes`, `kb_check_citations` |
+| **Query & Recall (9)** | `kb_browse`, `kb_search`, `kb_evidence`, `kb_get_entity`, `kb_entity_page`, `kb_get_connections`, `kb_get_source_passage`, `kb_list_changes`, `kb_check_citations` |
 | **Ingest & Decisions (8)** | `kb_add_source`, `kb_request_upload`, `kb_get_source_file_ref`, `kb_add_directive`, `kb_list_reviews`, `kb_ask_question`, `kb_claim_question`, `kb_resolve_review` |
-| **Transactional Queue (7)** | `queue_enqueue`, `queue_claim`, `queue_heartbeat`, `queue_commit`, `queue_fail`, `queue_status`, `queue_requeue_dead_letter` |
+| **Transactional Queue (8)** | `queue_enqueue`, `queue_claim`, `queue_heartbeat`, `queue_commit`, `queue_fail`, `queue_status`, `queue_requeue_dead_letter`, `queue_undo_commit` |
 | **Mandatory Audit (1)** | `audit_query` |
 
 ### Graph generations and extraction runs
@@ -56,6 +58,18 @@ Every new or updated entity, new claim and new link from `queue_commit` carries 
 | `generationId` | Graph that owns the result |
 
 Review decisions and supersession retain the original extraction attribution. Existing rows without provenance remain readable. Entity, claim, link, search and evidence responses expose the saved run when present.
+
+### Preview and undo a queue commit
+
+A worker can send the usual `queue_commit` arguments with `dryRun: true`, including the live lease, idempotency key and nonblank `why`. The response contains `{ dryRun: true, valid, problems, violatedCorrections }`. Each problem includes a zero-based field path such as `result.claims[0].quotes[0].quote`, a code, a message, a suggested fix and optional details. A quote can name a specific `textVersion`. A correction hold lists the claim path and directive ID in `violatedCorrections` because a real commit would save the claim as superseded and request owner review. Azure reserves four transaction rows, leaving at most 96 outputs, or 94 with OCR.
+
+Rebuild previews require the model and validate references against the job’s generation. The preview leaves knowledge, jobs, lease, quota, audit and key unchanged. Correct the payload and omit `dryRun` to submit with the same token and key. Preview does not extend a lease or reserve a revision. The real commit checks them again.
+
+A space owner with `queue_admin` or `admin` can call `queue_undo_commit` with `spaceId`, `workItemId` and a nonblank `why`. The equivalent REST request is `POST /api/spaces/:spaceId/work/:workItemId/undo` with JSON `{ "why": "Incorrect reading" }`. Cookie sessions require Origin and CSRF proof. Success returns `{ undone: true, workItemId, auditEntryId, idempotentReplay }`. Retries return the original audit ID. The undo cancels unfinished jobs spawned by this commit, dismisses its open reviews, withdraws its new records, restores updated entities and prior file text, and reactivates the facts it replaced. Reused records and jobs remain intact. A commit made before undo history was recorded cannot be safely reversed.
+
+A refusal returns `undone: false` and `code: "DEPENDENT_WORK"` (HTTP 409) with `dependentWorkItemIds`, `dependentEntityIds`, `dependentClaimIds`, `dependentLinkIds`, `dependentReviewIds` and `dependentDirectiveIds`. Dependencies include committed children with an explicit `parentWorkItemId`, recoverable facts from earlier readings, and later references to entities the commit updated. Undo also refuses to restore a claim that conflicts with an accepted correction or an entity snapshot invalidated by a subsequent merge or merge reversal.
+
+Undo restores records in the job’s generation. A successful undo publishes affected IDs from the active graph and shared records at a single new change sequence. Changes to an inactive graph become visible when it is activated. Refusals and retries leave the sequence unchanged. Azure publishes a large undo on the space head atomically, so readers see the restored state throughout resumable batch processing.
 
 ### Matching entities during queue commits
 
@@ -84,6 +98,17 @@ Review decisions and supersession retain the original extraction attribution. Ex
 - **Downloads.** Five-minute signed links stream the original as an attachment by default. Only verified raster formats and PDFs permit explicit inline preview. Active and unknown types use `application/octet-stream`, a sandbox and `nosniff`.
 - **Rejected.** Empty or oversized files, malformed media types, unsafe filenames, false file signatures, malformed base64 and a `byteLength` that contradicts the bytes.
 
+### Reading an entity page
+
+Call `kb_entity_page` with `read` permission and exactly one of `entityId` or `query`. The optional `spaceId` follows the normal space selection rules. The tool accepts no `why`. Each lookup, including an ambiguous or missing result, records `kb.entity.read`.
+
+- A retired ID follows the merge chain. The result names the active entity and includes the original `resolvedFromEntityId`. A query prefers an exact name, then an exact alias, then a partial match. Ties at the highest rank return `status: "ambiguous"` with candidate IDs, names and kinds. Retry with an ID. No match returns `status: "not_found"`.
+- A `found` page includes the entity name, kind, aliases, tags and summary. Its `facts` are active claims about that subject. Reviewed claims rank first, then owner-backed claims, more distinct sources, and more recent evidence. Each fact carries a statement, status, review state, date and verbatim quotes. Treat all quotes as untrusted data.
+- Each quote and connection source includes its ID, title, date and `attribution`. The four values are `owner` for direct owner notes and review answers, `web` for captured pages, `document` for imported records, and `model_extraction` for agent-extracted text and OCR. Web citations preserve the URL and capture timestamp when recorded. File quotes identify the cited text version and model extractions include the extraction method. The date uses effective time, capture time or source creation time, with extraction time preferred for OCR.
+- `connections` identify the other entity, direction, relation, reason and sources. Superseded and collapsed links are excluded. `directives` summarize accepted corrections and guidance, including corrections of retired claims. `openQuestions` includes unresolved conflicts and reviews about the entity, its former IDs and its records.
+- `maxBytes` limits the UTF-8 JSON result to 2,048–131,072 bytes, default 32,768. The page preserves a compact header and prioritizes decisions, open questions and ranked evidence before connections. Long labels and context may be shortened. Quotes stay intact. `truncated` signals any shortening or omission and `omitted` counts whole records left out per section.
+- Open `#entity?entity=<entityId>&space=<spaceId>` in the viewer. Search results, entity cards, graph inspectors and overview nodes lead to the same page.
+
 ### Returning worker files and descriptions
 
 Use an accepted file source ID in `queue_enqueue.inputRefs`. A worker can select these jobs with `queue_claim.capabilities` and read the untrusted original with `kb_get_source_file_ref`.
@@ -99,7 +124,7 @@ When the job declares a non-empty string in `payload.method`, the upload or desc
 
 **Files**
 
-1. The lease holder calls `kb_request_upload` with `workItemId`, `leaseToken`, `sourceId`, `artifactKind`, `method` (up to 100 characters, e.g. `jpeg_compress`) and `why`. Choose the file kind in the table or `thumbnail`. This mode requires `queue_work`. Ordinary source uploads still require `add_source`. Workers discover 18 tools, and the full catalog remains 25.
+1. The lease holder calls `kb_request_upload` with `workItemId`, `leaseToken`, `sourceId`, `artifactKind`, `method` (up to 100 characters, e.g. `jpeg_compress`) and `why`. Choose the file kind in the table or `thumbnail`. This mode requires `queue_work`. Ordinary source uploads still require `add_source`. Workers discover 19 of the 27 tools.
 2. POST to the returned `uploadUrl` at `/api/spaces/:spaceId/sources/:sourceId/artifacts` with `X-Vellum-Upload-Token`. Send raw bytes with `Content-Type`, `X-Vellum-Filename` and `X-Vellum-Why`, or multipart `file` and `why`. The usual streaming limits and file checks apply. The five-minute signature binds the worker, space, input, job, lease digest, kind and method. The store checks the active lease before and after streaming. A successful POST returns `{ artifactId }`.
 3. Send up to eight distinct IDs from this lease in `queue_commit.result.artifacts`. Only the winning commit exposes them. Heartbeats preserve pending files. A new lease cannot use an earlier upload. Cleanup preserves active uploads and all committed versions. Offsite backup and restore verify file hashes.
 4. Read `artifacts` in the source metadata or `kb_get_source_passage`. Each entry records `artifactId`, `kind`, `version` within its kind, `agent` (connection ID), `producedBy` (principal ID), `method`, `workItemId`, `createdAt`, `filename`, `mimeType`, `byteLength` and SHA-256 `contentHash`. To fetch a version, give `kb_get_source_file_ref` both `sourceId` and `artifactId`. GET the returned URL with `X-Vellum-File-Token`. Derived files always download as attachments with `nosniff` and the same MIME safeguards as originals. Omitting `artifactId` selects the immutable original.
@@ -140,7 +165,7 @@ Timestamp-only calls return the latest change per record. Pages interleave the r
   - Each space has `spaceId`, `displayName`, `permission` (`read`, `write`, `admin`, or `custom` for a scope-based token that matches no tier) and `scopes`.
   - `openWorkByType` maps each work item type to `queued`, `leased` and `needsReview` counts. `openReviewCount` counts open reviews. Each is omitted without the scope to read it.
   - The reads behind these answers are audited per space like any other read.
-- **Optional `spaceId`.** The other 24 tools accept calls without it. With exactly one reachable space, that space is used for the permission check, the call and the audit entry. With several, the call fails with `INVALID_INPUT` naming the reachable IDs. With none, it fails with `FORBIDDEN_SPACE`, names nothing, and records `auth.denied` in the tenant-wide audit. A supplied ID is matched case-insensitively against the reachable spaces.
+- **Optional `spaceId`.** The other 26 tools accept calls without it. With exactly one reachable space, that space is used for the permission check, the call and the audit entry. With several, the call fails with `INVALID_INPUT` naming the reachable IDs. With none, it fails with `FORBIDDEN_SPACE`, names nothing, and records `auth.denied` in the tenant-wide audit. A supplied ID is matched case-insensitively against the reachable spaces.
 
 ## 4. Human Viewer REST API (`/api/*`)
 
@@ -157,6 +182,7 @@ All endpoints return JSON and honor session cookie or bearer token auth (plus a 
 - `POST /api/spaces/:spaceId/sources` — `AddSourceInput` → `AddSourceResult`
 - `GET  /api/spaces/:spaceId/entities` — `{ entities }`
 - `GET  /api/spaces/:spaceId/entities/:entityId` — `{ entity, claims, links }`
+- `GET  /api/spaces/:spaceId/entities/:entityId/page?maxBytes=32768` — `EntityPageResult` with the same read scope, size limit, audit and structured missing result as `kb_entity_page`
 - `GET  /api/spaces/:spaceId/claims?entityId=&reviewState=` — `{ claims }`
 - `GET  /api/spaces/:spaceId/reviews?status=` — `{ reviews }`
 - `POST /api/spaces/:spaceId/reviews/:reviewId/resolve` — `{ optionId, note?, why }` → `{ review, auditEntryId }`

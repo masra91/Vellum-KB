@@ -19,7 +19,8 @@ async function consistent(t: Tx) {
   // Compare persisted revisions even when open() reserved a legacy baseline.
   if (!head || head.headSequence !== decode<'head'>(t.row('head', '')!).headSequence ||
       head.pendingCorrection?.sequence !== t.head.pendingCorrection?.sequence ||
-      Boolean(head.pendingEntityMerge) !== Boolean(t.head.pendingEntityMerge) ||
+      head.pendingUndo?.sequence !== t.head.pendingUndo?.sequence ||
+      head.pendingEntityMerge?.sequence !== t.head.pendingEntityMerge?.sequence ||
       (head.pendingReadings?.length ?? 0) !== (t.head.pendingReadings?.length ?? 0))
     throw Object.assign(new Error('Space changed'), { statusCode: 412 });
 }
@@ -109,7 +110,7 @@ type StoredFile = { size: number; type: string; hash?: string };
 const backupPrefix = (t: Tx) => t.prefix + 'backups/';
 async function listFiles(container: ContainerClient, t: Tx) {
   const files = new Map<string, StoredFile>();
-  for (const directory of ['sources/', 'artifacts/', 'entity-merges/']) {
+  for (const directory of ['sources/', 'artifacts/', 'entity-merges/', 'commit-history/']) {
     for await (const b of container.listBlobsFlat({ prefix: t.prefix + directory, includeMetadata: true }))
       files.set(b.name, {
         size: b.properties.contentLength ?? 0,
@@ -153,6 +154,11 @@ function expectedFiles(t: Tx) {
         files.set(file.blobRef, { path: file.blobRef, hash: file.contentHash });
     const { resultArtifactRef: path, artifactHash: hash } = w as typeof w & { artifactHash?: string };
     if (path && hash) files.set(path, { path, hash, artifact: true });
+    const history = t.row('work', w.id)?.undoHash;
+    if (history) {
+      const path = t.prefix + 'commit-history/' + history;
+      files.set(path, { path, hash: history, artifact: true });
+    }
   }
   // A restore must support undo after switching back to any archived graph.
   for (const row of t.rows.values()) {

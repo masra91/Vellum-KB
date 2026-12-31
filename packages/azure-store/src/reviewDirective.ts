@@ -48,7 +48,7 @@ export async function resolveDirective({ tx: t, principal: p, input: { optionId 
       putFact(t, { kind: 'claim', record: claim });
     }
   } else {
-    if (t.head.pendingCorrection || t.head.pendingEntityMerge || t.head.pendingReadings?.length) {
+    if (t.head.pendingCorrection || t.head.pendingUndo || t.head.pendingEntityMerge || t.head.pendingReadings?.length) {
       await settleReplacements(t.db, t.tenantId, t.spaceId);
       throw Object.assign(new Error('Space changed while settling facts'), { statusCode: 412 });
     }

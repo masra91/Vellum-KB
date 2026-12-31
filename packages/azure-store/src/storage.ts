@@ -196,6 +196,7 @@ type Records = {
     pendingCorrection?: { directiveId: string; sequence: number };
     pendingEntityMerge?: PendingEntityMerge;
     pendingReadings?: PendingReading[];
+    pendingUndo?: import('@vellum/core').UndoProjection & { sequence: number; generationId?: string };
   };
 };
 type Kind = keyof Records;
@@ -217,6 +218,10 @@ export type Stored = {
   rowKey: string;
   textHash?: string;
   textStage?: string;
+  undoData?: string;
+  undoHash?: string;
+  inactive?: boolean;
+  highestTextVersion?: number;
   pendingFiles?: string;
   descriptionFiles?: string;
 };
@@ -246,7 +251,7 @@ export async function findRow<T extends object = Stored>(table: TableClient, pk:
   }
 }
 export function publicSpace(h: Records['head']): SpaceRecord {
-  const { graphPublishedAt, auditSequence, indexHash, pendingCorrection, pendingEntityMerge, pendingReadings, ...space } = h;
+  const { graphPublishedAt, auditSequence, indexHash, pendingCorrection, pendingUndo, pendingEntityMerge, pendingReadings, ...space } = h;
   return space;
 }
 
@@ -275,6 +280,8 @@ export class Tx {
   seen: Record<string, unknown> = {};
   agent: AuditEntry['agentClaimed'] = {};
   leaseDeadline?: string;
+  preview = false;
+  skipAudit = false;
   constructor(
     readonly db: Storage,
     readonly tenantId: string,
@@ -352,7 +359,7 @@ export class Tx {
     const { generations, ...compact } = this.head;
     const stored = this.row('head', '');
     const legacy = stored && decode<'head'>(stored).generations;
-    if (legacy?.length) {
+    if (legacy?.length && !this.preview) {
       // A legacy head can contain more rows than fit beside an ordinary write.
       // Stage only immutable copies of its original entries. Until the conditional
       // head replacement succeeds, readers still use the entire inline list.
@@ -368,7 +375,7 @@ export class Tx {
       }
       await this.load('generation');
     }
-    if (generations && (generations.length > 1 || legacy)) {
+    if (generations && !this.preview && (generations.length > 1 || legacy)) {
       for (const generation of generations) {
         if (this.row('generation', generation.id)?.data !== JSON.stringify(generation))
           this.put('generation', generation.id, generation);
@@ -429,11 +436,12 @@ export class Tx {
     return row && this.inGraph(k, row) ? row : undefined;
   }
   visible(k: Kind, i: string) {
-    return !!this.row(k, i);
+    const row = this.row(k, i);
+    return !!row && !row.inactive;
   }
   get<K extends Kind>(k: K, i: string): Records[K] | undefined {
     const r = this.row(k, i);
-    if (!r) return;
+    if (!r || r.inactive) return;
     if (k !== 'source' && k !== 'entity' && k !== 'claim') return decode<K>(r);
     let value = this.decoded.get(r);
     if (!value) {
@@ -446,14 +454,14 @@ export class Tx {
     const prefix = k + '!';
     let count = 0;
     for (const row of this.rows.values())
-      if (row.rowKey.startsWith(prefix)) count++;
+      if (row.rowKey.startsWith(prefix) && !row.inactive && this.inGraph(k, row)) count++;
     return count;
   }
   all<K extends Kind>(k: K): Records[K][] {
     const result: Records[K][] = [];
     const prefix = k + '!';
     for (const r of this.rows.values())
-      if (r.rowKey.startsWith(prefix) && this.inGraph(k, r)) result.push(decode<K>(r));
+      if (r.rowKey.startsWith(prefix) && !r.inactive && this.inGraph(k, r)) result.push(decode<K>(r));
     return result;
   }
   require(k: Kind, i: string) {
@@ -527,7 +535,7 @@ export class Tx {
     k: K,
     i: string,
     value: Records[K],
-    extra?: { textHash?: string; textStage?: string; descriptionFiles?: string } | { pendingFiles: string },
+    columns?: Pick<Stored, 'textHash' | 'textStage' | 'highestTextVersion' | 'inactive' | 'undoData' | 'undoHash' | 'descriptionFiles' | 'pendingFiles'>,
   ) {
     const rowKey = this.storageKey(k, i),
       old = this.rows.get(rowKey);
@@ -540,11 +548,13 @@ export class Tx {
       rowKey,
       data,
       sequence: this.head.headSequence,
+      ...(k === 'work' && { undoData: old?.undoData, undoHash: old?.undoHash }),
+      ...(k === 'source' && old?.highestTextVersion && { highestTextVersion: old.highestTextVersion }),
       ...(k === 'audit' && i === this.auditId && this.changeColumns()),
       // Preserve OCR and description references independently across source replacements.
       ...(k === 'source' && old?.textHash && { textHash: old.textHash, textStage: old.textStage }),
       ...(k === 'source' && old?.descriptionFiles && { descriptionFiles: old.descriptionFiles }),
-      ...extra,
+      ...columns,
     };
     if (old) {
       check(k !== 'audit' && k !== 'receipt', 'Append-only row');
@@ -572,7 +582,7 @@ export class Tx {
     // Each attempt uses a fresh path. A losing EGT leaves only GC candidates.
     for (const { text: body, ...metadata } of sourceDescriptions) {
       const blobRef = this.sourcePath(s) + 'descriptions/' + id() + '.txt';
-      await immutable(this.db.container, blobRef, Buffer.from(body), 'text/plain');
+      if (!this.preview) await immutable(this.db.container, blobRef, Buffer.from(body), 'text/plain');
       files.push({ ...metadata, version: files.length + 1, blobRef, sha256: digest(body) });
     }
     const descriptionFiles = JSON.stringify(files);
@@ -702,7 +712,7 @@ export class Tx {
     check(result?.sourceId === s.id && typeof result.text === 'string', 'Invalid staged text');
     const data = Buffer.from(result.text);
     check(digest(data) === saved.sha256, 'Staged text integrity failure');
-    await immutable(this.db.container, saved.blobRef, data, 'text/plain');
+    if (!this.preview) await immutable(this.db.container, saved.blobRef, data, 'text/plain');
     return data;
   }
   bump() {
@@ -766,6 +776,7 @@ export class Tx {
       sequence: this.head.headSequence,
       ts: explicit?.ts ?? this.now,
     };
+    if (this.preview && !this.tx.actions.length) return audit;
     if (!writeHead && !this.tx.actions.length) {
       await this.db.table.createEntity({
         partitionKey: this.pk,
@@ -785,7 +796,7 @@ export class Tx {
       'EGT exceeds 4 MiB. Reduce the batch.',
     );
     if (this.leaseDeadline) check(Date.parse(this.leaseDeadline) > this.clock(), 'Lease expired');
-    await this.db.table.submitTransaction(actions);
+    if (!this.preview) await this.db.table.submitTransaction(actions);
     return audit;
   }
 }

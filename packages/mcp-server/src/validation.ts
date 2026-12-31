@@ -68,6 +68,7 @@ const AuditActionValues = [
   'queue.fail',
   'queue.dead_letter',
   'queue.requeue',
+  'queue.undo_commit',
   'audit.query',
   'generation.start', 'generation.switch', 'generation.list', 'generation.compare',
   'index.rebuild',

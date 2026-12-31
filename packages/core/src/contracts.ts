@@ -448,8 +448,13 @@ export interface ClaimQuote {
   textVersion?: number;
 }
 
-/** Set when a later reading of the same source replaced a record. The record itself stays readable by ID. */
-export interface Supersession {
+/** Records withdrawn by the owner retain a reference to the undo audit. */
+export interface UndoStamp {
+  undoneAt?: string;
+  undoneByAuditId?: string;
+}
+
+export interface Supersession extends UndoStamp {
   supersededAt?: string;
   /** The job whose results replaced this record. */
   supersededByWorkItemId?: string;
@@ -471,6 +476,7 @@ export interface ClaimRecord extends Supersession, DerivedRecord {
   supersededByDirectiveId?: string;
   /** Claims that now state this fact or cite the same quote. Empty when the new reading has no counterpart. */
   replacedByClaimIds?: string[];
+  previousUpdatedAt?: string;
   createdByConnection: string;
   workItemId?: string;
   createdAt: string;
@@ -478,6 +484,8 @@ export interface ClaimRecord extends Supersession, DerivedRecord {
 }
 
 export interface LinkRecord extends Supersession, DerivedRecord {
+  workItemId?: string;
+  previouslyUnmarked?: true;
   updatedSequence?: number;
   tenantId: TenantId;
   spaceId: SpaceId;
@@ -641,7 +649,7 @@ export interface WorkErrorRecord {
   retryable: boolean;
 }
 
-export interface WorkItem {
+export interface WorkItem extends UndoStamp {
   /** Ordinary jobs are pinned to the graph current at enqueue time. */
   generationId?: string;
   /** Rebuild jobs and their descendants require an explicit model. */
@@ -660,6 +668,7 @@ export interface WorkItem {
   instructionVersion: string;
   payload: Record<string, unknown>;
   dependsOn: string[];
+  parentWorkItemId?: string;
   baseSequence: number;
   attempt: number;
   maxAttempts: number;
@@ -855,8 +864,44 @@ export interface WorkCommitExtractedTextInput {
   method?: 'agent_ocr' | 'backend_parser';
 }
 
+export interface CommitProblem {
+  field: string;
+  code: string;
+  message: string;
+  fix: string;
+  details?: unknown;
+}
+
+export interface CommitPreview {
+  dryRun: true;
+  valid: boolean;
+  problems: CommitProblem[];
+  /** Claims that would be held for the owner instead of published. */
+  violatedCorrections: { field: string; directiveId: string }[];
+}
+
+export interface UndoWorkCommitInput {
+  workItemId: string;
+  why: string;
+}
+
+export interface CommitDependencies {
+  dependentWorkItemIds: string[];
+  dependentEntityIds: string[];
+  dependentClaimIds: string[];
+  dependentLinkIds: string[];
+  dependentReviewIds: string[];
+  dependentDirectiveIds: string[];
+}
+
+export type UndoWorkCommitResult = { workItemId: string } & (
+  | { undone: true; idempotentReplay: boolean; auditEntryId: string }
+  | ({ undone: false; code: 'DEPENDENT_WORK' } & CommitDependencies)
+);
+
 export interface CommitWorkInput {
   model?: string;
+  dryRun?: boolean;
   spaceId: SpaceId;
   workItemId: string;
   leaseToken: string;
@@ -941,6 +986,7 @@ export type AuditAction =
   | 'queue.claim'
   | 'queue.heartbeat'
   | 'queue.commit'
+  | 'queue.undo_commit'
   | 'queue.fail'
   | 'queue.dead_letter'
   | 'queue.requeue'
@@ -1079,6 +1125,48 @@ export interface EvidenceBundle extends EvidenceStrength {
     disputed: boolean;
   }>;
 }
+
+export interface EntityPageOptions {
+  /** Supply exactly one of entityId or query. */
+  entityId?: string;
+  query?: string;
+  maxBytes?: number;
+}
+
+export interface PageSource extends WebSourceMetadata {
+  sourceId: string;
+  title: string;
+  attribution: 'owner' | 'web' | 'document' | 'model_extraction';
+  date: string;
+  extractionMethod?: ExtractionMethod;
+}
+
+export interface EntityPage {
+  status: 'found';
+  entity: Pick<EntityRecord, 'id' | 'name' | 'kind' | 'aliases' | 'summary' | 'tags'>;
+  resolvedFromEntityId?: string;
+  facts: Array<Pick<ClaimRecord, 'id' | 'statement' | 'status' | 'reviewState'> & {
+    date: string;
+    quotes: Array<PageSource & Pick<ClaimQuote, 'quote' | 'textVersion'>>;
+  }>;
+  connections: Array<Pick<LinkRecord, 'id' | 'relation' | 'reason'> & {
+    direction: 'incoming' | 'outgoing';
+    entityId: string;
+    name: string;
+    sources: PageSource[];
+  }>;
+  directives: Array<Pick<DirectiveRecord, 'id' | 'kind' | 'summary' | 'targetId' | 'resolvedAt'>>;
+  openQuestions: Array<Pick<ReviewRecord, 'id' | 'kind' | 'question' | 'detail' | 'createdAt'>>;
+  truncated: boolean;
+  omitted: { facts: number; connections: number; directives: number; openQuestions: number };
+}
+
+export type EntityPageResult = EntityPage | { status: 'not_found' } | {
+  status: 'ambiguous';
+  candidates: Array<Pick<EntityRecord, 'id' | 'name' | 'kind'>>;
+  truncated: boolean;
+  omitted: { candidates: number };
+};
 
 export interface EntityLookup {
   entity: EntityRecord;
@@ -1420,6 +1508,7 @@ export interface SpaceStore {
   // Entities, Claims, Links, Search & Citations
   search(principal: PrincipalContext, spaceId: SpaceId, query: string, opts?: SearchOptions): Promise<SearchResponse>;
   evidence(principal: PrincipalContext, spaceId: SpaceId, query: string, opts?: { limit?: number; why?: string }): Promise<EvidenceBundle>;
+  getEntityPage(principal: PrincipalContext, spaceId: SpaceId, options: EntityPageOptions): Promise<EntityPageResult>;
   getEntity(principal: PrincipalContext, spaceId: SpaceId, entityIdOrName: string, why?: string): Promise<EntityLookup | null>;
   listEntities(principal: PrincipalContext, spaceId: SpaceId): Promise<{ entities: EntityRecord[] }>;
   /** Omits superseded claims unless `includeSuperseded` is set or `reviewState` asks for them. */
@@ -1455,6 +1544,8 @@ export interface SpaceStore {
   enqueueWork(principal: PrincipalContext, input: EnqueueWorkInput): Promise<EnqueueWorkResult>;
   claimWork(principal: PrincipalContext, input: ClaimWorkInput): Promise<ClaimWorkResult | null>;
   heartbeatWork(principal: PrincipalContext, input: HeartbeatWorkInput): Promise<WorkItem>;
+  undoWorkCommit(principal: PrincipalContext, spaceId: SpaceId, input: UndoWorkCommitInput): Promise<UndoWorkCommitResult>;
+  commitWork(principal: PrincipalContext, input: CommitWorkInput & { dryRun: true }): Promise<CommitPreview>;
   commitWork(principal: PrincipalContext, input: CommitWorkInput): Promise<CommitWorkResult>;
   failWork(principal: PrincipalContext, input: FailWorkInput): Promise<{ workItem: WorkItem; deadLettered: boolean; auditEntryId: string }>;
   requeueDeadLetter(principal: PrincipalContext, spaceId: SpaceId, workItemId: string, why: string): Promise<{ workItem: WorkItem; auditEntryId: string }>;

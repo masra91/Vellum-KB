@@ -11,6 +11,7 @@ import {
   connectionGeneration,
   effectiveSpacePermission,
   isConnectionActive,
+  PAGE_MIN_BYTES, PAGE_MAX_BYTES,
   principalForSpace,
   requireWebMetadata,
   sanitizeAuditEntry,
@@ -118,7 +119,7 @@ const startGenerationSchema = z.object({
 const switchGenerationSchema = z.object({
   generationId: generationIdSchema, why: NonBlankWhySchema.max(2048),
 }).strict();
-const RestRequeueBodySchema = z.object({ why: NonBlankWhySchema }).strict();
+const RestQueueReasonSchema = z.object({ why: NonBlankWhySchema }).strict();
 
 class HttpError extends Error {
   constructor(
@@ -824,6 +825,15 @@ async function handleApiRequest(
   }
 
   if (segments.length !== 6 || !id) throw new HttpError(404, 'Not found');
+  if (resource === 'entities' && action === 'page') {
+    requireMethod(method, 'GET');
+    await access('entity_page', 'read');
+    const params = url.searchParams;
+    if (!id.trim() || params.size > 1 || (params.size && !/^\d+$/.test(params.get('maxBytes') ?? '')))
+      throw new HttpError(400, 'Invalid entity page parameters');
+    const maxBytes = intParam(params, 'maxBytes', PAGE_MAX_BYTES, PAGE_MIN_BYTES);
+    return sendJson(res, 200, await store.getEntityPage(principal, spaceId, { entityId: id, maxBytes }));
+  }
   if (resource === 'sources' && action === 'passage') {
     requireMethod(method, 'GET', null);
     await access('passage', 'read_sources');
@@ -841,6 +851,15 @@ async function handleApiRequest(
     return sendJson(res, 200, result);
   }
 
+  if (resource === 'work' && action === 'undo') {
+    requireMethod(method, 'POST');
+    requireBrowserProof(req);
+    assertJsonContentType(req);
+    await access('queue_undo_commit', 'queue_admin', 'admin');
+    const { why } = await readPayload(req, maxBodyBytes, RestQueueReasonSchema, 'commit undo');
+    const result = await store.undoWorkCommit(principal, spaceId, { workItemId: id, why });
+    return sendJson(res, result.undone ? 200 : 409, result);
+  }
   const resolve = resource === 'reviews' && action === 'resolve';
   if (!resolve && !(resource === 'queue' && action === 'requeue')) throw new HttpError(404, 'Not found');
   requireMethod(method, 'POST');
@@ -850,7 +869,7 @@ async function handleApiRequest(
     const input = await mutation('resolve_review', 'review_decide', RestResolveReviewBodySchema, 'review resolution');
     return sendJson(res, 200, await store.resolveReview(principal, { spaceId, reviewId: id, ...input }));
   }
-  const { why } = await mutation('queue_requeue', 'queue_admin', RestRequeueBodySchema, 'requeue');
+  const { why } = await mutation('queue_requeue', 'queue_admin', RestQueueReasonSchema, 'requeue');
   return sendJson(res, 200, withSafeWorkItem(await store.requeueDeadLetter(principal, spaceId, id, why)));
 }
 

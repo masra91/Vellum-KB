@@ -40,8 +40,10 @@ export function requireBuilding(space: SpaceRecord, id: string) {
   return id;
 }
 
+export class InvalidModelError extends Error {}
+
 function modelName(model: string) {
-  if (typeof model !== 'string' || !model.trim() || model.length > 200) throw new Error('Invalid model name');
+  if (typeof model !== 'string' || !model.trim() || model.length > 200) throw new InvalidModelError('Invalid model name');
   return model.trim();
 }
 
@@ -94,7 +96,7 @@ export function leaseInstructions(item: WorkItem, source: (id: string) => Source
 export function extractionRun(space: SpaceRecord, item: WorkItem, input: CommitWorkInput): ExtractionRunMetadata {
   if (!runnable(space, item)) throw new Error('Conflict: job belongs to an archived generation');
   const model = input.model === undefined ? input.agentMeta?.model : input.model;
-  if (item.targetGenerationId && model === undefined) throw new Error('A model is required for rebuild work');
+  if (item.targetGenerationId && model === undefined) throw new InvalidModelError('A model is required for rebuild work');
   if (!item.instructionHash || !item.leasedInputs) throw new Error('Lease predates run tracking. Reclaim the work item.');
   return {
     runId: item.id, agent: item.leasedByConnection!, model: model === undefined ? 'unspecified' : modelName(model),

@@ -141,17 +141,21 @@ export class SqliteFtsIndex {
     else this.replaceBody('entity', record.id, record, record.name, entityBody(record));
   }
   upsertClaim(record: ClaimRecord, subjectName = '') {
-    this.replaceBody('claim', record.id, record, subjectName || record.statement, claimBody(record));
+    if (record.undoneAt) this.replaceBody('claim', record.id);
+    else this.replaceBody('claim', record.id, record, subjectName || record.statement, claimBody(record));
   }
   upsertSource(record: SourceRecord, rawContent = record.preview) {
     this.replaceBody('source', record.id, record, record.title, rawContent);
   }
   upsertLink(record: LinkRecord) {
-    if (record.collapsedByEntityMerge) this.statement('DELETE FROM links WHERE id = ?').run(record.id);
+    if (record.collapsedByEntityMerge || record.undoneAt) this.statement('DELETE FROM links WHERE id = ?').run(record.id);
     else this.statement('INSERT OR REPLACE INTO links VALUES (?, ?)').run(record.id, JSON.stringify(record));
   }
   clearGraph() {
-    this.db.exec("DELETE FROM fts_bodies WHERE kind != 'source'; DELETE FROM entities; DELETE FROM claims; DELETE FROM links;");
+    this.db.exec("DELETE FROM fts_bodies WHERE kind IN ('entity', 'claim'); DELETE FROM entities; DELETE FROM claims; DELETE FROM links;");
+  }
+  deleteEntity(id: string) {
+    this.replaceBody('entity', id);
   }
   deleteSource(id: string) {
     this.replaceBody('source', id);

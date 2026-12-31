@@ -74,6 +74,7 @@ describe.each(['memory', 'Azure'])('%s generation isolation', storage => {
     await activate(candidate);
     expect((await store.getEntity(owner, spaceId, 'x'))!.directives).toEqual([]);
     expect((await store.getEntity(owner, spaceId, 'y'))!.directives!.map(d => d.id).sort()).toEqual([guidance, correction].sort());
+    expect(await store.getEntityPage(owner, spaceId, { entityId: 'x' })).toMatchObject({ directives: [] });
     await accept('x', 'guidance', 'Beacon guidance');
     await activate('gen_0');
     await store.enqueueWork(owner, { spaceId, why, type: 'verify_claims', inputRefs: ['x'] });
@@ -101,6 +102,85 @@ describe.each(['memory', 'Azure'])('%s generation isolation', storage => {
     expect(acceptedDirectives).toMatchObject([{ id: guidance }]);
     expect(acceptedDirectives[0]).not.toHaveProperty('targetEntityId');
   });
+
+  test('previews against the rebuild alone without saving rows, blobs or a receipt', async () => {
+    const { store, owner, claim, start, commit } = await fixture(storage);
+    const { source } = await store.addSource(owner, { spaceId, why, title: 'Map', content: 'Arbor and Beacon' });
+    await commit({ entities: [{ id: 'x', name: 'Arbor', kind: 'place', derivedFrom: [source.id] }] });
+    const candidateId = await start();
+    const { workItem: job } = await claim();
+    const input = { spaceId, why, workItemId: job.id, leaseToken: job.leaseToken!, idempotencyKey: job.id };
+    const fact = { subjectEntityId: 'x', statement: 'Beacon', status: 'fact' as const,
+      quotes: [{ sourceId: source.id, quote: 'Beacon', textVersion: 1 }] };
+    const result = { entities: [{ id: 'x', name: 'Beacon', kind: 'place', derivedFrom: [source.id] }], claims: [fact] };
+    async function persisted() {
+      const rows = [], blobs = [];
+      if (storage === 'Azure') {
+        for await (const r of clients.table.listEntities()) rows.push([r.rowKey, r.etag]);
+        for await (const b of clients.container.listBlobsFlat()) blobs.push([b.name, b.properties.etag]);
+      }
+      return { rows, blobs };
+    }
+    const before = await persisted();
+    expect(await store.commitWork(owner, { ...input, dryRun: true, result: { claims: [{
+      ...fact, quotes: [{ ...fact.quotes[0]!, textVersion: 99 }],
+    }] } })).toMatchObject({ valid: false, problems: [
+      { field: 'model' }, { code: 'UNKNOWN_ENTITY' }, { code: 'INVALID_VERSION' },
+    ] });
+    expect(await store.commitWork(owner, { ...input, dryRun: true, result, model: 'reader' }))
+      .toMatchObject({ valid: true, problems: [] });
+    expect(await persisted()).toEqual(before);
+    expect(await store.compareGenerations(owner, { spaceId, candidateId }))
+      .toMatchObject({ entitySummary: { candidate: 0 }, runs: { candidate: [] } });
+    expect(await store.commitWork(owner, { ...input, result, model: 'reader' })).toMatchObject({ idempotentReplay: false });
+  });
+
+  test('undo restores the job graph across an interrupted Azure settlement and publishes only active changes', async () => {
+    const { store, owner, start, activate, commit } = await fixture(storage);
+    const { source } = await store.addSource(owner, { spaceId, why, title: 'Map', content: 'Arbor and Beacon' });
+    const read = (name: string, summary: string) => commit({
+      entities: [{ id: 'x', name, summary, kind: 'place', derivedFrom: [source.id] }],
+      claims: Array.from({ length: 51 }, (_, i) => ({ subjectEntityId: 'x', statement: summary + i,
+        status: 'fact', quotes: [{ sourceId: source.id, quote: name }] })),
+    });
+    await read('Arbor', 'Original');
+    const candidate = await start();
+    const seed = await read('Beacon', 'First');
+    await store.enqueueWork(owner, { spaceId, why, type: 'reprocess_source', inputRefs: [source.id], targetGenerationId: candidate });
+    const replacement = await read('Beacon', 'Second');
+    const undo = (workItemId: string) => store.undoWorkCommit(owner, spaceId, { workItemId, why });
+    expect(await undo(seed.workItemId)).toMatchObject({ undone: false, dependentWorkItemIds: [replacement.workItemId] });
+    await store.enqueueWork(owner, { spaceId, why, type: 'reprocess_source', inputRefs: [source.id] });
+    const current = await read('Arbor', 'Current');
+    const real = clients.table.submitTransaction.bind(clients.table);
+    const spy = vi.spyOn(clients.table, 'submitTransaction').mockImplementation((actions, options) => {
+      if (actions.some(([, row]) => row.rowKey.startsWith('claim!'))) throw Error('Interrupted undo');
+      return real(actions, options);
+    });
+    try { expect(await undo(replacement.workItemId)).toMatchObject({ undone: true }); }
+    finally { spy.mockRestore(); }
+    if (storage === 'Azure') {
+      const row = await clients.table.getEntity<{ data: string }>(owner.tenantId + '__' + spaceId, 'head!');
+      expect(JSON.parse(row.data).pendingUndo).toMatchObject({ generationId: candidate, workItemId: replacement.workItemId });
+    }
+    expect((await store.listChanges(owner, spaceId, { afterSequence: current.commitSequence })).items).toEqual([]);
+    const page = () => store.getEntityPage(owner, spaceId, { entityId: 'x' });
+    expect(await page()).toMatchObject({ entity: { summary: 'Current' } });
+    await activate(candidate);
+    expect(await page()).toMatchObject({ entity: { summary: 'First' } });
+    const claims = async () => (await store.listClaims(owner, spaceId)).claims.map(c => c.id).sort();
+    expect(await claims()).toEqual(seed.savedClaimIds.sort());
+    if (store instanceof AzureSpaceStore) {
+      await rebuildSpaceIndex(store, owner.tenantId, spaceId);
+      await settleReplacements(clients, owner.tenantId, spaceId);
+      expect(await claims()).toEqual(seed.savedClaimIds);
+    }
+    expect(await undo(seed.workItemId)).toMatchObject({ undone: true });
+    expect(await page()).toEqual({ status: 'not_found' });
+    await activate('gen_0');
+    expect(await claims()).toEqual(current.savedClaimIds.sort());
+    expect(await page()).toMatchObject({ entity: { summary: 'Current' } });
+  }, 30000);
 
   test('applies a single correction across 98 matching claims in two graphs', async () => {
     const { store, owner, activate, candidate, original, rebuilt, correct } = await park(storage);
