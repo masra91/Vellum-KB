@@ -96,7 +96,71 @@ export interface CreateSpaceInput {
   visibility?: SpaceVisibility;
 }
 
-export interface SpaceRecord {
+export interface GraphGeneration {
+  id: string;
+  status: 'building' | 'active' | 'archived';
+  createdAt: string;
+  createdBy: PrincipalId;
+  model?: string;
+  notes?: string;
+  previousGenerationId?: string;
+}
+
+export interface GenerationList {
+  activeGenerationId: string;
+  generations: GraphGeneration[];
+}
+
+export interface StartRebuildInput {
+  spaceId: SpaceId;
+  why: string;
+  enqueue?: boolean;
+  model?: string;
+  notes?: string;
+}
+
+export interface CompareGenerationsInput {
+  spaceId: SpaceId;
+  baselineId?: string;
+  candidateId: string;
+}
+
+export interface SwitchGenerationInput {
+  spaceId: SpaceId;
+  generationId: string;
+  why: string;
+}
+
+export interface ExtractionRunMetadata {
+  runId: string;
+  agent: string;
+  model: string;
+  instructionHash: string;
+  inputRefs: Array<{ id: string; textVersion?: number }>;
+  generationId: string;
+}
+
+interface DerivedRecord {
+  /** Absent only on legacy records in gen_0. */
+  generationId?: string;
+  run?: ExtractionRunMetadata;
+}
+
+export interface GenerationComparison {
+  baselineId: string;
+  candidateId: string;
+  addedClaims: ClaimRecord[];
+  missingClaims: ClaimRecord[];
+  changedClaims: Array<{ before: ClaimRecord; after: ClaimRecord }>;
+  changedEntities: Array<{ before: EntityRecord; after: EntityRecord }>;
+  entitySummary: { baseline: number; candidate: number };
+  linkSummary: { baseline: number; candidate: number };
+  runs: Record<'baseline' | 'candidate', Array<ExtractionRunMetadata & {
+    entities: number; claims: number; links: number;
+  }>>;
+}
+
+export interface SpaceRecord extends Partial<GenerationList> {
   tenantId: TenantId;
   spaceId: SpaceId;
   name: string;
@@ -312,7 +376,7 @@ export interface SourceRecord extends SourceTiming, WebSourceMetadata {
   createdAt: string;
 }
 
-export interface EntityRecord {
+export interface EntityRecord extends DerivedRecord {
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -350,7 +414,7 @@ export interface Supersession {
   supersededByWorkItemId?: string;
 }
 
-export interface ClaimRecord extends Supersession {
+export interface ClaimRecord extends Supersession, DerivedRecord {
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -371,7 +435,7 @@ export interface ClaimRecord extends Supersession {
   updatedAt: string;
 }
 
-export interface LinkRecord extends Supersession {
+export interface LinkRecord extends Supersession, DerivedRecord {
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -443,6 +507,8 @@ export type ReviewKind = StandaloneQuestionKind | 'entity_merge' | 'contradictio
   'directive' | 'source_approval' | 'disambiguation' | 'restore_claim';
 
 export interface ReviewRecord {
+  /** Graph-specific worker decisions stay with the graph, free-text answers are shared. */
+  generationId?: string;
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -527,6 +593,12 @@ export interface WorkErrorRecord {
 }
 
 export interface WorkItem {
+  /** Ordinary jobs are pinned to the graph current at enqueue time. */
+  generationId?: string;
+  /** Rebuild jobs and their descendants require an explicit model. */
+  targetGenerationId?: string;
+  instructionHash?: string;
+  leasedInputs?: ExtractionRunMetadata['inputRefs'];
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -567,6 +639,8 @@ export interface AgentClaimedMeta {
 }
 
 export interface EnqueueWorkInput {
+  /** Store-only owner selection for a partial rebuild. Workers inherit their parent job's target. */
+  targetGenerationId?: string;
   spaceId: SpaceId;
   type: WorkItemType;
   inputRefs: string[];
@@ -732,6 +806,7 @@ export interface WorkCommitExtractedTextInput {
 }
 
 export interface CommitWorkInput {
+  model?: string;
   spaceId: SpaceId;
   workItemId: string;
   leaseToken: string;
@@ -744,7 +819,7 @@ export interface CommitWorkInput {
     claims?: WorkCommitClaimInput[];
     links?: WorkCommitLinkInput[];
     reviews?: WorkCommitReviewInput[];
-    followUpWork?: Array<Omit<EnqueueWorkInput, 'spaceId' | 'parentWorkItemId'>>;
+    followUpWork?: Array<Omit<EnqueueWorkInput, 'spaceId' | 'parentWorkItemId' | 'targetGenerationId'>>;
     extractedText?: WorkCommitExtractedTextInput;
     summary?: string;
   };
@@ -817,6 +892,10 @@ export type AuditAction =
   | 'queue.dead_letter'
   | 'queue.requeue'
   | 'audit.query'
+  | 'generation.start'
+  | 'generation.switch'
+  | 'generation.compare'
+  | 'generation.list'
   | 'index.rebuild'
   | 'space.create'
   | 'connection.create'
@@ -894,7 +973,7 @@ export interface SearchOptions {
   why?: string;
 }
 
-export interface SearchHitItem extends WebSourceMetadata {
+export interface SearchHitItem extends WebSourceMetadata, DerivedRecord {
   kind: 'entity' | 'claim' | 'source';
   id: string;
   title: string;
@@ -1026,7 +1105,7 @@ export interface BrowsePage {
   nextCursor?: string;
 }
 
-export interface GraphNodeDTO {
+export interface GraphNodeDTO extends DerivedRecord {
   id: string;
   kind: string;
   name: string;
@@ -1037,7 +1116,7 @@ export interface GraphNodeDTO {
   sourceCount: number;
 }
 
-export interface GraphEdgeDTO {
+export interface GraphEdgeDTO extends DerivedRecord {
   id: string;
   from: string;
   to: string;
@@ -1284,6 +1363,14 @@ export interface SpaceStore {
   resolveSourceApprovalBatch(principal: PrincipalContext, spaceId: SpaceId, input: SourceApprovalBatchInput): Promise<SourceApprovalBatchResult>;
   resolveReview(principal: PrincipalContext, input: ResolveReviewInput): Promise<ResolveReviewResult>;
   undoEntityMerge(principal: PrincipalContext, spaceId: string, input: UndoEntityMergeInput): Promise<ResolveReviewResult>;
+
+  // Generation administration
+  listGenerations(principal: PrincipalContext, spaceId: SpaceId): Promise<GenerationList>;
+  startRebuildGeneration(principal: PrincipalContext, input: StartRebuildInput):
+    Promise<{ generation: GraphGeneration; enqueuedWorkIds: string[]; auditEntryId: string }>;
+  compareGenerations(principal: PrincipalContext, input: CompareGenerationsInput): Promise<GenerationComparison>;
+  switchGeneration(principal: PrincipalContext, input: SwitchGenerationInput):
+    Promise<GenerationList & { auditEntryId: string }>;
 
   // Transactional Work Queue
   enqueueWork(principal: PrincipalContext, input: EnqueueWorkInput): Promise<EnqueueWorkResult>;

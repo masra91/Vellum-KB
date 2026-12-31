@@ -33,7 +33,7 @@ export function resolveEntityMerge({ op: { data: d }, review, resolution }: Revi
 
 export function undoEntityMerge(op: Operation, { reviewId }: UndoEntityMergeInput): ResolveReviewResult {
   const d = op.data;
-  const { review, history } = undoableEntityMerge(d.reviews.get(reviewId), d.entityMerges.get(reviewId));
+  const { review, history } = undoableEntityMerge(d.visibleReview(d.reviews.get(reviewId)), d.entityMerges.get(reviewId));
   if (review.mergeUndoneAt) {
     op.outcome = 'idempotent_replay';
     return { review, auditEntryId: op.auditId, idempotentReplay: true };

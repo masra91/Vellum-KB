@@ -110,6 +110,14 @@ const RestSourceBatchSchema = z.object({
   why: NonBlankWhySchema.max(2048),
 }).strict();
 const RestResolveReviewBodySchema = z.object(reviewFields).strict();
+const generationIdSchema = z.string().trim().min(1).max(128);
+const startGenerationSchema = z.object({
+  why: NonBlankWhySchema.max(2048), enqueue: z.boolean().optional(),
+  model: z.string().trim().min(1).max(200).optional(), notes: z.string().max(2048).optional(),
+}).strict();
+const switchGenerationSchema = z.object({
+  generationId: generationIdSchema, why: NonBlankWhySchema.max(2048),
+}).strict();
 const RestRequeueBodySchema = z.object({ why: NonBlankWhySchema }).strict();
 
 class HttpError extends Error {
@@ -748,6 +756,28 @@ async function handleApiRequest(
     assertJsonContentType(req);
     await access(action, scope);
     return readPayload(req, maxBodyBytes, schema, label);
+  }
+
+  if (resource === 'generations' && segments.length <= 5) {
+    await access('generations', 'queue_admin', 'review_decide', 'admin');
+    if (id === 'compare') {
+      requireMethod(method, 'GET');
+      const params = z.object({ baselineId: generationIdSchema.optional(), candidateId: generationIdSchema })
+        .strict().safeParse(Object.fromEntries(url.searchParams));
+      if (!params.success) throw new HttpError(400, 'Invalid generation comparison');
+      return sendJson(res, 200, await store.compareGenerations(principal, { spaceId, ...params.data }));
+    }
+    if (id !== undefined && id !== 'switch') throw new HttpError(404, 'Not found');
+    if (!id && method === 'GET') return sendJson(res, 200, await store.listGenerations(principal, spaceId));
+    requireMethod(method, 'POST', id ? 'POST' : 'GET, POST');
+    requireBrowserProof(req);
+    assertJsonContentType(req);
+    if (id === 'switch') {
+      const input = await readPayload(req, maxBodyBytes, switchGenerationSchema, 'generation switch');
+      return sendJson(res, 200, await store.switchGeneration(principal, { ...input, spaceId }));
+    }
+    const input = await readPayload(req, maxBodyBytes, startGenerationSchema, 'generation');
+    return sendJson(res, 201, await store.startRebuildGeneration(principal, { ...input, spaceId }));
   }
 
   if (segments.length === 4 && resource === 'sources' && method === 'POST') {

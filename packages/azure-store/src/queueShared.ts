@@ -1,5 +1,5 @@
 import {
-  earlierReading, isSuperseded, newUlid, queueStats, releaseLease, supersedeClaims, supersedeLinks, type ReadingStamp, type FactRow,
+  initialGeneration, earlierReading, isSuperseded, newUlid, queueStats, releaseLease, supersedeClaims, supersedeLinks, type ReadingStamp, type FactRow,
 } from '@vellum/core';
 import type {
   QueueStats, ReviewRecord, SpaceRecord, WorkItem, WorkItemStatus,
@@ -88,6 +88,7 @@ export function review(
     tenantId,
     spaceId,
     workItemId,
+    ...(workItemId && { generationId: tx.generationId }),
     status: 'open',
     raisedByConnection: tx.actor.connectionId,
     createdAt: tx.now,
@@ -108,6 +109,7 @@ export function review(
 
 /** A committed reading whose earlier facts are not all rewritten yet. */
 export interface PendingReading extends ReadingStamp {
+  generationId?: string;
   /** The commit's sequence. Only rows older than this are affected. */
   sequence: number;
   sourceIds: string[];
@@ -133,7 +135,9 @@ export function applyPendingReadings(tx: Tx) {
     tx.rows.set(stored.rowKey, { ...stored, data: JSON.stringify(record), sequence });
     changed.push(row);
   }
+  const original = tx.generationId;
   for (const reading of pendingReadings(tx)) {
+    tx.selectGraph(reading.generationId ?? initialGeneration);
     const { sequence, sourceIds, at, workItemId } = reading;
     const older = (kind: 'claim' | 'link', i: string) => tx.row(kind, i)!.sequence < sequence;
     const claims = tx.all('claim');
@@ -147,6 +151,7 @@ export function applyPendingReadings(tx: Tx) {
     supersedeLinks(earlierLinks.retired, [...added, ...earlierLinks.kept], reading)
       .forEach(record => overlay({ kind: 'link', record }, sequence));
   }
+  tx.selectGraph(original);
   return changed;
 }
 
@@ -196,6 +201,7 @@ export async function settleReplacements(db: Storage, tenantId: string, spaceId:
       for (const row of rows) {
         bytes += rowBytes(row.record);
         if (count === maxFacts || bytes > maxBatchBytes) break;
+        tx.selectGraph(row.record.generationId ?? initialGeneration);
         putFact(tx, row, merge?.sequence);
         count++;
       }

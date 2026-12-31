@@ -174,7 +174,7 @@ function relevantReviews(
     if (review.kind === 'directive' || review.status === 'open' || !resolution || review.mergeUndoneAt) continue;
     const waiting = review.waitingWorkItemIds?.includes(item.id) ?? false;
     const linked = waiting || named.has(review.id) || (!!review.workItemId && raisers.has(review.workItemId));
-    if (linked || review.subjectIds.some(id => inputs.has(canonical(id)) || claimIds.has(id)) ||
+    if (linked || (review.answerSourceId && inputs.has(review.answerSourceId)) || review.subjectIds.some(id => inputs.has(canonical(id)) || claimIds.has(id)) ||
         review.sourceIds.some(id => inputs.has(id)))
       found.push({ review, waiting, linked });
   }

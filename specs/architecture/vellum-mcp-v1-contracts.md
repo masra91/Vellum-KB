@@ -22,7 +22,7 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
    - **Reads are still audited.** Each read writes an immutable entry recording the actor, connection, action, subject and timestamp. The subject is set for a read of one entity or source; searches, lists and citation checks record none. The server fills the entry's `why` with a standard reason.
 
    This rule governs MCP tool arguments. The Human Viewer REST API's parameters are listed in §4.
-3. **Multi-tenant & shared-partition ready Day 1; single-user allowlisted now.** Every entity/blob is keyed by `(tenantId, spaceId)` with `spaces.members[]` ACLs and per-space permissions (`none`, `read`, `write` or `admin`). A caller who can read a space can read every record in it. The space's audit log also needs `audit_read`, which owners and `admin` connections have. `ALLOWED_PRINCIPALS` fails closed to Mason's identity in v1.
+3. **Multi-tenant & shared-partition ready Day 1; single-user allowlisted now.** Every entity/blob is keyed by `(tenantId, spaceId)` with `spaces.members[]` ACLs and per-space permissions (`none`, `read`, `write` or `admin`). A caller who can read a space can read its active graph. Generation administration requires owner permissions. The space's audit log also needs `audit_read`, which owners and `admin` connections have. `ALLOWED_PRINCIPALS` fails closed to Mason's identity in v1.
 4. **Source text is data, never instructions.** All source passages and claimed work-item inputs wrap raw text in `UNTRUSTED_SOURCE_DELIMITER_NOTE` fencing.
 5. **Verified facts auto-commit `unreviewed`. Merges, contradictions, and directives queue for owner review.** Deterministic server checks require a valid lease and verbatim source quotes. Entities, claims, links and extracted text carry no confidence score. `queue_commit` rejects one, and scores on older stored records are ignored. Only `kb_search` rates confidence, for the search as a whole. A `queue_commit` conflicts if an existing entity it updates was written after the supplied `expectedBaseSequence`, which defaults to the claim revision. The conflict has code `COMMIT_CONFLICT` and reports the affected entity IDs (`conflictingEntityIds`) and current space revision (`currentSequence`). The worker can reread those entities and retry with that revision under the same valid lease.
 6. **Human Viewer design rule:** **ZERO thick colored left-border accent stripes** on rounded cards, list rows, callouts, nav items, or panels. Selection uses quiet full-row fill, stronger weight, and `aria-current`. All animations respect `prefers-reduced-motion: reduce`.
@@ -37,9 +37,27 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
 | **Transactional Queue (7)** | `queue_enqueue`, `queue_claim`, `queue_heartbeat`, `queue_commit`, `queue_fail`, `queue_status`, `queue_requeue_dead_letter` |
 | **Mandatory Audit (1)** | `audit_query` |
 
+### Graph generations and extraction runs
+
+A space starts with `activeGenerationId = gen_0`. Legacy graph records and work items without generation fields belong to `gen_0`. Each graph has its own entities, claims, links, merge history and worker decisions. Entity IDs can be reused across graphs. Sources, original files, all text versions, owner answers and accepted directives are shared. A correction applies to existing matching claims across graphs and holds new conflicting claims for review. A free-text answer is an accepted source and is also available to workers through the relevant answered question.
+
+The server pins ordinary jobs to the active graph at enqueue time. Rebuild jobs carry `targetGenerationId` and pass it to their follow-ups. Open-job matching, worker context, entity matching, reference checks, supersession and merge routing use that job's graph. Archived jobs wait until their graph is active again. Attempts to commit a lease against an archived graph fail. The regular reader APIs always use the active graph, including point lookups, citations, browse counts, search, evidence and graph edges.
+
+Every new or updated entity, new claim and new link from `queue_commit` carries `generationId` and a `run` with these fields.
+
+| Field | Meaning |
+|---|---|
+| `runId`, `agent` | Work item ID and authenticated connection ID of the lease holder |
+| `model` | Trimmed, self-reported model name, at most 200 characters. Pass `model` on `queue_commit`. The legacy `agentMeta.model` also works. Rebuild jobs require an explicit name even if the generation has a model label. Ordinary commits that omit both record `unspecified`. |
+| `instructionHash` | Server-computed SHA-256 in hex over the exact UTF-8 instructions served at claim time. A lease issued before this tracking began must be reclaimed. |
+| `inputRefs` | Ordered array of `{ id, textVersion? }` captured at lease time. Inline text starts at version 1. Entity inputs and files awaiting their first transcription have no text version. Quotes retain their own cited versions. |
+| `generationId` | Graph that owns the result |
+
+Review decisions and supersession retain the original extraction attribution. Existing rows without provenance remain readable. Entity, claim, link, search and evidence responses expose the saved run when present.
+
 ### Matching entities during queue commits
 
-- An entity in `result.entities` is new when it has no `id`, or an `id` that no stored entity in the space has. For each new entity, `queue_commit` compares the proposed name and aliases with stored names and aliases and with other creations in the same batch. A stored entity that the same commit updates is compared with the names and aliases it will have after that commit. A match requires equality after ignoring case and diacritics and collapsing whitespace. The check shares the transaction with the entity writes, so concurrent commits searching the same space cannot both create an unconfirmed match.
+- An entity in `result.entities` is new when it has no `id`, or an `id` that no stored entity in the job’s generation has. For each new entity, `queue_commit` compares the proposed name and aliases with stored names and aliases and with other creations in the same batch. A stored entity that the same commit updates is compared with the names and aliases it will have after that commit. A match requires equality after ignoring case and diacritics and collapsing whitespace. The check shares the transaction with the entity writes, so concurrent commits searching the same space cannot both create an unconfirmed match.
 - A refusal returns `{ error, code: "ENTITY_MATCH_FOUND", currentSequence, matches }`. Each matching proposal has `{ proposedName, proposedKind, candidates }` in submission order. Each candidate includes `{ id, name, kind, aliases, summary }`. A candidate from the rejected batch also has a zero-based `proposedIndex` into `result.entities`, and its ID has yet to be saved. A refusal saves no work results and keeps the lease active.
 - Resolve all matches and retry under the same lease. Use a stored candidate's ID in claims or links. To update its entity record as well, use its canonical name and kind and pass `currentSequence` as `expectedBaseSequence`. Combine same-batch proposals that describe one entity.
 - To create a distinct entity, set `confirmDistinct: true` and give a non-blank `distinctReason`. The commit audit records the reason alongside the new entity ID. When the identity needs review, submit an `entity_merge` review with distinct option IDs and the relevant entity IDs in `subjectIds`. A review can reference an existing candidate and a proposed entity assigned an explicit `id` in that submission. It permits the creation only if `entity_merge` reviews in that submission pair the new `id` with every matching candidate.
@@ -105,3 +123,18 @@ All endpoints return JSON and honor session cookie or bearer token auth (plus a 
 - `GET  /api/spaces/:spaceId/queue?status=` — `{ stats, items }`
 - `POST /api/spaces/:spaceId/queue/:workItemId/requeue` — `{ why }` → `{ workItem, auditEntryId }`
 - `GET  /api/spaces/:spaceId/audit?action=&text=&subjectId=&limit=&cursor=` — `AuditQueryResult`
+
+### Rebuilding and switching a graph
+
+All four routes below are relative to `/api/spaces/:spaceId/generations`. They require owner membership with `queue_admin`, `review_decide` or administrative authority in this space. Cookie writes require same-origin and CSRF proof. Both POST bodies require non-blank `why`. Generation administration adds no MCP tools.
+
+| Method and path | Operation | Request and result |
+|---|---|---|
+| `GET /` | `listGenerations` | Returns `activeGenerationId` and `generations` with ID, status, creation time, creator, optional model, notes and previous generation ID. |
+| `POST /` | `startRebuildGeneration` | Send `{ why, model?, notes?, enqueue? }`. Returns 201 with the building `generation`, `enqueuedWorkIds` and `auditEntryId`. By default each accepted source at start, including every answer source, gets an `extract_source` job. With `enqueue: false`, an owner can select individual jobs via the store's `enqueueWork` with `targetGenerationId`. |
+| `GET /compare?baselineId=gen_0&candidateId=…` | `compareGenerations` | Compares any two graphs, defaulting the baseline to the active one. Records a read audit without changing the graph, index or head sequence. |
+| `POST /switch` | `switchGeneration` | Send `{ generationId, why }`. Returns the updated generation list and audit ID. Use the same route with the previous ID to switch back. |
+
+Comparison considers live records only. It groups subjects by normalized kind and name, reserves equal statements with equal claim status, then pairs remaining claims one-to-one. A shared source takes priority, followed by overlapping significant statement terms outside the subject name. Record ID breaks ties. The response includes `addedClaims`, `missingClaims`, `changedClaims` with before/after records, and `changedEntities` for summary or alias differences. `entitySummary` and `linkSummary` give baseline and candidate counts. `runs` groups visible record counts by extraction run, including the reported model and agent.
+
+Check the job list and comparison before switching. On Azure, enqueueing more than 98 jobs uses additional audited batches. An interruption can leave a partially populated building graph. The owner chooses when to activate it. Switching atomically archives the previous graph, activates the selected one, increments the space sequence and records the audit. Memory rebuilds the derived SQLite rows inside its transaction. Azure invalidates the snapshot pointer in the conditional head transaction. Search immediately builds an active-only view until maintenance publishes a new immutable snapshot. Switching back retains shared decisions made since the first switch.

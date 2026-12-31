@@ -9,11 +9,12 @@ import { fenceUntrustedSource } from './untrustedSource.js';
 
 type Kind = SearchHitItem['kind'];
 type Match = NonNullable<SearchHitItem['matchType']>;
-type Metadata = Pick<SearchHitItem, 'entityKind' | 'reviewState' | 'sourceIds' | 'url' | 'capturedAt'> & SourceTiming;
+type Metadata = Pick<SearchHitItem, 'entityKind' | 'reviewState' | 'sourceIds' | 'url' | 'capturedAt' | 'run' | 'generationId'> & SourceTiming;
 type SearchEntity = Pick<EntityRecord, 'name' | 'aliases' | 'tags' | 'derivedFrom'>;
 
 export function searchMetadata(r: SourceRecord | EntityRecord | ClaimRecord): Metadata {
   if ('derivedFrom' in r) return {
+    ...(r.run && { run: r.run, generationId: r.generationId }),
     sourceIds: r.derivedFrom, reviewState: isSuperseded(r) ? 'superseded' : r.reviewState, effectiveAt: r.updatedAt,
     entityKind: 'aliases' in r ? r.kind : undefined,
   };
@@ -133,6 +134,7 @@ export function* readFts(
     const hit: SearchHitItem = {
       kind, id, title: String(title), rank: Number(score), snippet: '', entityKind,
       reviewState, sourceIds, effectiveAt, superseded: !!meta.supersededBySourceId || reviewState === 'superseded',
+      ...(meta.run && { run: meta.run, generationId: meta.generationId }),
       ...sourceWebFields(meta),
     };
     if (!defer) hit.snippet = formatSnippet(hit, String(excerpt));

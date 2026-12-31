@@ -733,6 +733,37 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       expect(await list.json()).toMatchObject({ spaces: expect.arrayContaining([expect.objectContaining({ spaceId: 'new-library', name: 'New library' })]) });
     });
 
+    it('requires same-origin browser proof for both generation mutations', async () => {
+      const browserStore = new StubSpaceStore([]);
+      await browserStore.upsertSpace((await store.getSpace(TENANT_ID, SPACE_MAIN))!);
+      const browser = await startVellumServer({
+        store: browserStore,
+        auth: {
+          getEnabledProviders: () => ['microsoft'],
+          resolveRequest: async () => ({ ok: true, principal: { ...ownerPrincipal, authMethod: 'microsoft' } }),
+        },
+      });
+      try {
+        const write = (path: string, body: object, proof: Record<string, string>) =>
+          fetch(browser.url + spacePath + '/generations' + path, {
+            method: 'POST', headers: { Cookie: 'session=fixture', 'Content-Type': 'application/json', ...proof },
+            body: JSON.stringify({ ...body, why: 'Verify alternate graph' }),
+          });
+        const origin = { Origin: browser.url }, csrf = { 'X-CSRF-Token': 'fixture-proof' };
+        for (const proof of [origin, csrf, { ...csrf, Origin: 'https://elsewhere.example' }]) {
+          expect((await write('', {}, proof)).status).toBe(403);
+          expect((await write('/switch', { generationId: 'gen_0' }, proof)).status).toBe(403);
+        }
+        const response = await write('', { enqueue: false }, { ...origin, ...csrf });
+        expect(response.status).toBe(201);
+        const created = await response.json() as { generation: { id: string } };
+        expect((await write('/switch', { generationId: created.generation.id }, { ...origin, ...csrf })).status).toBe(200);
+      } finally {
+        await browser.close();
+        browserStore.close();
+      }
+    });
+
     it('requires an Origin and CSRF header on cookie-authenticated space creation', async () => {
       const browserStore = new StubSpaceStore([]);
       const browser = await startVellumServer({

@@ -35,7 +35,7 @@ async function populate(db: DatabaseSync, tx: Tx, since: number, delta?: Routes)
     if (row.sequence <= since) continue;
     if (row.rowKey.startsWith('claim!')) {
       const claim = decode<'claim'>(row);
-      if (isSuperseded(claim)) continue;
+      if (tx.row('claim', claim.id) !== row || isSuperseded(claim)) continue;
       claims.push(claim);
       if (!tx.row('entity', claim.subjectEntityId)) missingSubjects = true;
       continue;

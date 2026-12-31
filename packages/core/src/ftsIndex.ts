@@ -136,6 +136,9 @@ export class SqliteFtsIndex {
     if (record.collapsedByEntityMerge) this.statement('DELETE FROM links WHERE id = ?').run(record.id);
     else this.statement('INSERT OR REPLACE INTO links VALUES (?, ?)').run(record.id, JSON.stringify(record));
   }
+  clearGraph() {
+    this.db.exec("DELETE FROM fts_bodies WHERE kind != 'source'; DELETE FROM entities; DELETE FROM claims; DELETE FROM links;");
+  }
   deleteSource(id: string) {
     this.replaceBody('source', id);
   }

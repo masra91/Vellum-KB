@@ -145,7 +145,10 @@ function expectedFiles(t: Tx) {
     const { resultArtifactRef: path, artifactHash: hash } = w as typeof w & { artifactHash?: string };
     if (path && hash) files.set(path, { path, hash, artifact: true });
   }
-  for (const { snapshotHash: hash } of t.all('entityMerge')) {
+  // A restore must support undo after switching back to any archived graph.
+  for (const row of t.rows.values()) {
+    if (!row.rowKey.startsWith('entityMerge!')) continue;
+    const { snapshotHash: hash } = decode<'entityMerge'>(row);
     const path = mergeSnapshotPath(t, hash);
     files.set(path, { path, hash });
   }

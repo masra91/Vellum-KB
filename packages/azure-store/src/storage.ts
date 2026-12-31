@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { TableTransaction, type TableClient } from '@azure/data-tables';
 import {
-  citedTextVersions, currentAuditOutcome, currentTextVersion, newUlid, pageAnchors, payloadSha256 as hashInput,
+  generationList, initialGeneration, citedTextVersions, currentAuditOutcome, currentTextVersion, newUlid, pageAnchors, payloadSha256 as hashInput,
   sanitizeWorkItem, sourceSummary, textHistory, textVersionFile, verifyQuoteInSource, withoutLegacyLabels,
   withoutTextHistory,
 } from '@vellum/core';
@@ -263,11 +263,35 @@ export class Tx {
     this.clock = db.now ?? Date.now;
     this.now = new Date(this.clock()).toISOString();
   }
+  // Only derived rows use generation-local keys. The legacy keys are gen_0.
+  private target?: string;
+  get generationId() { return this.target ?? this.head.activeGenerationId ?? initialGeneration; }
+  selectGraph(id: string) { this.target = id; }
+  private storageKey(kind: Kind, id: string) {
+    if (kind === 'entity' || kind === 'claim' || kind === 'link' || kind === 'entityMerge') {
+      if (this.generationId !== initialGeneration) return key(kind, this.generationId + '!' + id);
+    }
+    return key(kind, id);
+  }
+  private inGraph(kind: Kind, row: Stored) {
+    if (kind === 'entity' || kind === 'claim' || kind === 'link' || kind === 'entityMerge') {
+      const prefix = this.storageKey(kind, '');
+      return row.rowKey.startsWith(prefix) && !row.rowKey.includes('!', prefix.length);
+    }
+    if (kind === 'review') {
+      const review = decode<'review'>(row);
+      return !review.workItemId || !!review.answerSourceId ||
+        (review.generationId ?? initialGeneration) === this.generationId;
+    }
+    return true;
+  }
+
   async open() {
     const row = await findRow(this.db.table, this.pk, 'head!');
     if (!row) return false;
     this.rows.set(row.rowKey, row);
     this.head = decode<'head'>(row);
+    Object.assign(this.head, generationList(this.head));
     check(this.head.tenantId === this.tenantId && this.head.spaceId === this.spaceId, 'Invalid head partition');
     return true;
   }
@@ -280,7 +304,7 @@ export class Tx {
   async loadPoint(kind: 'review' | 'source' | 'claim' | 'entity' | 'entityMerge' | 'work', id: string) {
     // Out-of-domain IDs cannot be stored. Match the old scan's missing result.
     if (!validSegment(id)) return;
-    const row = await findRow(this.db.table, this.pk, key(kind, id));
+    const row = await findRow(this.db.table, this.pk, this.storageKey(kind, id));
     if (row) this.rows.set(row.rowKey, row);
   }
   async loadSource(sourceId: string) {
@@ -315,7 +339,9 @@ export class Tx {
       this.rows.set(r.rowKey, r);
   }
   row(k: Kind, i: string) {
-    return this.rows.get(key(k, i));
+    if (typeof i !== 'string' || i.includes('!')) return;
+    const row = this.rows.get(this.storageKey(k, i));
+    return row && this.inGraph(k, row) ? row : undefined;
   }
   visible(k: Kind, i: string) {
     return !!this.row(k, i);
@@ -342,7 +368,7 @@ export class Tx {
     const result: Records[K][] = [];
     const prefix = k + '!';
     for (const r of this.rows.values())
-      if (r.rowKey.startsWith(prefix)) result.push(decode<K>(r));
+      if (r.rowKey.startsWith(prefix) && this.inGraph(k, r)) result.push(decode<K>(r));
     return result;
   }
   require(k: Kind, i: string) {
@@ -354,7 +380,7 @@ export class Tx {
     value: Records[K],
     text?: { textHash: string; textStage?: string },
   ) {
-    const rowKey = key(k, i),
+    const rowKey = this.storageKey(k, i),
       old = this.rows.get(rowKey);
     const data = JSON.stringify(value);
     check(data.length <= 32000, 'Table property exceeds 64 KiB. Reduce the item size.');

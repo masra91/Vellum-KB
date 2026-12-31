@@ -1,3 +1,4 @@
+import { generationList, initialGeneration } from './generations.js';
 import { createHash } from 'node:crypto';
 import { citedTextVersions, currentTextVersion, memberHasScope, queueStats, withUploadedText } from './storeRecords.js';
 import type {
@@ -65,18 +66,62 @@ export class Partition {
   readonly replacements = new Rows<SourceRecord>(this.journal);
   readonly originals = new Rows<Buffer[]>(this.journal);
   readonly skipExtraction = new Rows<true>(this.journal);
-  readonly entities = new Rows<EntityRecord>(this.journal);
-  private readonly entitySequences = new Rows<number>(this.journal);
-  readonly claims = new Rows<ClaimRecord>(this.journal);
-  readonly links = new Rows<LinkRecord>(this.journal);
-  readonly entityMerges = new Rows<EntityMergeHistory & { snapshot: EntityMergeSnapshot }>(this.journal);
+  private newGraph() {
+    return {
+      entities: new Rows<EntityRecord>(this.journal),
+      entitySequences: new Rows<number>(this.journal),
+      claims: new Rows<ClaimRecord>(this.journal),
+      links: new Rows<LinkRecord>(this.journal),
+      entityMerges: new Rows<EntityMergeHistory & { snapshot: EntityMergeSnapshot }>(this.journal),
+    };
+  }
+  private readonly graphs = new Rows<ReturnType<Partition['newGraph']>>(this.journal);
+  private target?: string;
+  get generationId() { return this.target ?? this.space.activeGenerationId ?? initialGeneration; }
+  get graph() { return this.graphs.get(this.generationId)!; }
+  get entities() { return this.graph.entities; }
+  get claims() { return this.graph.claims; }
+  get links() { return this.graph.links; }
+  get entityMerges() { return this.graph.entityMerges; }
+  get entitySequences() { return this.graph.entitySequences; }
+
+  addGraph(id: string) { this.graphs.set(id, this.newGraph()); }
+  graphRecords(id: string) {
+    const graph = this.graphs.get(id)!;
+    return { entities: graph.entities.values(), claims: graph.claims.values(), links: graph.links.values() };
+  }
+
+  /** Operations are synchronous. Always restore the reader's graph, even after a rejected commit. */
+  withGeneration<T>(id: string, apply: () => T) {
+    const previous = this.target;
+    this.target = id;
+    try { return apply(); } finally { this.target = previous; }
+  }
+
+  rebuildGraphIndex() {
+    this.index.clearGraph();
+    for (const entity of this.entities.values()) this.index.upsertEntity(entity);
+    for (const claim of this.claims.values()) this.index.upsertClaim(claim, this.entities.get(claim.subjectEntityId)?.name);
+    for (const link of this.links.values()) this.index.upsertLink(link);
+  }
   readonly reviews = new Rows<ReviewRecord>(this.journal);
   readonly directives = new Rows<DirectiveRecord>(this.journal);
   readonly work = new Rows<WorkItem>(this.journal);
   readonly receipts = new Rows<{ hash: string; response: unknown; subjectIds: AuditEntry['subjectIds'] }>(this.journal);
   audit: AuditEntry[] = [];
 
-  constructor(public space: SpaceRecord) {}
+  constructor(public space: SpaceRecord) {
+    this.space = { ...space, ...generationList(space) };
+    for (const { id } of this.space.generations!) this.addGraph(id);
+  }
+
+  visibleReview(review?: ReviewRecord) {
+    if (review && (!review.workItemId || review.answerSourceId ||
+        (review.generationId ?? initialGeneration) === this.generationId)) return review;
+  }
+  *visibleReviews() {
+    for (const review of this.reviews.values()) if (this.visibleReview(review)) yield review;
+  }
 
   get key() {
     return { tenantId: this.space.tenantId, spaceId: this.space.spaceId };
@@ -127,7 +172,7 @@ export class Partition {
   }
 
   saveEntity(entity: EntityRecord) {
-    this.index.upsertEntity(entity);
+    if (this.generationId === this.space.activeGenerationId) this.index.upsertEntity(entity);
     this.entities.set(entity.id, entity);
     this.entitySequences.set(entity.id, this.space.headSequence);
   }
@@ -135,7 +180,7 @@ export class Partition {
     return this.entitySequences.get(id)!;
   }
   saveClaim(claim: ClaimRecord) {
-    this.index.upsertClaim(claim, this.entities.get(claim.subjectEntityId)?.name);
+    if (this.generationId === this.space.activeGenerationId) this.index.upsertClaim(claim, this.entities.get(claim.subjectEntityId)?.name);
     this.claims.set(claim.id, claim);
   }
   saveSource(row: SourceContent) {
@@ -191,7 +236,7 @@ export class Partition {
   }
 
   saveLink(link: LinkRecord) {
-    this.index.upsertLink(link);
+    if (this.generationId === this.space.activeGenerationId) this.index.upsertLink(link);
     this.links.set(link.id, link);
   }
   saveReview(review: ReviewRecord) {

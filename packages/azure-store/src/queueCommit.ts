@@ -1,5 +1,5 @@
 import {
-  acceptedDirectives, commitEntityIds, committedClaim, committedEntity, contradictionReview, earlierReading, EntityMatchConflictError,
+  extractionRun, commitEntityIds, committedClaim, committedEntity, contradictionReview, earlierReading, EntityMatchConflictError,
   heldClaimReview, inspectEntityCreations, isOpenWork, pinnedQuote, redirectCommitEntities, rejectEntityConflicts,
   rereadReviews, rereadSources, restatedClaim, restatedLink, supersedeClaims, supersededClaim, supersedeLinks,
   suppressEntityMerge, validateCommitBaseline, validateMergeReviews, violatedCorrection, type FactRow,
@@ -11,10 +11,13 @@ import { commitFollowUps, extraction, saveExtraction } from './queueExtract.js';
 import {
   leased, loadKnowledge, maxBatchBytes, pendingReadings, putFact, review, rowBytes, setPendingReadings, transition,
 } from './queueShared.js';
-import { directiveTargets } from './reviewDirective.js';
+import { directiveTargets, sharedDirectives } from './reviewDirective.js';
 
 export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWorkResult> {
   const w = leased(tx, input);
+  const run = extractionRun(tx.head, w, input);
+  tx.selectGraph(run.generationId);
+  const provenance = { run, generationId: run.generationId };
   const { tenantId, spaceId, now } = tx;
   const { headSequence } = tx.head;
   const baseline = input.expectedBaseSequence ?? w.baseSequence;
@@ -118,19 +121,19 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   const questions = rereadReviews(
     earlierClaims.kept, earlierLinks.kept, reread, reread.length ? tx.all('review') : []);
   const commitSequence = tx.bump();
-  const base = { tenantId, spaceId, createdAt: now, reviewState: 'unreviewed' as const };
+  const base = { ...provenance, tenantId, spaceId, createdAt: now, reviewState: 'unreviewed' as const };
   const ids = entityWrites.map(({ entity, id: i, prior }) => {
-    tx.put('entity', i, committedEntity(entity, prior, { tenantId, spaceId, id: i, updatedAt: now }));
+    tx.put('entity', i, committedEntity(entity, prior, { ...provenance, tenantId, spaceId, id: i, updatedAt: now }));
     return i;
   });
   const raisedReviewIds: string[] = [];
   const targets = directiveTargets(tx);
-  const accepted = acceptedDirectives(tx.all('directive'), targets);
+  const accepted = sharedDirectives(tx);
   const recorded = accepted.length ? tx.all('claim') : [];
   const newClaims: ClaimRecord[] = [];
   const savedClaimIds = claims.map((c) => {
     const i = id();
-    const stamp = { tenantId, spaceId, id: i, updatedAt: now };
+    const stamp = { ...provenance, tenantId, spaceId, id: i, updatedAt: now };
     const claim = committedClaim(c, stamp, w.id, tx.actor.connectionId);
     const correction = violatedCorrection(claim, accepted, recorded, targets);
     if (!correction) {
@@ -196,7 +199,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     const bytes = [...actions, ...superseded].reduce((sum, row) => sum + rowBytes(row), 0);
     if (actions.length + superseded.length + 4 <= 100 && bytes <= maxBatchBytes)
       for (const row of superseded) putFact(tx, row);
-    else setPendingReadings(tx, [...pendingReadings(tx), { ...stamp, sequence: commitSequence, sourceIds: reread }]);
+    else setPendingReadings(tx, [...pendingReadings(tx), { ...stamp, generationId: tx.generationId, sequence: commitSequence, sourceIds: reread }]);
     tx.seen.supersededCount = superseded.length;
   }
   // Durable outbox: only the winning EGT may publish the named artifact.

@@ -162,6 +162,7 @@ export const queueTools = [
     fields: {
       ...leaseFields(),
       idempotencyKey: idempotencyKey(),
+      model: nonBlank('Name the model used for extraction. Required on rebuild jobs with targetGenerationId.').optional(),
       expectedBaseSequence: optionalCount('Copy the claimed work item’s baseSequence, such as 42, so the commit conflicts if an entity it updates was written later.'),
       why: whySchema(),
       result: strict({

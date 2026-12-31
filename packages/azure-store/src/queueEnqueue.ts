@@ -1,4 +1,4 @@
-import { findOpenWork, queuedWork } from '@vellum/core';
+import { jobScope, findOpenWork, queuedWork } from '@vellum/core';
 import type { EnqueueWorkInput, WorkItem } from '@vellum/core/contracts';
 import { check, id, Tx } from './storage.js';
 
@@ -27,9 +27,10 @@ export function makeWork(
     if (source) check(source.status === 'accepted', 'Source requires approval');
     tx.require(source ? 'source' : 'entity', ref);
   }
-  const existing = findOpenWork(input, open);
+  const scope = jobScope(tx.head, tx.generationId, parentWorkItemId ? tx.get('work', parentWorkItemId) : undefined);
+  const existing = findOpenWork({ ...input, ...scope }, open);
   if (existing) return { item: existing, alreadyOpen: true };
-  const item = queuedWork(input, tx.head, tx.actor.principalId, depth, maxAttempts, tx.now, id);
+  const item = { ...queuedWork(input, tx.head, tx.actor.principalId, depth, maxAttempts, tx.now, id), ...scope };
   tx.put('work', item.id, item);
   return { item };
 }

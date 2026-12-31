@@ -16,7 +16,7 @@ function saveFacts(tx: Tx, snapshot: EntityMergeSnapshot, direction: EntityMerge
   if (tx.tx.actions.length + rows.length + 4 <= 100 && bytes <= maxBatchBytes) {
     for (const row of rows) putFact(tx, row);
   } else {
-    tx.head.pendingEntityMerge = { sequence: tx.head.headSequence, at: tx.now, direction, snapshotHash };
+    tx.head.pendingEntityMerge = { generationId: tx.generationId, sequence: tx.head.headSequence, at: tx.now, direction, snapshotHash };
   }
 }
 

@@ -30,7 +30,7 @@ export function resolveOpenReview(
   op: Operation, p: PrincipalContext, i: ResolveReviewInput, handlers: ReviewHandlers,
 ): ResolveReviewResult {
   const d = op.data;
-  const prev = d.reviews.get(i.reviewId);
+  const prev = d.visibleReview(d.reviews.get(i.reviewId));
   if (!prev) throw new Error('Review not found');
   const dismiss = i.optionId === 'dismiss';
   const canDecide = op.can('review_decide');
@@ -62,6 +62,7 @@ export function resolveOpenReview(
     resolution,
     status: dismiss ? 'dismissed' : 'resolved',
   };
+  if (answerSourceId) delete review.generationId;
   d.reviews.set(review.id, review);
   d.advance();
   if (i.answerText !== undefined && answerSourceId) {

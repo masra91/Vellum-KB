@@ -1,7 +1,8 @@
-import { movedMergeFacts, type EntityMergeDirection, type EntityMergeSnapshot } from '@vellum/core';
+import { initialGeneration, movedMergeFacts, type EntityMergeDirection, type EntityMergeSnapshot } from '@vellum/core';
 import { check, digest, immutable, type Tx } from './storage.js';
 
 export interface PendingEntityMerge {
+  generationId?: string;
   sequence: number;
   at: string;
   direction: EntityMergeDirection;
@@ -29,6 +30,8 @@ export async function applyPendingEntityMerge(tx: Tx) {
   if (!pending) return [];
   const { sequence, at, direction, snapshotHash } = pending;
   const snapshot = await loadMergeSnapshot(tx, snapshotHash);
+  const original = tx.generationId;
+  tx.selectGraph(pending.generationId ?? initialGeneration);
   const rows = [...movedMergeFacts(snapshot, direction, at,
     id => (tx.row('claim', id)?.sequence ?? Infinity) < sequence ? tx.get('claim', id) : undefined,
     id => (tx.row('link', id)?.sequence ?? Infinity) < sequence ? tx.get('link', id) : undefined,
@@ -37,5 +40,6 @@ export async function applyPendingEntityMerge(tx: Tx) {
     const stored = tx.row(kind, record.id)!;
     tx.rows.set(stored.rowKey, { ...stored, data: JSON.stringify(record), sequence });
   }
+  tx.selectGraph(original);
   return rows;
 }

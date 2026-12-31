@@ -1,3 +1,4 @@
+import { jobScope } from './generations.js';
 import { findOpenWork, queuedWork } from './storeRecords.js';
 import type { EnqueueWorkInput, WorkItem } from './contracts.js';
 import { sanitizeWorkItem } from './workErrors.js';
@@ -26,9 +27,10 @@ export function enqueue(op: Operation, input: EnqueueWorkInput): { workItem: Wor
   for (const id of input.dependsOn ?? []) {
     if (!d.work.has(id)) throw new Error('Missing dependency');
   }
-  const existing = findOpenWork(input, d.work.values());
+  const scope = jobScope(d.space, d.generationId, parent);
+  const existing = findOpenWork({ ...input, ...scope }, d.work.values());
   if (existing) return { workItem: sanitizeWorkItem(existing), alreadyOpen: true };
-  const work = queuedWork(input, d.space, op.principal.principalId, depth, maxAttempts, now(), newUlid);
+  const work = { ...queuedWork(input, d.space, op.principal.principalId, depth, maxAttempts, now(), newUlid), ...scope };
   d.saveWork(work);
   return { workItem: work };
 }
