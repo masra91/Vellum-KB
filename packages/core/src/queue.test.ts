@@ -227,7 +227,7 @@ describe('lease transactions', () => {
     const a = await lease(),
       b = await lease();
     const first = buildCommit(a);
-    for (const expectedBaseSequence of [-1, 0.5, a.baseSequence + 1]) {
+    for (const expectedBaseSequence of [-1, 0.5, b.baseSequence + 1]) {
       await expect(store.commitWork(p, { ...first, expectedBaseSequence })).rejects.toThrow(/Invalid baseSequence/);
     }
     await expect(store.commitWork(p, {

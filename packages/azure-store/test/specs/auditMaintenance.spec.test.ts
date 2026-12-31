@@ -92,6 +92,12 @@ function createWorld() {
     denied: undefined as Response | undefined,
     audit: [] as AuditEntry[], repeatedAudit: [] as AuditEntry[],
     pages: [] as ChangesPage[], referenceAudit: [] as AuditEntry[], readerPage: undefined as ChangesPage | undefined,
+    async poll(transport: string, afterSequence: number, limit = 50): Promise<ChangesPage> {
+      if (transport === 'REST') return get('owner', base + '/changes?afterSequence=' + afterSequence + '&limit=' + limit);
+      const result = await rpc('owner', 'kb_list_changes', { afterSequence, limit });
+      expect(result.isError, result.content[0].text).toBeFalsy();
+      return JSON.parse(result.content[0].text);
+    },
     changeError: '',
     afterLatest: undefined as ChangesPage | undefined,
     expiredRows: [] as Array<[string, string]>, activeRows: [] as Array<[string, string]>,
@@ -298,6 +304,32 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../specs/behavior/
       expect(result.totalCounts).toMatchObject({ sources: 2, auditEntries: 0 });
       expect(JSON.stringify(result)).not.toContain(calibration);
       expect(JSON.stringify(result)).not.toContain(passage);
+    });
+    bind('a reader saves the first change number over {interface}', async (w, _, transport) => {
+      const first = await w.poll(transport, 0, 1);
+      expect(first).toMatchObject({ headSequence: 2, nextSequence: 1, hasMore: true });
+      w.pages.push(first);
+    });
+    bind('another source arrives before the next page', async w => {
+      const result = await w.store.addSource(w.owner, {
+        spaceId: w.spaceId, why: writeReason, content: 'New observation', title: 'Night sky',
+      });
+      w.records.push({ id: result.source.id, auditId: result.auditEntryId });
+    });
+    bind('both readers can resume over {interface} without losing a source or its queued job', async (w, _, transport) => {
+      const first = w.pages[0]!;
+      const rest = await w.poll(transport, first.nextSequence);
+      const independent = await w.poll(transport, 0);
+      expect(independent.items).toEqual([...first.items, ...rest.items]);
+      expect(independent.items).toMatchObject(w.records.flatMap(({ id }, i) => [
+        { sequence: i + 1, kind: 'source', id }, { sequence: i + 1, kind: 'work_item', status: 'queued' },
+      ]));
+      expect(rest).toMatchObject({ nextSequence: 3, headSequence: 3, hasMore: false });
+      w.pages.push(rest);
+    });
+    bind('reading again after the last number returns no changes over {interface}', async (w, _, transport) => {
+      expect(await w.poll(transport, w.pages.at(-1)!.nextSequence))
+        .toMatchObject({ items: [], nextSequence: 3, headSequence: 3, hasMore: false });
     });
     bind('the owner reuses a source continuation for entity changes over {interface}', async (w, _, transport) => {
       const first = page(await w.changes('owner', transport, { limit: 1, kinds: ['source'] }));

@@ -295,7 +295,7 @@ describe('immutable originals and transactional OCR', () => {
     expect(await store.getSourceFile(p, spaceId, 'run-17')).toBeNull();
     for (const list of [
       await store.listSources(reader, spaceId),
-      await store.listChanges(reader, spaceId, '2000-01-01'),
+      await store.listChanges(reader, spaceId, '2000-01-01', { kinds: ['source'] }),
     ]) {
       const spec = list.sources.find((s) => s.id === 'src-file-pdf')!;
       expect(spec.pages).toBeUndefined();

@@ -245,7 +245,8 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
     const leases = await Promise.all(workers.map(actor => w.library.take(actor)));
     const items = leases.map(({ workItem }) => workItem);
     expect(items.map(item => item.id).sort()).toEqual(w.queued.map(item => item.id).sort());
-    expect(new Set(items.map(item => item.baseSequence)).size).toBe(1);
+    const revisions = items.map(item => item.baseSequence).sort((a, b) => a - b);
+    expect(revisions).toEqual([0, 1, 2, 3].map(offset => revisions[0]! + offset));
     const results = await Promise.all(items.map((item, i) => {
       const entity = w.entities.find(candidate => candidate.derivedFrom[0] === item.inputRefs[0])!;
       return w.library.tool<CommitWorkResult>(workers[i]!, 'queue_commit', submission(item, {
@@ -253,7 +254,7 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
       }));
     }));
     expect(results.map(result => result.commitSequence).sort((a, b) => a - b))
-      .toEqual([1, 2, 3, 4].map(offset => items[0]!.baseSequence + offset));
+      .toEqual([1, 2, 3, 4].map(offset => revisions[3]! + offset));
   });
   bind('all four updates are recorded and all four tasks are complete', async w => {
     const { items } = await w.library.queue();
@@ -282,7 +283,7 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
     w.first = (await w.library.take()).workItem;
     w.current = (await w.library.take('worker-two')).workItem;
     expect(w.current.id).not.toBe(w.first.id);
-    expect(w.current.baseSequence).toBe(w.first.baseSequence);
+    expect(w.current.baseSequence).toBe(w.first.baseSequence + 1);
   });
   bind('the first worker submits an update', async w => {
     const result = await w.library.tool<CommitWorkResult>('worker-one', 'queue_commit', entityUpdate(w, w.first, firstUpdate));

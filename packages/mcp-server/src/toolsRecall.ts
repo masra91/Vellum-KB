@@ -120,11 +120,13 @@ export const recallTools = [
 
   defineTool('kb_list_changes', ['read'], READ, {
     title: 'List Recent Space Changes',
-    description: 'Page through visible knowledge changes then audits since an ISO-8601 timestamp. Default 50 items. Continue using nextCursor.',
+    description: 'Poll visible changes oldest first. Pass nextSequence as afterSequence to resume. Numbered pages keep a whole transaction together, even above the limit. Timestamp-only pages also support legacy audit history via nextCursor.',
     fields: {
-      since: sinceTimestamp(),
+      afterSequence: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional()
+        .describe('Return changes strictly after this nonnegative space sequence. Start at zero, then use nextSequence.'),
+      since: sinceTimestamp().optional().describe('Include only changes after this ISO-8601 timestamp.'),
       kinds: z.array(ChangeKindSchema).optional().describe('Filter the change log to these record types.'),
-      limit: pageLimit(),
+      limit: pageLimit().describe('Request 1 to 200 results, default 50. Numbered pages finish the last transaction.'),
       cursor: cursor(),
     },
     run: ({ spaceId, since, ...options }, { store, principal }) => listChanges(store, principal, spaceId, since, options),

@@ -47,7 +47,8 @@ it('validates search enums, booleans, cursor length and date ranges at the appro
   for (const path of [
     '/search?q=water&since=2024-01-01&until=2023-12-31', '/search?q=water&limit=201',
     '/search?q=water&kinds=work', '/evidence?q=water&limit=101', '/changes?since=2024-02-29&limit=1.5',
-    '/changes?since=2024-02-29&kinds=work', '/changes?limit=1',
+    '/changes?since=2024-02-29&kinds=work', '/changes?afterSequence=-1', '/changes?afterSequence=1.5',
+    '/changes?afterSequence=', '/changes?afterSequence=9007199254740992',
   ]) expect((await lab.request('alpha', base + path)).status, path).toBe(400);
 });
 
@@ -110,4 +111,24 @@ it('sanitizes legacy worker diagnostics in both change feeds without changing st
     auditEntries: [{ id: entry.id, action: 'queue.fail', serverSeen: { error: 'Operation failed' } }],
   });
   expect(legacy.serverSeen.error).toBeNull();
+});
+
+it('polls by number across REST and MCP without a timestamp or a reason', async () => {
+  for (const afterSequence of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1])
+    await lab.invoke('alpha', 'kb_list_changes', { afterSequence }, 'invalid');
+  await lab.invoke('alpha', 'kb_list_changes', { afterSequence: 0, why }, 'invalid');
+  const add = (title: string) => lab.invoke<AddSourceResult>('alpha', 'kb_add_source',
+    { title, content: title, why, autoEnqueueExtract: false });
+  const first = await add('One');
+  await add('Two');
+  const page = await get<ChangesPage>('/changes?limit=1');
+  expect(page).toMatchObject({ items: [{ sequence: 1, kind: 'source', id: first.source.id }],
+    nextSequence: 1, headSequence: 2, hasMore: true });
+  await add('Three');
+  expect(await lab.invoke('alpha', 'kb_list_changes', { cursor: page.nextCursor }))
+    .toMatchObject({ items: [{ sequence: 2 }], nextSequence: 2, headSequence: 3 });
+  const kinds = ['source', 'link', 'directive', 'review', 'work_item'];
+  const next = await lab.invoke('alpha', 'kb_list_changes', { afterSequence: 1, since, kinds });
+  expect(next).toMatchObject({ items: [{ sequence: 2 }, { sequence: 3 }], nextSequence: 3, hasMore: false });
+  expect(await get('/changes?since=' + since + '&afterSequence=1&kinds=' + kinds.join(','))).toEqual(next);
 });

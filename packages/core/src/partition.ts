@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { citedTextVersions, currentTextVersion, queueStats, withUploadedText } from './storeRecords.js';
 import type {
   AddFileSourceInput,
+  ChangeItem,
   SourceRecord,
   AuditAction,
   AuditEntry,
@@ -16,6 +17,7 @@ import type {
 } from './contracts.js';
 import type { EntityMergeHistory, EntityMergeSnapshot } from './entityMerge.js';
 import { uploadedSource, type prepareFileUpload } from './fileSources.js';
+import { type ChangedRecord, recordChange } from './pagination.js';
 import { sourceTiming } from './recall.js';
 import { SqliteFtsIndex } from './ftsIndex.js';
 import { sanitizeAuditEntry } from './workErrors.js';
@@ -65,7 +67,6 @@ export class Partition {
   readonly originals = new Rows<Uint8Array>(this.journal);
   readonly skipExtraction = new Rows<true>(this.journal);
   readonly entities = new Rows<EntityRecord>(this.journal);
-  private readonly entitySequences = new Rows<number>(this.journal);
   readonly claims = new Rows<ClaimRecord>(this.journal);
   readonly links = new Rows<LinkRecord>(this.journal);
   readonly entityMerges = new Rows<EntityMergeHistory & { snapshot: EntityMergeSnapshot }>(this.journal);
@@ -74,6 +75,9 @@ export class Partition {
   readonly work = new Rows<WorkItem>(this.journal);
   readonly receipts = new Rows<{ hash: string; response: unknown; subjectIds: AuditEntry['subjectIds'] }>(this.journal);
   audit: AuditEntry[] = [];
+  private readonly changes: ChangeItem[] = [];
+  private batch?: Map<string, ChangeItem>;
+  private sequence?: number;
 
   constructor(public space: SpaceRecord) {}
 
@@ -86,8 +90,11 @@ export class Partition {
     const space = this.space, length = this.audit.length;
     const undo: (() => void)[] = [];
     this.journal.undo = undo;
+    this.batch = new Map();
     try {
-      return this.index.transaction(apply);
+      const result = this.index.transaction(apply);
+      for (const item of this.batch.values()) this.changes.push(item);
+      return result;
     } catch (error) {
       for (let i = undo.length - 1; i >= 0; i--) undo[i]!();
       this.space = space;
@@ -95,14 +102,19 @@ export class Partition {
       throw error;
     } finally {
       this.journal.undo = undefined;
+      this.batch = undefined;
+      this.sequence = undefined;
     }
   }
 
+  // Allocate one revision lazily, so replays and empty claims are reads.
   advance() {
+    if (this.sequence !== undefined) return this.sequence;
     const headSequence = this.space.headSequence + 1;
     this.space = { ...this.space, headSequence, indexSequence: headSequence, updatedAt: now() };
     this.index.setMeta('indexSequence', this.space.indexSequence);
-    return this.space.headSequence;
+    if (this.batch) this.sequence = headSequence;
+    return headSequence;
   }
 
   append(input: AuditInput, id = newUlid()) {
@@ -125,19 +137,50 @@ export class Partition {
       .some(rows => rows.has(id));
   }
 
+  private changed(kind: ChangeItem['kind'], row: ChangedRecord) {
+    if (this.batch) recordChange(this.batch, this.advance(), this.space.updatedAt, kind, row);
+  }
+
+  /** Imported fixtures have only their current rows, with no earlier history. */
+  seedChanges() {
+    const batch = new Map<string, ChangeItem>();
+    for (const [kind, rows] of [
+      ['source', Array.from(this.sources.values(), r => r.source)], ['entity', this.entities.values()],
+      ['claim', this.claims.values()], ['link', this.links.values()], ['review', this.reviews.values()],
+      ['directive', this.directives.values()], ['work_item', this.work.values()],
+    ] as const) {
+      for (const row of rows) recordChange(batch, row.updatedSequence ?? this.space.headSequence,
+        'updatedAt' in row ? row.updatedAt : row.createdAt, kind, row);
+    }
+    for (const item of batch.values()) this.changes.push(item);
+    this.changes.sort((a, b) => a.sequence - b.sequence);
+  }
+
+  *changesAfter(sequence: number) {
+    // Most polls are at or near the tail of the append-only journal.
+    for (let i = this.changes.length - 1; i >= 0 && this.changes[i]!.sequence > sequence; i--)
+      yield this.changes[i]!;
+  }
+
+  saveDirective(directive: DirectiveRecord) {
+    this.changed('directive', directive);
+    this.directives.set(directive.id, directive);
+  }
   saveEntity(entity: EntityRecord) {
+    this.changed('entity', entity);
     this.index.upsertEntity(entity);
     this.entities.set(entity.id, entity);
-    this.entitySequences.set(entity.id, this.space.headSequence);
   }
   entitySequence(id: string) {
-    return this.entitySequences.get(id)!;
+    return this.entities.get(id)!.updatedSequence!;
   }
   saveClaim(claim: ClaimRecord) {
+    this.changed('claim', claim);
     this.index.upsertClaim(claim, this.entities.get(claim.subjectEntityId)?.name);
     this.claims.set(claim.id, claim);
   }
   saveSource(row: SourceContent) {
+    this.changed('source', row.source);
     if (row.source.status === 'accepted' && (!row.source.extractionStatus || row.source.extractionStatus === 'ready'))
       this.index.upsertSource(row.source, row.rawContent);
     this.sources.set(row.source.id, row);
@@ -190,13 +233,16 @@ export class Partition {
   }
 
   saveLink(link: LinkRecord) {
+    this.changed('link', link);
     this.index.upsertLink(link);
     this.links.set(link.id, link);
   }
   saveReview(review: ReviewRecord) {
+    this.changed('review', review);
     this.reviews.set(review.id, review);
   }
   saveWork(work: WorkItem) {
+    this.changed('work_item', work);
     this.work.set(work.id, work);
   }
 }

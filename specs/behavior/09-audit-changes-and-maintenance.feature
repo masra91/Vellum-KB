@@ -36,6 +36,20 @@ Feature: Audit, changes and maintenance
       | Azure   | REST      |
       | Azure   | MCP       |
 
+  Scenario Outline: Two readers catch up independently in <storage> over <interface>
+    Given a private library in <storage> contains two sources
+    When a reader saves the first change number over <interface>
+    And another source arrives before the next page
+    Then both readers can resume over <interface> without losing a source or its queued job
+    And reading again after the last number returns no changes over <interface>
+
+    Examples:
+      | storage | interface |
+      | memory  | REST      |
+      | memory  | MCP       |
+      | Azure   | REST      |
+      | Azure   | MCP       |
+
   Scenario Outline: The change feed in <storage> rejects incompatible continuations over <interface>
     Given a private library in <storage> contains two sources
     And the library has indexed an entity and a claim

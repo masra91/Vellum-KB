@@ -134,12 +134,12 @@ it('paginates visible rows across tied dates, freezes audits, omits page text an
   await expect(store.search(owner, spaceId, 'other', { cursor: first.nextCursor })).rejects.toThrow(/cursor/);
   const page = await store.listChanges(owner, spaceId, since, why);
   expect(page.sources).toHaveLength(50);
-  expect(page.sources.find(s => s.id === file.source.id)).not.toHaveProperty('pages');
   expect(JSON.stringify(page).length).toBeLessThan(50000);
   const rest = await store.listChanges(owner, spaceId, since, { cursor: page.nextCursor, limit: 200 });
   expect(rest.totalCounts).toEqual(page.totalCounts);
   expect(rest.auditEntries).toHaveLength(page.totalCounts.auditEntries);
   expect(rest.sources).toHaveLength(3);
+  expect(rest.sources.find(s => s.id === file.source.id)).not.toHaveProperty('pages');
   expect(rest.hasMore).toBe(false);
   await expect(store.listChanges(owner, spaceId, since, { kinds: ['audit'], cursor: page.nextCursor })).rejects.toThrow(/cursor/);
   expect(await store.listChanges(owner, spaceId, since, { kinds: ['source'], limit: 1 }))

@@ -1,10 +1,10 @@
 import {
-  activeEntities, activeEntity, visibleLink, ConnectionError, connectionReason, isGlobalAudit, normalizeSpacePermissions, principalForSpace, requireConnectionManager,
+  CHANGE_KINDS, activeEntities, activeEntity, visibleLink, ConnectionError, connectionReason, isGlobalAudit, normalizeSpacePermissions, principalForSpace, requireConnectionManager,
   newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError,
-  browsePage, changesPage, checkedWebMetadata, cursorScope, entityCandidates, evidenceContext, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming, sourceWebFields,
+  browsePage, changeOptions, changeQuery, changesPage, checkedWebMetadata, entityCandidates, evidenceContext, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming, sourceWebFields,
   citationResult, entityConnections, entityKnowledge, graphView, hasScope as can, isSuperseded, matchesClaim,
   proposedDirective, uploadedSource, withoutLegacyLabels,
-  withoutTextHistory, withUploadedText,
+  withUploadedText,
   questionList,
 } from '@vellum/core';
 import type {
@@ -177,6 +177,7 @@ export class AzureSpaceStore implements SpaceStore {
         indexHash: exists ? t.head.indexHash : undefined,
         pendingEntityMerge,
       };
+      if (exists) t.bump();
       setPendingReadings(t, unsettled);
       t.seen.operation = 'space.upsert';
       await t.finish('kb.changes.read', 'Configure space membership and defaults', { writeHead: true });
@@ -277,6 +278,7 @@ export class AzureSpaceStore implements SpaceStore {
     scope: ConnectionScope,
     kinds: readonly Kinds[number][],
     fn: (t: Tx, p: Principal) => Promise<T>,
+    consistency: 'snapshot' | 'journal' = 'snapshot',
   ): Promise<T> {
     // Callbacks must use this principal: it holds only the authority granted in this space.
     const p = principalForSpace(caller, spaceId);
@@ -294,8 +296,15 @@ export class AzureSpaceStore implements SpaceStore {
         if (
           !t.tx.actions.length &&
           (await findRow(t.db.table, t.pk, 'head!'))?.etag !== t.row('head', '')!.etag
-        )
-          throw Object.assign(new Error('Space changed'), { statusCode: 412 });
+        ) {
+          if (consistency === 'snapshot') throw Object.assign(new Error('Space changed'), { statusCode: 412 });
+          // Journal entries through the original head cannot change. Recheck
+          // membership without starving a reader under continuous writes.
+          const current = new Tx(this.db, p.tenantId, spaceId, p);
+          check(await current.open(), 'Access denied');
+          current.authorize(p, scope);
+          check(members(p, current.head)?.role === members(p, t.head)?.role, 'Access denied');
+        }
         t.seen.operation = action;
         const actual =
           action === 'kb.source.download_file' && t.outcome !== 'ok'
@@ -577,16 +586,28 @@ export class AzureSpaceStore implements SpaceStore {
         return page;
       });
   }
-  listChanges(p: Principal, s: string, since: string, options: string | ChangesOptions = {}) {
-    const opts = typeof options === 'string' ? { why: options } : options;
+  listChanges(p: Principal, s: string, since?: string | ChangesOptions, options?: string | ChangesOptions) {
+    const opts = changeOptions(since, options);
     return this.run(p, s, 'kb.changes.read', opts.why ?? 'List changes', 'read', [], async (t, p) => {
-      const kinds = new Set(opts.kinds ?? [...knowledge, 'audit'] as const);
+      const query = changeQuery(p, s, opts, t.head.headSequence);
+      const { kinds, low } = query;
       if (!canAudit(t, p)) kinds.delete('audit');
-      await loadKnowledge(t, undefined, ...kinds);
-      return changesPage(cursorScope(p, s, t.head.headSequence), since, opts, {
-        sources: t.all('source').map(withoutTextHistory), entities: t.all('entity'), claims: t.all('claim'), auditEntries: t.all('audit'),
+      if (kinds.has('audit')) await t.load('audit');
+      const requested = CHANGE_KINDS.filter(kind => kinds.has(kind)).map(kind => kind === 'work_item' ? 'work' as const : kind);
+      // Read current summaries and any pre-journal rows first. On replacement
+      // a legacy row's original notification is preserved in the journal.
+      if (low < t.head.headSequence) {
+        // Each kind costs two comparisons, in addition to the partition and
+        // sequence. Keep each Table filter under the 15-comparison ceiling.
+        await loadKnowledge(t, low, ...requested.slice(0, 6));
+        if (requested.length > 6) await t.loadSince(low, ...requested.slice(6));
+      }
+      const changes = await t.readChanges(low, requested);
+      return changesPage(query, changes, {
+        source: id => t.get('source', id), entity: id => t.get('entity', id), claim: id => t.get('claim', id),
+        auditEntries: t.all('audit'),
       }, can(p, 'read_sources'));
-    });
+    }, 'journal');
   }
   checkCitations(p: Principal, s: string, refs: CitationRef[], reason = 'Check citations') {
     return this.run(p, s, 'kb.citations.check', reason, 'read', [], async (t) => {

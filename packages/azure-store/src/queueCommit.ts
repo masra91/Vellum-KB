@@ -205,6 +205,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
       .map(record => ({ kind: 'link' as const, record })),
   ];
   if (superseded.length) {
+    for (const { kind, record } of superseded) tx.change(kind, record);
     // The job, receipt, audit and head rows are still to come.
     const { actions } = tx.tx;
     const bytes = [...actions, ...superseded].reduce((sum, row) => sum + rowBytes(row), 0);

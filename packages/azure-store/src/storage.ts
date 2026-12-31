@@ -1,17 +1,19 @@
-import type { EntityMergeHistory } from '@vellum/core';
+import type { ChangedRecord, EntityMergeHistory } from '@vellum/core';
 import type { PendingEntityMerge } from './entityMergeSettlement.js';
 import type { PendingReading } from './queueShared.js';
 import { createHash, randomUUID } from 'node:crypto';
+import { gzipSync, gunzipSync } from 'node:zlib';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { TableTransaction, type TableClient } from '@azure/data-tables';
 import {
   citedTextVersions, currentAuditOutcome, currentTextVersion, newUlid, pageAnchors, payloadSha256 as hashInput,
-  sanitizeWorkItem, sourceSummary, textHistory, textVersionFile, verifyQuoteInSource, withoutLegacyLabels,
+  recordChange, sanitizeWorkItem, sourceSummary, textHistory, textVersionFile, verifyQuoteInSource, withoutLegacyLabels,
   withoutTextHistory,
 } from '@vellum/core';
 import type { ContainerClient } from '@azure/storage-blob';
 import type {
   AuditEntry,
+  ChangeItem,
   ClaimRecord,
   ConnectionScope,
   DirectiveRecord,
@@ -139,6 +141,16 @@ type Records = {
   };
 };
 type Kind = keyof Records;
+type RecordKind = Exclude<Kind, 'head' | 'entityMerge' | 'receipt' | 'audit'>;
+
+// Earlier installations only stored the latest row sequence. Keep that
+// starting point when the first journaled edit replaces a legacy row.
+function legacyChange(batch: Map<string, ChangeItem>, kind: RecordKind, row: Stored) {
+  const value = decode<RecordKind>(row);
+  if (value.updatedSequence !== undefined) return;
+  const date = 'updatedAt' in value ? value.updatedAt : value.createdAt;
+  recordChange(batch, row.sequence, date, kind === 'work' ? 'work_item' : kind, value);
+}
 export type Stored = {
   data: string;
   sequence: number;
@@ -181,6 +193,9 @@ export function publicSpace(h: Records['head']): SpaceRecord {
 // snapshot and append an audit without invalidating other readers' snapshots.
 export class Tx {
   readonly tx = new TableTransaction();
+  private readonly changes = new Map<string, ChangeItem>();
+  private readonly baseline = new Map<string, ChangeItem>();
+  private sequence?: number;
   readonly rows = new Map<string, Stored>();
   // Row replacement invalidates the cache by identity. Work and review rows
   // are edited in-place by transaction handlers and must be decoded afresh.
@@ -295,6 +310,50 @@ export class Tx {
   require(k: Kind, i: string) {
     check(this.visible(k, i), 'Missing ' + k);
   }
+  // Keep a compact, immutable journal on the existing append-only audit row.
+  // This consumes no extra EGT slot (a commit can already use all 100).
+  // It is separate from audit.data and never carries audit or payload fields.
+  private changeColumns() {
+    if (!this.changes.size) return;
+    const columns: Record<string, string | number> = { changeSequence: this.head.headSequence };
+    const batch = [...this.baseline.values(), ...this.changes.values()];
+    const data = gzipSync(JSON.stringify(batch)).toString('base64');
+    // Large projections can move more facts than fit in a single Table string.
+    for (let i = 0; i < data.length; i += 32000) columns['changes' + i / 32000] = data.slice(i, i + 32000);
+    return columns;
+  }
+
+  async readChanges(after: number, kinds: RecordKind[]) {
+    if (after >= this.head.headSequence || !kinds.length) return [];
+    const baseline = new Map<string, ChangeItem>();
+    for (const kind of kinds) {
+      for (const row of this.rows.values())
+        if (row.rowKey.startsWith(kind + '!')) legacyChange(baseline, kind, row);
+    }
+    const changes: ChangeItem[] = [];
+    const filter = "PartitionKey eq '" + this.pk + "' and RowKey ge 'audit!' and RowKey lt 'audit~'" +
+      ' and changeSequence gt ' + after;
+    for await (const row of this.db.table.listEntities<Record<string, string>>({ queryOptions: { filter } })) {
+      let data = row.changes0!;
+      for (let i = 1; row['changes' + i]; i++) data += row['changes' + i];
+      const batch: ChangeItem[] = JSON.parse(gunzipSync(Buffer.from(data, 'base64')).toString());
+      for (const item of batch) {
+        // A concurrent first edit may have preserved a row we already read.
+        const key = item.kind + ':' + item.id;
+        if (baseline.get(key)?.sequence === item.sequence) baseline.delete(key);
+        changes.push(item);
+      }
+    }
+    return changes.concat([...baseline.values()]);
+  }
+
+  // Deferred projections change logically at commit, not during settlement.
+  change(kind: RecordKind, value: ChangedRecord) {
+    const old = this.row(kind, value.id);
+    if (old) legacyChange(this.baseline, kind, old);
+    recordChange(this.changes, this.bump(), this.now, kind === 'work' ? 'work_item' : kind, value);
+  }
+
   put<K extends Kind>(
     k: K,
     i: string,
@@ -303,6 +362,8 @@ export class Tx {
   ) {
     const rowKey = key(k, i),
       old = this.rows.get(rowKey);
+    if (k !== 'head' && k !== 'audit' && k !== 'receipt' && k !== 'entityMerge')
+      this.change(k, value as Records[RecordKind]);
     const data = JSON.stringify(value);
     check(data.length <= 32000, 'Table property exceeds 64 KiB. Reduce the item size.');
     const row = {
@@ -310,6 +371,7 @@ export class Tx {
       rowKey,
       data,
       sequence: this.head.headSequence,
+      ...(k === 'audit' && i === this.auditId && this.changeColumns()),
       // The hash and stage describe the current text. Other source updates keep them.
       ...(text ?? (k === 'source' && old?.textHash ? { textHash: old.textHash, textStage: old.textStage } : undefined)),
     };
@@ -429,8 +491,11 @@ export class Tx {
     return data;
   }
   bump() {
-    this.head.updatedAt = this.now;
-    return ++this.head.headSequence;
+    if (this.sequence === undefined) {
+      this.head.updatedAt = this.now;
+      this.sequence = ++this.head.headSequence;
+    }
+    return this.sequence;
   }
   async replay<T>(
     action: AuditEntry['action'],
