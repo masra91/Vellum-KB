@@ -4,7 +4,7 @@ import type { SourceRecord, WorkItem } from '@vellum/core';
 import { errorMessage, isAbortError } from '../lib/errors';
 import { vellumClient } from '../api/client';
 import { formatBytes, formatCapturedAt, formatShortDate } from '../lib/format';
-import { isFileSource, isRasterImage } from '../lib/sourceFiles';
+import { EXTRACTION_METHOD_LABELS, isFileSource, isRasterImage } from '../lib/sourceFiles';
 import { useEscape, useFocusTrap } from '../lib/useFocusTrap';
 import { IconClose, IconDownload, IconShield } from './Icons';
 import { SourcePills } from './Pills';
@@ -211,7 +211,7 @@ export const SourceReaderDrawer = React.memo(function SourceReaderDrawer({
                 <div><dt>Added</dt><dd>{formatShortDate(data.source.createdAt)}</dd></div>
                 <div><dt>Connection</dt><dd>{data.source.connectionId}</dd></div>
                 {isFileSource(data.source) ? (
-                  <div><dt>Extraction method</dt><dd>{data.source.extractionMethod || 'Unknown'}</dd></div>
+                  <div><dt>Extraction method</dt><dd>{data.source.extractionMethod ? EXTRACTION_METHOD_LABELS[data.source.extractionMethod] : 'Unknown'}</dd></div>
                 ) : (
                   <div>
                     <dt>Size &amp; Hash</dt>

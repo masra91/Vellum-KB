@@ -248,7 +248,7 @@ export const QueueView = React.memo(function QueueView({
                         </span>
                         <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
                           <span className={`pill pill--mono ${err.retryable ? 'pill--gold' : 'pill--oxide'}`}>
-                            {err.retryable ? 'Automatic retry' : 'No automatic retry'}
+                            {err.retryable ? 'Retryable' : 'Not retryable'}
                           </span>
                           <span className="font-mono mono-caption">
                             {formatRelativeTime(err.at)}

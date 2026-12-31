@@ -225,10 +225,9 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
 
         <div className="chip-group" style={{ gap: 10 }}>
           {(['since', 'until'] as const).map((key) => (
-            <label key={key} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.78rem', color: 'var(--stone)' }}>
+            <label key={key} className="audit-date">
               <span>{key === 'since' ? 'Since' : 'Until'}</span>
               <input type="datetime-local" className="input"
-                style={{ width: 'auto', padding: '5px 8px', fontSize: '0.78rem' }}
                 value={fields[key]} onChange={(e) => change(key, e.target.value)}
                 aria-label={`Filter audit entries ${key} timestamp`} />
             </label>

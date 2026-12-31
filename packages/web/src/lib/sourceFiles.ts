@@ -1,4 +1,4 @@
-import type { ExtractionStatus, SourceRecord } from '@vellum/core';
+import type { ExtractionMethod, ExtractionStatus, SourceRecord } from '@vellum/core';
 
 export interface UploadFileInput {
   spaceId: string;
@@ -15,6 +15,14 @@ export const EXTRACTION_LABELS: Record<ExtractionStatus, string> = {
   needs_ocr: 'Image text pending',
   pending_extraction: 'Text pending',
   failed: 'Extraction failed',
+};
+
+export const EXTRACTION_METHOD_LABELS: Record<ExtractionMethod, string> = {
+  inline_text: 'Plain text',
+  backend_parser: 'Server text parser',
+  pdf_text_layer: 'PDF text layer',
+  agent_ocr: 'Agent transcription (OCR)',
+  none: 'None',
 };
 
 const formats = new Map([

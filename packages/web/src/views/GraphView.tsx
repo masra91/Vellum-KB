@@ -720,22 +720,25 @@ export const GraphView = React.memo(function GraphView({
           </svg>
         </div>
 
-        {/* Bottom-left Legend Pill */}
-        <div className="graph-legend" aria-label="Graph legend">
-          {legend}
-          <span className="graph-legend__item" style={{ color: 'var(--oxide-ink)' }}>
-            ◌ Disputed
-          </span>
-        </div>
+        {/* In-flow footer: legend and controls wrap instead of overlapping. */}
+        <div className="graph-footer">
+          {/* Legend Pill */}
+          <div className="graph-legend" aria-label="Graph legend">
+            {legend}
+            <span className="graph-legend__item" style={{ color: 'var(--oxide-ink)' }}>
+              ◌ Disputed
+            </span>
+          </div>
 
-        {/* Bottom-right Zoom & Fit Controls */}
-        <div className="graph-controls" role="group" aria-label="Graph viewport controls">
-          <button type="button" className="graph-controls__btn" onClick={() => zoomBy(1.18)}
-            aria-label="Zoom in" title="Zoom in">+</button>
-          <button type="button" className="graph-controls__btn" onClick={() => zoomBy(0.84)}
-            aria-label="Zoom out" title="Zoom out">−</button>
-          <button type="button" className="graph-controls__btn" onClick={fitGraph} title="Fit visible nodes">Fit</button>
-          <button type="button" className="graph-controls__btn" onClick={resetGraph} title="Reset layout and filters">Reset</button>
+          {/* Zoom & Fit Controls */}
+          <div className="graph-controls" role="group" aria-label="Graph viewport controls">
+            <button type="button" className="graph-controls__btn" onClick={() => zoomBy(1.18)}
+              aria-label="Zoom in" title="Zoom in">+</button>
+            <button type="button" className="graph-controls__btn" onClick={() => zoomBy(0.84)}
+              aria-label="Zoom out" title="Zoom out">−</button>
+            <button type="button" className="graph-controls__btn" onClick={fitGraph} title="Fit visible nodes">Fit</button>
+            <button type="button" className="graph-controls__btn" onClick={resetGraph} title="Reset layout and filters">Reset</button>
+          </div>
         </div>
       </div>
 
