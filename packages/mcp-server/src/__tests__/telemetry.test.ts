@@ -1,28 +1,17 @@
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { createServer, Socket, type AddressInfo } from 'node:net';
+import { Socket } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
-import { InMemorySpaceStore, type PrincipalContext } from '@vellum/core';
-import {
-  AggregationTemporality, InMemoryMetricExporter, type PushMetricExporter,
-} from '@opentelemetry/sdk-metrics';
-import { InMemorySpanExporter, type SpanExporter } from '@opentelemetry/sdk-trace';
+import type { PushMetricExporter } from '@opentelemetry/sdk-metrics';
+import type { SpanExporter } from '@opentelemetry/sdk-trace';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
-  ALL_CONNECTION_SCOPES,
-  VELLUM_MCP_TOOL_NAMES,
-  createStaticBearerAuthResolver,
-  createVellumTelemetry,
-  normalizeHttpRoute,
-  startVellumServer,
-  type VellumMcpToolName,
-  type VellumServerOptions,
-  type VellumTelemetry,
+  VELLUM_MCP_TOOL_NAMES, createVellumTelemetry, normalizeHttpRoute, type VellumTelemetry,
 } from '../index.js';
+import {
+  FAKE_KEY, FAKE_CONNECTION, memoryTelemetry, recordingTelemetry, SPACE, startServer, exercise,
+  SENTINELS, METRIC_KEYS, SPAN_KEYS,
+} from './telemetryFixture.js';
 
 // The real Azure exporters would open network connections as soon as they are constructed.
 const azure = vi.hoisted(() => ({ constructed: [] as Array<{ signal: string; options: unknown }> }));
@@ -36,191 +25,11 @@ vi.mock('@azure/monitor-opentelemetry-exporter', () => {
   return { AzureMonitorTraceExporter: exporter('spans'), AzureMonitorMetricExporter: exporter('metrics') };
 });
 
-// A placeholder shaped like a connection string. It is all zeros and identifies nothing.
-const FAKE_KEY = [8, 4, 4, 4, 12].map(length => '0'.repeat(length)).join('-');
-const FAKE_CONNECTION = `InstrumentationKey=${FAKE_KEY};IngestionEndpoint=https://telemetry.invalid/`;
-
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   azure.constructed.length = 0;
 });
-
-/** The real OpenTelemetry pipeline, ending in memory. */
-function memoryTelemetry() {
-  const spans = new InMemorySpanExporter();
-  const metrics = new InMemoryMetricExporter(AggregationTemporality.DELTA);
-  const telemetry = createVellumTelemetry({
-    connectionString: FAKE_CONNECTION, serviceVersion: '1.2.3', exporters: () => ({ spans, metrics }),
-    metricIntervalMs: 3_600_000,
-  });
-  onTestFinished(() => telemetry.shutdown());
-  const points = () => metrics.getMetrics()
-    .flatMap(resource => resource.scopeMetrics)
-    .flatMap(scope => scope.metrics)
-    .flatMap(metric => metric.dataPoints.map(point => ({
-      name: metric.descriptor.name, attributes: point.attributes, value: point.value as any,
-    })));
-  return { telemetry, spans, metrics, points };
-}
-
-/** Records every argument the server passes, then forwards to the OpenTelemetry pipeline. */
-function recordingTelemetry() {
-  const memory = memoryTelemetry();
-  const calls: Array<[string, ...unknown[]]> = [];
-  const tee = <Key extends Exclude<keyof VellumTelemetry, 'enabled'>>(key: Key) =>
-    ((...args: unknown[]) => {
-      calls.push([key, ...args]);
-      return (memory.telemetry[key] as (...a: unknown[]) => unknown)(...args);
-    }) as VellumTelemetry[Key];
-  const telemetry: VellumTelemetry = {
-    enabled: true,
-    recordHttpRequest: tee('recordHttpRequest'),
-    recordToolCall: tee('recordToolCall'),
-    recordQueueOperation: tee('recordQueueOperation'),
-    recordQueueDepth: tee('recordQueueDepth'),
-    recordCommitItems: tee('recordCommitItems'),
-    flush: tee('flush'),
-    shutdown: tee('shutdown'),
-  };
-  const records = <T = any>(key: string) => calls.filter(call => call[0] === key).map(call => call[1] as T);
-  return { ...memory, sink: telemetry, calls, records };
-}
-
-const SPACE = 'secret-space-4711';
-const TOKEN = 'SUPER_SECRET_TOKEN';
-const READER_TOKEN = 'SECOND_SECRET_TOKEN';
-const BODY = 'SECRET_KB_BODY_999';
-const WHY = 'PRIVATE_WHY_TEXT';
-const EMAIL = 'alice@example.com';
-
-const owner: PrincipalContext = {
-  tenantId: 'SECRET_TENANT', principalId: EMAIL, displayName: EMAIL, authMethod: 'api_token',
-  connectionId: 'SECRET_CONNECTION', connectionName: EMAIL, allowedSpaces: [SPACE],
-  scopes: [...ALL_CONNECTION_SCOPES], trustedDirectAdd: true,
-};
-
-async function startServer(options: Omit<VellumServerOptions, 'store' | 'auth'>) {
-  const store = new InMemorySpaceStore();
-  const now = '2000-01-01T00:00:00Z';
-  await store.upsertSpace({
-    tenantId: owner.tenantId, spaceId: SPACE, name: 'SECRET_SPACE_NAME', ownerId: EMAIL, visibility: 'shared',
-    members: [{ principalId: EMAIL, role: 'owner', addedAt: now, addedBy: EMAIL }],
-    headSequence: 0, indexSequence: 0, createdAt: now, updatedAt: now,
-  });
-  const auth = createStaticBearerAuthResolver({ [TOKEN]: owner, [READER_TOKEN]: { ...owner, scopes: ['read'] } });
-  const server = await startVellumServer({ ...options, store, auth });
-  onTestFinished(async () => {
-    await server.close();
-    store.close();
-  });
-
-  const request = (target: string, init: RequestInit & { token?: string } = {}) => {
-    const { token = TOKEN, ...rest } = init;
-    return fetch(server.url + target, {
-      ...rest,
-      headers: {
-        Authorization: 'Bearer ' + token, 'Content-Type': 'application/json',
-        Accept: 'application/json, text/event-stream', 'User-Agent': 'SECRET_USER_AGENT', Cookie: 'c=SECRET_COOKIE',
-      },
-    });
-  };
-  async function tool(name: VellumMcpToolName, args: object = {}, token = TOKEN) {
-    const response = await request('/mcp', {
-      method: 'POST', token,
-      body: JSON.stringify({
-        jsonrpc: '2.0', id: 1, method: 'tools/call',
-        params: { name, arguments: name === 'kb_start' ? args : { spaceId: SPACE, ...args } },
-      }),
-    });
-    const { result } = await response.json() as { result: { isError?: boolean; content: { text: string }[] } };
-    const text = result.content[0]!.text;
-    return { isError: Boolean(result.isError), text, data: text.startsWith('{') ? JSON.parse(text) : undefined };
-  }
-  return { store, request, tool, url: server.url };
-}
-
-type Server = Awaited<ReturnType<typeof startServer>>;
-
-/** Drives every queue operation and each tool outcome, using sentinel content throughout. */
-async function exercise({ tool }: Server) {
-  const ok = async (name: VellumMcpToolName, args: object = {}) => {
-    const result = await tool(name, args);
-    expect(result.isError, name + ' ' + result.text).toBe(false);
-    return result.data;
-  };
-  const content = `${BODY} reported by ${EMAIL}.`;
-  const sourceIds: string[] = [];
-  const addSource = (suffix: string) => ok('kb_add_source', {
-    title: 'SECRET_TITLE ' + suffix, content: content + suffix, why: WHY, idempotencyKey: 'SECRET_KEY_' + suffix,
-  });
-  const claim = (type: string) => ok('queue_claim', { capabilities: [type], why: WHY });
-  const lease = (claimed: any) => ({ workItemId: claimed.workItem.id, leaseToken: claimed.workItem.leaseToken, why: WHY });
-  const commit = (claimed: any, entityId: string, key: string) => ({
-    ...lease(claimed), idempotencyKey: key,
-    result: {
-      entities: [{
-        id: entityId, kind: 'person', name: 'SECRET_ENTITY_NAME', derivedFrom: [claimed.sources[0].id],
-      }],
-      claims: [{
-        subjectEntityId: entityId, statement: BODY, status: 'fact',
-        quotes: [{ sourceId: claimed.sources[0].id, quote: BODY }],
-      }],
-    },
-  });
-
-  await ok('kb_start');
-  sourceIds.push((await addSource('one')).source.id);
-  await ok('kb_search', { query: 'SENSITIVE_PROMPT_SECRET ' + BODY });
-
-  const first = await claim('extract_source');
-  await ok('queue_heartbeat', lease(first));
-  await ok('queue_commit', commit(first, 'SECRET_ENTITY_ID', 'SECRET_COMMIT_1'));
-  expect(await claim('compose_summary')).toMatchObject({ claimed: false });
-
-  // The same name under a new ID is a likely match.
-  await addSource('two');
-  const second = await claim('extract_source');
-  const conflict = await tool('queue_commit', commit(second, 'SECRET_ENTITY_ID_2', 'SECRET_COMMIT_2'));
-  expect(conflict.data.code).toBe('ENTITY_MATCH_FOUND');
-
-  await ok('queue_enqueue', { type: 'custom', inputRefs: sourceIds, payload: { note: BODY }, why: WHY });
-  const third = await claim('custom');
-  await ok('queue_fail', { ...lease(third), error: BODY, retryable: false });
-  await ok('queue_requeue_dead_letter', { workItemId: third.workItem.id, why: WHY });
-  await ok('queue_status');
-
-  const denied = await tool('queue_enqueue', { type: 'custom', inputRefs: [BODY], why: WHY }, READER_TOKEN);
-  expect(denied.data.code).toBe('FORBIDDEN_SCOPE');
-  expect((await tool('kb_search', { spaceId: 'SECRET_OTHER_SPACE', query: BODY })).data.code).toBe('FORBIDDEN_SPACE');
-  expect((await tool('kb_get_entity', {})).isError).toBe(true);
-  expect((await tool('queue_heartbeat', { workItemId: 'SECRET_WORK_ID', leaseToken: TOKEN, why: WHY })).isError).toBe(true);
-}
-
-const SENTINELS = [
-  EMAIL, 'alice', BODY, TOKEN, READER_TOKEN, WHY, 'PRIVATE_REASON', 'SENSITIVE_PROMPT_SECRET', SPACE, 'SECRET',
-  'Bearer', '127.0.0.1', FAKE_KEY,
-];
-
-const ALLOWED_KEYS: Record<string, string[]> = {
-  http: ['http.request.method', 'http.response.status_class', 'http.response.status_code', 'http.route'],
-  tool: ['mcp.tool.error_code', 'mcp.tool.name', 'mcp.tool.outcome'],
-  queue: ['queue.operation', 'queue.outcome', 'queue.work_type'],
-};
-const METRIC_KEYS: Record<string, string[]> = {
-  'vellum.http.requests': ALLOWED_KEYS.http!,
-  'vellum.http.errors': ALLOWED_KEYS.http!,
-  'vellum.http.duration_ms': ALLOWED_KEYS.http!,
-  'vellum.mcp.tool.calls': ALLOWED_KEYS.tool!,
-  'vellum.mcp.tool.duration_ms': ALLOWED_KEYS.tool!,
-  'vellum.queue.operations': ALLOWED_KEYS.queue!,
-  'vellum.queue.depth': ['queue.state'],
-  'vellum.queue.commit.items': ['item.kind'],
-};
-const SPAN_KEYS: Record<string, string[]> = {
-  'vellum.http.request': ALLOWED_KEYS.http!,
-  'vellum.mcp.tool': ALLOWED_KEYS.tool!,
-};
 
 describe('telemetry without a usable connection string', () => {
   const key = FAKE_KEY;
@@ -538,75 +347,4 @@ describe('telemetry failures', () => {
     expect(Date.now() - started).toBeLessThan(2_000);
     expect((await server.request('/health')).status).toBe(200);
   });
-});
-
-// Runs before infra/server.mjs in the child: stubs the Azure backend, listens on an ephemeral
-// loopback port and reports it. Telemetry, the exporters and the server itself are all real.
-const SERVER_PRELOAD = `
-import { registerHooks } from 'node:module';
-import { Server } from 'node:http';
-const backend = 'export const createAzureBackend = async () => '
-  + '({ store: {}, authResolver: async () => null, origin: "http://127.0.0.1" });';
-registerHooks({
-  resolve: (specifier, context, next) => specifier === '@vellum/azure-store'
-    ? { url: 'data:text/javascript,' + encodeURIComponent(backend), shortCircuit: true }
-    : next(specifier, context),
-});
-const listen = Server.prototype.listen;
-Server.prototype.listen = function () {
-  return listen.call(this, 0, '127.0.0.1', () => console.log('port=' + this.address().port));
-};
-`;
-
-describe('server process shutdown', () => {
-  it('exits on SIGTERM when the ingestion endpoint accepts connections and never responds', async () => {
-    const sockets = new Set<Socket>();
-    const ingestion = createServer((socket) => {
-      sockets.add(socket);
-      socket.on('error', () => {});
-    });
-    ingestion.listen(0, '127.0.0.1');
-    await once(ingestion, 'listening');
-    // HTTPS because plain HTTP endpoints are rejected. The TLS handshake is never answered.
-    const endpoint = `https://127.0.0.1:${(ingestion.address() as AddressInfo).port}/`;
-    const child = spawn(process.execPath, [
-      '--import', 'data:text/javascript,' + encodeURIComponent(SERVER_PRELOAD),
-      fileURLToPath(new URL('../../../../infra/server.mjs', import.meta.url)),
-    ], {
-      env: {
-        PATH: process.env.PATH,
-        APPLICATIONINSIGHTS_CONNECTION_STRING: `InstrumentationKey=${FAKE_KEY};IngestionEndpoint=${endpoint}`,
-      },
-      stdio: ['ignore', 'pipe', 'inherit'],
-    });
-    onTestFinished(() => {
-      child.kill('SIGKILL');
-      for (const socket of sockets) socket.destroy();
-      ingestion.close();
-    });
-    const exited = once(child, 'exit');
-    const port = await new Promise<string>((resolve, reject) => {
-      let output = '';
-      child.stdout!.on('data', (chunk) => {
-        output += chunk;
-        const match = /port=(\d+)/.exec(output);
-        if (match) resolve(match[1]!);
-      });
-      child.once('exit', () => reject(new Error('server exited before listening')));
-    });
-    const response = await fetch(`http://127.0.0.1:${port}/health`, { headers: { connection: 'close' } });
-    expect(response.status).toBe(200);
-    await response.text();
-
-    child.kill('SIGTERM');
-    const deadline = new AbortController();
-    const result = await Promise.race([
-      exited,
-      delay(8_000, 'still running 8s after SIGTERM', { signal: deadline.signal }),
-    ]);
-    deadline.abort();
-    expect(result).toEqual([0, null]);
-    // Proves the exporter really did reach the unresponsive endpoint.
-    expect(sockets.size).toBeGreaterThan(0);
-  }, 30_000);
 });
