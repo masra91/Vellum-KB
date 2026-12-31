@@ -151,6 +151,8 @@ export interface McpConnectionRecord {
   clientLabel: string;
   /** Only granted spaces are listed. Every other space, including future ones, is `none`. */
   spacePermissions: Record<SpaceId, SpacePermission>;
+  /** Only explicitly trusted spaces are present. Absence means review is required. */
+  trustedDirectAdd?: Record<SpaceId, boolean>;
   /** Where each entry of `spacePermissions` came from. Records saved without it were granted by the owner. */
   permissionSources?: Record<SpaceId, PermissionGrantSource>;
   /**
@@ -191,6 +193,8 @@ export interface ReconnectConnectionInput {
 export interface UpdateConnectionGrantsInput {
   connectionId: string;
   name?: string;
+  /** Patch trust only for the supplied spaces. Removing write permission also removes trust. */
+  trustedDirectAdd?: Record<SpaceId, boolean>;
   /** Replaces the whole map. Omitted spaces become `none`. */
   spacePermissions: Record<SpaceId, SpacePermission>;
   why?: string;
@@ -1208,6 +1212,18 @@ export interface ClaimQuestionResult {
   auditEntryId: string;
 }
 
+export interface SourceApprovalBatchInput {
+  reviewIds: string[];
+  optionId: 'approve' | 'reject';
+  note?: string;
+  why: string;
+}
+
+export interface SourceApprovalBatchResult {
+  succeeded: { reviewId: string; auditEntryId: string; idempotentReplay?: true }[];
+  failed: { reviewId: string; error: string }[];
+}
+
 export interface ResolveReviewInput {
   spaceId: SpaceId;
   reviewId: string;
@@ -1292,6 +1308,7 @@ export interface SpaceStore {
   listReviews(principal: PrincipalContext, spaceId: SpaceId, status?: ReviewRecord['status']): Promise<ReviewRecord[]>;
   askQuestion(principal: PrincipalContext, input: AskQuestionInput): Promise<AskQuestionResult>;
   claimQuestion(principal: PrincipalContext, input: ClaimQuestionInput): Promise<ClaimQuestionResult>;
+  resolveSourceApprovalBatch(principal: PrincipalContext, spaceId: SpaceId, input: SourceApprovalBatchInput): Promise<SourceApprovalBatchResult>;
   resolveReview(principal: PrincipalContext, input: ResolveReviewInput): Promise<ResolveReviewResult>;
   undoEntityMerge(principal: PrincipalContext, spaceId: string, input: UndoEntityMergeInput): Promise<ResolveReviewResult>;
 

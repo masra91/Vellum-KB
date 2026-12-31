@@ -483,6 +483,19 @@ button.vellum-card, .palette-item { width: 100%; }
 
 /* ---- Review Queue ---- */
 .review-list { gap: 16px; }
+.source-approvals { min-width: 0; margin: 0 0 16px; padding: clamp(12px, 2vw, 22px); }
+.source-import { border-top: var(--hairline); padding-top: 14px; }
+.source-import h3 { font-size: 0.95rem; }
+.source-import__item { padding: 8px 12px; background: var(--parchment); border-radius: 10px; }
+.source-import__item summary { cursor: pointer; color: var(--slate-ink); font-size: 0.8rem; padding: 6px 0; }
+.source-check, .connection-trust { display: flex; gap: 8px; align-items: center; min-height: 36px; font-size: 0.87rem; cursor: pointer; }
+.source-check input, .connection-trust input { flex: none; width: 17px; height: 17px; accent-color: var(--slate); }
+.connection-trust { grid-column: 1 / -1; }
+.source-approvals, .review-card { overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  .source-import__item .review-card { padding: 10px; }
+  .source-approvals .review-options { grid-template-columns: minmax(0, 1fr); }
+}
 .review-card { padding: 20px 22px; gap: 14px; }
 .review-card__question { font-size: 1.24rem; }
 
@@ -686,4 +699,8 @@ button.vellum-card, .palette-item { width: 100%; }
 
 @media (max-width: 760px) {
   .connections-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 480px) {
+  .connection-grants__row { grid-template-columns: minmax(0, 1fr); }
 }

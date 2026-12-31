@@ -51,6 +51,41 @@ describe.each(['memory', 'Azure'])('%s numbered changes', storage => {
       items: [{ sequence: 1, kind: 'source', id: source.id }] });
   });
 
+  test('publishes each batch source decision as one revision and skips failures and replays', async () => {
+    const { store, spaceId, poll, head } = await fixture(storage);
+    for (const title of ['One', 'Two', 'Three']) {
+      await store.addSource({ ...owner, trustedDirectAdd: false }, { spaceId, title, content: title, why });
+    }
+    const reviews = await store.listReviews(owner, spaceId, 'open');
+    const approve = { reviewIds: [reviews[0]!.id, 'missing', reviews[1]!.id], optionId: 'approve' as const, why };
+    const before = await head();
+    const result = await store.resolveSourceApprovalBatch(owner, spaceId, approve);
+    expect(result.failed).toMatchObject([{ reviewId: 'missing' }]);
+    const retry = await store.resolveSourceApprovalBatch(owner, spaceId, approve);
+    expect(retry.succeeded).toMatchObject([{ idempotentReplay: true }, { idempotentReplay: true }]);
+    const last = reviews[2]!;
+    await store.resolveSourceApprovalBatch(owner, spaceId, { reviewIds: [last.id], optionId: 'reject', why });
+
+    // A limit of one must still include the whole decision, including extraction work.
+    let after = before;
+    for (const review of reviews.slice(0, 2)) {
+      const page = await poll(after);
+      const sequence = after + 1;
+      expect(page).toMatchObject({ nextSequence: sequence, hasMore: true, items: [
+        { sequence, kind: 'review', id: review.id, status: 'resolved' },
+        { sequence, kind: 'source', id: review.sourceIds[0], status: 'accepted' },
+        { sequence, kind: 'work_item', status: 'queued' },
+      ] });
+      after = page.nextSequence;
+    }
+    const sequence = before + 3;
+    expect(await poll(after)).toMatchObject({ headSequence: sequence, nextSequence: sequence, hasMore: false, items: [
+      { sequence, kind: 'review', id: last.id, status: 'resolved' },
+      { sequence, kind: 'source', id: last.sourceIds[0], status: 'blocked' },
+    ] });
+    expect(await poll(sequence)).toMatchObject({ items: [], nextSequence: sequence, hasMore: false });
+  });
+
   test('configuration writes advance the live head without resetting a poll', async () => {
     const { store, spaceId, add, poll, head } = await fixture(storage);
     const original = (await store.getSpace(owner.tenantId, spaceId))!;

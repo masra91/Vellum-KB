@@ -7,6 +7,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import {
   buildSafeContentDisposition, downloadMimeType,
   canCreateSpace,
+  MAX_SOURCE_APPROVALS,
   connectionGeneration,
   effectiveSpacePermission,
   isConnectionActive,
@@ -101,6 +102,12 @@ const firstHeader = (value: string | string[] | undefined) => Array.isArray(valu
 // Keep the REST default refinement message for invalid timestamps.
 const RestAddSourceBodySchema = z.object({
   ...sourceFields, effectiveAt: z.string().trim().refine(isIsoTimestamp).optional(),
+}).strict();
+const RestSourceBatchSchema = z.object({
+  reviewIds: z.array(z.string().max(180)).min(1).max(MAX_SOURCE_APPROVALS),
+  optionId: z.enum(['approve', 'reject']),
+  note: z.string().max(2048).optional(),
+  why: NonBlankWhySchema.max(2048),
 }).strict();
 const RestResolveReviewBodySchema = z.object(reviewFields).strict();
 const RestRequeueBodySchema = z.object({ why: NonBlankWhySchema }).strict();
@@ -766,6 +773,13 @@ async function handleApiRequest(
       : await store.getEntity(principal, spaceId, id);
     if (!result) throw new HttpError(404, source ? 'Source not found' : 'Entity not found');
     return sendJson(res, 200, result);
+  }
+
+  if (segments.length === 5 && resource === 'reviews' && id === 'batch-resolve') {
+    requireMethod(method, 'POST');
+    requireBrowserProof(req);
+    const input = await mutation('resolve_source_batch', 'review_decide', RestSourceBatchSchema, 'source approval batch');
+    return sendJson(res, 200, await store.resolveSourceApprovalBatch(principal, spaceId, input));
   }
 
   if (segments.length !== 6 || !id) throw new HttpError(404, 'Not found');

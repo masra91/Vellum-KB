@@ -127,6 +127,7 @@ const ConnectionReasonSchema = NonBlankWhySchema.max(2048).optional();
 export const UpdateConnectionBodySchema = z.object({
   name: NonBlankStringSchema.max(MAX_CONNECTION_NAME).optional(),
   spacePermissions: z.record(z.string(), z.enum(SPACE_PERMISSIONS)),
+  trustedDirectAdd: z.record(z.string(), z.boolean()).optional(),
   why: ConnectionReasonSchema,
 }).strict();
 export const RevokeConnectionBodySchema = z.object({ why: ConnectionReasonSchema }).strict();
