@@ -335,9 +335,13 @@ export class InMemorySpaceStore implements SpaceStore {
     const current = this.partitions.get(key);
     if (!current) this.partitions.set(key, new Partition(structuredClone(withoutLegacyLabels(space))));
     else {
-      if (space.headSequence < current.space.headSequence) throw new Error('Cannot regress headSequence');
-      current.space = structuredClone(withoutLegacyLabels(space));
-      current.advance();
+      // Configuration can be reapplied from an older copy. As in Azure, the
+      // live partition owns the revision, including any intervening writes.
+      const config = structuredClone(withoutLegacyLabels(space));
+      current.transaction(() => {
+        current.space = { ...config, headSequence: current.space.headSequence };
+        current.advance();
+      });
     }
   }
 

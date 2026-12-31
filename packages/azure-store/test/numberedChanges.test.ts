@@ -25,6 +25,18 @@ async function fixture(storage: string) {
 }
 
 describe.each(['memory', 'Azure'])('%s numbered changes', storage => {
+  test('configuration writes advance the live head without resetting a poll', async () => {
+    const { store, spaceId, add, poll, head } = await fixture(storage);
+    const original = (await store.getSpace(owner.tenantId, spaceId))!;
+    await add('Before');
+    await store.upsertSpace({ ...original, name: 'Renamed' });
+    await store.upsertSpace({ ...original, name: 'Renamed again' });
+    expect(await head()).toBe(3);
+    expect(await poll(1)).toMatchObject({ items: [], nextSequence: 3 });
+    const { source } = await add('After');
+    expect((await poll(3)).items).toMatchObject([{ sequence: 4, id: source.id }]);
+  });
+
   test('keeps every intermediate job state, skips replays and does not expose leases', async () => {
     const { store, spaceId, add, head, poll } = await fixture(storage);
     const { source } = await add('Diary');
