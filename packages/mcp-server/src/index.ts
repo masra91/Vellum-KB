@@ -19,3 +19,20 @@ export {
   type StartedVellumServer,
   type VellumServerOptions,
 } from './httpServer.js';
+
+export {
+  NOOP_TELEMETRY,
+  createVellumTelemetry,
+  normalizeHttpRoute,
+  type CommitItemKind,
+  type HttpRequestRecord,
+  type QueueDepthState,
+  type QueueOperation,
+  type QueueOperationRecord,
+  type QueueOutcome,
+  type ToolCallRecord,
+  type ToolOutcome,
+  type VellumTelemetry,
+  type VellumTelemetryExporters,
+  type VellumTelemetryOptions,
+} from './telemetry.js';

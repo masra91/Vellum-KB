@@ -13,6 +13,7 @@ import { hasReservedKey, nonBlank, timestamp } from './validation.js';
 import type { FileTokens } from './fileTokens.js';
 import { commitConflictPayload, mcpErrorMessage, sanitizeErrorMessage } from './responses.js';
 import { enforceMcpAccess } from './authTypes.js';
+import { queueWorkType, type QueueOperation, type ToolOutcome, type VellumTelemetry } from './telemetry.js';
 import type { VellumMcpToolName } from './mcpTools.js';
 
 // Also validate arbitrary nested payloads on non-HTTP MCP transports.
@@ -40,6 +41,8 @@ export interface ToolContext {
   transfers: FileTokens;
   maxBytes: number;
   spaceUrl(spaceId: string): string;
+  /** Already isolated: recording never throws. */
+  telemetry?: VellumTelemetry;
 }
 
 export function toolResult(data: unknown, isError = false): CallToolResult {
@@ -60,6 +63,66 @@ export function toolFailure(err: unknown): CallToolResult {
   return toolResult({ error: mcpErrorMessage(err), code: 'TOOL_ERROR' }, true);
 }
 
+interface ToolStatus { outcome: ToolOutcome; errorCode: string }
+
+// Classify without ever recording the message itself.
+function failureStatus(err: unknown): ToolStatus {
+  if (err instanceof CommitConflictError) {
+    return { outcome: 'conflict', errorCode: commitConflictPayload(err).code };
+  }
+  const message = err instanceof Error ? err.message : '';
+  const outcome = /forbidden|not permitted|not allowed|denied/i.test(message) ? 'denied'
+    : /conflict|^stale\b|\blease\b/i.test(message) ? 'conflict' : 'error';
+  return { outcome, errorCode: 'TOOL_ERROR' };
+}
+
+/** Times one tool call. `call` reports a failed status by updating the object it receives. */
+export async function observeTool(
+  { telemetry }: ToolContext, tool: VellumMcpToolName, call: (status: ToolStatus) => Promise<CallToolResult>,
+): Promise<CallToolResult> {
+  const started = performance.now();
+  const status: ToolStatus = { outcome: 'ok', errorCode: 'none' };
+  try {
+    return await call(status);
+  } catch (err) {
+    Object.assign(status, failureStatus(err));
+    return toolFailure(err);
+  } finally {
+    telemetry?.recordToolCall({ tool, ...status, durationMs: performance.now() - started });
+  }
+}
+
+/** Queue metrics for a tool. Callbacks may only return work types and counts, never content. */
+export interface QueueObserver<Args> {
+  operation: QueueOperation;
+  workType?: (args: Args, data: any) => unknown;
+  measure?: (data: any, telemetry: VellumTelemetry) => void;
+}
+
+async function observeQueue<Args>(
+  { telemetry }: ToolContext, observer: QueueObserver<Args> | undefined, args: Args, run: () => Promise<unknown>,
+): Promise<unknown> {
+  if (!telemetry || !observer) return run();
+  const { operation, workType, measure } = observer;
+  const record = (outcome: 'ok' | 'empty' | 'conflict' | 'error', data?: unknown) => {
+    try {
+      telemetry.recordQueueOperation({ operation, outcome, workType: queueWorkType(workType?.(args, data)) });
+      if (data !== undefined) measure?.(data, telemetry);
+    } catch {
+      // Telemetry never changes the tool result.
+    }
+  };
+  let data: unknown;
+  try {
+    data = await run();
+  } catch (err) {
+    record(failureStatus(err).outcome === 'conflict' ? 'conflict' : 'error');
+    throw err;
+  }
+  record((data as { claimed?: boolean } | null)?.claimed === false ? 'empty' : 'ok', data);
+  return data;
+}
+
 type ToolConfig = { title: string; description: string; inputSchema: z.AnyZodObject; annotations: ToolAnnotations };
 
 export function describeTool(name: VellumMcpToolName, { inputSchema, ...config }: ToolConfig): Tool {
@@ -73,31 +136,31 @@ export function defineTool<Shape extends z.ZodRawShape>(
   name: VellumMcpToolName,
   requiredScopes: readonly ConnectionScope[],
   annotations: ToolAnnotations,
-  { title, description, fields, run, subjects }: {
+  { title, description, fields, run, subjects, queue }: {
     title: string;
     description: string;
     fields: Shape;
     run: (args: ToolArgs<Shape>, context: ToolContext) => Promise<unknown>;
     subjects?: (args: ToolArgs<Shape>) => AuditEntry['subjectIds'];
+    queue?: QueueObserver<ToolArgs<Shape>>;
   },
 ) {
   const config = { title, description, inputSchema: toolInput(fields), annotations };
   const actionLabel = 'mcp:' + name;
   function register(server: McpServer, context: ToolContext) {
-    server.registerTool(name, config, async (args) => {
-      try {
-        const input = args as ToolArgs<Shape>;
-        const access = await enforceMcpAccess(context.store, context.principal, {
-          actionLabel, requiredScopes, spaceId: args.spaceId, subjectIds: subjects?.(input),
-        });
-        if (!access.ok) {
-          return toolResult({ error: sanitizeErrorMessage(access.error, access.error.length), code: access.code }, true);
-        }
-        return toolResult(await run({ ...input, spaceId: access.spaceId }, context));
-      } catch (err) {
-        return toolFailure(err);
+    server.registerTool(name, config, async (args) => observeTool(context, name, async (status) => {
+      const input = args as ToolArgs<Shape>;
+      const access = await enforceMcpAccess(context.store, context.principal, {
+        actionLabel, requiredScopes, spaceId: args.spaceId, subjectIds: subjects?.(input),
+      });
+      if (!access.ok) {
+        status.outcome = access.code.startsWith('FORBIDDEN') ? 'denied' : 'error';
+        status.errorCode = access.code;
+        return toolResult({ error: sanitizeErrorMessage(access.error, access.error.length), code: access.code }, true);
       }
-    });
+      const scoped = { ...input, spaceId: access.spaceId };
+      return toolResult(await observeQueue(context, queue, scoped, () => run(scoped, context)));
+    }));
   }
   return { register, definition: describeTool(name, config), requiredScopes };
 }

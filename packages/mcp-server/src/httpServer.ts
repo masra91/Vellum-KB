@@ -32,6 +32,7 @@ import { enforceAccess, enforceConnectionManager, isSpaceAllowed, type AuthResol
 import { FileTokens, canReadFile, filePrincipal, uploadLimit, type FileTarget, type UploadSource } from './fileTokens.js';
 import { mediaType, readFileUpload, rejectedUpload } from './fileUpload.js';
 import { createVellumMcpServer } from './mcpTools.js';
+import { isolateTelemetry, normalizeHttpRoute, type VellumTelemetry } from './telemetry.js';
 import { listChanges, queryAudit, queueStatus, sanitizeErrorMessage, withSafeWorkItem } from './responses.js';
 
 const DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MiB
@@ -52,6 +53,8 @@ export interface VellumServerOptions {
   /** Return direct JSON responses on stateless POST /mcp (default true). */
   mcpJsonResponse?: boolean;
   serverVersion?: string;
+  /** Records request and tool health only. Omit to record nothing. */
+  telemetry?: VellumTelemetry;
 }
 
 interface HandlerOptions extends VellumServerOptions {
@@ -350,6 +353,7 @@ async function handleMcpRequest(
 
   const mcpServer = createVellumMcpServer(options.store, principal, {
     version: options.serverVersion,
+    telemetry: options.telemetry,
     fileTokens: options.fileTokens,
     fileBaseUrl: fileBaseUrl(req, options.publicOrigin),
     maxFileUploadBytes: options.maxFileUploadBytes,
@@ -870,6 +874,20 @@ async function tryServeStaticFile(
   return await servePath(relativePath) || (!path.extname(relativePath) && await servePath('index.html'));
 }
 
+// Records once, when the response finishes or the client goes away. Returns a way to refine the route.
+function observeHttpRequest(req: IncomingMessage, res: ServerResponse, telemetry: VellumTelemetry) {
+  const started = performance.now();
+  let route = '/other';
+  res.once('close', () => telemetry.recordHttpRequest({
+    method: requestMethod(req),
+    route,
+    // 499: the client disconnected before a status was sent.
+    statusCode: res.writableFinished || res.headersSent ? res.statusCode : 499,
+    durationMs: performance.now() - started,
+  }));
+  return (value: string) => { route = value; };
+}
+
 /**
  * Builds the Node HTTP request handler for Vellum's stateless MCP server,
  * Human Viewer REST API, pluggable auth routes, and optional static web SPA.
@@ -885,7 +903,11 @@ export function createVellumHttpHandler(
     publicOrigin: config.expectedOrigin ? URL.parse(config.expectedOrigin)?.origin ?? null : undefined,
   };
 
+  const telemetry = isolateTelemetry(config.telemetry);
+  options.telemetry = telemetry;
+
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const setRoute = telemetry && observeHttpRequest(req, res, telemetry);
     const rawUrl = req.url ?? '/';
     const url = rawUrl === '/mcp' ? MCP_URL : URL.parse(rawUrl, 'http://localhost');
     if (!url) {
@@ -895,6 +917,7 @@ export function createVellumHttpHandler(
 
     const pathname = url.pathname;
     applySecurityHeaders(res, pathname);
+    setRoute?.(normalizeHttpRoute(pathname));
 
     try {
       // 1. Liveness health probe
@@ -943,7 +966,10 @@ export function createVellumHttpHandler(
       if (options.staticDir) {
         const rawPath = rawUrl.split('?', 1)[0] ?? '/';
         const served = await tryServeStaticFile(req, res, rawPath, options.staticDir);
-        if (served) return;
+        if (served) {
+          setRoute?.('/static');
+          return;
+        }
       }
 
       sendJson(res, 404, { error: 'Not found' });

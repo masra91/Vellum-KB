@@ -6,7 +6,7 @@ import { connectionOverview, listChanges } from './responses.js';
 import { reachableSpaces } from './authTypes.js';
 import {
   READ, cursor, defineTool, describeTool, nonEmpty, optionalCount, pageLimit, sinceTimestamp, sourceSubject, strict,
-  toolFailure, toolResult, untilTimestamp, type ToolContext,
+  observeTool, toolResult, untilTimestamp, type ToolContext,
 } from './toolShared.js';
 
 const startConfig = {
@@ -19,21 +19,18 @@ const startConfig = {
 export const startToolDefinition = describeTool('kb_start', startConfig);
 
 // Every authenticated connection can start. The store limits the returned spaces to current membership.
-export function registerStartTool(server: McpServer, { store, principal }: ToolContext) {
-  server.registerTool('kb_start', startConfig, async () => {
-    try {
-      const overview = await connectionOverview(store, principal, await reachableSpaces(store, principal));
-      return toolResult({
-        ...overview,
-        spaces: overview.spaces.map(space => ({
-          ...space,
-          roleLabel: space.permission === 'custom' ? 'Custom scopes' : SPACE_PERMISSION_LABELS[canonicalSpacePermission(space.permission)],
-        })),
-      });
-    } catch (err) {
-      return toolFailure(err);
-    }
-  });
+export function registerStartTool(server: McpServer, context: ToolContext) {
+  const { store, principal } = context;
+  server.registerTool('kb_start', startConfig, () => observeTool(context, 'kb_start', async () => {
+    const overview = await connectionOverview(store, principal, await reachableSpaces(store, principal));
+    return toolResult({
+      ...overview,
+      spaces: overview.spaces.map(space => ({
+        ...space,
+        roleLabel: space.permission === 'custom' ? 'Custom scopes' : SPACE_PERMISSION_LABELS[canonicalSpacePermission(space.permission)],
+      })),
+    });
+  }));
 }
 
 const textVersion = (description: string) => z.number().int().positive().optional().describe(description);

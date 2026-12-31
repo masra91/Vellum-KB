@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { STANDALONE_QUESTION_KINDS } from '@vellum/core';
+import { STANDALONE_QUESTION_KINDS, type CommitWorkResult, type QueueStats } from '@vellum/core';
 import { WorkItemStatusSchema, idempotencyKey, nonBlank, whySchema } from './validation.js';
 import { queueStatus, redactSensitiveText, sanitizeWorkItem, withSafeWorkItem } from './responses.js';
 import {
@@ -123,6 +123,7 @@ export const queueTools = [
       why: whySchema(),
     },
     run: async (args, { store, principal }) => withSafeWorkItem(await store.enqueueWork(principal, args)),
+    queue: { operation: 'enqueue', workType: (args) => args.type },
   }),
 
   defineTool('queue_claim', ['queue_work'], WRITE, {
@@ -139,6 +140,7 @@ export const queueTools = [
         ? { claimed: true, ...withSafeWorkItem(claimed) }
         : { claimed: false, workItem: null };
     },
+    queue: { operation: 'claim', workType: (_args, data) => data?.workItem?.type },
   }),
 
   defineTool('queue_heartbeat', ['queue_work'], HEARTBEAT, {
@@ -150,6 +152,7 @@ export const queueTools = [
       why: whySchema(),
     },
     run: async (args, { store, principal }) => sanitizeWorkItem(await store.heartbeatWork(principal, args)),
+    queue: { operation: 'heartbeat', workType: (_args, data) => data?.type },
     subjects: workSubject,
   }),
 
@@ -173,6 +176,17 @@ export const queueTools = [
       agentMeta: AgentClaimedMetaSchema.optional().describe('Report how the agent produced the result.'),
     },
     run: (args, { store, principal }) => store.commitWork(principal, args),
+    queue: {
+      operation: 'commit',
+      measure: (data: CommitWorkResult, telemetry) => {
+        // A replay saved nothing new.
+        if (data.idempotentReplay) return;
+        telemetry.recordCommitItems('entity', data.savedEntityIds.length);
+        telemetry.recordCommitItems('claim', data.savedClaimIds.length);
+        telemetry.recordCommitItems('link', data.savedLinkIds.length);
+        telemetry.recordCommitItems('review', data.raisedReviewIds.length);
+      },
+    },
     subjects: workSubject,
   }),
 
@@ -191,6 +205,7 @@ export const queueTools = [
       const failed = await store.failWork(principal, { ...args, why, error: safeError });
       return withSafeWorkItem(failed);
     },
+    queue: { operation: 'fail', workType: (_args, data) => data?.workItem?.type },
     subjects: workSubject,
   }),
 
@@ -202,6 +217,16 @@ export const queueTools = [
       includeItems: z.boolean().optional().describe('Set this to false to receive queue counts without individual items.'),
     },
     run: (args, { store, principal }) => queueStatus(store, principal, args.spaceId, args.status, args.includeItems),
+    queue: {
+      operation: 'status',
+      measure: ({ stats }: { stats: QueueStats }, telemetry) => {
+        telemetry.recordQueueDepth('queued', stats.queued);
+        telemetry.recordQueueDepth('leased', stats.leased);
+        telemetry.recordQueueDepth('needs_review', stats.needsReview);
+        telemetry.recordQueueDepth('dead_letter', stats.deadLetter);
+        telemetry.recordQueueDepth('done', stats.done);
+      },
+    },
   }),
 
   defineTool('queue_requeue_dead_letter', ['queue_admin'], WRITE, {
@@ -212,6 +237,7 @@ export const queueTools = [
       const requeued = await store.requeueDeadLetter(principal, args.spaceId, args.workItemId, args.why);
       return withSafeWorkItem(requeued);
     },
+    queue: { operation: 'requeue', workType: (_args, data) => data?.workItem?.type },
     subjects: workSubject,
   }),
 ];
