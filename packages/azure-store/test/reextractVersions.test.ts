@@ -97,6 +97,26 @@ async function makeLegacy(f: Awaited<ReturnType<typeof fixture>>, id: string) {
 }
 
 describe.each(['memory', 'Azure'])('%s text versions', storage => {
+  test('C10 previews pinned evidence, restores the old text and can extract again', async () => {
+    const f = await fixture(storage);
+    const { id } = await f.upload();
+    await f.extract(id, first);
+    await f.enqueue({ type: 'extract_text', inputRefs: [id] });
+    const item = (await f.claim()).workItem;
+    const input = f.submission(item, { extractedText: { sourceId: id, text: second }, ...f.circuit(id, 'rated 43 V', 1) });
+    const preview = await f.store.commitWork(owner, { ...input, dryRun: true });
+    expect(preview).toMatchObject({ valid: true, problems: [] });
+    expect((await f.source(id)).rawContent).toBe(first);
+    const saved = await f.store.commitWork(owner, input);
+    expect((await f.source(id)).rawContent).toBe(second);
+    expect(await f.store.undoWorkCommit(owner, f.spaceId, { workItemId: saved.workItemId, why }))
+      .toMatchObject({ undone: true });
+    expect((await f.source(id)).rawContent).toBe(first);
+    expect(await f.found('October')).toEqual([]);
+    await f.reextract(id, third);
+    expect((await f.source(id)).rawContent).toBe(third);
+  });
+
   test('a second reading replaces the searchable text and keeps the first for its citations', async () => {
     const f = await fixture(storage);
     const { id, originalBlobRef } = await f.upload();

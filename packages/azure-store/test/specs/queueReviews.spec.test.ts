@@ -175,6 +175,7 @@ type QueueWorld = {
   revision: number;
   requests: EnqueueWorkResult[];
   readings: CommitWorkResult[];
+  preview: import('@vellum/core').CommitPreview;
   parallelCommits: { actor: string; workItem: WorkItem; result: Awaited<ReturnType<Library['call']>> }[];
 };
 
@@ -679,6 +680,50 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
   }
   const evidence = (w: QueueWorld) =>
     w.library.tool<EvidenceBundle>('reader', 'kb_evidence', { query: 'Juniper bridge April' });
+  bind('a worker previews a bad quote, an unknown subject and a missing link endpoint', async w => {
+    await w.library.enqueue([w.source.source.id]);
+    w.current = (await w.library.take()).workItem;
+    const result = bridgeReading(w);
+    result.claims![0]!.quotes[0]!.quote = 'Invented quotation';
+    result.claims![0]!.subjectEntityId = 'absent';
+    result.links![0]!.toEntityId = 'unknown';
+    w.preview = await w.library.tool('worker-one', 'queue_commit', { ...submission(w.current, result), dryRun: true });
+  });
+  bind('all three fields have fixes and the worker can commit with the same lease and key', async w => {
+    expect(w.preview).toMatchObject({ valid: false, dryRun: true });
+    expect(w.preview.problems.map(p => p.field).sort()).toEqual([
+      'result.claims[0].quotes[0].quote', 'result.claims[0].subjectEntityId', 'result.links[0].toEntityId',
+    ]);
+    expect(w.preview.problems.every(p => p.fix.trim())).toBe(true);
+    expect((await w.library.queue()).items).toMatchObject([{ id: w.current.id, status: 'leased' }]);
+    expect((await evidence(w)).claims).toEqual([]);
+    const saved = await w.library.tool<CommitWorkResult>('worker-one', 'queue_commit', submission(w.current, bridgeReading(w)));
+    expect(saved.savedClaimIds).toHaveLength(1);
+  });
+  bind('another reading replaces the facts', async w => {
+    await readSource(w, 'reprocess_source', bridgeReading(w));
+  });
+  bind('only the owner can undo the new reading', async w => {
+    const { workItemId } = w.readings.pop()!;
+    const path = '/work/' + workItemId + '/undo';
+    for (const actor of ['worker-one', 'companion-one', 'reader', 'session-editor']) {
+      await w.library.denied(actor, 'queue_undo_commit', { workItemId, why });
+      expect((await w.library.request(path, post({ why }), actor)).status).toBe(403);
+    }
+    expect((await w.library.request(path, post({ why: '  ' }))).status).toBe(400);
+    expect((await w.library.request(path, { ...post({ why }),
+      headers: { 'content-type': 'application/json', origin: 'https://elsewhere.example' } })).status).toBe(403);
+    const undo = await json<{ auditEntryId: string }>(await w.library.request(path, post({ why })));
+    expect(undo).toMatchObject({ undone: true, workItemId, idempotentReplay: false });
+    expect(await w.library.tool('owner', 'queue_undo_commit', { workItemId, why }))
+      .toMatchObject({ undone: true, idempotentReplay: true, auditEntryId: undo.auditEntryId });
+  });
+  bind('trying to undo the first reading names the later work and changes nothing', async w => {
+    const { workItemId } = w.readings[0]!;
+    const refused = { undone: false, dependentWorkItemIds: [w.readings[1]!.workItemId] };
+    expect(await w.library.tool('owner', 'queue_undo_commit', { workItemId, why })).toMatchObject(refused);
+    expect(await json(await w.library.request('/work/' + workItemId + '/undo', post({ why })), 409)).toMatchObject(refused);
+  });
   bind('a worker has recorded a claim and a connection from a source', async w => {
     w.readings = [];
     w.source = await w.library.addSource(accounts[0]);

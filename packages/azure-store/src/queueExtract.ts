@@ -111,7 +111,7 @@ export async function extraction(tx: Tx, w: WorkItem, result: WorkCommitExtracte
     )) ?? (source.pages && pageAnchors(source.pages, await tx.raw(source)));
     history[0] = { ...first, workItemId: job?.id, pages: anchors };
   }
-  const version = (currentTextVersion(source) ?? 0) + 1;
+  const version = Math.max(currentTextVersion(source) ?? 0, tx.row('source', sourceId)?.highestTextVersion ?? 0) + 1;
   const textBlobRef = base + textVersionFile(version);
   const { pageRanges, ...current } = source;
   return compactPages(

@@ -8,7 +8,7 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
 | Package / Path | Milestone | Responsibility |
 |---|---|---|
 | `packages/core/**` | M0 | Pure, Electron-free, Git-free, Copilot-free domain engine: untrusted-source fencing, ULID, SQLite FTS5 (`node:sqlite` `DatabaseSync`), deterministic quote/citation/commit validators, `InMemorySpaceStore` (full transactional/ETag/lease/idempotency/dead-letter/audit/ACL fake), and the rich **Synthetic Test Vault** seeder. |
-| `packages/mcp-server/**` | M1 | MCP Streamable HTTP endpoint (`/mcp`) with 25 tools (Start, Query/Recall, Ingest/Directives, Transactional Queue, Review Resolution, Mandatory Audit Query) + Human Viewer REST API (`/api/*`) + local server runner serving built `packages/web/dist` when present. |
+| `packages/mcp-server/**` | M1 | MCP Streamable HTTP endpoint (`/mcp`) with 26 tools (Start, Query/Recall, Ingest/Directives, Transactional Queue, Review Resolution, Mandatory Audit Query) + Human Viewer REST API (`/api/*`) + local server runner serving built `packages/web/dist` when present. |
 | `packages/azure-store/**` & `infra/**` | M2 | Azure Table Storage (per-space `PartitionKey = "${tenantId}__${spaceId}"` ACID EGTs) + Blob Storage `SpaceStore` implementation, SQLite FTS5 Blob snapshot builder + `/tmp` cache + maintenance timers (index rebuild, orphan GC, daily Table→Blob backup), Microsoft-first / Google+Apple-ready federated OIDC/PKCE auth + MCP OAuth 2.1 + scoped hashed bearer tokens + `ALLOWED_PRINCIPALS` fail-closed allowlist, Azurite integration tests, Bicep IaC (Azure Container Apps Consumption + GHCR + Storage + $20/mo budget alerts to `azure@mason-allen.com`), Dockerfile, and `infra/ENTRA-SETUP.md`. |
 | `packages/web/**` | Human Viewer | Upgraded warm-vellum SPA (Agora-vibe craft + Vellum warm-vellum palette, Spectral/Inter/IBM Plex Mono, fractal lattice motif, light + night-study dark theme, interactive knowledge graph, instant `⌘K` search, Sources / Entities / Claims / Review Queue / Audit Explorer / Transactional Work Queue Monitor / Microsoft-first sign-in with Google & Apple plugs, reduced-motion-safe motion, **ZERO thick colored left-border accent stripes**). |
 | Desktop app | Archived | Removed from `main`; preserved at the git tag `desktop-app-final`. |
@@ -17,7 +17,7 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
 
 1. **Zero LLM calls on the server.** External agents (Claude Code, Codex, Antigravity, Clubhouse, Copilot) bring their own cognition.
 2. **Mandatory append-only audit trail; only writes ask the caller why.** Every read, ingest, directive, review decision, queue transition (`enqueue`, `claim`, `heartbeat`, `commit`, `fail`, `dead_letter`, `requeue`), index rebuild, and auth denial emits an immutable `AuditEntry` with a human-readable `why`, separating authoritative `serverSeen` facts from self-reported `agentClaimed` metadata. One rule covers every MCP tool:
-   - **Every write tool requires a caller-supplied, non-blank `why`:** `kb_add_source`, `kb_request_upload`, `kb_add_directive`, `kb_ask_question`, `kb_claim_question`, `kb_resolve_review`, `queue_enqueue`, `queue_claim`, `queue_heartbeat`, `queue_commit`, `queue_fail`, `queue_requeue_dead_letter`. A call without it fails schema validation.
+   - **Every write tool requires a caller-supplied, non-blank `why`:** `kb_add_source`, `kb_request_upload`, `kb_add_directive`, `kb_ask_question`, `kb_claim_question`, `kb_resolve_review`, `queue_enqueue`, `queue_claim`, `queue_heartbeat`, `queue_commit`, `queue_fail`, `queue_requeue_dead_letter`, `queue_undo_commit`. A call without it fails schema validation.
    - **No read tool accepts `why`:** `kb_start`, `kb_browse`, `kb_search`, `kb_evidence`, `kb_get_entity`, `kb_get_connections`, `kb_get_source_passage`, `kb_get_source_file_ref`, `kb_list_changes`, `kb_check_citations`, `kb_list_reviews`, `queue_status`, `audit_query`. A call that passes it fails schema validation.
    - **Reads are still audited.** Each read writes an immutable entry recording the actor, connection, action, subject and timestamp. The subject is set for a read of one entity or source; searches, lists and citation checks record none. The server fills the entry's `why` with a standard reason.
 
@@ -34,8 +34,18 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
 | **Start here (1)** | `kb_start` |
 | **Query & Recall (8)** | `kb_browse`, `kb_search`, `kb_evidence`, `kb_get_entity`, `kb_get_connections`, `kb_get_source_passage`, `kb_list_changes`, `kb_check_citations` |
 | **Ingest & Decisions (8)** | `kb_add_source`, `kb_request_upload`, `kb_get_source_file_ref`, `kb_add_directive`, `kb_list_reviews`, `kb_ask_question`, `kb_claim_question`, `kb_resolve_review` |
-| **Transactional Queue (7)** | `queue_enqueue`, `queue_claim`, `queue_heartbeat`, `queue_commit`, `queue_fail`, `queue_status`, `queue_requeue_dead_letter` |
+| **Transactional Queue (8)** | `queue_enqueue`, `queue_claim`, `queue_heartbeat`, `queue_commit`, `queue_fail`, `queue_status`, `queue_requeue_dead_letter`, `queue_undo_commit` |
 | **Mandatory Audit (1)** | `audit_query` |
+
+### Preview and undo a queue commit
+
+A worker can send the usual `queue_commit` arguments with `dryRun: true`, including the live lease, idempotency key and nonblank `why`. The response contains `{ dryRun: true, valid, problems, violatedCorrections }`. Each problem includes a zero-based field path such as `result.claims[0].quotes[0].quote`, a code, a message, a suggested fix and optional details. A quote can name a specific `textVersion`. A correction hold lists the claim path and directive ID in `violatedCorrections` because a real commit would save the claim as superseded and request owner review. Azure reserves four transaction rows, leaving at most 96 outputs, or 94 with OCR.
+
+The preview leaves knowledge, jobs, lease, quota, audit and key unchanged. Correct the payload and omit `dryRun` to submit with the same token and key. Preview does not extend a lease or reserve a revision. The real commit checks them again.
+
+A space owner with `queue_admin` or `admin` can call `queue_undo_commit` with `spaceId`, `workItemId` and a nonblank `why`. The equivalent REST request is `POST /api/spaces/:spaceId/work/:workItemId/undo` with JSON `{ "why": "Incorrect reading" }`. Cookie sessions require Origin and CSRF proof. Success returns `{ undone: true, workItemId, auditEntryId, idempotentReplay }`. Retries return the original audit ID. The undo cancels unfinished jobs spawned by this commit, dismisses its open reviews, withdraws its new records, restores updated entities and prior file text, and reactivates the facts it replaced. Reused records and jobs remain intact. A commit made before undo history was recorded cannot be safely reversed.
+
+A refusal returns `undone: false` and `code: "DEPENDENT_WORK"` (HTTP 409) with `dependentWorkItemIds`, `dependentEntityIds`, `dependentClaimIds`, `dependentLinkIds`, `dependentReviewIds` and `dependentDirectiveIds`. Resolve or undo those dependencies first. Azure publishes a large undo on the space head atomically, so readers see the restored state throughout resumable batch processing.
 
 ### Matching entities during queue commits
 

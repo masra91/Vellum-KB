@@ -339,8 +339,13 @@ export interface ClaimQuote {
   textVersion?: number;
 }
 
-/** Set when a later reading of the same source replaced a record. The record itself stays readable by ID. */
-export interface Supersession {
+/** Records withdrawn by the owner retain a reference to the undo audit. */
+export interface UndoStamp {
+  undoneAt?: string;
+  undoneByAuditId?: string;
+}
+
+export interface Supersession extends UndoStamp {
   supersededAt?: string;
   /** The job whose results replaced this record. */
   supersededByWorkItemId?: string;
@@ -361,6 +366,7 @@ export interface ClaimRecord extends Supersession {
   supersededByDirectiveId?: string;
   /** Claims that now state this fact or cite the same quote. Empty when the new reading has no counterpart. */
   replacedByClaimIds?: string[];
+  previousUpdatedAt?: string;
   createdByConnection: string;
   workItemId?: string;
   createdAt: string;
@@ -368,6 +374,8 @@ export interface ClaimRecord extends Supersession {
 }
 
 export interface LinkRecord extends Supersession {
+  workItemId?: string;
+  previouslyUnmarked?: true;
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -522,7 +530,7 @@ export interface WorkErrorRecord {
   retryable: boolean;
 }
 
-export interface WorkItem {
+export interface WorkItem extends UndoStamp {
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -727,7 +735,43 @@ export interface WorkCommitExtractedTextInput {
   method?: 'agent_ocr' | 'backend_parser';
 }
 
+export interface CommitProblem {
+  field: string;
+  code: string;
+  message: string;
+  fix: string;
+  details?: unknown;
+}
+
+export interface CommitPreview {
+  dryRun: true;
+  valid: boolean;
+  problems: CommitProblem[];
+  /** Claims that would be held for the owner instead of published. */
+  violatedCorrections: { field: string; directiveId: string }[];
+}
+
+export interface UndoWorkCommitInput {
+  workItemId: string;
+  why: string;
+}
+
+export interface CommitDependencies {
+  dependentWorkItemIds: string[];
+  dependentEntityIds: string[];
+  dependentClaimIds: string[];
+  dependentLinkIds: string[];
+  dependentReviewIds: string[];
+  dependentDirectiveIds: string[];
+}
+
+export type UndoWorkCommitResult = { workItemId: string } & (
+  | { undone: true; idempotentReplay: boolean; auditEntryId: string }
+  | ({ undone: false; code: 'DEPENDENT_WORK' } & CommitDependencies)
+);
+
 export interface CommitWorkInput {
+  dryRun?: boolean;
   spaceId: SpaceId;
   workItemId: string;
   leaseToken: string;
@@ -809,6 +853,7 @@ export type AuditAction =
   | 'queue.claim'
   | 'queue.heartbeat'
   | 'queue.commit'
+  | 'queue.undo_commit'
   | 'queue.fail'
   | 'queue.dead_letter'
   | 'queue.requeue'
@@ -1254,6 +1299,8 @@ export interface SpaceStore {
   enqueueWork(principal: PrincipalContext, input: EnqueueWorkInput): Promise<EnqueueWorkResult>;
   claimWork(principal: PrincipalContext, input: ClaimWorkInput): Promise<ClaimWorkResult | null>;
   heartbeatWork(principal: PrincipalContext, input: HeartbeatWorkInput): Promise<WorkItem>;
+  undoWorkCommit(principal: PrincipalContext, spaceId: SpaceId, input: UndoWorkCommitInput): Promise<UndoWorkCommitResult>;
+  commitWork(principal: PrincipalContext, input: CommitWorkInput & { dryRun: true }): Promise<CommitPreview>;
   commitWork(principal: PrincipalContext, input: CommitWorkInput): Promise<CommitWorkResult>;
   failWork(principal: PrincipalContext, input: FailWorkInput): Promise<{ workItem: WorkItem; deadLettered: boolean; auditEntryId: string }>;
   requeueDeadLetter(principal: PrincipalContext, spaceId: SpaceId, workItemId: string, why: string): Promise<{ workItem: WorkItem; auditEntryId: string }>;

@@ -17,6 +17,7 @@ async function consistent(t: Tx) {
   // Leases may change the ETag without changing knowledge. When a projection clears at
   // the same sequence, restart so a backup cannot lose the marker for rows it read earlier.
   if (!head || head.headSequence !== t.head.headSequence ||
+      Boolean(head.pendingUndo) !== Boolean(t.head.pendingUndo) ||
       Boolean(head.pendingEntityMerge) !== Boolean(t.head.pendingEntityMerge) ||
       (head.pendingReadings?.length ?? 0) !== (t.head.pendingReadings?.length ?? 0))
     throw Object.assign(new Error('Space changed'), { statusCode: 412 });
@@ -107,7 +108,7 @@ type StoredFile = { size: number; type: string; hash?: string };
 const backupPrefix = (t: Tx) => t.prefix + 'backups/';
 async function listFiles(container: ContainerClient, t: Tx) {
   const files = new Map<string, StoredFile>();
-  for (const directory of ['sources/', 'artifacts/', 'entity-merges/']) {
+  for (const directory of ['sources/', 'artifacts/', 'entity-merges/', 'commit-history/']) {
     for await (const b of container.listBlobsFlat({ prefix: t.prefix + directory, includeMetadata: true }))
       files.set(b.name, {
         size: b.properties.contentLength ?? 0,
@@ -144,6 +145,11 @@ function expectedFiles(t: Tx) {
   for (const w of t.all('work')) {
     const { resultArtifactRef: path, artifactHash: hash } = w as typeof w & { artifactHash?: string };
     if (path && hash) files.set(path, { path, hash, artifact: true });
+    const history = t.row('work', w.id)?.undoHash;
+    if (history) {
+      const path = t.prefix + 'commit-history/' + history;
+      files.set(path, { path, hash: history, artifact: true });
+    }
   }
   for (const { snapshotHash: hash } of t.all('entityMerge')) {
     const path = mergeSnapshotPath(t, hash);

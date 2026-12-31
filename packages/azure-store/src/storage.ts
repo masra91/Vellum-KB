@@ -136,6 +136,7 @@ type Records = {
     indexHash?: string;
     pendingEntityMerge?: PendingEntityMerge;
     pendingReadings?: PendingReading[];
+    pendingUndo?: import('@vellum/core').UndoProjection & { sequence: number };
   };
 };
 type Kind = keyof Records;
@@ -146,6 +147,10 @@ export type Stored = {
   rowKey: string;
   textHash?: string;
   textStage?: string;
+  undoData?: string;
+  undoHash?: string;
+  inactive?: boolean;
+  highestTextVersion?: number;
 };
 export type Actor = { principalId: string; connectionId: string };
 export const system = { principalId: 'system', connectionId: 'maintenance' };
@@ -173,7 +178,7 @@ export async function findRow<T extends object = Stored>(table: TableClient, pk:
   }
 }
 export function publicSpace(h: Records['head']): SpaceRecord {
-  const { auditSequence, indexHash, pendingEntityMerge, pendingReadings, ...space } = h;
+  const { auditSequence, indexHash, pendingEntityMerge, pendingReadings, pendingUndo, ...space } = h;
   return space;
 }
 
@@ -199,6 +204,8 @@ export class Tx {
   seen: Record<string, unknown> = {};
   agent: AuditEntry['agentClaimed'] = {};
   leaseDeadline?: string;
+  preview = false;
+  skipAudit = false;
   constructor(
     readonly db: Storage,
     readonly tenantId: string,
@@ -265,11 +272,12 @@ export class Tx {
     return this.rows.get(key(k, i));
   }
   visible(k: Kind, i: string) {
-    return !!this.row(k, i);
+    const row = this.row(k, i);
+    return !!row && !row.inactive;
   }
   get<K extends Kind>(k: K, i: string): Records[K] | undefined {
     const r = this.row(k, i);
-    if (!r) return;
+    if (!r || r.inactive) return;
     if (k !== 'source' && k !== 'entity' && k !== 'claim') return decode<K>(r);
     let value = this.decoded.get(r);
     if (!value) {
@@ -282,14 +290,14 @@ export class Tx {
     const prefix = k + '!';
     let count = 0;
     for (const row of this.rows.values())
-      if (row.rowKey.startsWith(prefix)) count++;
+      if (row.rowKey.startsWith(prefix) && !row.inactive) count++;
     return count;
   }
   all<K extends Kind>(k: K): Records[K][] {
     const result: Records[K][] = [];
     const prefix = k + '!';
     for (const r of this.rows.values())
-      if (r.rowKey.startsWith(prefix)) result.push(decode<K>(r));
+      if (r.rowKey.startsWith(prefix) && !r.inactive) result.push(decode<K>(r));
     return result;
   }
   require(k: Kind, i: string) {
@@ -299,7 +307,7 @@ export class Tx {
     k: K,
     i: string,
     value: Records[K],
-    text?: { textHash: string; textStage?: string },
+    columns?: Pick<Stored, 'textHash' | 'textStage' | 'highestTextVersion' | 'inactive' | 'undoData' | 'undoHash'>,
   ) {
     const rowKey = key(k, i),
       old = this.rows.get(rowKey);
@@ -310,8 +318,10 @@ export class Tx {
       rowKey,
       data,
       sequence: this.head.headSequence,
+      ...(k === 'work' && { undoData: old?.undoData, undoHash: old?.undoHash }),
+      ...(k === 'source' && old?.highestTextVersion && { highestTextVersion: old.highestTextVersion }),
       // The hash and stage describe the current text. Other source updates keep them.
-      ...(text ?? (k === 'source' && old?.textHash ? { textHash: old.textHash, textStage: old.textStage } : undefined)),
+      ...(columns ?? (k === 'source' && old?.textHash ? { textHash: old.textHash, textStage: old.textStage } : undefined)),
     };
     if (old) {
       check(k !== 'audit' && k !== 'receipt', 'Append-only row');
@@ -425,7 +435,7 @@ export class Tx {
     check(result?.sourceId === s.id && typeof result.text === 'string', 'Invalid staged text');
     const data = Buffer.from(result.text);
     check(digest(data) === saved.sha256, 'Staged text integrity failure');
-    await immutable(this.db.container, saved.blobRef, data, 'text/plain');
+    if (!this.preview) await immutable(this.db.container, saved.blobRef, data, 'text/plain');
     return data;
   }
   bump() {
@@ -486,6 +496,7 @@ export class Tx {
       sequence: this.head.headSequence,
       ts: explicit?.ts ?? this.now,
     };
+    if (this.preview && !this.tx.actions.length) return audit;
     if (!writeHead && !this.tx.actions.length) {
       await this.db.table.createEntity({
         partitionKey: this.pk,
@@ -505,7 +516,7 @@ export class Tx {
       'EGT exceeds 4 MiB. Reduce the batch.',
     );
     if (this.leaseDeadline) check(Date.parse(this.leaseDeadline) > this.clock(), 'Lease expired');
-    await this.db.table.submitTransaction(actions);
+    if (!this.preview) await this.db.table.submitTransaction(actions);
     return audit;
   }
 }

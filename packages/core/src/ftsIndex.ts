@@ -123,7 +123,7 @@ export class SqliteFtsIndex {
     this.replaceBody(
       'claim',
       record.id,
-      record,
+      record.undoneAt ? undefined : record,
       subjectName || record.statement,
       [record.statement, ...record.quotes.map((q) => q.quote)].join(' '),
     );
@@ -132,8 +132,11 @@ export class SqliteFtsIndex {
     this.replaceBody('source', record.id, record, record.title, rawContent);
   }
   upsertLink(record: LinkRecord) {
-    if (record.collapsedByEntityMerge) this.statement('DELETE FROM links WHERE id = ?').run(record.id);
+    if (record.collapsedByEntityMerge || record.undoneAt) this.statement('DELETE FROM links WHERE id = ?').run(record.id);
     else this.statement('INSERT OR REPLACE INTO links VALUES (?, ?)').run(record.id, JSON.stringify(record));
+  }
+  deleteEntity(id: string) {
+    this.replaceBody('entity', id);
   }
   deleteSource(id: string) {
     this.replaceBody('source', id);

@@ -1,5 +1,5 @@
 import {
-  acceptedDirectives, committedClaim, committedEntity, earlierReading, EntityMatchConflictError,
+  acceptedDirectives, currentTextVersion, committedClaim, committedEntity, earlierReading, EntityMatchConflictError,
   heldClaimReview, inspectEntityCreations, pinnedQuote, rejectEntityConflicts, rereadReviews,
   rereadSources, restatedClaim, restatedLink, supersedeClaims, supersededClaim, supersedeLinks,
   validateCommitBaseline, violatedCorrection,
@@ -8,6 +8,7 @@ import { commitEntityIds, redirectCommitEntities, suppressEntityMerge, validateM
 import { contradictionReview } from './reviewContradiction.js';
 import { directiveTargets } from './reviewDirective.js';
 import type { CommitWorkInput, CommitWorkResult, WorkCommitReviewInput } from './contracts.js';
+import { commitHistory, planUndo } from './commitUndo.js';
 import { now, Operation } from './partition.js';
 import { newUlid } from './ulid.js';
 import { assertText } from './validators.js';
@@ -53,6 +54,7 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   if (matches.length) throw new EntityMatchConflictError(headSequence, matches);
   const ts = now();
   const connection = op.principal.connectionId;
+  const previousSource = extracted && d.sources.get(extracted.sourceId)?.source;
   if (extracted) saveExtraction(op, item, extracted, input.why);
   function requireEntity(id: string) {
     if (!d.entities.has(id)) throw new Error('Missing entity reference');
@@ -99,7 +101,7 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
     const id = newUlid();
     const { fromEntityId, toEntityId, relation, reason, sourceIds, collapsedByEntityMerge } = link;
     d.saveLink({
-      ...d.key, id, fromEntityId, toEntityId, relation, reason, sourceIds, reviewState: 'unreviewed', createdAt: ts,
+      ...d.key, id, workItemId: item.id, fromEntityId, toEntityId, relation, reason, sourceIds, reviewState: 'unreviewed', createdAt: ts,
       ...(collapsedByEntityMerge && { collapsedByEntityMerge }),
     });
     newLinkIds.push(id);
@@ -141,6 +143,10 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   const followUps = commitFollowUps(item, result.followUpWork, transcribed).map((work) => enqueueChild(op, work));
   const enqueuedWorkIds = followUps.map(({ id }) => id);
   const alreadyOpenWorkIds = followUps.filter(({ alreadyOpen }) => alreadyOpen).map(({ id }) => id);
+  d.commitHistory.set(item.id, commitHistory(entityWrites,
+    followUps.filter(f => !f.alreadyOpen).map(f => f.id),
+    [...savedClaimIds.filter(id => !newClaimIds.includes(id)), ...savedLinkIds.filter(id => !newLinkIds.includes(id))],
+    previousSource));
   // Only record a spent token. Live lease credentials never enter the audit stream.
   op.seen.leaseToken = item.leaseToken;
   op.seen.checksPassed = ['lease', 'baseSequence', 'quotes', 'references', 'depth'];
@@ -160,4 +166,41 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
     idempotentReplay: false,
     auditEntryId: op.auditId,
   };
+}
+
+export function undoCommit(op: Operation, workItemId: string) {
+  const d = op.data;
+  const { result, change } = planUndo(workItemId, {
+    merge: id => d.entityMerges.get(id), jobs: [...d.work.values()], history: id => d.commitHistory.get(id),
+    claims: [...d.claims.values()], links: [...d.links.values()], reviews: [...d.reviews.values()],
+    directives: [...d.directives.values()],
+  }, now(), op.auditId);
+  if (!change) {
+    op.skipAudit = true;
+    return result;
+  }
+  d.advance();
+  const { before, reviews, jobs, facts } = change;
+  for (const id of before.created) {
+    d.archivedEntities.set(id, d.entities.get(id)!);
+    d.entities.delete(id);
+    d.index.deleteEntity(id);
+  }
+  for (const e of before.previous) d.saveEntity(e);
+  if (before.source) {
+    const source = before.source;
+    const version = currentTextVersion(source);
+    const rawContent = version ? d.textAt(source.id, version) : '';
+    d.highestTextVersion.set(source.id, d.nextVersion(d.sources.get(source.id)!.source) - 1);
+    if (rawContent === undefined) throw Error('Missing prior text');
+    d.index.deleteSource(source.id);
+    d.saveSource({ source, rawContent });
+  }
+  for (const row of facts) {
+    if (row.kind === 'claim') d.saveClaim(row.record);
+    else d.saveLink(row.record);
+  }
+  for (const r of reviews) d.saveReview(r);
+  for (const w of jobs) d.saveWork(w);
+  return result;
 }

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { CommitWorkInput, SourceRecord } from './contracts.js';
+import type { ClaimQuote, CommitWorkInput, SourceRecord } from './contracts.js';
 import { MAX_FILE_UPLOAD_BYTES } from './fileSources.js';
 
 export interface SourceContent {
@@ -33,6 +33,30 @@ export function verifyQuoteInSource(sourceContent: string, quote: string) {
 
 export function assertText(value: string, field: string) {
   if (!value?.trim()) throw new Error(field + ' must not be empty');
+}
+
+/** Azure requires literal text. Memory also accepts the whitespace normalization used in citations. */
+export function quoteProblem(raw: string, { quote, startOffset, endOffset }: ClaimQuote, literal = false) {
+  if (typeof quote !== 'string' || !quote.trim()) return 'quote';
+  if (literal) {
+    const first = raw.indexOf(quote);
+    if (first < 0) return 'quote';
+    const start = startOffset ?? (endOffset === undefined ? first : endOffset - quote.length);
+    if (!Number.isSafeInteger(start) || start < 0 || !raw.startsWith(quote, start))
+      return startOffset === undefined ? 'endOffset' : 'startOffset';
+    if (endOffset !== undefined && endOffset !== start + quote.length) return 'endOffset';
+    return;
+  }
+  const match = verifyQuoteInSource(raw, quote);
+  if (!match.matched) return 'quote';
+  if (startOffset === undefined && endOffset === undefined) return;
+  const start = startOffset ?? match.startOffset;
+  const end = endOffset ?? match.endOffset;
+  if (!Number.isInteger(start) || start < 0) return 'startOffset';
+  if (!Number.isInteger(end) || end > raw.length) return 'endOffset';
+  const range = verifyQuoteInSource(raw.slice(start, end), quote);
+  if (!range.matched || range.startOffset !== 0 || range.endOffset !== end - start)
+    return start === match.startOffset ? 'endOffset' : 'startOffset';
 }
 
 export function validateCommitResult(
@@ -96,25 +120,9 @@ export function validateCommitResult(
     if (!claim.quotes.length) throw new Error('Claim requires a source quote');
     for (const citation of claim.quotes) {
       const raw = source(citation.sourceId);
-      const { startOffset, endOffset } = citation;
-      const match = verifyQuoteInSource(raw, citation.quote);
-      if (!match.matched) throw new Error('Quote not found in cited source');
-      if (startOffset !== undefined || endOffset !== undefined) {
-        const start = startOffset ?? match.startOffset;
-        const end = endOffset ?? match.endOffset;
-        const range = verifyQuoteInSource(raw.slice(start, end), citation.quote);
-        if (
-          !Number.isInteger(start) ||
-          !Number.isInteger(end) ||
-          start < 0 ||
-          end > raw.length ||
-          !range.matched ||
-          range.startOffset !== 0 ||
-          range.endOffset !== end - start
-        ) {
-          throw new Error('Quote offsets do not match cited source');
-        }
-      }
+      const problem = quoteProblem(raw, citation);
+      if (problem === 'quote') throw new Error('Quote not found in cited source');
+      if (problem) throw new Error('Quote offsets do not match cited source');
     }
   }
   for (const link of result.links ?? []) {

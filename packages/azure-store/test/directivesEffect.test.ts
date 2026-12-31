@@ -83,6 +83,23 @@ const size = ({ workItem, sources, instructions, ...context }: ClaimWorkResult) 
   Buffer.byteLength(JSON.stringify(context));
 
 describe.each(['memory', 'Azure'])('%s accepted directives', storage => {
+  test('C10 previews a held claim and refuses undo of the directive target', async () => {
+    const f = await fixture(storage);
+    const correction = await f.direct(f.wrongId, 'accept');
+    const workItemId = (await f.claim(f.wrongId)).workItemId!;
+    expect(await f.store.undoWorkCommit(owner, f.spaceId, { workItemId, why })).toMatchObject({
+      undone: false, dependentDirectiveIds: [correction.id],
+    });
+    const { workItem } = await f.work('custom', [f.sourceId]);
+    const preview = await f.store.commitWork(owner, {
+      dryRun: true, spaceId: f.spaceId, workItemId: workItem.id, leaseToken: workItem.leaseToken!,
+      why, idempotencyKey: workItem.id, result: { claims: [f.fact(wrong, f.sourceId)] },
+    });
+    expect(preview).toMatchObject({ valid: true, problems: [],
+      violatedCorrections: [{ field: 'result.claims[0]', directiveId: correction.id }] });
+    expect(await f.open()).toEqual([]);
+  });
+
   test('an accepted correction removes the wrong claim from every reader and links it', async () => {
     const f = await fixture(storage);
     // Start from a built snapshot, so the correction must mask a row that is already indexed.

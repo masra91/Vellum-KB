@@ -14,7 +14,7 @@ const READS = [
 ] as const satisfies readonly VellumMcpToolName[];
 const WRITES = [
   'kb_add_source', 'kb_request_upload', 'kb_add_directive', 'kb_ask_question', 'kb_claim_question', 'kb_resolve_review',
-  'queue_enqueue', 'queue_claim', 'queue_heartbeat', 'queue_commit', 'queue_fail', 'queue_requeue_dead_letter',
+  'queue_enqueue', 'queue_claim', 'queue_heartbeat', 'queue_commit', 'queue_fail', 'queue_requeue_dead_letter', 'queue_undo_commit',
 ] as const satisfies readonly VellumMcpToolName[];
 
 type Args = Record<string, unknown>;
@@ -94,6 +94,7 @@ export async function startWhyContract(store: SpaceStore) {
     queue_heartbeat: lease,
     queue_commit: { ...lease, idempotencyKey: 'absent', result: {} },
     queue_fail: { ...lease, error: 'Unavailable', retryable: true },
+    queue_undo_commit: { workItemId: 'absent' },
     queue_requeue_dead_letter: { workItemId: 'absent' },
   };
 

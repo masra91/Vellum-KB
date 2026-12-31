@@ -1,11 +1,12 @@
 import {
-  acceptedDirectives, commitEntityIds, committedClaim, committedEntity, contradictionReview, earlierReading, EntityMatchConflictError,
+  commitHistory, quoteProblem, acceptedDirectives, commitEntityIds, committedClaim, committedEntity, contradictionReview, earlierReading, EntityMatchConflictError,
   heldClaimReview, inspectEntityCreations, isOpenWork, pinnedQuote, redirectCommitEntities, rejectEntityConflicts,
   rereadReviews, rereadSources, restatedClaim, restatedLink, supersedeClaims, supersededClaim, supersedeLinks,
   suppressEntityMerge, validateCommitBaseline, validateMergeReviews, violatedCorrection, type FactRow,
 } from '@vellum/core';
 import type { ClaimRecord, CommitWorkInput, CommitWorkResult, LinkRecord, WorkItem, WorkItemStatus } from '@vellum/core/contracts';
 import { check, digest, findRow, id, immutable, segment, Tx } from './storage.js';
+import { saveHistory } from './queueUndo.js';
 import { makeWork } from './queueEnqueue.js';
 import { commitFollowUps, extraction, saveExtraction } from './queueExtract.js';
 import {
@@ -46,7 +47,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     check(!fresh.has(i) && !tx.row('source', i) && !tx.row('claim', i), 'Duplicate identifier');
     const row = tx.row('entity', i);
     const prior = tx.get('entity', i);
-    if (row) {
+    if (row && !row.inactive) {
       // The entity scan can see a commit that landed after the head was read.
       if (row.sequence > headSequence) throw Object.assign(new Error('Space changed'), { statusCode: 412 });
       check(prior?.name === entity.name && prior.kind === entity.kind, 'Entity merge requires review');
@@ -65,7 +66,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     throw new EntityMatchConflictError(headSequence, matches);
   }
   const updated = extractedText && await extraction(tx, w, extractedText);
-  if (updated) await tx.publishCurrentText(tx.get('source', updated.id)!);
+  if (updated && !tx.preview) await tx.publishCurrentText(tx.get('source', updated.id)!);
   const claims = redirectedClaims.map((c) => ({ ...c, quotes: c.quotes.map((quote) => {
     const cited = quote.sourceId === updated?.id ? updated : tx.get('source', quote.sourceId);
     return cited ? pinnedQuote(quote, cited) : quote;
@@ -80,16 +81,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
       const raw = updated?.id === sourceId && textVersion === updated.extractionVersion
         ? extractedText!.text : await tx.textAt(tx.get('source', sourceId)!, textVersion);
       check(raw !== undefined, 'Invalid source text version');
-      const offset = startOffset ?? (endOffset === undefined ? raw.indexOf(quote) : endOffset - quote.length);
-      check(
-        typeof quote === 'string' &&
-          quote.trim() &&
-          Number.isSafeInteger(offset) &&
-          offset >= 0 &&
-          raw.startsWith(quote, offset) &&
-          (endOffset === undefined || endOffset === offset + quote.length),
-        'Quote does not match source',
-      );
+      check(!quoteProblem(raw, { sourceId, quote, startOffset, endOffset }, true), 'Quote does not match source');
     }
     c.contradictsClaimIds?.forEach((i) => tx.require('claim', i));
   }
@@ -99,6 +91,8 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     ...links.flatMap((l) => [l.fromEntityId, l.toEntityId]),
   ])
     if (!fresh.has(i)) tx.require('entity', i);
+  if (reviews.some(r => r.subjectIds.some(i => !fresh.has(i) && !tx.get('entity', i) && !tx.get('claim', i) && !tx.get('source', i))))
+    await loadKnowledge(tx, undefined, 'link');
   for (const r of reviews) {
     check(
       r.options.length &&
@@ -109,7 +103,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     check(r.kind !== 'source_approval' && r.kind !== 'directive', 'Reserved review kind');
     for (const i of r.subjectIds)
       if (!fresh.has(i))
-        tx.require(tx.row('entity', i) ? 'entity' : tx.row('claim', i) ? 'claim' : 'source', i);
+        tx.require(tx.visible('entity', i) ? 'entity' : tx.visible('claim', i) ? 'claim' : tx.visible('link', i) ? 'link' : 'source', i);
   }
   const reread = rereadSources(w, claims, links);
   if (reread.length || reviews.some(r => r.kind === 'entity_merge')) await loadKnowledge(tx, undefined, 'link', 'review');
@@ -154,6 +148,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     const i = id();
     const link: LinkRecord = {
       ...base,
+      workItemId: w.id,
       id: i,
       fromEntityId: l.fromEntityId,
       toEntityId: l.toEntityId,
@@ -177,10 +172,11 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     ? tx.all('work').map((item) => (item.id === w.id ? { ...item, status: outcome } : item)).filter(isOpenWork)
     : [];
   const alreadyOpenWorkIds: string[] = [];
+  const spawned: string[] = [];
   const enqueuedWorkIds = children.map((child) => {
     const { item, alreadyOpen } = makeWork(tx, child, open);
     if (alreadyOpen) alreadyOpenWorkIds.push(item.id);
-    else open.push(item);
+    else { open.push(item); spawned.push(item.id); }
     return item.id;
   });
   const stamp = { at: now, workItemId: w.id };
@@ -204,8 +200,12 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   const bytes = Buffer.from(JSON.stringify(input.result));
   const resultArtifactRef = tx.prefix + 'artifacts/' + w.id + '-' + w.attempt + '.json';
   const staged = tx.prefix + 'staging/' + id();
+  const history = commitHistory(entityWrites, spawned, [
+    ...savedClaimIds.filter(id => !newClaims.some(c => c.id === id)),
+    ...savedLinkIds.filter(id => !newLinks.some(l => l.id === id)),
+  ], updated && tx.get('source', updated.id));
   if (updated && extractedText) saveExtraction(tx, updated, extractedText, staged, commitSequence, input.why);
-  await immutable(tx.db.container, staged, bytes);
+  if (!tx.preview) await immutable(tx.db.container, staged, bytes);
   const completed = {
     ...w,
     commitSequence,
@@ -214,7 +214,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     artifactHash: digest(bytes),
     extractedSourceId: updated?.id,
   };
-  transition(tx, completed, outcome);
+  transition(tx, completed, outcome, await saveHistory(tx, history));
   tx.seen.checksPassed = ['lease', 'baseSequence', 'provenance', 'quotes', 'references'];
   if (distinctEntities.length) tx.seen.distinctEntities = distinctEntities;
   tx.agent = input.agentMeta ?? {};
@@ -239,13 +239,14 @@ export async function publish(tx: Tx, item: WorkItem) {
     extractedSourceId?: string;
   };
   if (!staged || !resultArtifactRef || !artifactHash) return;
+  if (item.undoneAt && await tx.db.container.getBlobClient(resultArtifactRef).exists()) return;
   const source = extractedSourceId ? tx.get('source', extractedSourceId) : undefined;
   // A newer version may have replaced this job's text since. Text saved before
   // versions were recorded names no job, but its row still names the staged result.
   const history = source ? tx.textVersions(source) : [];
   const text = history.find((v) => v.workItemId === item.id) ??
     (source && tx.row('source', source.id)?.textStage === staged ? history.at(-1) : undefined);
-  check(!extractedSourceId || text, 'Missing extraction source');
+  check(!extractedSourceId || text || item.undoneAt, 'Missing extraction source');
   const target = tx.db.container.getBlobClient(resultArtifactRef);
   const published = await target.exists();
   // Text is published first, so an existing result artifact also confirms

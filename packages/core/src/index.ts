@@ -16,6 +16,8 @@ export { cursorScope, changesPage, sourceSummary } from './pagination.js';
 export { activeEntities, activeEntity, sourceTiming, sourcePassage, entityCandidates, evidenceContext, sourceWebFields } from './recall.js';
 export * from './search.js';
 export * from './storeRecords.js';
+export * from './commitPreview.js';
+export * from './commitUndo.js';
 export * from './entityMerge.js';
 export * from './reviewAnswer.js';
 export { contradictionReview, disputedClaim } from './reviewContradiction.js';

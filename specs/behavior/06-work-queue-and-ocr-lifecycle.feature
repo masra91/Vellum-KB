@@ -255,3 +255,38 @@ Feature: Work queue and OCR lifecycle
     And the owner queues a task
     Then readers, editors and a work-only owner can inspect the queue
     And readers and editors still cannot claim or add work
+
+  Scenario Outline: A worker previews a reading with three independent errors
+    Given a private library backed by <storage>
+    And a source that needs a survey
+    When a worker previews a bad quote, an unknown subject and a missing link endpoint
+    Then all three fields have fixes and the worker can commit with the same lease and key
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
+  Scenario Outline: The owner undoes a replacement reading
+    Given a private library backed by <storage>
+    And a worker has recorded a claim and a connection from a source
+    When another reading replaces the facts
+    Then only the owner can undo the new reading
+    And readers find one copy of the claim and the connection
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
+  Scenario Outline: Later work blocks undo
+    Given a private library backed by <storage>
+    And a worker has recorded a claim and a connection from a source
+    When another reading replaces the facts
+    Then trying to undo the first reading names the later work and changes nothing
+    And readers find one copy of the claim and the connection
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |

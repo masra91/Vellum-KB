@@ -104,7 +104,7 @@ const RestAddSourceBodySchema = z.object({
   ...sourceFields, effectiveAt: z.string().trim().refine(isIsoTimestamp).optional(),
 }).strict();
 const RestResolveReviewBodySchema = z.object(reviewFields).strict();
-const RestRequeueBodySchema = z.object({ why: NonBlankWhySchema }).strict();
+const RestQueueReasonSchema = z.object({ why: NonBlankWhySchema }).strict();
 
 class HttpError extends Error {
   constructor(
@@ -774,6 +774,15 @@ async function handleApiRequest(
     return sendJson(res, 200, result);
   }
 
+  if (resource === 'work' && action === 'undo') {
+    requireMethod(method, 'POST');
+    requireBrowserProof(req);
+    assertJsonContentType(req);
+    await access('queue_undo_commit', 'queue_admin', 'admin');
+    const { why } = await readPayload(req, maxBodyBytes, RestQueueReasonSchema, 'commit undo');
+    const result = await store.undoWorkCommit(principal, spaceId, { workItemId: id, why });
+    return sendJson(res, result.undone ? 200 : 409, result);
+  }
   const resolve = resource === 'reviews' && action === 'resolve';
   if (!resolve && !(resource === 'queue' && action === 'requeue')) throw new HttpError(404, 'Not found');
   requireMethod(method, 'POST');
@@ -783,7 +792,7 @@ async function handleApiRequest(
     const input = await mutation('resolve_review', 'review_decide', RestResolveReviewBodySchema, 'review resolution');
     return sendJson(res, 200, await store.resolveReview(principal, { spaceId, reviewId: id, ...input }));
   }
-  const { why } = await mutation('queue_requeue', 'queue_admin', RestRequeueBodySchema, 'requeue');
+  const { why } = await mutation('queue_requeue', 'queue_admin', RestQueueReasonSchema, 'requeue');
   return sendJson(res, 200, withSafeWorkItem(await store.requeueDeadLetter(principal, spaceId, id, why)));
 }
 

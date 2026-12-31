@@ -68,6 +68,16 @@ async function fixture(storage: string) {
 const ids = (records: { id: string }[]) => records.map(({ id }) => id).sort();
 
 describe.each(['memory', 'Azure'])('%s entity merge', storage => {
+  test('C10 blocks undo until an approved merge is reversed', async () => {
+    const f = await fixture(storage);
+    await f.resolve('merge');
+    const undo = () => f.store.undoWorkCommit(owner, f.spaceId, { workItemId: f.seed.workItemId, why });
+    expect(await undo()).toMatchObject({ undone: false, dependentReviewIds: [f.reviewId] });
+    await f.resolve('undo');
+    expect(await undo()).toMatchObject({ undone: true });
+    expect((await f.store.getGraph(owner, f.spaceId)).nodes).toEqual([]);
+  });
+
   test('approves a merge and resolves old IDs, names, facts, links, citations, and directives', async () => {
     const f = await fixture(storage);
     const { store, spaceId, seed } = f;

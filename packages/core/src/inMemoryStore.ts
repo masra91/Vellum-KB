@@ -18,7 +18,7 @@ import type {
   ClaimRecord,
   ClaimQuestionInput,
   ClaimWorkInput,
-  CommitWorkInput,
+  CommitWorkInput, CommitPreview, CommitWorkResult, UndoWorkCommitInput,
   ConnectionScope,
   EnqueueWorkInput,
   FailWorkInput,
@@ -51,6 +51,9 @@ import { currentAuditOutcome, withoutLegacyLabels } from './legacyRecords.js';
 import { buildSafeContentDisposition, prepareFileUpload } from './fileSources.js';
 import { type AuditInput, auditFacts, canAccessSpace, now, Operation, Partition } from './partition.js';
 import { sanitizeAuditEntry, sanitizeWorkItem } from './workErrors.js';
+import { previewCommit } from './commitPreview.js';
+import { requireLease } from './queueShared.js';
+import { validateVersionedResult } from './queueExtract.js';
 import * as queue from './queue.js';
 import { ReviewDecisionAccessError, resolveOpenReview, type ReviewHandlers } from './reviewResolve.js';
 import { leaseQuestion, planQuestion, questionList } from './questions.js';
@@ -82,6 +85,7 @@ const scopes: Partial<Record<AuditAction, ConnectionScope>> = {
   'queue.heartbeat': 'queue_work',
   'queue.commit': 'queue_work',
   'queue.fail': 'queue_work',
+  'queue.undo_commit': 'queue_admin',
   'queue.requeue': 'queue_admin',
   'audit.query': 'audit_read',
 };
@@ -426,6 +430,7 @@ export class InMemorySpaceStore implements SpaceStore {
     const execute = () => {
       assertText(why, 'Audit why');
       const result = structuredClone(apply(op));
+      if (op.skipAudit) return result;
       op.event(action, why, op.subjects, op.seen, op.outcome, op.auditId, agent);
       if (action === 'queue.fail' && op.seen.deadLettered) {
         op.event(
@@ -896,9 +901,33 @@ export class InMemorySpaceStore implements SpaceStore {
     });
   }
 
+  async undoWorkCommit(p: PrincipalContext, spaceId: string, { workItemId, why }: UndoWorkCommitInput) {
+    return this.run(p, spaceId, 'queue.undo_commit', why, op => queue.undoCommit(op, workItemId),
+      { write: true, subjects: { workItemId } });
+  }
+
+  async commitWork(p: PrincipalContext, input: CommitWorkInput & { dryRun: true }): Promise<CommitPreview>;
+  async commitWork(p: PrincipalContext, input: CommitWorkInput): Promise<CommitWorkResult>;
   async commitWork(p: PrincipalContext, input: CommitWorkInput) {
     const i = structuredClone(input);
     return this.run(p, i.spaceId, 'queue.commit', i.why, op => {
+      if (i.dryRun) {
+        op.skipAudit = true;
+        const d = op.data;
+        const file = i.result.extractedText && d.sources.get(i.result.extractedText.sourceId);
+        const key = JSON.stringify([p.principalId, p.connectionId, 'queue.commit', i.idempotencyKey]);
+        return previewCommit(i, {
+          head: d.space.headSequence, work: d.work, claims: d.claims, entities: d.entities, directives: d.directives.values(),
+          source: id => d.sources.get(id)?.source, text: q => d.textAt(q.sourceId, q.textVersion),
+          sequence: id => d.entitySequence(id), hasRecord: id => d.has(id), lease: () => requireLease(op, i),
+          usedKey: d.receipts.has(key), checkChild: assertPrivatePayload,
+          nextVersion: file && d.nextVersion(file.source),
+          extraction: () => {
+            validateVersionedResult(d, { extractedText: i.result.extractedText }, 0);
+            if (!file || !d.originals.has(file.source.id)) throw Error('Invalid extraction source');
+          },
+        });
+      }
       assertText(i.idempotencyKey, 'Idempotency key');
       for (const work of i.result.followUpWork ?? []) assertPrivatePayload(work);
       return op.once('queue.commit', i.idempotencyKey, i, () => queue.commit(op, i));

@@ -56,7 +56,7 @@ const TOOL_NAMES: Record<VellumMcpToolName, true> = {
   kb_add_source: true, kb_request_upload: true, kb_get_source_file_ref: true, kb_add_directive: true,
   kb_list_reviews: true, kb_ask_question: true, kb_claim_question: true, kb_resolve_review: true,
   queue_enqueue: true, queue_claim: true, queue_heartbeat: true, queue_commit: true, queue_fail: true,
-  queue_status: true, queue_requeue_dead_letter: true, audit_query: true,
+  queue_status: true, queue_requeue_dead_letter: true, queue_undo_commit: true, audit_query: true,
 };
 const WORK_TYPES: Record<WorkItemType, true> = {
   extract_source: true, extract_text: true, resolve_entities: true, verify_claims: true,
