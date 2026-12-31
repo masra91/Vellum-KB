@@ -135,7 +135,7 @@ export async function queueStatus(
 }
 
 export async function listChanges(
-  store: SpaceStore, principal: PrincipalContext, spaceId: string, since: string, options: ChangesOptions,
+  store: SpaceStore, principal: PrincipalContext, spaceId: string, since: string | undefined, options: ChangesOptions,
 ) {
   const result = await store.listChanges(principal, spaceId, since, options);
   return { ...result, auditEntries: result.auditEntries.map(sanitizeAuditEntry) };

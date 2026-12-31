@@ -95,6 +95,19 @@ describe('lasting agents', () => {
     expect(() => reconnectedConnection(record, { ...signIn, expiresAt: 'never' }, later)).toThrow(/expiry/);
   });
 
+  test('direct add is off by default, strictly boolean and limited to writable spaces', () => {
+    const record = create();
+    expect(record.trustedDirectAdd?.alpha).toBeUndefined();
+    const grants = { connectionId: record.connectionId, spacePermissions: { alpha: 'companion', beta: 'worker' } } as const;
+    for (const invalid of [{ beta: true }, { future: true }, { alpha: 1 }, ['alpha'], null]) {
+      expect(() => updatedConnection(record, { ...grants, trustedDirectAdd: invalid as Record<string, boolean> }, at))
+        .toThrow(/direct add/i);
+    }
+    const trusted = updatedConnection(record, { ...grants, trustedDirectAdd: { alpha: true } }, at);
+    expect(updatedConnection(trusted, { ...grants, name: 'Surveyor' }, at).trustedDirectAdd).toEqual({ alpha: true });
+    expect(updatedConnection(trusted, { ...grants, trustedDirectAdd: { alpha: false } }, at).trustedDirectAdd).toEqual({});
+  });
+
   test('permission sources follow the granted spaces', () => {
     const changed = updatedConnection(create(), { connectionId: 'ignored', spacePermissions: { alpha: 'none', beta: 'read' } }, at);
     expect(changed).toMatchObject({ spacePermissions: { beta: 'read' }, permissionSources: { beta: 'owner' }, sessionGeneration: 1 });

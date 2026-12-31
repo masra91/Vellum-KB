@@ -236,7 +236,7 @@ test('PNG OCR commits cite the new text, atomically publish two audits, and repl
     ['audit', 'audit', 'claim', 'entity', 'head', 'receipt', 'source', 'work', 'work'],
     () => store.commitWork(principal, commit),
   );
-  expect(saved.commitSequence).toBe(2);
+  expect(saved.commitSequence).toBe(claimed.workItem.baseSequence + 1);
   expect(await store.listWorkItems(owner, spaceId)).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: commit.workItemId, status: 'done' }),
     expect.objectContaining({ id: saved.enqueuedWorkIds[0], type: 'extract_source', status: 'queued' }),
@@ -258,8 +258,8 @@ test('PNG OCR commits cite the new text, atomically publish two audits, and repl
   expect((await store.getSourceFile(owner, spaceId, sourceId, why))?.bytes).toEqual(png.bytes);
   const delta = await store.search(owner, spaceId, 'vermilion', { kinds: ['source'] });
   expect(delta).toMatchObject({
-    indexSequence: 1,
-    headSequence: 2,
+    indexSequence: claimed.workItem.baseSequence,
+    headSequence: saved.commitSequence,
     hits: [{ id: sourceId, rank: expect.any(Number) }],
   });
   await rebuildSpaceIndex(store, tenantId, spaceId);
@@ -473,7 +473,7 @@ test('a real EGT conflict rolls OCR back and does not pin the losing bytes at te
     conflict.mockRestore();
   }
   expect(rollbacks).toBeGreaterThan(1);
-  expect((await store.getSpace(tenantId, spaceId))?.headSequence).toBe(1);
+  expect((await store.getSpace(tenantId, spaceId))?.headSequence).toBe(commit.expectedBaseSequence);
   expect((await store.getSource(owner, spaceId, sourceId))?.rawContent).toBe('');
   expect((await store.queryAudit(owner, { spaceId, action: 'kb.source.extract_text' })).totalMatched).toBe(0);
   expect(await store.listWorkItems(owner, spaceId)).toMatchObject([{ status: 'leased' }]);

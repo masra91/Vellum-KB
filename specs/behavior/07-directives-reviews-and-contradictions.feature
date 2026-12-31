@@ -168,3 +168,28 @@ Feature: Directives, reviews and contradictions
       | storage |
       | memory  |
       | Azure   |
+
+  Scenario Outline: An owner decides an import even if the selection includes unrelated reviews
+    Given a private library backed by <storage>
+    And the owner proposes guidance for a source
+    And an importer submits two notes for approval
+    Then a companion cannot decide the import and a blank reason is refused
+    When the owner approves the import alongside a missing review and the guidance
+    Then both notes enter processing and only the missing review and guidance are listed as failures
+    And the owner can list the proposed guidance among pending reviews
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
+  Scenario Outline: Declining an import twice leaves the notes blocked
+    Given a private library backed by <storage>
+    And an importer submits two notes for approval
+    When the owner declines the import and repeats the decision
+    Then both notes stay blocked with the same reason and no work is queued
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |

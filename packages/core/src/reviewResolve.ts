@@ -6,6 +6,7 @@ import * as queue from './queue.js';
 import { answerExtraction, answerSource, repeatsAnswer, validateResolution } from './reviewAnswer.js';
 import { claimedByOther, clearQuestionClaim } from './questions.js';
 import { newUlid } from './ulid.js';
+import { repeatsSourceApproval } from './sourceApprovalBatch.js';
 import { repeatsEntityMerge } from './entityMerge.js';
 
 export interface ReviewDecision {
@@ -38,11 +39,12 @@ export function resolveOpenReview(
   const owner = d.space.ownerId === p.principalId && canDecide;
   if (claimedByOther(prev, p, new Date(Date.now()).toISOString()) && !owner)
     throw new Error('Question conflict: claimed by another companion');
+  if (prev.kind === 'source_approval') op.subjects.sourceId = prev.sourceIds[0];
   if (prev.status !== 'open') {
     const repeatsMerge = d.entityMerges.has(prev.id) && repeatsEntityMerge(prev, i);
-    if (!repeatsAnswer(prev, i) && !repeatsMerge) throw new Error('Review already resolved');
+    if (!repeatsAnswer(prev, i) && !repeatsMerge && !repeatsSourceApproval(prev, i)) throw new Error('Review already resolved');
     op.outcome = 'idempotent_replay';
-    op.subjects = { ...op.subjects, sourceId: prev.answerSourceId };
+    if (prev.answerSourceId) op.subjects.sourceId = prev.answerSourceId;
     return { review: prev, auditEntryId: op.auditId, idempotentReplay: true };
   }
   validateResolution(prev, i);
@@ -60,8 +62,7 @@ export function resolveOpenReview(
     resolution,
     status: dismiss ? 'dismissed' : 'resolved',
   };
-  d.reviews.set(review.id, review);
-  d.advance();
+  d.saveReview(review);
   if (i.answerText !== undefined && answerSourceId) {
     const source = answerSource(review, i.answerText, p, {
       id: answerSourceId,

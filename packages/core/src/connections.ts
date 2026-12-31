@@ -266,6 +266,36 @@ export function newConnectionRecord(
   };
 }
 
+/** Only a current owner grant can bypass review. Legacy sessions without a managed record keep their policy. */
+export function directSourceAllowed(
+  principal: PrincipalContext, spaceId: string, record: McpConnectionRecord | null | undefined, now = Date.now(),
+): boolean {
+  if (!record) return principal.trustedDirectAdd === true && principal.sessionGeneration === undefined;
+  return ownsConnection(principal, record) && record.connectionId === principal.connectionId &&
+    isConnectionActive(record, now) && connectionGeneration(record) === (principal.sessionGeneration ?? 1) &&
+    Object.hasOwn(record.spacePermissions, spaceId) && scopesForSpacePermission(record.spacePermissions[spaceId]!).includes('add_source') &&
+    record.trustedDirectAdd?.[spaceId] === true;
+}
+
+function updatedTrust(
+  record: McpConnectionRecord, permissions: Record<string, SpacePermissionSet>,
+  patch: UpdateConnectionGrantsInput['trustedDirectAdd'] = {},
+) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch))
+    throw new ConnectionError(400, 'Invalid direct add settings');
+  const writable = (id: string) => Object.hasOwn(permissions, id) && scopesForSpacePermission(permissions[id]!).includes('add_source');
+  for (const [id, enabled] of Object.entries(patch)) {
+    if (!isGrantableSpaceId(id) || typeof enabled !== 'boolean' || (enabled && !writable(id)))
+      throw new ConnectionError(400, 'Direct add requires write permission in the space');
+  }
+  const trusted: Record<string, boolean> = {};
+  for (const id of Object.keys(permissions)) {
+    if (writable(id) && (Object.hasOwn(patch, id) ? patch[id] : record.trustedDirectAdd?.[id]) === true)
+      trusted[id] = true;
+  }
+  return trusted;
+}
+
 export function updatedConnection(
   record: McpConnectionRecord, input: UpdateConnectionGrantsInput, now: string,
 ): McpConnectionRecord {
@@ -279,7 +309,7 @@ export function updatedConnection(
     }
   }
   return {
-    ...record, updatedAt: now,
+    ...record, updatedAt: now, trustedDirectAdd: updatedTrust(record, spacePermissions, input.trustedDirectAdd),
     name: input.name === undefined ? record.name : connectionName(input.name),
     // Only the owner edits permissions, so every entry of the new map is the owner's.
     spacePermissions, permissionSources: normalizePermissionSources(spacePermissions),
@@ -315,6 +345,8 @@ export function connectionAudit(
     serverSeen: {
       targetConnectionId: record.connectionId, kind: record.kind, name: record.name, clientOrigin: record.clientOrigin,
       spacePermissions: { ...record.spacePermissions }, sessionGeneration: connectionGeneration(record),
+      ...(record.trustedDirectAdd && { trustedDirectAdd: { ...record.trustedDirectAdd } }),
+      ...(previous?.trustedDirectAdd && { previousTrustedDirectAdd: { ...previous.trustedDirectAdd } }),
       ...(action === 'connection.reconnect' && previous && { previousStatus: previous.status }),
       ...(previous && { previousSpacePermissions: { ...previous.spacePermissions } }),
     },

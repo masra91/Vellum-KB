@@ -105,3 +105,28 @@ describe('Dismissing a question', () => {
     });
   });
 });
+
+describe('Source approval batches', () => {
+  it('groups by connection and import window, with individual, group and global controls', () => {
+    const source = open.find(r => r.kind === 'source_approval')!;
+    const html = render([source, { ...source, id: 'two' }, { ...source, id: 'three', raisedByConnection: 'another' },
+      { ...source, id: 'four', createdAt: '2001-01-01T00:00:00Z' }, open[0]!]);
+    expect(html.match(/Select this import/g)).toHaveLength(3);
+    expect(html.match(/Select source /g)).toHaveLength(4);
+    expect(html).toContain('Select all pending sources');
+    expect(html).toContain('Shared reason');
+    expect(html).toContain('Approve selected (0)');
+    expect(html).toContain('Decline selected (0)');
+  });
+
+  it.each(['approve', 'reject'] as const)('applies %s only to source reviews in the demo', async optionId => {
+    const store = createSyntheticStore();
+    const input = { reviewIds: ['rev-01', 'rev-03', 'missing'], optionId, why: 'Checked the import' };
+    const result = await store.resolveSourceApprovalBatch('personal-lab', input);
+    expect(result.succeeded).toMatchObject([{ reviewId: 'rev-03' }]);
+    expect(result.failed).toMatchObject([{ reviewId: 'rev-01' }, { reviewId: 'missing' }]);
+    expect(store.getSource('personal-lab', 'src-12')?.source.status).toBe(optionId === 'approve' ? 'accepted' : 'blocked');
+    expect((await store.resolveSourceApprovalBatch('personal-lab', input)).succeeded)
+      .toMatchObject([{ idempotentReplay: true }]);
+  });
+});

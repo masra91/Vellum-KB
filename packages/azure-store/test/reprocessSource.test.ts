@@ -337,6 +337,12 @@ describe('Azure transactions', () => {
     }
     expect(calls).toBe(3);
     expect(await head(f.spaceId)).toHaveProperty('pendingReadings');
+    const page = await f.store.listChanges(owner, f.spaceId, {
+      afterSequence: latest.commitSequence - 1, kinds: ['claim', 'link'], limit: 1,
+    });
+    expect(page.items.map(i => i.id).sort()).toEqual(
+      [...old, latest].flatMap(result => [...result.savedClaimIds, ...result.savedLinkIds]).sort());
+    expect(page.nextSequence).toBe(latest.commitSequence);
     // A worker claiming now must not be handed the earlier facts whose rows are still unfinished.
     await f.store.enqueueWork(owner, {
       spaceId: f.spaceId, type: 'resolve_entities', inputRefs: ['orchard'], payload: {}, why,

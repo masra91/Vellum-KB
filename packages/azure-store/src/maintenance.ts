@@ -14,9 +14,10 @@ import { mergeSnapshotPath } from './entityMergeSettlement.js';
 async function consistent(t: Tx) {
   const row = await findRow(t.db.table, t.pk, 'head!');
   const head = row && decode<'head'>(row);
-  // Leases may change the ETag without changing knowledge. When a projection clears at
-  // the same sequence, restart so a backup cannot lose the marker for rows it read earlier.
-  if (!head || head.headSequence !== t.head.headSequence ||
+  // If a projection clears at the same sequence, restart so a backup cannot
+  // lose the marker for rows it read earlier.
+  // Compare persisted revisions even when open() reserved a legacy baseline.
+  if (!head || head.headSequence !== decode<'head'>(t.row('head', '')!).headSequence ||
       Boolean(head.pendingEntityMerge) !== Boolean(t.head.pendingEntityMerge) ||
       (head.pendingReadings?.length ?? 0) !== (t.head.pendingReadings?.length ?? 0))
     throw Object.assign(new Error('Space changed'), { statusCode: 412 });

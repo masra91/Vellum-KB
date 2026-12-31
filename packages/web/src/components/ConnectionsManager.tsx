@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { McpConnectionRecord, SpacePermissionSet, SpaceRecord } from '@vellum/core';
 import { SPACE_PERMISSION_CHOICES, SPACE_PERMISSION_LABELS } from '../../../core/src/contracts.js';
-import { canonicalSpacePermission, isConnectionActive } from '../../../core/src/connections.js';
+import { canonicalSpacePermission, isConnectionActive, scopesForSpacePermission } from '../../../core/src/connections.js';
 import { vellumClient } from '../api/client';
 import { copyText } from '../lib/clipboard';
 import { errorMessage, isAbortError } from '../lib/errors';
@@ -183,7 +183,7 @@ export function ConnectionCard({ connection, spaces, onNotify, onUpdate }: Manag
           <fieldset className="connection-grants" disabled={Boolean(saving) || confirming}>
             <legend>Space permissions</legend>
             {spaces.map(({ spaceId, name: spaceName }) => (
-              <label className="connection-grants__row" key={spaceId}>
+              <div className="connection-grants__row" key={spaceId}>
                 <span>{spaceName}<code className="muted-note">{spaceId}</code></span>
                 <select className="select" aria-label={`Permission for ${spaceName} (${spaceId})`}
                   value={canonicalSpacePermission(connection.spacePermissions[spaceId])}
@@ -193,7 +193,21 @@ export function ConnectionCard({ connection, spaces, onNotify, onUpdate }: Manag
                   ))}
                   {connection.spacePermissions[spaceId] === 'admin' && <option value="admin">{SPACE_PERMISSION_LABELS.admin}</option>}
                 </select>
-              </label>
+                {scopesForSpacePermission(connection.spacePermissions[spaceId] ?? 'none').includes('add_source') && (
+                  <label className="connection-trust">
+                    <input type="checkbox" checked={connection.trustedDirectAdd?.[spaceId] === true}
+                      aria-label={`Trust ${name} to add sources directly in ${spaceName}`}
+                      onChange={event => {
+                        const enabled = event.target.checked;
+                        void save('grants', () => vellumClient.updateConnectionGrants(connectionId, {
+                          spacePermissions: connection.spacePermissions, trustedDirectAdd: { [spaceId]: enabled },
+                          why: enabled ? 'Allow direct source additions in ' + spaceId : 'Require source approval in ' + spaceId,
+                        }));
+                      }} />
+                    Allow direct source additions without review
+                  </label>
+                )}
+              </div>
             ))}
             {!spaces.length && <p className="muted-note">No spaces available.</p>}
           </fieldset>
