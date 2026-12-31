@@ -160,7 +160,7 @@ function isValidConnectionString(value: string): boolean {
 
 function azureExporters(connectionString: string): VellumTelemetryExporters {
   // Opt out of the exporter's own usage reporting to Microsoft, which it reads from the environment.
-  process.env.APPLICATION_INSIGHTS_NO_STATSBEAT ??= 'true';
+  if (!process.env.APPLICATION_INSIGHTS_NO_STATSBEAT?.trim()) process.env.APPLICATION_INSIGHTS_NO_STATSBEAT = 'true';
   // Failed batches are dropped rather than written to local disk.
   const options = { connectionString, disableOfflineStorage: true };
   return { spans: new AzureMonitorTraceExporter(options), metrics: new AzureMonitorMetricExporter(options) };

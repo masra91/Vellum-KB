@@ -54,7 +54,11 @@ try {
     timeout.unref();
     server.close(async () => {
       clearTimeout(timeout);
-      await telemetry?.shutdown();
+      if (!telemetry) return;
+      await telemetry.shutdown();
+      // Shutdown is bounded, but an unresponsive ingestion endpoint can leave the exporter's
+      // socket open, which would keep the process alive until it is killed.
+      process.exit(process.exitCode ?? 0);
     });
   };
   process.once('SIGTERM', shutdown);
