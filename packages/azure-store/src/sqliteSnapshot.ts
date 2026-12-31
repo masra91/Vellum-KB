@@ -1,9 +1,12 @@
 import { DatabaseSync } from 'node:sqlite';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { isSuperseded, readFts, searchKnowledge, searchMetadata, type FtsRequest, type SearchContext } from '@vellum/core';
+import {
+  claimBody, entityBody, isSuperseded, readFts, routingTerms, searchKnowledge, searchMetadata,
+  type ClaimRecord, type FtsRequest, type SearchContext,
+} from '@vellum/core';
 import type { SearchOptions, SearchResponse } from '@vellum/core/contracts';
 import { loadKnowledge } from './queueShared.js';
-import { Tx, check, digest, id, immutable } from './storage.js';
+import { Tx, check, decode, digest, id, immutable } from './storage.js';
 
 const root = '/tmp/vellum-index';
 async function cacheDir() {
@@ -16,39 +19,52 @@ export const indexPath = (tx: Tx, sequence: number) => tx.prefix + 'index/librar
 
 // Snapshots are immutable and stay in use until the next rebuild. Older ones can also have link tables
 // and retired metadata fields. Select by name and never read those.
-async function populate(db: DatabaseSync, tx: Tx, since: number) {
+type Routes = Pick<SearchContext, 'visibleEntities' | 'superseded'>;
+async function populate(db: DatabaseSync, tx: Tx, since: number, delta?: Routes) {
   // Both snapshot and delta databases are private to this build. Closing
   // on failure rolls back the whole transaction before it can be published.
   db.exec('BEGIN; ' + schema);
-  // Sparse routing metadata avoids a full Table scan (or reading source
-  // bodies) to expand an alias or follow the inverse of a supersession link.
-  db.exec('CREATE TABLE routing(kind TEXT, id TEXT, data TEXT)');
-  const route = db.prepare('INSERT INTO routing VALUES (?,?,?)');
+  // Delta routes are already in memory. Only durable snapshots need
+  // to serialize them for future queries.
+  if (!delta) db.exec('CREATE TABLE routing(kind TEXT, id TEXT, data TEXT, anchors TEXT)');
+  const route = delta ? undefined : db.prepare('INSERT INTO routing VALUES (?,?,?,?)');
   const add = db.prepare('INSERT INTO docs VALUES (?,?,?,?,?)');
-  for (const s of tx.all('source')) {
-    const row = tx.row('source', s.id)!;
-    if (s.status !== 'accepted' || row.sequence <= since) continue;
+  const claims: ClaimRecord[] = [];
+  let missingSubjects = false;
+  for (const row of tx.rows.values()) {
+    if (row.sequence <= since) continue;
+    if (row.rowKey.startsWith('claim!')) {
+      const claim = decode<'claim'>(row);
+      if (isSuperseded(claim)) continue;
+      claims.push(claim);
+      if (!tx.row('entity', claim.subjectEntityId)) missingSubjects = true;
+      continue;
+    }
+    if (!row.rowKey.startsWith('source!')) continue;
+    const s = decode<'source'>(row);
+    if (s.status !== 'accepted') continue;
     check(s.tenantId === tx.tenantId && s.spaceId === tx.spaceId, 'Invalid source partition');
-    if (s.supersedesSourceId) route.run('source', s.id, JSON.stringify({ supersedesSourceId: s.supersedesSourceId }));
+    if (s.supersedesSourceId) {
+      if (delta) delta.superseded.add(s.supersedesSourceId);
+      else route!.run('source', s.id, JSON.stringify({ supersedesSourceId: s.supersedesSourceId }), null);
+    }
     if (!s.originalBlobRef || s.textBlobRef)
       add.run('source', s.id, s.title, await tx.indexContent(s), JSON.stringify(searchMetadata(s)));
   }
-  // An older snapshot's copy of a superseded claim is masked by the newer row.
-  const claims = tx.all('claim').filter(c => tx.row('claim', c.id)!.sequence > since && !isSuperseded(c));
-  if (claims.some(c => !tx.row('entity', c.subjectEntityId))) await tx.load('entity');
-  const entities = new Map(tx.all('entity').map(e => [e.id, e]));
-  for (const e of entities.values()) {
+  if (missingSubjects) await tx.load('entity');
+  const names = new Map<string, string>();
+  for (const e of tx.all('entity')) {
+    names.set(e.id, e.name);
     if (e.mergedIntoEntityId || tx.row('entity', e.id)!.sequence <= since) continue;
     check(e.tenantId === tx.tenantId && e.spaceId === tx.spaceId, 'Invalid entity partition');
     const { name, aliases, tags, derivedFrom } = e;
-    route.run('entity', e.id, JSON.stringify({ name, aliases, tags, derivedFrom }));
-    add.run('entity', e.id, name, [e.summary, ...aliases, ...tags].join(' '), JSON.stringify(searchMetadata(e)));
+    if (delta) delta.visibleEntities.push(e);
+    else route!.run('entity', e.id, JSON.stringify({ name, aliases, tags, derivedFrom }), routingTerms(e));
+    add.run('entity', e.id, name, entityBody(e), JSON.stringify(searchMetadata(e)));
   }
   for (const c of claims) {
     check(c.tenantId === tx.tenantId && c.spaceId === tx.spaceId, 'Invalid claim partition');
-    const title = entities.get(c.subjectEntityId)?.name ?? c.statement;
-    add.run('claim', c.id, title, [c.statement, ...c.quotes.map(q => q.quote)].join(' '),
-      JSON.stringify(searchMetadata(c)));
+    add.run('claim', c.id, names.get(c.subjectEntityId) ?? c.statement, claimBody(c), JSON.stringify(searchMetadata(c)));
   }
   db.exec('COMMIT');
 }
@@ -60,6 +76,9 @@ export async function buildSnapshot(tx: Tx) {
     const path = dir + '/library.db';
     const db = new DatabaseSync(path);
     try {
+      // A fresh temporary file is never reopened after failure. Keep its
+      // rollback journal in memory and publish only the closed database.
+      db.exec('PRAGMA journal_mode=MEMORY');
       await populate(db, tx, -1);
     } finally {
       db.close();
@@ -118,19 +137,30 @@ export async function searchIndex(
   let snapshot: DatabaseSync | undefined, delta: DatabaseSync | undefined;
   const replaced = (kind: 'source' | 'entity' | 'claim', id: string) =>
     (tx.row(kind, id)?.sequence ?? -1) > indexSequence;
-  function routes(db: DatabaseSync) {
-    for (const row of db.prepare('SELECT * FROM routing').iterate()) {
-      if (db === snapshot && replaced(row.kind as 'entity' | 'source', String(row.id))) continue;
+  let legacy: Map<string, ReturnType<typeof searchMetadata>> | undefined;
+  let anchored = false;
+  function routes(tokens: string[]) {
+    if (!snapshot || legacy) return visibleEntities;
+    const entities: SearchContext['visibleEntities'] = [];
+    // Older snapshots lack anchors. In either format keep every inverse
+    // supersession link and mask routes replaced by this transaction.
+    const terms = anchored ? tokens : [];
+    const filter = terms.length ? ' WHERE anchors IS NULL OR ' + terms.map(() => 'instr(anchors, ?)').join(' OR ') : '';
+    const rows = snapshot.prepare('SELECT kind,id,data FROM routing' + filter);
+    for (const row of rows.iterate(...terms.map(term => ' ' + term + ' '))) {
+      if (replaced(row.kind as 'entity' | 'source', String(row.id))) continue;
       const record = JSON.parse(String(row.data));
-      if (row.kind === 'entity') visibleEntities.push(record);
+      if (row.kind === 'entity') entities.push(record);
       else superseded.add(record.supersedesSourceId);
     }
+    // Preserve snapshot-before-delta order for capped alias expansion.
+    return visibleEntities.length ? entities.concat(visibleEntities) : entities;
   }
   try {
-    let legacy: Map<string, ReturnType<typeof searchMetadata>> | undefined;
     if (indexHash) {
       snapshot = new DatabaseSync(await cached(tx), { readOnly: true });
-      if (snapshot.prepare("SELECT 1 FROM sqlite_master WHERE name='routing'").get()) routes(snapshot);
+      const columns = snapshot.prepare('PRAGMA table_info(routing)').all();
+      if (columns.length) anchored = columns.some(column => column.name === 'anchors');
       else {
         // The oldest immutable snapshots have no search metadata. Backfill
         // metadata from this partition until the next index rebuild.
@@ -149,8 +179,7 @@ export async function searchIndex(
     }
     if (!indexHash || indexSequence < headSequence) {
       delta = new DatabaseSync(':memory:');
-      await populate(delta, tx, indexHash ? indexSequence : -1);
-      routes(delta);
+      await populate(delta, tx, indexHash ? indexSequence : -1, { visibleEntities, superseded });
     }
     function* read(request: FtsRequest) {
       request = { ...request, deferSnippets: true };
@@ -165,7 +194,7 @@ export async function searchIndex(
     }
     const result = searchKnowledge({
       scope: [tx.pk, headSequence, indexSequence, tx.actor.principalId, tx.actor.connectionId, sources],
-      visibleEntities, superseded, read,
+      visibleEntities: routes, superseded, read,
       visible: hit => sources || hit.kind !== 'source',
     }, query, opts);
     return { spaceId, query, ...result, indexSequence, headSequence, elapsedMs: Date.now() - start };

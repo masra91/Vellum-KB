@@ -13,9 +13,7 @@ import type {
   AuditEntry,
   AuditQueryFilter,
   BrowseOptions,
-  BrowsePage,
   CitationRef,
-  ClaimRecord,
   ClaimQuestionInput,
   ClaimWorkInput,
   CommitWorkInput,
@@ -34,7 +32,6 @@ import type {
   SourceRecord,
   CreateConnectionInput,
   CreateSpaceInput,
-  EntityRecord,
   McpConnectionRecord,
   SpaceRecord,
   SpaceStore,
@@ -59,6 +56,7 @@ import { directiveTargets, resolveDirective, resolveHeldClaim } from './reviewDi
 import { resolveContradiction } from './reviewContradiction.js';
 import { resolveEntityMerge, undoEntityMerge } from './reviewEntityMerge.js';
 import { newUlid } from './ulid.js';
+import { browsePage } from './browse.js';
 import { changesPage, cursorScope, sourceSummary } from './pagination.js';
 import { activeEntities, activeEntity, entityCandidates, evidenceContext, sourcePassage, sourceTiming, sourceWebFields } from './recall.js';
 import { checkedWebMetadata } from './webSource.js';
@@ -69,6 +67,8 @@ import {
   deadLetterReason, memberHasScope, proposedDirective, queueStats, withoutTextHistory,
 } from './storeRecords.js';
 import { assertText } from './validators.js';
+
+export { browsePage };
 
 const partitionKey = (tenantId: string, spaceId: string) => JSON.stringify([tenantId, spaceId]);
 const scopes: Partial<Record<AuditAction, ConnectionScope>> = {
@@ -93,101 +93,6 @@ const reviewHandlers: ReviewHandlers = new Map([
   ['disambiguation', resolveHeldClaim],
   ['entity_merge', resolveEntityMerge],
 ]);
-
-const BROWSE_DEFAULT_LIMIT = 25;
-const BROWSE_MAX_LIMIT = 50;
-// Room is left under 32 KiB for the envelope and cursor.
-const BROWSE_ITEM_BYTES = 28 * 1024;
-const BROWSE_KINDS = ['note', 'article', 'meeting', 'clip', 'document', 'agent-note'];
-const BROWSE_STATUSES = {
-  sources: ['accepted', 'pending_review', 'blocked', 'deleted'],
-  entities: ['unreviewed', 'reviewed', 'disputed'],
-};
-
-function shorten(value: string, max: number) {
-  // Slice before splitting into code points: values can be megabytes long.
-  const points = Array.from(value.slice(0, max * 2 + 2));
-  return points.length > max ? points.slice(0, max - 1).join('') + '…' : value;
-}
-
-/**
- * Build one `browseSpace` page. Both adapters supply only rows their access checks allow.
- * Entity rows include merged ones, so that facts naming a retired ID count towards its survivor.
- * The cursor is a keyset position, not an offset, so writes during a walk do not shift it.
- */
-export function browsePage(
-  principal: PrincipalContext, spaceId: string, options: BrowseOptions,
-  rows: { sources: SourceRecord[]; entities: EntityRecord[]; claims: Iterable<ClaimRecord> },
-): BrowsePage {
-  const { target, kind, status, cursor, limit = BROWSE_DEFAULT_LIMIT } = options;
-  if (target !== 'sources' && target !== 'entities') throw new Error('Invalid target: use sources or entities');
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > BROWSE_MAX_LIMIT)
-    throw new Error(`Invalid page limit: use 1 to ${BROWSE_MAX_LIMIT}`);
-  if (status !== undefined && !BROWSE_STATUSES[target].includes(status))
-    throw new Error(`Invalid status for ${target}: use ${BROWSE_STATUSES[target].join(', ')}`);
-  if (target === 'sources' && kind !== undefined && !BROWSE_KINDS.includes(kind))
-    throw new Error(`Invalid kind for sources: use ${BROWSE_KINDS.join(', ')}`);
-
-  const fingerprint = createHash('sha256').update(JSON.stringify(
-    [cursorScope(principal, spaceId, 0), target, kind ?? null, status ?? null],
-  )).digest('base64url');
-  let after: { createdAt: string; id: string } | undefined;
-  if (cursor !== undefined) {
-    try {
-      const [scope, createdAt, id] = JSON.parse(Buffer.from(cursor, 'base64url').toString());
-      if (scope !== fingerprint || typeof createdAt !== 'string' || typeof id !== 'string') throw Error();
-      after = { createdAt, id };
-    } catch {
-      throw new Error('Invalid cursor for this query or space revision');
-    }
-  }
-  // Code unit order, independent of the server's locale.
-  const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
-  const order = (a: { createdAt: string; id: string }, b: { createdAt: string; id: string }) =>
-    compare(a.createdAt, b.createdAt) || compare(a.id, b.id);
-  const all: Array<SourceRecord | EntityRecord> = target === 'sources' ? rows.sources : activeEntities(rows.entities);
-  const matched = all.filter(row => (kind === undefined || row.kind === kind) &&
-    (status === undefined || ('status' in row ? row.status : row.reviewState) === status)).sort(order);
-  const remaining = after ? matched.filter(row => order(row, after) > 0) : matched;
-
-  const entitiesById = new Map(rows.entities.map(entity => [entity.id, entity]));
-  const canonical = (id: string) => activeEntity(i => entitiesById.get(i), id)?.id ?? id;
-  const facts = new Map<string, number>();
-  for (const claim of rows.claims) {
-    if (isSuperseded(claim)) continue;
-    const cited = target === 'sources'
-      ? [...claim.derivedFrom, ...claim.quotes.map(quote => quote.sourceId)]
-      : [claim.subjectEntityId, ...claim.relatedEntityIds].map(canonical);
-    for (const id of new Set(cited)) facts.set(id, (facts.get(id) ?? 0) + 1);
-  }
-  const summarize = (row: SourceRecord | EntityRecord) => 'status' in row ? {
-    id: row.id, title: shorten(row.title, 200), kind: row.kind, status: row.status,
-    origin: shorten(row.origin, 200), ingestedAt: row.createdAt,
-    extractionStatus: row.extractionStatus ?? 'ready' as const, factCount: facts.get(row.id) ?? 0,
-  } : {
-    id: row.id, name: shorten(row.name, 200), kind: shorten(row.kind, 80),
-    aliases: row.aliases.slice(0, 10).map(alias => shorten(alias, 80)), updatedAt: row.updatedAt,
-    reviewState: row.reviewState, factCount: facts.get(row.id) ?? 0,
-  };
-
-  const items: BrowsePage['items'] = [];
-  let bytes = 0;
-  for (const row of remaining.slice(0, limit)) {
-    const item = summarize(row);
-    bytes += Buffer.byteLength(JSON.stringify(item)) + 1;
-    // Always return one item so a walk makes progress.
-    if (items.length && bytes > BROWSE_ITEM_BYTES) break;
-    items.push(item);
-  }
-  const hasMore = items.length < remaining.length;
-  const last = remaining[items.length - 1];
-  return {
-    target, items, totalCount: matched.length, hasMore,
-    ...(hasMore && last && {
-      nextCursor: Buffer.from(JSON.stringify([fingerprint, last.createdAt, last.id])).toString('base64url'),
-    }),
-  };
-}
 
 // structuredClone preserves shared backing stores. V8's base serializer rejects
 // SharedArrayBuffer even through views, Map keys or cycles. Check the snapshot
