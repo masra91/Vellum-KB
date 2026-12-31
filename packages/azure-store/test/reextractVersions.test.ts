@@ -112,6 +112,11 @@ describe.each(['memory', 'Azure'])('%s text versions', storage => {
     expect(await f.store.undoWorkCommit(owner, f.spaceId, { workItemId: saved.workItemId, why }))
       .toMatchObject({ undone: true });
     expect((await f.source(id)).rawContent).toBe(first);
+    const changes = await f.store.listChanges(owner, f.spaceId, { afterSequence: saved.commitSequence });
+    expect(changes.items.map(i => i.id).sort()).toEqual([
+      id, 'circuit', saved.workItemId, ...saved.enqueuedWorkIds, ...saved.savedClaimIds,
+    ].sort());
+    expect(changes.sources).toMatchObject([{ id, updatedSequence: saved.commitSequence + 1, extractionVersion: 1 }]);
     expect(await f.found('October')).toEqual([]);
     await f.reextract(id, third);
     expect((await f.source(id)).rawContent).toBe(third);

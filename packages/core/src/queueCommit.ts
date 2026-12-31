@@ -173,7 +173,7 @@ export function undoCommit(op: Operation, workItemId: string) {
   const { result, change } = planUndo(workItemId, {
     merge: id => d.entityMerges.get(id), jobs: [...d.work.values()], history: id => d.commitHistory.get(id),
     claims: [...d.claims.values()], links: [...d.links.values()], reviews: [...d.reviews.values()],
-    directives: [...d.directives.values()],
+    directives: [...d.directives.values()], targets: directiveTargets(d),
   }, now(), op.auditId);
   if (!change) {
     op.skipAudit = true;

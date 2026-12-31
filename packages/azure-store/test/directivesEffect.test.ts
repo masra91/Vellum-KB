@@ -94,6 +94,16 @@ describe.each(['memory', 'Azure'])('%s accepted directives', storage => {
     expect(await f.visible()).not.toContain(f.wrongId);
   });
 
+  test('C10 detects a correction anchored to another copy of a retired statement', async () => {
+    const f = await fixture(storage);
+    const { workItemId } = await f.reprocess(f.sourceId, { claims: [f.fact(other, f.sourceId)] });
+    const copy = await f.commit(await f.work('custom', [f.sourceId]), { claims: [f.fact(wrong, f.sourceId)] });
+    const directive = await f.direct(copy.savedClaimIds[0]!, 'accept');
+    expect(await f.store.undoWorkCommit(owner, f.spaceId, { workItemId, why })).toMatchObject({
+      undone: false, code: 'DEPENDENT_WORK', dependentDirectiveIds: [directive.id],
+    });
+  });
+
   test('C10 dependency 4 names only later references to an updated entity', async () => {
     const f = await fixture(storage);
     const review = { kind: 'disambiguation' as const, question: 'Which bridge?', detail: 'Check name',

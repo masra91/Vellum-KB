@@ -553,6 +553,7 @@ export interface WorkItem extends UndoStamp {
   instructionVersion: string;
   payload: Record<string, unknown>;
   dependsOn: string[];
+  parentWorkItemId?: string;
   baseSequence: number;
   attempt: number;
   maxAttempts: number;

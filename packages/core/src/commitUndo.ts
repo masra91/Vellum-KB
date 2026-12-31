@@ -3,7 +3,7 @@ import type {
   UndoWorkCommitResult, WorkItem,
 } from './contracts.js';
 import { isActiveEntityMerge, type EntityMergeHistory, type FactRow } from './entityMerge.js';
-import { isSuperseded, releaseLease } from './storeRecords.js';
+import { acceptedDirectives, isSuperseded, releaseLease, violatedCorrection, type DirectiveTargets } from './storeRecords.js';
 import { newUlid } from './ulid.js';
 
 /** Private commit history. Only updated entities need before-images. Facts carry their own provenance. */
@@ -32,6 +32,7 @@ interface UndoContext {
   links: LinkRecord[];
   reviews: ReviewRecord[];
   directives: DirectiveRecord[];
+  targets: DirectiveTargets;
 }
 
 export interface UndoProjection {
@@ -48,7 +49,7 @@ export function undoFacts(claims: ClaimRecord[], links: LinkRecord[], stamp: Und
   for (const claim of claims) {
     if (claim.workItemId === workItemId && !claim.undoneAt)
       rows.push({ kind: 'claim', record: { ...claim, ...retired, updatedAt: undoneAt } });
-    else if (claim.supersededByWorkItemId === workItemId) {
+    else if (claim.supersededByWorkItemId === workItemId && !claim.undoneAt && !claim.supersededByDirectiveId) {
       const { supersededAt, supersededByWorkItemId, replacedByClaimIds, previousUpdatedAt, ...rest } = claim;
       rows.push({ kind: 'claim', record: { ...rest, reviewState: 'unreviewed', updatedAt: previousUpdatedAt ?? claim.createdAt } });
     }
@@ -56,7 +57,7 @@ export function undoFacts(claims: ClaimRecord[], links: LinkRecord[], stamp: Und
   for (const link of links) {
     if (link.workItemId === workItemId && !link.undoneAt)
       rows.push({ kind: 'link', record: { ...link, ...retired } });
-    else if (link.supersededByWorkItemId === workItemId) {
+    else if (link.supersededByWorkItemId === workItemId && !link.undoneAt) {
       const { supersededAt, supersededByWorkItemId, replacedByLinkIds, previouslyUnmarked, ...rest } = link;
       const restored: LinkRecord = { ...rest, reviewState: 'unreviewed' };
       if (previouslyUnmarked) delete (restored as Partial<LinkRecord>).reviewState;
@@ -66,29 +67,60 @@ export function undoFacts(claims: ClaimRecord[], links: LinkRecord[], stamp: Und
   return rows;
 }
 
+/** A correction accepted during retirement may never have stamped the inactive claim. */
+function restorationDirectives(job: WorkItem, ctx: UndoContext) {
+  const blocked = new Set<string>();
+  const retired = ctx.claims.filter(c => c.supersededByWorkItemId === job.id && !c.undoneAt);
+  if (!retired.length) return blocked;
+  const ids = new Set(retired.map(c => c.id));
+  const accepted = acceptedDirectives(ctx.directives, ctx.targets);
+  for (const d of accepted)
+    if (ids.has(d.targetId) || d.targetIds?.some(id => ids.has(id))) blocked.add(d.id);
+  const later = accepted.filter(d => d.updatedSequence === undefined || d.updatedSequence > job.commitSequence!);
+  // A claim being withdrawn cannot establish that the owner settled the correction.
+  const remaining = later.length ? ctx.claims.filter(c => c.workItemId !== job.id) : [];
+  for (const claim of retired) {
+    if (claim.supersededByDirectiveId) blocked.add(claim.supersededByDirectiveId);
+    const correction = later.length ? violatedCorrection(claim, later, remaining, ctx.targets) : undefined;
+    if (correction) blocked.add(correction.id);
+  }
+  return blocked;
+}
+
 function dependencies(job: WorkItem, before: CommitHistory, ctx: UndoContext): CommitDependencies | undefined {
-  const written = new Set([...before.created, ...before.previous.map(e => e.id)]);
+  const updated = new Set(before.previous.map(e => e.id));
+  const written = new Set([...before.created, ...updated]);
   const output = new Set(before.created);
   const work = new Set<string>(), entities = new Set<string>(), claims = new Set<string>(), links = new Set<string>();
-  const reviews = new Set<string>(), directives = new Set<string>();
+  const reviews = new Set<string>(), directives = restorationDirectives(job, ctx);
   const sequence = job.commitSequence!;
-  const later = new Set(ctx.jobs.filter(w => !w.undoneAt && (w.commitSequence ?? 0) > sequence).map(w => w.id));
+  const later = new Map(ctx.jobs.filter(w => !w.undoneAt && (w.commitSequence ?? 0) > sequence)
+    .map(w => [w.id, w.commitSequence!]));
+  const revision = (row: ClaimRecord | LinkRecord | ReviewRecord) =>
+    row.updatedSequence ?? (row.workItemId ? later.get(row.workItemId) : undefined) ?? 0;
   const include = (id?: string) => { if (id && later.has(id)) work.add(id); };
   for (const fact of [...ctx.claims, ...ctx.links]) {
     if (fact.workItemId !== job.id) continue;
     output.add(fact.id);
     include(fact.supersededByWorkItemId);
   }
-  const references = (id: string) => output.has(id);
+  // A created ID disappears on undo. An updated entity still exists, so only
+  // references made after this commit depend on the version being rolled back.
+  const references = (ids: string[], revision = 0) =>
+    ids.some(id => output.has(id) || (revision > sequence && updated.has(id)));
+  const undone = new Set(ctx.jobs.filter(w => w.undoneAt).map(w => w.id));
+  // A later reading can itself be undone, restoring its predecessor's references.
+  const relevant = (fact: ClaimRecord | LinkRecord) => fact.workItemId !== job.id && !fact.undoneAt &&
+    (!isSuperseded(fact) || (fact.supersededByWorkItemId && !undone.has(fact.supersededByWorkItemId)));
   for (const w of ctx.jobs) {
     if (w.id === job.id || w.undoneAt || w.status === 'cancelled') continue;
     const child = before.children.includes(w.id);
     if (child && !w.commitSequence) continue; // Cancel only jobs actually spawned here.
-    if (child || w.dependsOn.includes(job.id) || w.inputRefs.some(references)) work.add(w.id);
+    if (child || w.dependsOn.includes(job.id) || references(w.inputRefs, w.commitSequence)) work.add(w.id);
     if (!later.has(w.id)) continue;
     const saved = ctx.history(w.id);
     if (!saved) throw Error('Missing later commit history. Cannot safely undo this work item.');
-    if (saved.reused.some(references)) work.add(w.id);
+    if (w.parentWorkItemId === job.id || references(saved.reused, w.commitSequence)) work.add(w.id);
     for (const e of saved.previous) if (written.has(e.id)) {
       entities.add(e.id);
       work.add(w.id);
@@ -96,34 +128,43 @@ function dependencies(job: WorkItem, before: CommitHistory, ctx: UndoContext): C
     if (before.source && w.inputRefs.includes(before.source.id)) work.add(w.id);
   }
   for (const c of ctx.claims) {
-    if (c.workItemId === job.id || isSuperseded(c)) continue;
-    if ([c.subjectEntityId, ...(c.relatedEntityIds ?? []), ...(c.contradictsClaimIds ?? [])].some(references) ||
+    if (!relevant(c)) continue;
+    const subjects = [c.subjectEntityId, ...(c.relatedEntityIds ?? []), ...(c.contradictsClaimIds ?? [])];
+    if (references(subjects, revision(c)) ||
         (before.source && later.has(c.workItemId!) && c.derivedFrom.includes(before.source.id))) {
       claims.add(c.id);
       include(c.workItemId);
     }
   }
   for (const l of ctx.links) {
-    if (l.workItemId === job.id || isSuperseded(l)) continue;
-    if (references(l.fromEntityId) || references(l.toEntityId) ||
+    if (!relevant(l)) continue;
+    if (references([l.fromEntityId, l.toEntityId], revision(l)) ||
         (before.source && later.has(l.workItemId!) && l.sourceIds.includes(before.source.id))) {
       links.add(l.id);
       include(l.workItemId);
     }
   }
   for (const d of ctx.directives) {
-    if (d.status !== 'rejected' && [d.targetId, ...(d.targetIds ?? [])].some(references)) {
+    if (d.status !== 'rejected' && references([d.targetId, ...(d.targetIds ?? [])], d.updatedSequence))
       directives.add(d.id);
-      output.add(d.id);
-    }
   }
+  for (const id of directives) output.add(id);
   for (const r of ctx.reviews) {
-    if (r.status === 'dismissed' || r.mergeUndoneAt ||
-        (r.kind === 'directive' && !r.subjectIds.some(id => directives.has(id)))) continue;
+    if (r.mergeUndoneAt) {
+      // The split removed inherited names and sources. A survivor snapshot
+      // captured before the split would put those values back.
+      const merge = ctx.merge(r.id);
+      if (merge && (r.updatedSequence ?? merge.sequence) > sequence &&
+          (updated.has(merge.survivorId) || updated.has(merge.retiredId))) reviews.add(r.id);
+      continue;
+    }
+    if (r.status === 'dismissed' || (r.kind === 'directive' && !r.subjectIds.some(id => directives.has(id)))) continue;
     const merge = isActiveEntityMerge(r) && ctx.merge(r.id);
-    if ((merge && merge.sequence > sequence && [merge.survivorId, merge.retiredId].some(id => written.has(id))) ||
-        (r.workItemId !== job.id && r.subjectIds.some(references)) ||
-        (r.workItemId === job.id && r.answerSourceId)) {
+    const dependent = r.workItemId === job.id
+      ? r.answerSourceId || (revision(r) > sequence && r.subjectIds.some(id => updated.has(id)))
+      : references(r.subjectIds, revision(r));
+    if (dependent || (merge && merge.sequence > sequence &&
+        (written.has(merge.survivorId) || written.has(merge.retiredId)))) {
       reviews.add(r.id);
       include(r.workItemId);
     }

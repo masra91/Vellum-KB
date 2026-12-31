@@ -8,7 +8,7 @@ import {
   rereadReviews, rereadSources, validateCommitBaseline, violatedCorrection,
 } from './storeRecords.js';
 import { quoteProblem } from './validators.js';
-import { MAX_FILE_UPLOAD_BYTES } from './fileSources.js';
+import { MAX_EXTRACTION_BYTES } from './fileSources.js';
 import { newUlid } from './ulid.js';
 
 interface PreviewContext {
@@ -68,9 +68,9 @@ export function previewCommit(input: CommitWorkInput, ctx: PreviewContext): Comm
     const file = source(sourceId);
     if (!file?.originalBlobRef || file.status !== 'accepted')
       problem(path + '.sourceId', 'INVALID_FILE', 'Missing accepted file', 'Select an accepted file source.');
-    if (!text.trim() || text.includes('\0') || Buffer.byteLength(text) > MAX_FILE_UPLOAD_BYTES ||
+    if (!text.trim() || text.includes('\0') || Buffer.byteLength(text) > MAX_EXTRACTION_BYTES ||
         (azure && /[\ud800-\udfff]/u.test(text)))
-      problem(path + '.text', 'INVALID_TEXT', 'Invalid extracted text', 'Supply nonblank UTF-8 text within the upload limit.');
+      problem(path + '.text', 'INVALID_TEXT', 'Invalid extracted text', 'Supply nonblank UTF-8 text within the extraction limit.');
     if (method !== undefined && method !== 'agent_ocr' && method !== 'backend_parser')
       problem(path + '.method', 'INVALID_METHOD', 'Invalid extraction method', 'Use agent_ocr or backend_parser.');
     let offset = 0, page = 0;

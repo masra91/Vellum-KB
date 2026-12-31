@@ -1,5 +1,6 @@
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { currentTextVersion, planUndo, type CommitHistory } from '@vellum/core';
+import { directiveTargets } from './reviewDirective.js';
 import { check, digest, immutable, type Tx } from './storage.js';
 import { maxBatchBytes, putFact, rowBytes, settleReplacements } from './queueShared.js';
 
@@ -33,7 +34,7 @@ export async function undoCommit(tx: Tx, workItemId: string) {
   }
   const { result, change } = planUndo(workItemId, {
     merge: id => tx.get('entityMerge', id), jobs, history: id => history.get(id), claims: tx.all('claim'), links: tx.all('link'),
-    reviews: tx.all('review'), directives: tx.all('directive'),
+    reviews: tx.all('review'), directives: tx.all('directive'), targets: directiveTargets(tx),
   }, tx.now, tx.auditId);
   if (!change) {
     tx.skipAudit = true;

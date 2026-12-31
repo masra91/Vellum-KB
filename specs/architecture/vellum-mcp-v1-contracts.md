@@ -45,7 +45,9 @@ The preview leaves knowledge, jobs, lease, quota, audit and key unchanged. Corre
 
 A space owner with `queue_admin` or `admin` can call `queue_undo_commit` with `spaceId`, `workItemId` and a nonblank `why`. The equivalent REST request is `POST /api/spaces/:spaceId/work/:workItemId/undo` with JSON `{ "why": "Incorrect reading" }`. Cookie sessions require Origin and CSRF proof. Success returns `{ undone: true, workItemId, auditEntryId, idempotentReplay }`. Retries return the original audit ID. The undo cancels unfinished jobs spawned by this commit, dismisses its open reviews, withdraws its new records, restores updated entities and prior file text, and reactivates the facts it replaced. Reused records and jobs remain intact. A commit made before undo history was recorded cannot be safely reversed.
 
-A refusal returns `undone: false` and `code: "DEPENDENT_WORK"` (HTTP 409) with `dependentWorkItemIds`, `dependentEntityIds`, `dependentClaimIds`, `dependentLinkIds`, `dependentReviewIds` and `dependentDirectiveIds`. Resolve or undo those dependencies first. Azure publishes a large undo on the space head atomically, so readers see the restored state throughout resumable batch processing.
+A refusal returns `undone: false` and `code: "DEPENDENT_WORK"` (HTTP 409) with `dependentWorkItemIds`, `dependentEntityIds`, `dependentClaimIds`, `dependentLinkIds`, `dependentReviewIds` and `dependentDirectiveIds`. Dependencies include committed children with an explicit `parentWorkItemId`, recoverable facts from earlier readings, and later references to entities the commit updated. Undo also refuses to restore a claim that conflicts with an accepted correction or an entity snapshot invalidated by a subsequent merge or merge reversal.
+
+Each successful undo publishes all affected IDs at a single new change sequence. Refusals and retries leave the sequence unchanged. Azure publishes a large undo on the space head atomically, so readers see the restored state throughout resumable batch processing.
 
 ### Matching entities during queue commits
 

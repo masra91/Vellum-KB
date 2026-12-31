@@ -171,11 +171,12 @@ describe.each(['memory', 'Azure'])('%s repeated readings of a source', storage =
   test('C10 undo restores search, links and the exact earlier entity, and is idempotent', async () => {
     const f = await fixture(storage);
     const before = await f.read();
-    const entity = await f.store.getEntity(owner, f.spaceId, 'orchard');
-    const { workItemId } = await f.read({
+    const entity = (await f.store.getEntity(owner, f.spaceId, 'orchard'))!;
+    const edit = await f.read({
       entities: [{ ...f.entities[0]!, summary: 'Revised' }, { ...f.entities[1]!, id: 'farm', name: 'Farm' }],
       claims: [f.claim('Quinces no longer grow')], links: [f.link('faces')],
     });
+    const { workItemId, commitSequence } = edit;
     if (f.store instanceof AzureSpaceStore) await rebuildSpaceIndex(f.store, owner.tenantId, f.spaceId);
     const undo = () => f.store.undoWorkCommit(owner, f.spaceId, { workItemId, why });
     const saved = await undo();
@@ -185,7 +186,20 @@ describe.each(['memory', 'Azure'])('%s repeated readings of a source', storage =
     expect((await f.store.search(owner, f.spaceId, 'Farm', { kinds: ['entity'] })).hits).toEqual([]);
     expect(await undo()).toMatchObject({ undone: true, auditEntryId: saved.auditEntryId, idempotentReplay: true });
     expect(await f.store.getEntity(owner, f.spaceId, 'farm')).toBeNull();
-    expect(await f.store.getEntity(owner, f.spaceId, 'orchard')).toEqual(entity);
+    // Undo and its replay publish one new revision, including the archived ID.
+    const changes = await f.store.listChanges(owner, f.spaceId, { afterSequence: commitSequence, limit: 1 });
+    const updatedSequence = commitSequence + 1;
+    expect(changes.headSequence).toBe(updatedSequence);
+    expect(changes.items.every(item => item.sequence === updatedSequence)).toBe(true);
+    expect(changes.items.map(item => item.id).sort()).toEqual([
+      'orchard', 'farm', workItemId, ...before.savedClaimIds, ...before.savedLinkIds,
+      ...edit.savedClaimIds, ...edit.savedLinkIds,
+    ].sort());
+    const restored = <T,>(row: T) => ({ ...row, updatedSequence });
+    expect(await f.store.getEntity(owner, f.spaceId, 'orchard')).toEqual({
+      ...entity, entity: restored(entity.entity), claims: entity.claims.map(restored), links: entity.links.map(restored),
+      candidates: entity.candidates!.map(c => ({ ...c, entity: restored(c.entity) })),
+    });
     const expected = { claims: before.savedClaimIds, links: before.savedLinkIds };
     expect(await f.current()).toEqual(expected);
     if (f.store instanceof AzureSpaceStore) await rebuildSpaceIndex(f.store, owner.tenantId, f.spaceId);
@@ -458,6 +472,11 @@ describe('Azure transactions', () => {
     try { expect(await undo()).toMatchObject({ undone: true }); } finally { submit.mockRestore(); }
     expect(calls).toBe(3);
     expect(await head(f.spaceId)).toHaveProperty('pendingUndo');
+    const changes = () => store.listChanges(owner, f.spaceId, { afterSequence: latest.commitSequence, limit: 1 });
+    const pending = await changes();
+    expect(pending.items).toHaveLength(181); // 90 withdrawn, 90 restored, one cancelled work item.
+    expect(pending.items.every(item => item.sequence === latest.commitSequence + 1)).toBe(true);
+    expect(pending.claims.every(c => c.updatedSequence === latest.commitSequence + 1)).toBe(true);
     const expected = { claims: old.savedClaimIds.sort(), links: old.savedLinkIds.sort() };
     expect(await f.current()).toEqual(expected);
     expect(await f.getLink(latest.savedLinkIds.at(-1)!)).toMatchObject({ reviewState: 'superseded' });
@@ -465,6 +484,7 @@ describe('Azure transactions', () => {
     expect(await f.current()).toEqual(expected);
     expect(await undo()).toMatchObject({ idempotentReplay: true });
     expect(await head(f.spaceId)).not.toHaveProperty('pendingUndo');
+    expect((await changes()).items).toEqual(pending.items);
     expect(await f.current()).toEqual(expected);
   });
 
