@@ -1,6 +1,6 @@
 import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
-import type { EntityMergeHistory } from '@vellum/core';
+import type { EntityMergeHistory, PendingArtifact } from '@vellum/core';
 import type { PendingEntityMerge } from './entityMergeSettlement.js';
 import type { PendingReading } from './queueShared.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -199,6 +199,7 @@ export type Stored = {
   rowKey: string;
   textHash?: string;
   textStage?: string;
+  pendingFiles?: string;
 };
 export type Actor = { principalId: string; connectionId: string };
 export const system = { principalId: 'system', connectionId: 'maintenance' };
@@ -348,11 +349,15 @@ export class Tx {
   require(k: Kind, i: string) {
     check(this.visible(k, i), 'Missing ' + k);
   }
+  // Private to the current lease. Only a heartbeat carries these over to a new work row.
+  pendingFiles(workItemId: string): PendingArtifact[] {
+    return JSON.parse(this.row('work', workItemId)?.pendingFiles ?? '[]');
+  }
   put<K extends Kind>(
     k: K,
     i: string,
     value: Records[K],
-    text?: { textHash: string; textStage?: string },
+    extra?: { textHash: string; textStage?: string } | { pendingFiles: string },
   ) {
     const rowKey = key(k, i),
       old = this.rows.get(rowKey);
@@ -364,7 +369,7 @@ export class Tx {
       data,
       sequence: this.head.headSequence,
       // The hash and stage describe the current text. Other source updates keep them.
-      ...(text ?? (k === 'source' && old?.textHash ? { textHash: old.textHash, textStage: old.textStage } : undefined)),
+      ...(extra ?? (k === 'source' && old?.textHash ? { textHash: old.textHash, textStage: old.textStage } : undefined)),
     };
     if (old) {
       check(k !== 'audit' && k !== 'receipt', 'Append-only row');

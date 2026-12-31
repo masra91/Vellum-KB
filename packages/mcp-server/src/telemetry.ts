@@ -60,6 +60,7 @@ const TOOL_NAMES: Record<VellumMcpToolName, true> = {
 };
 const WORK_TYPES: Record<WorkItemType, true> = {
   extract_source: true, extract_text: true, resolve_entities: true, verify_claims: true,
+  describe_media: true, convert_document: true, compress_media: true, transcode_media: true,
   compose_summary: true, reprocess_source: true, custom: true,
 };
 const ERROR_CODES = new Set([

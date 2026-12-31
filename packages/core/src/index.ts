@@ -11,6 +11,7 @@ export * from './inMemoryStore.js';
 export * from './syntheticVault.js';
 export * from './workErrors.js';
 export * from './fileSources.js';
+export * from './workerOutputs.js';
 export { canAccessSpace } from './partition.js';
 export { cursorScope, changesPage, sourceSummary } from './pagination.js';
 export { activeEntities, activeEntity, sourceTiming, sourcePassage, entityCandidates, evidenceContext, sourceWebFields } from './recall.js';

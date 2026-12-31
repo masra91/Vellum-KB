@@ -135,6 +135,8 @@ function expectedFiles(t: Tx) {
   const files = new Map<string, ExpectedFile>();
   for (const s of t.all('source')) {
     files.set(s.blobRef, { path: s.blobRef, hash: s.contentHash });
+    for (const { blobRef, contentHash } of s.artifacts ?? [])
+      files.set(blobRef, { path: blobRef, hash: contentHash });
     // Early text sources point both references at the same original.
     if (s.textBlobRef && s.textBlobRef !== s.blobRef)
       files.set(s.textBlobRef, { path: s.textBlobRef, hash: t.row('source', s.id)?.textHash ?? '' });
@@ -142,6 +144,9 @@ function expectedFiles(t: Tx) {
       if (blobRef) files.set(blobRef, { path: blobRef, hash: sha256 });
   }
   for (const w of t.all('work')) {
+    if (w.status === 'leased' && Date.parse(w.leaseExpiresAt!) > t.clock())
+      for (const file of t.pendingFiles(w.id))
+        files.set(file.blobRef, { path: file.blobRef, hash: file.contentHash });
     const { resultArtifactRef: path, artifactHash: hash } = w as typeof w & { artifactHash?: string };
     if (path && hash) files.set(path, { path, hash, artifact: true });
   }
@@ -341,7 +346,7 @@ export function gcOrphanBlobs(
     const candidates = new Map<string, string>();
     for await (const b of t.db.container.listBlobsFlat({ prefix: t.prefix })) {
       if (
-        /^(sources\/[^/]+\/(?:raw\.txt|original|text(?:-v\d+)?\.txt)|artifacts\/[^/]+\.json|staging\/[^/]+|index\/library-\d+\.db)$/.test(
+        /^(sources\/[^/]+\/(?:raw\.txt|original|derived\/[^/]+|text(?:-v\d+)?\.txt)|artifacts\/[^/]+\.json|staging\/[^/]+|index\/library-\d+\.db)$/.test(
           b.name.slice(t.prefix.length),
         ) &&
         b.properties.lastModified.getTime() < cutoff
@@ -353,14 +358,18 @@ export function gcOrphanBlobs(
       candidates.delete(s.blobRef);
       if (s.originalBlobRef) candidates.delete(s.originalBlobRef);
       if (s.textBlobRef) candidates.delete(s.textBlobRef);
+      for (const file of s.artifacts ?? []) candidates.delete(file.blobRef);
       // Citations can still refer to text that a newer version has replaced.
       for (const { blobRef } of t.textVersions(s)) if (blobRef) candidates.delete(blobRef);
     }
-    for (const w of t.all('work'))
+    for (const w of t.all('work')) {
+      if (w.status === 'leased' && Date.parse(w.leaseExpiresAt!) > t.clock())
+        for (const file of t.pendingFiles(w.id)) candidates.delete(file.blobRef);
       if (w.resultArtifactRef) {
         candidates.delete(w.resultArtifactRef);
         await publish(t, w);
       }
+    }
     candidates.delete(indexPath(t, t.head.indexSequence));
     // A concurrent rebuild can reuse the current sequence's immutable path.
     candidates.delete(indexPath(t, t.head.headSequence));

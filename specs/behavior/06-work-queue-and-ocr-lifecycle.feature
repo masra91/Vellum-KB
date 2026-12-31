@@ -255,3 +255,33 @@ Feature: Work queue and OCR lifecycle
     And the owner queues a task
     Then readers, editors and a work-only owner can inspect the queue
     And readers and editors still cannot claim or add work
+
+  Scenario Outline: A compressed image is returned beside the original
+    Given a private library backed by <storage>
+    When the owner uploads a scanned image with automatic extraction off
+    And a worker uploads a smaller image under a compression lease
+    Then only the committed version can be downloaded as an attachment
+    And the original download still matches the upload
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
+  Scenario Outline: A model description helps discovery but cannot support a claim
+    Given a private library backed by <storage>
+    When the owner uploads a scanned image with automatic extraction off
+    And a worker describes the image
+    Then readers find a labelled description separate from the passage
+    And neither citation checks nor claim submissions accept the description
+    When the owner queues text extraction for the image
+    Then a worker can claim text extraction for the image
+    When the worker submits the transcription
+    Then readers can find the image by its transcription
+    And readers find a labelled description separate from the passage
+    And neither citation checks nor claim submissions accept the description
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |

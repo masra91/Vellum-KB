@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Serializer } from 'node:v8';
 import type {
-  AddDirectiveInput,
+  ArtifactGrant, AddDirectiveInput,
   AddDirectiveResult,
   AddFileSourceInput,
   AddFileSourceResult,
@@ -48,6 +48,8 @@ import { currentAuditOutcome, withoutLegacyLabels } from './legacyRecords.js';
 import { buildSafeContentDisposition, prepareFileUpload, FileChunks, streamFileUpload } from './fileSources.js';
 import { type AuditInput, auditFacts, canAccessSpace, now, Operation, Partition } from './partition.js';
 import { sanitizeAuditEntry, sanitizeWorkItem } from './workErrors.js';
+import { requireLease } from './queueShared.js';
+import { artifactLease, checkArtifactTarget, passageOutputs, pendingArtifact } from './workerOutputs.js';
 import * as queue from './queue.js';
 import { ReviewDecisionAccessError, resolveOpenReview, type ReviewHandlers } from './reviewResolve.js';
 import { leaseQuestion, planQuestion, questionList } from './questions.js';
@@ -446,6 +448,38 @@ export class InMemorySpaceStore implements SpaceStore {
     );
   }
 
+  private artifactTarget(op: Operation, grant: ArtifactGrant) {
+    const item = requireLease(op, artifactLease(grant, op.data.work.get(grant.workItemId)));
+    const source = checkArtifactTarget(item, grant, op.data.sources.get(grant.sourceId)?.source);
+    op.subjects.sourceId = source.id;
+    op.seen.artifactKind = grant.artifactKind;
+    return { item, source };
+  }
+
+  async checkArtifactUpload(p: PrincipalContext, spaceId: string, grant: ArtifactGrant, why: string) {
+    this.run(p, spaceId, 'kb.source.file_ref', why, op => {
+      this.artifactTarget(op, grant);
+    }, { scope: 'queue_work' });
+  }
+
+  async uploadArtifact(p: PrincipalContext, grant: ArtifactGrant, input: FileUploadStream) {
+    const { spaceId } = input;
+    grant = { ...grant };
+    await this.checkArtifactUpload(p, spaceId, grant, 'Validate worker upload lease');
+    const blocks = new FileChunks();
+    const { file, metadata } = await streamFileUpload(input, blocks);
+    return this.run(p, spaceId, 'kb.source.upload_file', metadata.why, op => {
+      const { item, source } = this.artifactTarget(op, grant);
+      const artifactId = newUlid();
+      const path = source.originalBlobRef!.slice(0, -'original'.length) + 'derived/' + artifactId;
+      op.data.pendingFiles.set(item.id, pendingArtifact(grant, file, artifactId, path,
+        op.data.pendingFiles.get(item.id) ?? [], item, now()));
+      op.data.artifactBytes.set(artifactId, blocks.finish());
+      Object.assign(op.seen, { artifactId, sha256: file.sha256, byteLength: file.byteLength });
+      return { artifactId };
+    }, { write: true, scope: 'queue_work' });
+  }
+
   async getSourceFile(
     p: PrincipalContext,
     spaceId: string,
@@ -465,7 +499,7 @@ export class InMemorySpaceStore implements SpaceStore {
   }
 
   async getSourceFileStream(
-    p: PrincipalContext, spaceId: string, sourceId: string, why = 'Download immutable source file',
+    p: PrincipalContext, spaceId: string, sourceId: string, why = 'Download immutable source file', artifactId?: string,
   ): Promise<SourceFileStream | null> {
     // Keep original chunks outside run()'s structured clone. Only detached slices leave the store.
     let chunks: Buffer[] = [];
@@ -476,7 +510,9 @@ export class InMemorySpaceStore implements SpaceStore {
       why,
       (op) => {
         const source = op.data.sources.get(sourceId)?.source;
-        const original = op.data.originals.get(sourceId);
+        const artifact = source?.artifacts?.find(a => a.artifactId === artifactId);
+        const original = artifactId === undefined ? op.data.originals.get(sourceId)
+          : artifact && op.data.artifactBytes.get(artifactId);
         if (
           !source ||
           !original ||
@@ -488,11 +524,13 @@ export class InMemorySpaceStore implements SpaceStore {
           op.outcome = 'rejected';
           return null;
         }
-        const { mimeType, originalFilename: filename, contentHash: sha256, extractionStatus } = source;
-        op.seen = { sha256, mimeType, byteLength: source.byteLength, extractionStatus };
+        const { contentHash: sha256, byteLength } = artifact ?? source;
+        const mimeType = artifact?.mimeType ?? source.mimeType;
+        const filename = artifact?.filename ?? source.originalFilename;
+        op.seen = { sha256, mimeType, byteLength, extractionStatus: source.extractionStatus, artifactId };
         chunks = original;
         return {
-          source,
+          source, ...(artifact && { artifact }),
           filename,
           mimeType,
           sha256,
@@ -529,7 +567,7 @@ export class InMemorySpaceStore implements SpaceStore {
       if (text === undefined) return null;
       const { start, length, ...passage } = sourcePassage(text, sourceId, query);
       op.seen = { start, length, ...(query.textVersion !== undefined && { textVersion: query.textVersion }) };
-      return { sourceId, title: row.source.title, ...sourceWebFields(row.source), ...passage };
+      return { sourceId, title: row.source.title, ...sourceWebFields(row.source), ...passageOutputs(row.source), ...passage };
     }, { subjects: { sourceId } });
   }
 
@@ -691,7 +729,7 @@ export class InMemorySpaceStore implements SpaceStore {
             ? op.data.citedText(row.source, citation, claimId === undefined ? undefined : op.data.claims.get(claimId))
             : undefined,
           claimId === undefined ? undefined : op.data.claims.has(claimId),
-          entityId === undefined ? undefined : op.data.entities.has(entityId));
+          entityId === undefined ? undefined : op.data.entities.has(entityId), row?.source);
       });
     });
   }

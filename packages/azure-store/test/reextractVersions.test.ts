@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { artifactLeaseHash, type ArtifactGrant } from '@vellum/core';
 import { describe, expect, test, vi } from 'vitest';
 import { berthSpec, wiringScan } from '../../core/src/syntheticFiles.js';
 import type {
@@ -97,6 +98,43 @@ async function makeLegacy(f: Awaited<ReturnType<typeof fixture>>, id: string) {
 }
 
 describe.each(['memory', 'Azure'])('%s text versions', storage => {
+  test('only real quotes survive description updates, including a quote present in both', async () => {
+    const f = await fixture(storage);
+    const { id: sourceId } = await f.upload();
+    await f.extract(sourceId, first);
+    await f.reextract(sourceId, second);
+    const before = await f.source(sourceId);
+    const description = { sourceId, method: 'vision', text: 'A kestrel watches a circuit rated 48 V' };
+    await f.enqueue({ type: 'describe_media', inputRefs: [sourceId] });
+    const { workItem } = await f.claim('describe_media');
+    await expect(f.store.commitWork(owner, f.submission(workItem, {
+      description, ...f.circuit(sourceId, 'A kestrel'),
+    }))).rejects.toThrow(/descriptions cannot be cited/i);
+    expect(await f.found('kestrel')).toEqual([]);
+    await f.store.commitWork(owner, f.submission(workItem, { description, ...f.circuit(sourceId, 'rated 48 V') }));
+    const { source, rawContent } = await f.source(sourceId);
+    expect(rawContent).toBe(second);
+    expect(source.textVersions).toEqual(before.source.textVersions);
+    expect(source.textBlobRef).toBe(before.source.textBlobRef);
+    expect(source.sourceDescriptions).toMatchObject([{
+      text: description.text, version: 1, kind: 'description', agent: owner.connectionId, producedBy: owner.principalId,
+    }]);
+    if (f.store instanceof AzureSpaceStore) await rebuildSpaceIndex(f.store, tenantId, f.spaceId);
+    expect((await f.store.search(owner, f.spaceId, 'kestrel')).hits).toMatchObject([{ matchKind: 'description' }]);
+    const exact = await f.store.search(owner, f.spaceId, 'rated 48', { kinds: ['source'] });
+    expect(exact.hits).toHaveLength(1);
+    expect(exact.hits[0]!.matchKind).toBeUndefined();
+    for (const [quote, textVersion] of [['rated 43 V', 1], ['rated 48 V', 2]] as const) {
+      expect(await f.valid({ sourceId, quote, textVersion })).toBe(true);
+      expect(await f.valid({ sourceId, quote: 'kestrel', textVersion })).toBe(false);
+      await f.enqueue({ type: 'verify_claims', inputRefs: [sourceId] });
+      const job = (await f.claim('verify_claims')).workItem;
+      await expect(f.store.commitWork(owner, f.submission(job, f.circuit(sourceId, 'kestrel', textVersion))))
+        .rejects.toThrow(/descriptions cannot be cited/i);
+      await f.store.commitWork(owner, f.submission(job, f.circuit(sourceId, quote, textVersion)));
+    }
+  });
+
   test('a second reading replaces the searchable text and keeps the first for its citations', async () => {
     const f = await fixture(storage);
     const { id, originalBlobRef } = await f.upload();
@@ -395,4 +433,121 @@ test('a long history with many page anchors still fits its row', async () => {
   expect(source.pages).toEqual(pages);
   expect(source.textVersions).toHaveLength(6);
   expect((await f.passage(id, 1, 'Panel 400 is rated'))).toMatchObject({ matched: true });
+});
+
+async function fileJob(
+  f: Awaited<ReturnType<typeof fixture>>, sourceId: string, type: WorkItem['type'], artifactKind: ArtifactGrant['artifactKind'],
+) {
+  await f.enqueue({ type, inputRefs: [sourceId] });
+  const { workItem, instructions } = await f.claim(type);
+  expect(instructions).toContain('kb_request_upload');
+  const grant = {
+    workItemId: workItem.id, leaseHash: artifactLeaseHash(workItem.leaseToken!), sourceId, artifactKind,
+    method: type === 'compress_media' ? 'png_compress' : 'local_conversion',
+  };
+  const upload = (body: Buffer, options = { filename: 'compressed.png', mimeType: 'image/png' }) => {
+    const fields = { ...options, spaceId: f.spaceId, why };
+    return f.store.uploadArtifact(owner, grant, {
+      ...fields, maxBytes: body.length, metadata: () => fields,
+      chunks: (async function* () { yield body.subarray(0, 2); yield body.subarray(2); })(),
+    });
+  };
+  return { workItem, grant, upload, save: (...artifacts: string[]) =>
+    f.store.commitWork(owner, f.submission(workItem, { artifacts })) };
+}
+
+describe.each(['memory', 'Azure'])('%s result files', storage => {
+  test('reclaim drops pending files and rejects the previous grant', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const f = await fixture(storage);
+      const { id } = await f.upload(image, false);
+      const job = await fileJob(f, id, 'compress_media', 'compressed');
+      const old = await job.upload(wiringScan(9));
+      f.tick();
+      vi.setSystemTime(Date.now() + 2 * DAY);
+      const next = (await f.claim('compress_media')).workItem;
+      expect(next.id).toBe(job.workItem.id);
+      expect(next.leaseToken).not.toBe(job.workItem.leaseToken);
+      await expect(job.upload(wiringScan(9))).rejects.toThrow(/lease/i);
+      await expect(f.store.commitWork(owner, f.submission(next, { artifacts: [old.artifactId] })))
+        .rejects.toThrow(/artifact/i);
+      expect((await f.source(id)).source.artifacts).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('conversion and transcoding preserve file identity and keep bytes out of search', async () => {
+    const f = await fixture(storage);
+    const { id } = await f.upload(pdf, false);
+    const before = await f.source(id);
+    for (const [type, kind] of [['convert_document', 'converted'], ['transcode_media', 'transcoded']] as const) {
+      const job = await fileJob(f, id, type, kind);
+      const { artifactId } = await job.upload(Buffer.from('xylophone'), { filename: 'out.bin', mimeType: 'application/octet-stream' });
+      await job.save(artifactId);
+    }
+    const after = await f.source(id);
+    expect(after.source.artifacts?.map(({ kind, version }) => [kind, version])).toEqual([['converted', 1], ['transcoded', 1]]);
+    expect(after.rawContent).toBe(before.rawContent);
+    expect(after.source.textVersions).toEqual(before.source.textVersions);
+    expect(await f.found('xylophone')).toEqual([]);
+    expect(await f.valid({ sourceId: id, quote: before.rawContent.slice(0, 20) })).toBe(true);
+  });
+});
+
+test('cleanup, offsite backup and restore keep committed image versions, their descriptions and the exact original', async () => {
+  const f = await fixture('Azure');
+  const { store, spaceId } = f;
+  if (!(store instanceof AzureSpaceStore)) throw Error('Expected Azure');
+  const source = await f.upload(image, false);
+  const sourceId = source.id;
+  const original = clients.container.getBlobClient(source.originalBlobRef!);
+  const etag = (await original.getProperties()).etag;
+  const compressed = wiringScan(9);
+  expect(compressed.length).toBeLessThan(image.bytes.length);
+  const ids: string[] = [];
+  for (const version of [1, 2]) {
+    const job = await fileJob(f, sourceId, 'compress_media', 'compressed');
+    const { artifactId } = await job.upload(compressed);
+    const extra = await job.upload(compressed);
+    await store.heartbeatWork(owner, {
+      spaceId, workItemId: job.workItem.id, leaseToken: job.workItem.leaseToken!, why,
+    });
+    await gcOrphanBlobs(store, tenantId, spaceId, 0);
+    await job.save(artifactId);
+    ids.push(artifactId);
+    const { artifacts } = (await f.source(sourceId)).source;
+    expect(artifacts).toHaveLength(version);
+    expect(artifacts!.at(-1)).toMatchObject({
+      artifactId, version, kind: 'compressed', mimeType: 'image/png', contentHash: hash(compressed),
+      byteLength: compressed.length, method: 'png_compress', agent: owner.connectionId,
+      producedBy: owner.principalId, workItemId: job.workItem.id, createdAt: expect.any(String),
+    });
+    expect(await store.getSourceFileStream(owner, spaceId, sourceId, why, extra.artifactId)).toBeNull();
+  }
+  await f.enqueue({ type: 'describe_media', inputRefs: [sourceId] });
+  await f.commit('describe_media', { description: { sourceId, text: 'A heliotrope circuit', method: 'vision' } });
+  f.tick();
+  await gcOrphanBlobs(store, tenantId, spaceId, DAY);
+  const prefix = source.blobRef.slice(0, -'original'.length);
+  const paths = (await Array.fromAsync(clients.container.listBlobsFlat({ prefix }))).map(b => b.name);
+  expect(paths.sort()).toEqual([source.blobRef, ...ids.map(id => prefix + 'derived/' + id)].sort());
+  expect((await original.getProperties()).etag).toBe(etag);
+  expect(await original.downloadToBuffer()).toEqual(image.bytes);
+  expect(source.contentHash).toBe(hash(image.bytes));
+  const report = await backupSpace(store, tenantId, spaceId, backup.container);
+  expect(report).toMatchObject({ offsite: true, filesCopied: 3, bytesCopied: image.bytes.length + 2 * compressed.length });
+  const restored = new AzureSpaceStore(recovery);
+  expect(await restoreSpaceFromBackup(restored, backup.container, tenantId, spaceId)).toMatchObject({ filesRestored: 3 });
+  expect(hash((await restored.getSourceFile(owner, spaceId, sourceId))!.bytes)).toBe(source.contentHash);
+  for (const id of ids) {
+    const file = await restored.getSourceFileStream(owner, spaceId, sourceId, why, id);
+    expect(Buffer.concat(await Array.fromAsync(file!.downloadStream))).toEqual(compressed);
+  }
+  const hit = await restored.search(owner, spaceId, 'heliotrope');
+  expect(hit.indexSequence).toBe(hit.headSequence);
+  expect(hit.hits).toMatchObject([{ id: sourceId, matchKind: 'description' }]);
+  expect(await restored.checkCitations(owner, spaceId, [{ sourceId, quote: 'heliotrope' }]))
+    .toMatchObject([{ valid: false, reason: expect.stringMatching(/description/i) }]);
 });

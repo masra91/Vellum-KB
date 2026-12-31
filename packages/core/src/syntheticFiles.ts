@@ -69,7 +69,7 @@ function chunk(type: string, body: Buffer) {
 }
 
 /** Grayscale scan of a simple circuit, with a pixel label the worker can actually read. */
-export function wiringScan() {
+export function wiringScan(level = -1) {
   const width = 300,
     height = 144;
   const pixels = Buffer.alloc((width + 1) * height, 248);
@@ -104,7 +104,7 @@ export function wiringScan() {
   return Buffer.concat([
     Buffer.from('89504e470d0a1a0a', 'hex'),
     chunk('IHDR', Buffer.concat([uint32(width), uint32(height), Buffer.from([8, 0, 0, 0, 0])])),
-    chunk('IDAT', deflateSync(pixels)),
+    chunk('IDAT', deflateSync(pixels, { level })),
     chunk('IEND', Buffer.alloc(0)),
   ]);
 }

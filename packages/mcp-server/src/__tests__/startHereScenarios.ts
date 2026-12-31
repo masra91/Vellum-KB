@@ -236,7 +236,7 @@ export function startHereScenarios(createStore: () => SpaceStore) {
   });
 
   const abilities: Partial<Record<VellumMcpToolName, readonly string[]>> = {
-    kb_add_source: ['companion'], kb_request_upload: ['companion'],
+    kb_add_source: ['companion'], kb_request_upload: ['companion', 'worker'],
     kb_add_directive: ['companion'], kb_resolve_review: ['companion'],
     kb_ask_question: ['companion'], kb_claim_question: ['companion'],
     queue_enqueue: ['worker'], queue_claim: ['worker'], queue_heartbeat: ['worker'],
@@ -248,7 +248,7 @@ export function startHereScenarios(createStore: () => SpaceStore) {
       abilities[name].some(required => role === required || role === 'worker+companion')));
 
   test.each([
-    ['none', 1], ['read', 12], ['worker', 17], ['companion', 18], ['worker+companion', 23], ['admin', 25],
+    ['none', 1], ['read', 12], ['worker', 18], ['companion', 18], ['worker+companion', 23], ['admin', 25],
   ] as const)('lists and authorizes the %s catalog with %i tools', async (permission, count) => {
     const { agent, connect } = await world();
     const spaceId = 'field-notes';
@@ -259,7 +259,12 @@ export function startHereScenarios(createStore: () => SpaceStore) {
     for (const name of VELLUM_MCP_TOOL_NAMES) {
       const args = name === 'kb_start' ? {} : { spaceId, ...spaceToolArgs[name] };
       const result = await call(name, args);
-      if (expected.includes(name)) {
+      if (name === 'kb_request_upload' && permission === 'worker') {
+        expect(result.data.code).toBe('FORBIDDEN_SCOPE');
+        const derived = await call(name, { spaceId, ...lease, sourceId: 'x', artifactKind: 'compressed', method: 'png' });
+        expect(derived.data.code).toBe('TOOL_ERROR');
+        expect(derived.data.error).toMatch(/lease/i);
+      } else if (expected.includes(name)) {
         // Missing fixture IDs may produce a domain error after authorization.
         expect(result.data.code ?? '', name).not.toMatch(/^FORBIDDEN/);
         expect(result.data.error ?? '', name).not.toMatch(/access denied|forbidden/i);
