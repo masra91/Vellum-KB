@@ -13,6 +13,7 @@ import type {
   AuditEntry,
   AuditQueryFilter,
   BrowseOptions,
+  EntityPageOptions,
   BrowsePage,
   CitationRef,
   ClaimRecord,
@@ -68,6 +69,7 @@ import {
   citationResult, entityConnections, entityKnowledge, graphView, hasScope, isSuperseded, matchesClaim, visibleLink,
   deadLetterReason, memberHasScope, proposedDirective, queueStats, withoutTextHistory,
 } from './storeRecords.js';
+import { readEntityPage } from './readEntityPage.js';
 import { assertText } from './validators.js';
 
 const partitionKey = (tenantId: string, spaceId: string) => JSON.stringify([tenantId, spaceId]);
@@ -685,6 +687,20 @@ export class InMemorySpaceStore implements SpaceStore {
     return this.run(p, spaceId, 'kb.connections.read', why, (op) => {
       op.seen = { linkId };
       return op.data.links.get(linkId) ?? null;
+    });
+  }
+
+  async getEntityPage(p: PrincipalContext, spaceId: string, options: EntityPageOptions) {
+    return this.run(p, spaceId, 'kb.entity.read', 'Read entity page', op => {
+      const d = op.data;
+      const page = readEntityPage(op.principal, options, {
+        ...directiveTargets(d), ownerId: d.space.ownerId, source: id => d.sources.get(id)?.source,
+        entities: d.entities.values(), claims: d.claims.values(), links: d.links.values(),
+        directives: d.directives.values(), reviews: d.reviews.values(),
+      });
+      if (page.status === 'found') op.subjects.entityId = page.entity.id;
+      op.seen = { entityPage: page.status };
+      return page;
     });
   }
 

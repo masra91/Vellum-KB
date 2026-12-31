@@ -9,7 +9,7 @@ import { principals, since, spaceId } from './securityFixture.js';
 
 /** The catalog-wide rule: only writes take a caller's `why`, and every read is still audited. */
 const READS = [
-  'kb_start', 'kb_browse', 'kb_search', 'kb_evidence', 'kb_get_entity', 'kb_get_connections', 'kb_get_source_passage',
+  'kb_start', 'kb_browse', 'kb_search', 'kb_evidence', 'kb_get_entity', 'kb_entity_page', 'kb_get_connections', 'kb_get_source_passage',
   'kb_get_source_file_ref', 'kb_list_changes', 'kb_check_citations', 'kb_list_reviews', 'queue_status', 'audit_query',
 ] as const satisfies readonly VellumMcpToolName[];
 const WRITES = [
@@ -70,6 +70,7 @@ export async function startWhyContract(store: SpaceStore) {
     kb_start: { args: {}, action: 'kb.changes.read' },
     kb_search: { args: { query: 'marker' }, action: 'kb.search' },
     kb_evidence: { args: { query: 'marker' }, action: 'kb.evidence' },
+    kb_entity_page: { args: { entityId: 'marker' }, action: 'kb.entity.read', subject: { entityId: 'marker' } },
     kb_get_entity: { args: { entityIdOrName: 'marker' }, action: 'kb.entity.read', subject: { entityId: 'marker' } },
     kb_get_connections: { args: { entityId: 'marker' }, action: 'kb.connections.read', subject: { entityId: 'marker' } },
     kb_get_source_passage: { args: { sourceId }, action: 'kb.source.read_passage', subject: { sourceId } },

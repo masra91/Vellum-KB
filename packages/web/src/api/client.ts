@@ -5,6 +5,7 @@ import type {
   AuditQueryFilter,
   AuditQueryResult,
   ClaimRecord,
+  EntityPageResult,
   EntityRecord,
   GraphResponse,
   LinkRecord,
@@ -508,6 +509,13 @@ export class VellumApiClient {
   ): Promise<{ entities: EntityRecord[] }> {
     if (this.mode === 'live') return this.fetchJson(spaceUrl(spaceId, 'entities'), signal);
     return this.synthetic.listEntities(spaceId);
+  }
+
+  async getEntityPage(spaceId: string, entityId: string, signal?: AbortSignal, maxBytes?: number): Promise<EntityPageResult> {
+    if (this.mode !== 'live') return this.synthetic.getEntityPage(spaceId, entityId, maxBytes);
+    const params = new URLSearchParams();
+    if (maxBytes !== undefined) params.set('maxBytes', String(maxBytes));
+    return this.fetchJson(spaceUrl(spaceId, `entities/${encodeURIComponent(entityId)}/page`, params), signal);
   }
 
   async getEntity(

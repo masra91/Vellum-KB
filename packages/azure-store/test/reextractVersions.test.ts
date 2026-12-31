@@ -105,6 +105,9 @@ describe.each(['memory', 'Azure'])('%s text versions', storage => {
     expect(await f.jobs('reprocess_source')).toEqual([]);
 
     const saved = await f.reextract(id, second);
+    expect(await f.store.getEntityPage(owner, f.spaceId, { entityId: 'circuit' })).toMatchObject({
+      facts: [{ quotes: [{ sourceId: id, textVersion: 1, attribution: 'model_extraction', extractionMethod: 'agent_ocr' }] }],
+    });
     expect(await f.jobs('extract_source')).toHaveLength(1);
     expect(await f.jobs('reprocess_source')).toMatchObject([
       { id: saved.enqueuedWorkIds[0], status: 'queued', inputRefs: [id], payload: { textVersion: 2 } },

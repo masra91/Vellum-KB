@@ -49,7 +49,9 @@ export function activeEntities<T extends Pick<EntityRecord, 'mergedIntoEntityId'
 }
 
 /** A lookup accepts IDs and partial matches. A list of proposed names and aliases requires equality. */
-export function entityCandidates<T extends EntityMatchFields>(visible: Iterable<T>, input: string | readonly string[]) {
+export function entityCandidates<T extends EntityMatchFields>(
+  visible: Iterable<T>, input: string | readonly string[], { matchIds = true } = {},
+) {
   const lookup = typeof input === 'string' ? input : undefined;
   const names = new Set((typeof input === 'string' ? [input] : input).map(normalizeEntityName).filter(Boolean));
   const candidates: (Omit<NonNullable<EntityLookup['candidates']>[number], 'entity'> & { entity: T })[] = [];
@@ -57,7 +59,7 @@ export function entityCandidates<T extends EntityMatchFields>(visible: Iterable<
   const needle = lookup === undefined ? undefined : normalizeEntityName(lookup);
   const entities = [...visible];
   const byId = new Map(entities.map(entity => [entity.id, entity]));
-  const exact = lookup === undefined ? undefined : activeEntity(id => byId.get(id), lookup);
+  const exact = !matchIds || lookup === undefined ? undefined : activeEntity(id => byId.get(id), lookup);
   for (const entity of activeEntities(entities)) {
     if (entity.id === exact?.id) {
       candidates.push({ entity, matchType: 'id', score: 1 });

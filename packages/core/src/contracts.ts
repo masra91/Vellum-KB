@@ -943,6 +943,48 @@ export interface EvidenceBundle extends EvidenceStrength {
   }>;
 }
 
+export interface EntityPageOptions {
+  /** Supply exactly one of entityId or query. */
+  entityId?: string;
+  query?: string;
+  maxBytes?: number;
+}
+
+export interface PageSource extends WebSourceMetadata {
+  sourceId: string;
+  title: string;
+  attribution: 'owner' | 'web' | 'document' | 'model_extraction';
+  date: string;
+  extractionMethod?: ExtractionMethod;
+}
+
+export interface EntityPage {
+  status: 'found';
+  entity: Pick<EntityRecord, 'id' | 'name' | 'kind' | 'aliases' | 'summary' | 'tags'>;
+  resolvedFromEntityId?: string;
+  facts: Array<Pick<ClaimRecord, 'id' | 'statement' | 'status' | 'reviewState'> & {
+    date: string;
+    quotes: Array<PageSource & Pick<ClaimQuote, 'quote' | 'textVersion'>>;
+  }>;
+  connections: Array<Pick<LinkRecord, 'id' | 'relation' | 'reason'> & {
+    direction: 'incoming' | 'outgoing';
+    entityId: string;
+    name: string;
+    sources: PageSource[];
+  }>;
+  directives: Array<Pick<DirectiveRecord, 'id' | 'kind' | 'summary' | 'targetId' | 'resolvedAt'>>;
+  openQuestions: Array<Pick<ReviewRecord, 'id' | 'kind' | 'question' | 'detail' | 'createdAt'>>;
+  truncated: boolean;
+  omitted: { facts: number; connections: number; directives: number; openQuestions: number };
+}
+
+export type EntityPageResult = EntityPage | { status: 'not_found' } | {
+  status: 'ambiguous';
+  candidates: Array<Pick<EntityRecord, 'id' | 'name' | 'kind'>>;
+  truncated: boolean;
+  omitted: { candidates: number };
+};
+
 export interface EntityLookup {
   entity: EntityRecord;
   /** Active claims. Superseded ones are available from `listClaims`. */
@@ -1228,6 +1270,7 @@ export interface SpaceStore {
   // Entities, Claims, Links, Search & Citations
   search(principal: PrincipalContext, spaceId: SpaceId, query: string, opts?: SearchOptions): Promise<SearchResponse>;
   evidence(principal: PrincipalContext, spaceId: SpaceId, query: string, opts?: { limit?: number; why?: string }): Promise<EvidenceBundle>;
+  getEntityPage(principal: PrincipalContext, spaceId: SpaceId, options: EntityPageOptions): Promise<EntityPageResult>;
   getEntity(principal: PrincipalContext, spaceId: SpaceId, entityIdOrName: string, why?: string): Promise<EntityLookup | null>;
   listEntities(principal: PrincipalContext, spaceId: SpaceId): Promise<{ entities: EntityRecord[] }>;
   /** Omits superseded claims unless `includeSuperseded` is set or `reviewState` asks for them. */

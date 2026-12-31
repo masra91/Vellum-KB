@@ -7,6 +7,7 @@ import type {
   AuditQueryResult,
   ClaimRecord,
   ConnectionScope,
+  EntityPageResult,
   EntityRecord,
   GraphResponse,
   LinkRecord,
@@ -32,6 +33,7 @@ import {
 import { answerExtraction, answerSource, repeatsAnswer, takesAnswer, validateResolution } from '../../../core/src/reviewAnswer.js';
 import { newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError } from '../../../core/src/spaceCreation.js';
 import { webSourceMetadata } from '../../../core/src/webSource.js';
+import { composeEntityPage } from '../../../core/src/entityPage.js';
 import { claimCounts } from '../lib/records';
 import { fileMime, fileProblem, isRasterImage, type UploadFileInput } from '../lib/sourceFiles';
 import { demoFiles, extractDemoText } from './demoFiles';
@@ -1627,6 +1629,30 @@ export function createSyntheticStore() {
     listEntities(spaceId: string): { entities: EntityRecord[] } {
       const ds = getDataset(spaceId);
       return { entities: [...ds.entities] };
+    },
+
+    getEntityPage(spaceId: string, entityId: string, maxBytes?: number): EntityPageResult {
+      const ds = getDataset(spaceId);
+      const entity = ds.entities.find(e => e.id === entityId);
+      if (!entity) return { status: 'not_found' };
+      const claims = ds.claims.filter(c => c.subjectEntityId === entityId);
+      const links = ds.links.filter(l => l.fromEntityId === entityId || l.toEntityId === entityId);
+      const subjects = new Set([entityId, ...claims.map(c => c.id), ...links.map(l => l.id)]);
+      const related = ds.reviews.filter(r => r.subjectIds.some(id => subjects.has(id)));
+      const directives = related.flatMap(r => {
+        if (r.kind !== 'directive' || r.status !== 'resolved' || !r.resolution ||
+            !['ratify', 'accept-both'].includes(r.resolution.optionId ?? '')) return [];
+        const selected = r.options.find(option => option.id === r.resolution?.optionId);
+        return [{ id: r.id, targetId: entityId, kind: 'guidance' as const,
+          summary: selected?.description ?? r.detail, resolvedAt: r.resolution.resolvedAt }];
+      });
+      return composeEntityPage(entity, {
+        ownerId: ds.space.ownerId, source: id => ds.sources.find(s => s.id === id),
+        entity: id => ds.entities.find(e => e.id === id), directives,
+        claims: claims.filter(c => c.reviewState !== 'superseded' && !c.supersededAt && !c.supersededByDirectiveId),
+        links: links.filter(l => l.reviewState !== 'superseded' && !l.supersededAt && !l.collapsedByEntityMerge),
+        reviews: related.filter(r => r.status === 'open'),
+      }, maxBytes);
     },
 
     getEntity(spaceId: string, entityId: string): { entity: EntityRecord; claims: ClaimRecord[]; links: LinkRecord[] } | null {

@@ -47,7 +47,7 @@ it('authenticates the actual endpoint, locks down writes and pins file origin', 
     await expect(connectMcp({ url: 'https://example.invalid/mcp', token: 'no' }, [])).rejects.toThrow(/loopback/);
     const reader = await connectMcp(h.agentEndpoint, [], READ_TOOLS);
     try {
-      expect(reader.advertised).toEqual([...READ_TOOLS, 'kb_start', 'kb_browse', 'kb_get_source_file_ref'].sort());
+      expect(reader.advertised).toEqual([...READ_TOOLS, 'kb_start', 'kb_browse', 'kb_entity_page', 'kb_get_source_file_ref'].sort());
       await expect(reader.call('queue_claim')).rejects.toThrow(/allowlist/);
       const attempt = await fetch(h.agentEndpoint.url, {
         method: 'POST', headers: { Authorization: 'Bearer ' + h.agentEndpoint.token,
@@ -75,7 +75,7 @@ it('runs every class over live Streamable HTTP and generates a comparable scorec
   try {
     const rows = await deterministicEval(h.client, h.questions, h.since);
     const { audit, advertised } = h.client;
-    expect(advertised).toEqual([...EVAL_TOOLS, 'kb_start', 'kb_browse', 'queue_enqueue', 'queue_heartbeat', 'queue_fail'].sort());
+    expect(advertised).toEqual([...EVAL_TOOLS, 'kb_start', 'kb_browse', 'kb_entity_page', 'queue_enqueue', 'queue_heartbeat', 'queue_fail'].sort());
     const tools = [...new Set(audit.map(c => c.tool))].sort();
     expect(tools).toEqual([...EVAL_TOOLS].sort());
     expect(audit.every(c => c.tokens === Math.ceil(c.bytes / 4) && c.ms > 0 && c.bytes > 0)).toBe(true);

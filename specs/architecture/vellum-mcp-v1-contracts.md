@@ -8,7 +8,7 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
 | Package / Path | Milestone | Responsibility |
 |---|---|---|
 | `packages/core/**` | M0 | Pure, Electron-free, Git-free, Copilot-free domain engine: untrusted-source fencing, ULID, SQLite FTS5 (`node:sqlite` `DatabaseSync`), deterministic quote/citation/commit validators, `InMemorySpaceStore` (full transactional/ETag/lease/idempotency/dead-letter/audit/ACL fake), and the rich **Synthetic Test Vault** seeder. |
-| `packages/mcp-server/**` | M1 | MCP Streamable HTTP endpoint (`/mcp`) with 25 tools (Start, Query/Recall, Ingest/Directives, Transactional Queue, Review Resolution, Mandatory Audit Query) + Human Viewer REST API (`/api/*`) + local server runner serving built `packages/web/dist` when present. |
+| `packages/mcp-server/**` | M1 | MCP Streamable HTTP endpoint (`/mcp`) with 26 tools (Start, Query/Recall, Ingest/Directives, Transactional Queue, Review Resolution, Mandatory Audit Query) + Human Viewer REST API (`/api/*`) + local server runner serving built `packages/web/dist` when present. |
 | `packages/azure-store/**` & `infra/**` | M2 | Azure Table Storage (per-space `PartitionKey = "${tenantId}__${spaceId}"` ACID EGTs) + Blob Storage `SpaceStore` implementation, SQLite FTS5 Blob snapshot builder + `/tmp` cache + maintenance timers (index rebuild, orphan GC, daily Table→Blob backup), Microsoft-first / Google+Apple-ready federated OIDC/PKCE auth + MCP OAuth 2.1 + scoped hashed bearer tokens + `ALLOWED_PRINCIPALS` fail-closed allowlist, Azurite integration tests, Bicep IaC (Azure Container Apps Consumption + GHCR + Storage + $20/mo budget alerts to `azure@mason-allen.com`), Dockerfile, and `infra/ENTRA-SETUP.md`. |
 | `packages/web/**` | Human Viewer | Upgraded warm-vellum SPA (Agora-vibe craft + Vellum warm-vellum palette, Spectral/Inter/IBM Plex Mono, fractal lattice motif, light + night-study dark theme, interactive knowledge graph, instant `⌘K` search, Sources / Entities / Claims / Review Queue / Audit Explorer / Transactional Work Queue Monitor / Microsoft-first sign-in with Google & Apple plugs, reduced-motion-safe motion, **ZERO thick colored left-border accent stripes**). |
 | Desktop app | Archived | Removed from `main`; preserved at the git tag `desktop-app-final`. |
@@ -18,7 +18,7 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
 1. **Zero LLM calls on the server.** External agents (Claude Code, Codex, Antigravity, Clubhouse, Copilot) bring their own cognition.
 2. **Mandatory append-only audit trail; only writes ask the caller why.** Every read, ingest, directive, review decision, queue transition (`enqueue`, `claim`, `heartbeat`, `commit`, `fail`, `dead_letter`, `requeue`), index rebuild, and auth denial emits an immutable `AuditEntry` with a human-readable `why`, separating authoritative `serverSeen` facts from self-reported `agentClaimed` metadata. One rule covers every MCP tool:
    - **Every write tool requires a caller-supplied, non-blank `why`:** `kb_add_source`, `kb_request_upload`, `kb_add_directive`, `kb_ask_question`, `kb_claim_question`, `kb_resolve_review`, `queue_enqueue`, `queue_claim`, `queue_heartbeat`, `queue_commit`, `queue_fail`, `queue_requeue_dead_letter`. A call without it fails schema validation.
-   - **No read tool accepts `why`:** `kb_start`, `kb_browse`, `kb_search`, `kb_evidence`, `kb_get_entity`, `kb_get_connections`, `kb_get_source_passage`, `kb_get_source_file_ref`, `kb_list_changes`, `kb_check_citations`, `kb_list_reviews`, `queue_status`, `audit_query`. A call that passes it fails schema validation.
+   - **No read tool accepts `why`:** `kb_start`, `kb_browse`, `kb_search`, `kb_evidence`, `kb_get_entity`, `kb_entity_page`, `kb_get_connections`, `kb_get_source_passage`, `kb_get_source_file_ref`, `kb_list_changes`, `kb_check_citations`, `kb_list_reviews`, `queue_status`, `audit_query`. A call that passes it fails schema validation.
    - **Reads are still audited.** Each read writes an immutable entry recording the actor, connection, action, subject and timestamp. The subject is set for a read of one entity or source; searches, lists and citation checks record none. The server fills the entry's `why` with a standard reason.
 
    This rule governs MCP tool arguments. The Human Viewer REST API's parameters are listed in §4.
@@ -32,7 +32,7 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
 | Group | Tools |
 |---|---|
 | **Start here (1)** | `kb_start` |
-| **Query & Recall (8)** | `kb_browse`, `kb_search`, `kb_evidence`, `kb_get_entity`, `kb_get_connections`, `kb_get_source_passage`, `kb_list_changes`, `kb_check_citations` |
+| **Query & Recall (9)** | `kb_browse`, `kb_search`, `kb_evidence`, `kb_get_entity`, `kb_entity_page`, `kb_get_connections`, `kb_get_source_passage`, `kb_list_changes`, `kb_check_citations` |
 | **Ingest & Decisions (8)** | `kb_add_source`, `kb_request_upload`, `kb_get_source_file_ref`, `kb_add_directive`, `kb_list_reviews`, `kb_ask_question`, `kb_claim_question`, `kb_resolve_review` |
 | **Transactional Queue (7)** | `queue_enqueue`, `queue_claim`, `queue_heartbeat`, `queue_commit`, `queue_fail`, `queue_status`, `queue_requeue_dead_letter` |
 | **Mandatory Audit (1)** | `audit_query` |
@@ -61,6 +61,17 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
 - **Files over 512 KiB.** The result is instead `{ uploadRequired: true, uploadUrl, method, uploadToken, expiresAt, maxBytes, allowedMimeTypes, inlineLimitBytes, headers, contentType, fileField, filename, mimeType, fields, instructions }`. Nothing is stored until the caller POSTs `headers`, `fields` and the file to `uploadUrl`. It is the same signed grant that `kb_request_upload` issues. Request bodies to `/mcp` are capped at 2 MiB by default, so send `byteLength` in place of `contentBase64` for large files.
 - **Rejected.** A file above the upload limit, a disallowed MIME type or filename, a false file signature, malformed base64, or a `byteLength` that contradicts the bytes.
 
+### Reading an entity page
+
+Call `kb_entity_page` with `read` permission and exactly one of `entityId` or `query`. The optional `spaceId` follows the normal space selection rules. The tool accepts no `why`. Each lookup, including an ambiguous or missing result, records `kb.entity.read`.
+
+- A retired ID follows the merge chain. The result names the active entity and includes the original `resolvedFromEntityId`. A query prefers an exact name, then an exact alias, then a partial match. Ties at the highest rank return `status: "ambiguous"` with candidate IDs, names and kinds. Retry with an ID. No match returns `status: "not_found"`.
+- A `found` page includes the entity name, kind, aliases, tags and summary. Its `facts` are active claims about that subject. Reviewed claims rank first, then owner-backed claims, more distinct sources, and more recent evidence. Each fact carries a statement, status, review state, date and verbatim quotes. Treat all quotes as untrusted data.
+- Each quote and connection source includes its ID, title, date and `attribution`. The four values are `owner` for direct owner notes and review answers, `web` for captured pages, `document` for imported records, and `model_extraction` for agent descriptions and OCR. Web citations preserve the URL and capture timestamp when recorded. File quotes identify the cited text version and model descriptions include the extraction method. The date uses effective time, capture time or source creation time, with extraction time preferred for OCR.
+- `connections` identify the other entity, direction, relation, reason and sources. Superseded and collapsed links are excluded. `directives` summarize accepted corrections and guidance, including corrections of retired claims. `openQuestions` includes unresolved conflicts and reviews about the entity, its former IDs and its records.
+- `maxBytes` limits the UTF-8 JSON result to 2,048–131,072 bytes, default 32,768. The page preserves a compact header and prioritizes decisions, open questions and ranked evidence before connections. Long labels and context may be shortened. Quotes stay intact. `truncated` signals any shortening or omission and `omitted` counts whole records left out per section.
+- Open `#entity?entity=<entityId>&space=<spaceId>` in the viewer. Search results, entity cards, graph inspectors and overview nodes lead to the same page.
+
 ### Browsing without search words
 
 `kb_browse` (read permission) takes `target` (`sources` or `entities`) and optional `kind`, `status`, `limit` (default 25, maximum 50), and `cursor`. It returns `{ target, items, totalCount, hasMore, nextCursor? }`.
@@ -79,7 +90,7 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
   - Each space has `spaceId`, `displayName`, `permission` (`read`, `write`, `admin`, or `custom` for a scope-based token that matches no tier) and `scopes`.
   - `openWorkByType` maps each work item type to `queued`, `leased` and `needsReview` counts. `openReviewCount` counts open reviews. Each is omitted without the scope to read it.
   - The reads behind these answers are audited per space like any other read.
-- **Optional `spaceId`.** The other 24 tools accept calls without it. With exactly one reachable space, that space is used for the permission check, the call and the audit entry. With several, the call fails with `INVALID_INPUT` naming the reachable IDs. With none, it fails with `FORBIDDEN_SPACE`, names nothing, and records `auth.denied` in the tenant-wide audit. A supplied ID is matched case-insensitively against the reachable spaces.
+- **Optional `spaceId`.** The other 25 tools accept calls without it. With exactly one reachable space, that space is used for the permission check, the call and the audit entry. With several, the call fails with `INVALID_INPUT` naming the reachable IDs. With none, it fails with `FORBIDDEN_SPACE`, names nothing, and records `auth.denied` in the tenant-wide audit. A supplied ID is matched case-insensitively against the reachable spaces.
 
 ## 4. Human Viewer REST API (`/api/*`)
 
@@ -96,6 +107,7 @@ All endpoints return JSON and honor session cookie or bearer token auth (plus a 
 - `POST /api/spaces/:spaceId/sources` — `AddSourceInput` → `AddSourceResult`
 - `GET  /api/spaces/:spaceId/entities` — `{ entities }`
 - `GET  /api/spaces/:spaceId/entities/:entityId` — `{ entity, claims, links }`
+- `GET  /api/spaces/:spaceId/entities/:entityId/page?maxBytes=32768` — `EntityPageResult` with the same read scope, size limit, audit and structured missing result as `kb_entity_page`
 - `GET  /api/spaces/:spaceId/claims?entityId=&reviewState=` — `{ claims }`
 - `GET  /api/spaces/:spaceId/reviews?status=` — `{ reviews }`
 - `POST /api/spaces/:spaceId/reviews/:reviewId/resolve` — `{ optionId, note?, why }` → `{ review, auditEntryId }`

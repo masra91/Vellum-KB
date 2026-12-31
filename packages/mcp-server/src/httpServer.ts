@@ -11,6 +11,7 @@ import {
   connectionGeneration,
   effectiveSpacePermission,
   isConnectionActive,
+  PAGE_MIN_BYTES, PAGE_MAX_BYTES,
   principalForSpace,
   requireWebMetadata,
   sanitizeAuditEntry,
@@ -757,6 +758,15 @@ async function handleApiRequest(
   }
 
   if (segments.length !== 6 || !id) throw new HttpError(404, 'Not found');
+  if (resource === 'entities' && action === 'page') {
+    requireMethod(method, 'GET');
+    await access('entity_page', 'read');
+    const params = url.searchParams;
+    if (!id.trim() || params.size > 1 || (params.size && !/^\d+$/.test(params.get('maxBytes') ?? '')))
+      throw new HttpError(400, 'Invalid entity page parameters');
+    const maxBytes = intParam(params, 'maxBytes', PAGE_MAX_BYTES, PAGE_MIN_BYTES);
+    return sendJson(res, 200, await store.getEntityPage(principal, spaceId, { entityId: id, maxBytes }));
+  }
   if (resource === 'sources' && action === 'passage') {
     requireMethod(method, 'GET', null);
     await access('passage', 'read_sources');

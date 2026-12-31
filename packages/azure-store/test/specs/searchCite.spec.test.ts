@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect } from 'vitest';
 import {
   type AddSourceInput, type CitationCheckResult, type CommitWorkInput,
-  type EntityLookup, type EvidenceBundle, type GraphResponse, type PrincipalContext,
+  type EntityPageResult, type EntityLookup, type EvidenceBundle, type GraphResponse, type PrincipalContext,
   type SearchOptions, type SearchResponse, type SpaceStore,
   type WorkCommitEntityInput, type WorkCommitLinkInput,
 } from '@vellum/core';
@@ -85,6 +85,11 @@ async function createWorld(storage: 'memory' | 'Azure') {
     citations: [] as CitationCheckResult[],
     passage: undefined as Passage | undefined,
     connections: [] as Connections[],
+    page: undefined as EntityPageResult | undefined,
+    async pageResponse(suffix = '') {
+      return fetch((await openServer()).url + '/api/spaces/' + spaceId + '/entities/pump/page' + suffix,
+        { headers: { authorization: 'Bearer ' + readOnlyBearer } });
+    },
     graph: undefined as GraphResponse | undefined,
     forged: '',
     cursor: '',
@@ -509,6 +514,73 @@ describe.each(['memory', 'Azure'] as const)('%s', storage => {
       expect(w.graph!.nodes.map(item => item.id).sort()).toEqual(['depot', 'relay', 'station']);
       expect(w.graph!.edges.map(edge => [edge.from, edge.relation, edge.to]).sort())
         .toEqual([['relay', 'reports to', 'depot'], ['station', 'feeds', 'relay']]);
+    });
+    bind('the pump has an owner note, a captured notice and many document readings', async w => {
+      const log = await w.add('Ledger', quote, { kind: 'document', authoredByAgent: false });
+      const note = await w.add('Field note', leadIn + ' ' + quote, { kind: 'note', authoredByAgent: false, effectiveAt: '2024-01-02' });
+      const web = await w.add('Notice', quote, {
+        kind: 'article', url: 'https://example.org/pump', capturedAt: '2025-01-01T12:00:00Z',
+      });
+      await w.commit(log, {
+        entities: [{ ...node('pump', 'Pump', log, ['East motor']), summary: 'By the ford.', tags: ['water'] },
+          node('tank', 'Tank', log)],
+        claims: [...Array(10).fill(log), web, note].map((sourceId, i) => ({
+          subjectEntityId: 'pump', statement: 'Reading 🌊 ' + i, status: 'fact', quotes: [{ sourceId, quote }],
+        })),
+        links: [link('pump', 'fills', 'tank', web)],
+        reviews: [{ kind: 'clarification', subjectIds: ['pump'], sourceIds: [note],
+          question: 'Which shift?', detail: 'Confirm the time.', options: ['day', 'night'].map(id => ({ id, label: id })) }],
+      });
+    });
+    bind('the reader asks for the pump page by alias without source access', async w => {
+      w.page = await w.invoke('kb_entity_page', { query: 'EAST motor' }, { readOnly: true });
+    });
+    bind('the page attributes the quotes and the connection and includes the outstanding question', w => {
+      expect(w.page).toMatchObject({
+        status: 'found', truncated: false,
+        entity: { id: 'pump', name: 'Pump', aliases: ['East motor'], summary: 'By the ford.', tags: ['water'] },
+        connections: [{ entityId: 'tank', relation: 'fills', reason: 'Recorded route',
+          sources: [{ attribution: 'web', url: 'https://example.org/pump' }] }],
+        openQuestions: [{ question: 'Which shift?' }],
+        facts: expect.arrayContaining(['owner', 'web', 'document'].map(attribution =>
+          expect.objectContaining({ date: expect.any(String), quotes: [expect.objectContaining({ quote, attribution })] }))),
+      });
+      expect(JSON.stringify(w.page)).toContain('2025-01-01T12:00:00Z');
+      expect(JSON.stringify(w.page)).not.toContain(leadIn);
+    });
+    bind('the viewer receives the same page by ID', async w => {
+      expect(await (await w.pageResponse()).json()).toEqual(w.page);
+      for (const invalid of ['?maxBytes=1', '?maxBytes=500000', '?maxBytes=oops', '?why=extra'])
+        expect((await w.pageResponse(invalid)).status).toBe(400);
+    });
+    bind('the reader limits the pump page to two KiB', async w => {
+      w.page = await w.store.getEntityPage(w.reader, w.spaceId, { entityId: 'pump', maxBytes: 2048 });
+      expect(await (await w.pageResponse('?maxBytes=2048')).json()).toEqual(w.page);
+      expect(await w.invoke('kb_entity_page', { entityId: 'pump', maxBytes: 2048 })).toEqual(w.page);
+      for (const maxBytes of [2047, 2048.5, 131073, NaN])
+        await expect(w.store.getEntityPage(w.reader, w.spaceId, { entityId: 'pump', maxBytes })).rejects.toThrow(/maxBytes/);
+    });
+    bind('the page fits and counts omitted facts while keeping the question and owner quote', w => {
+      expect(Buffer.byteLength(JSON.stringify(w.page))).toBeLessThanOrEqual(2048);
+      if (w.page?.status !== 'found') throw Error('Expected a page');
+      expect(w.page.truncated).toBe(true);
+      expect(w.page.omitted.facts).toBe(12 - w.page.facts.length);
+      expect(w.page.facts[0]).toMatchObject({ date: '2024-01-02', quotes: [{ quote, attribution: 'owner' }] });
+      expect(w.page.openQuestions).toHaveLength(1);
+    });
+    bind('a pump and a valve share a call sign', async w => {
+      const log = await w.add('Register', quote);
+      await w.commit(log, { entities: ['pump', 'valve'].map(id => ({
+        ...node(id, id, log, ['P2']), confirmDistinct: true, distinctReason: 'Different components',
+      })) });
+    });
+    bind('the page offers both choices for the call sign and no choices for an unknown name', async w => {
+      expect(await w.store.getEntityPage(w.reader, w.spaceId, { query: 'P2' }))
+        .toMatchObject({ status: 'ambiguous', candidates: [{ id: 'pump' }, { id: 'valve' }] });
+      expect(await w.invoke('kb_entity_page', { query: 'Unknown' })).toMatchObject({ status: 'not_found' });
+      expect(await w.invoke('kb_entity_page', { entityId: 'P2' })).toMatchObject({ status: 'not_found' });
+      for (const args of [{}, { entityId: 'pump', query: 'valve' }])
+        await w.invoke('kb_entity_page', args, { error: true });
     });
     return world;
   });
