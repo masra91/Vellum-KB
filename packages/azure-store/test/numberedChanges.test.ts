@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, test } from 'vitest';
-import type { ChangeItem, PrincipalContext, SpaceStore } from '@vellum/core';
+import { queuedWork, type ChangeItem, type PrincipalContext, type SpaceStore } from '@vellum/core';
 import { wiringScan } from '../../core/src/syntheticFiles.js';
 import { AzureSpaceStore } from '../src/azureSpaceStore.js';
+import { backupSpaceTablesToBlob } from '../src/maintenance.js';
 import { emulator } from './emulator.js';
 import { privateSpace } from './space.js';
 import { memoryStore } from './specs/harness.js';
@@ -25,6 +26,31 @@ async function fixture(storage: string) {
 }
 
 describe.each(['memory', 'Azure'])('%s numbered changes', storage => {
+  test('rejects audit filters on numbered polls and preserves timestamp audit walks', async () => {
+    const { store, spaceId, add } = await fixture(storage);
+    for (const title of ['One', 'Two', 'Three']) await add(title);
+    const since = '2000-01-01';
+    const audits = await store.listChanges(owner, spaceId, { since, kinds: ['audit'] });
+    expect(audits.auditEntries.length).toBeGreaterThanOrEqual(3);
+    await expect(store.listChanges(owner, spaceId, { afterSequence: 0, kinds: ['source', 'audit'], limit: 1 }))
+      .rejects.toThrow(/audit_query/);
+    await expect(store.listChanges(owner, spaceId, since, { afterSequence: 3, kinds: ['audit'], limit: 1 }))
+      .rejects.toThrow(/audit_query/);
+  });
+
+  test('journals a streamed original once, including across a replay', async () => {
+    const { store, spaceId, poll } = await fixture(storage);
+    const metadata = { spaceId, filename: 'film.mp4', mimeType: 'video/mp4', why, idempotencyKey: 'film', autoEnqueue: false };
+    const upload = () => store.addFileSourceStream!(owner, {
+      ...metadata, maxBytes: 1024, metadata: () => metadata,
+      chunks: (async function* () { yield Buffer.from('first'); yield Buffer.from('second'); })(),
+    });
+    const { source } = await upload();
+    expect((await upload()).idempotentReplay).toBe(true);
+    expect(await poll()).toMatchObject({ headSequence: 1, nextSequence: 1, hasMore: false,
+      items: [{ sequence: 1, kind: 'source', id: source.id }] });
+  });
+
   test('configuration writes advance the live head without resetting a poll', async () => {
     const { store, spaceId, add, poll, head } = await fixture(storage);
     const original = (await store.getSpace(owner.tenantId, spaceId))!;
@@ -185,4 +211,52 @@ test('a pre-journal Azure source remains visible after its first edit and proces
   const after = await fresh.listChanges(owner, spaceId);
   expect(after.items.slice(0, 2)).toEqual(before.items);
   expect(after.items.slice(2)).toMatchObject([{ sequence: 2, kind: 'review' }, { sequence: 2, kind: 'source' }]);
+});
+
+// e86dc78b used queuedWork and wrote the unchanged space head into the Table
+// sequence column. There was no updatedSequence or corresponding journal.
+async function seedLegacyJob() {
+  const spaceId = randomUUID();
+  const space = privateSpace(owner, spaceId, 'Pre-journal', '2024-01-01T00:00:00.000Z');
+  const job = queuedWork({ spaceId, type: 'custom', inputRefs: [], why }, space, owner.principalId,
+    0, 3, space.createdAt, randomUUID);
+  const partitionKey = owner.tenantId + '__' + spaceId;
+  await clients.table.createEntity({ partitionKey, rowKey: 'head!', data: JSON.stringify(space), sequence: 0 });
+  await clients.table.createEntity({ partitionKey, rowKey: 'work!' + job.id, data: JSON.stringify(job), sequence: 0 });
+  return { space, spaceId, job, store: new AzureSpaceStore(clients) };
+}
+
+test('Azure includes a sequence-zero job exactly once across polls, writes, upsert and reopening', async () => {
+  const { space, spaceId, job, store } = await seedLegacyJob();
+  const first = await store.listChanges(owner, spaceId, { afterSequence: 0 });
+  const timed = await store.listChanges(owner, spaceId, { since: '2023-01-01', kinds: ['work_item'] });
+  const baseline = { kind: 'work_item', id: job.id, sequence: 1, status: 'queued', changedAt: job.createdAt };
+  expect.soft(timed.items).toEqual([baseline]);
+  expect(first).toMatchObject({ items: [baseline], headSequence: 1, nextSequence: 1, hasMore: false });
+  expect(await store.listChanges(owner, spaceId, { afterSequence: first.nextSequence }))
+    .toMatchObject({ items: [], nextSequence: 1, hasMore: false });
+  const { source } = await store.addSource(owner, { spaceId, title: 'Next', content: 'Next', autoEnqueueExtract: false, why });
+  const { workItem } = await store.enqueueWork(owner, { spaceId, type: 'custom', inputRefs: [source.id], why });
+  await store.upsertSpace({ ...space, name: 'Renamed' });
+  const fresh = new AzureSpaceStore(clients);
+  const added = [{ kind: 'source', id: source.id, sequence: 2 }, { kind: 'work_item', id: workItem.id, sequence: 3 }];
+  expect(await fresh.listChanges(owner, spaceId, { afterSequence: 1 })).toMatchObject({ items: added, nextSequence: 4 });
+  expect(await fresh.listChanges(owner, spaceId, { afterSequence: 0 })).toMatchObject({ items: [baseline, ...added], nextSequence: 4 });
+});
+
+test('Azure preserves a sequence-zero baseline when the first operation replaces the job', async () => {
+  const { spaceId, job, store } = await seedLegacyJob();
+  await store.claimWork(owner, { spaceId });
+  const fresh = new AzureSpaceStore(clients);
+  expect((await fresh.listChanges(owner, spaceId, { afterSequence: 0 })).items).toMatchObject([
+    { sequence: 1, id: job.id, status: 'queued' }, { sequence: 2, id: job.id, status: 'leased' },
+  ]);
+});
+
+test('backup and configuration preserve a sequence-zero job before its first edit', async () => {
+  const { space, spaceId, job, store } = await seedLegacyJob();
+  expect(await backupSpaceTablesToBlob(store, owner.tenantId, spaceId)).toContain('/backups/');
+  await store.upsertSpace({ ...space, name: 'Renamed' });
+  expect(await store.listChanges(owner, spaceId, { afterSequence: 0 }))
+    .toMatchObject({ items: [{ sequence: 1, id: job.id }], nextSequence: 2, hasMore: false });
 });

@@ -140,7 +140,8 @@ it('paginates visible rows across tied dates, freezes audits, omits page text an
   expect(rest.totalCounts).toEqual(page.totalCounts);
   expect(rest.auditEntries).toHaveLength(page.totalCounts.auditEntries);
   expect(rest.sources).toHaveLength(3);
-  expect(rest.sources.find(s => s.id === file.source.id)).not.toHaveProperty('pages');
+  expect(page.sources[0]!.id).toBe(file.source.id);
+  expect(page.sources[0]).not.toHaveProperty('pages');
   expect(rest.hasMore).toBe(false);
   await expect(store.listChanges(owner, spaceId, since, { kinds: ['audit'], cursor: page.nextCursor })).rejects.toThrow(/cursor/);
   expect(await store.listChanges(owner, spaceId, since, { kinds: ['source'], limit: 1 }))

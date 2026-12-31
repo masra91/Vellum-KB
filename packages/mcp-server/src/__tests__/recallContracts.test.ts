@@ -96,6 +96,7 @@ it('round-trips source-only change pages without gaps or incidental audit record
   const last = await get<ChangesPage>(path + '&cursor=' + second.nextCursor);
   expect(last).toMatchObject({ hasMore: false, sources: [expect.anything()] });
   expect(new Set([first, second, last].map(page => page.sources[0]!.id)).size).toBe(3);
+  expect([first, second, last].map(page => page.sources[0]!.title)).toEqual(['Third', 'Second', 'First']);
 });
 
 it('sanitizes legacy worker diagnostics in both change feeds without changing stored history', async () => {

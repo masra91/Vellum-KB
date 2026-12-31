@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { expect } from 'vitest';
+import { expect, test } from 'vitest';
 import { DEFAULT_DEV_PRINCIPAL, unionScopesFromPermissions, type AuditEntry, type ChangesPage,
   type ConnectionScope, type PrincipalContext, type SpaceStore } from '@vellum/core';
 import { bindFeature } from '../../../../specs/behavior/gherkin.js';
@@ -123,6 +123,27 @@ function createWorld() {
     },
   };
 }
+
+test.each(['memory', 'Azure'])('%s rejects numbered audit polls over live REST and MCP', async storage => {
+  const w = createWorld();
+  await w.start(storage);
+  for (const title of ['One', 'Two', 'Three'])
+    await w.store.addSource(w.owner, { spaceId: w.spaceId, title, content: title, autoEnqueueExtract: false, why: writeReason });
+  const path = w.base + '/changes?';
+  const timed = await w.get<ChangesPage>('owner', path + 'since=' + since + '&kinds=audit');
+  expect(timed.auditEntries.length).toBeGreaterThanOrEqual(3);
+  const audit = await w.rpc('owner', 'kb_list_changes', { since, kinds: ['audit'] });
+  expect(audit.isError).toBeFalsy();
+  expect(JSON.parse(audit.content[0].text).auditEntries.length).toBeGreaterThanOrEqual(3);
+  for (const [afterSequence, kinds] of [[0, ['source', 'audit']], [3, ['audit']]] as const) {
+    const rest = await w.request('owner', path + 'afterSequence=' + afterSequence + '&limit=1&kinds=' + kinds.join(','));
+    expect.soft(rest.status).toBe(400);
+    expect.soft(await rest.json()).toMatchObject({ error: expect.stringContaining('audit_query') });
+    const mcp = await w.rpc('owner', 'kb_list_changes', { afterSequence, kinds, limit: 1 });
+    expect.soft(mcp.isError).toBe(true);
+    expect.soft(JSON.parse(mcp.content[0].text)).toMatchObject({ code: 'INVALID_INPUT', error: expect.stringContaining('audit_query') });
+  }
+});
 
 type World = ReturnType<typeof createWorld>;
 function page(result: ChangesPage | string): ChangesPage {

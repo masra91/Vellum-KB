@@ -75,6 +75,8 @@ export function changeOptions(since?: string | ChangesOptions, options?: string 
   return { ...opts, since: since ?? opts?.since };
 }
 
+export class InvalidChangeQueryError extends Error {}
+
 export function changeQuery(p: PrincipalContext, spaceId: string, opts: ChangesOptions, headSequence: number) {
   const date = opts.since;
   const cutoff = date === undefined ? -Infinity : isoTime(date);
@@ -84,7 +86,13 @@ export function changeQuery(p: PrincipalContext, spaceId: string, opts: ChangesO
   // Read audits never enter the numbered stream or advance the space head.
   const legacy = date !== undefined && opts.afterSequence === undefined;
   const kinds = new Set<ChangeKind | 'audit'>(opts.kinds ?? (legacy ? ['source', 'entity', 'claim', 'audit'] : CHANGE_KINDS));
-  const scope = ['changes', cursorScope(p, spaceId, 0), date, [...kinds].sort(), legacy];
+  if (!legacy && kinds.has('audit'))
+    throw new InvalidChangeQueryError(
+      'Invalid change kinds. Numbered polling covers domain records only. Use audit_query or supply since without afterSequence for audit logs.',
+    );
+  // Timestamp walks hydrate current records. Only numbered continuations
+  // can rely on the immutable journal across revisions.
+  const scope = ['changes', cursorScope(p, spaceId, legacy ? headSequence : 0), date, [...kinds].sort(), legacy];
   const position = pagePosition(scope, opts.cursor);
   if (!hasScope(p, 'queue_read') && !hasScope(p, 'queue_work')) kinds.delete('work_item');
   const limit = pageSize(opts.limit, 50);
@@ -126,7 +134,8 @@ export function changesPage(
     // The original grouped view lists each current record once, even when
     // extraction, a decision or another write updated it within the window.
     const latest = new Map(rows.map(i => [i.kind + ':' + i.id, i]));
-    rows = rows.filter(i => latest.get(i.kind + ':' + i.id) === i);
+    rows = [...latest.values()].sort((a, b) =>
+      Date.parse(b.changedAt) - Date.parse(a.changedAt) || b.sequence - a.sequence || order(b.id, a.id));
   }
   const audit = records.auditEntries.filter(a => a.id <= auditHigh && Date.parse(a.ts) > cutoff)
     .sort((a, b) => order(a.ts, b.ts) || order(a.id, b.id));
@@ -136,7 +145,8 @@ export function changesPage(
   // Timestamp clients retain their hard page limit and opaque continuation.
   while (!legacy && end < rows.length && rows[end]!.sequence === rows[end - 1]!.sequence) end++;
   const items = rows.slice(position.offset, end);
-  const nextSequence = end >= rows.length ? Math.max(low, high) : rows[end]!.sequence - 1;
+  // A newest-first walk has no complete numeric prefix until its final record.
+  const nextSequence = end >= rows.length ? Math.max(low, high) : legacy ? low : rows[end]!.sequence - 1;
   const counts = (kind: ChangeKind) => new Set(rows.filter(i => i.kind === kind).map(i => i.id)).size;
   const totalCounts = { sources: counts('source'), entities: counts('entity'), claims: counts('claim'), auditEntries: audit.length };
   // Hydrate only the current summaries selected on this page.

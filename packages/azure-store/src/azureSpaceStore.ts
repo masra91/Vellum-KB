@@ -634,8 +634,10 @@ export class AzureSpaceStore implements SpaceStore {
       if (low < t.head.headSequence) {
         // Each kind costs two comparisons, in addition to the partition and
         // sequence. Keep each Table filter under the 15-comparison ceiling.
-        await loadKnowledge(t, low, ...requested.slice(0, 6));
-        if (requested.length > 6) await t.loadSince(low, ...requested.slice(6));
+        // An initial poll must also load pre-journal rows stored at zero.
+        const sinceSequence = low === 0 ? undefined : low;
+        await loadKnowledge(t, sinceSequence, ...requested.slice(0, 6));
+        if (requested.length > 6) await t.loadSince(sinceSequence, ...requested.slice(6));
       }
       const changes = await t.readChanges(low, requested);
       return changesPage(query, changes, {
@@ -847,7 +849,7 @@ export class AzureSpaceStore implements SpaceStore {
       check(w.status === 'dead_letter', 'Work is not dead-lettered');
       t.subjects.workItemId = i;
       return {
-        workItem: transition(t, { ...w, attempt: 0, availableAt: t.now, baseSequence: t.head.headSequence }, 'queued'),
+        workItem: transition(t, { ...w, attempt: 0, availableAt: t.now, baseSequence: t.bump() }, 'queued'),
         auditEntryId: t.auditId,
       };
     });

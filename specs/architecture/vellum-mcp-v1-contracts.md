@@ -79,7 +79,11 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
 
 `kb_list_changes` and `GET /api/spaces/:spaceId/changes` require `read`. Start with `afterSequence: 0` (the default without `since`). Process `items` in ascending `(sequence, kind, id)` order and save `nextSequence` as the next exclusive lower bound. Each reader owns its number. A numbered page keeps a transaction together even when it exceeds `limit` (default 50). While `hasMore` is true, continue immediately. `headSequence` reports the space revision at the start of the read.
 
-Items identify changes to `source`, `entity`, `claim`, `link`, `review`, `directive` and `work_item` records. Job notifications require queue access. Use `kinds` and an optional ISO `since` to narrow the feed. Grouped source summaries, entities and claims show current records. Timestamp-only calls retain the original knowledge and authorized audit groups by default and use `nextCursor` with the same filters for a bounded walk. Each call is audited as `kb.changes.read`. Audits are separate from numbered changes and never advance the head.
+Items identify changes to `source`, `entity`, `claim`, `link`, `review`, `directive` and `work_item` records. Job notifications require queue access. Use `kinds` and an optional ISO `since` to narrow the feed. Grouped source summaries, entities and claims show current records. Azure spaces that predate the journal expose each surviving record at its last stored sequence, using sequence 1 for legacy rows stored at zero. A new write advances past this baseline.
+
+Each call is audited as `kb.changes.read`. Audits never advance the head. Numbered polls reject `audit` in `kinds`, even alongside other kinds or when both `since` and `afterSequence` are supplied (HTTP 400, MCP `INVALID_INPUT`). Use `audit_query` or supply `since` without `afterSequence` to read audit history.
+
+Timestamp-only calls return the latest change per record, newest first, followed by authorized audits in chronological order. The default groups are sources, entities, claims and audits. Follow `nextCursor` with the same filters for a bounded walk. Each walk freezes the audit tail. If the space revision changes, restart the timestamp walk.
 
 ### Connecting with no prior knowledge
 

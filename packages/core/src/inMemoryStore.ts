@@ -870,7 +870,7 @@ export class InMemorySpaceStore implements SpaceStore {
           ...queue.transition(prior, 'queued'),
           attempt: 0,
           availableAt: now(),
-          baseSequence: op.data.space.headSequence,
+          baseSequence: op.data.advance(),
         };
         op.data.saveWork(workItem);
         return { workItem, auditEntryId: op.auditId };

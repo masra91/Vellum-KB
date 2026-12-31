@@ -8,7 +8,7 @@ import { gzipSync, gunzipSync } from 'node:zlib';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { TableTransaction, type TableClient } from '@azure/data-tables';
 import {
-  citedTextVersions, currentAuditOutcome, currentTextVersion, newUlid, pageAnchors, payloadSha256 as hashInput,
+  CHANGE_KINDS, citedTextVersions, currentAuditOutcome, currentTextVersion, newUlid, pageAnchors, payloadSha256 as hashInput,
   recordChange, sanitizeWorkItem, sourceSummary, textHistory, textVersionFile, verifyQuoteInSource, withoutLegacyLabels,
   withoutTextHistory,
 } from '@vellum/core';
@@ -202,7 +202,7 @@ function legacyChange(batch: Map<string, ChangeItem>, kind: RecordKind, row: Sto
   const value = decode<RecordKind>(row);
   if (value.updatedSequence !== undefined) return;
   const date = 'updatedAt' in value ? value.updatedAt : value.createdAt;
-  recordChange(batch, row.sequence, date, kind === 'work' ? 'work_item' : kind, value);
+  recordChange(batch, Math.max(1, row.sequence), date, kind === 'work' ? 'work_item' : kind, value);
 }
 export type Stored = {
   data: string;
@@ -284,6 +284,20 @@ export class Tx {
     this.rows.set(row.rowKey, row);
     this.head = decode<'head'>(row);
     check(this.head.tenantId === this.tenantId && this.head.spaceId === this.spaceId, 'Invalid head partition');
+    // Pre-journal writes (e.g. enqueue on an empty space) could leave the
+    // head at zero. Reserve revision one before any reader or writer uses
+    // the head. The next conditional head write persists it without a
+    // separate migration transaction or rewriting the original records.
+    if (this.head.headSequence === 0) {
+      const kinds = CHANGE_KINDS.map(k => k === 'work_item' ? 'work' : k);
+      const filter = this.kindFilter(kinds);
+      for await (const record of this.db.table.listEntities<Stored>({ queryOptions: { filter, select: ['sequence'] } })) {
+        if (record.sequence === 0) {
+          this.head.headSequence = 1;
+          break;
+        }
+      }
+    }
     return true;
   }
   authorize(p: PrincipalContext, scope: ConnectionScope) {
@@ -319,13 +333,16 @@ export class Tx {
     )
       return source;
   }
+  private kindFilter(kinds: Kind[]) {
+    const ranges = kinds.map((k) => "(RowKey ge '" + k + "!' and RowKey lt '" + k + "~')").join(' or ');
+    return "PartitionKey eq '" + this.pk + "' and (" + ranges + ')';
+  }
   async loadSince(sequence: number | undefined, ...kinds: Kind[]) {
     if (sequence !== undefined && sequence === this.head.headSequence) return;
     const delta = sequence === undefined ? '' : ' and sequence gt ' + sequence;
     if (!kinds.length) return;
-    const ranges = kinds.map((k) => "(RowKey ge '" + k + "!' and RowKey lt '" + k + "~')").join(' or ');
     for await (const r of this.db.table.listEntities<Stored>({
-      queryOptions: { filter: "PartitionKey eq '" + this.pk + "' and (" + ranges + ')' + delta },
+      queryOptions: { filter: this.kindFilter(kinds) + delta },
     }))
       this.rows.set(r.rowKey, r);
   }
