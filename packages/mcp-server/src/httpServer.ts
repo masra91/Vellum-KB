@@ -578,8 +578,10 @@ function search(store: SpaceStore, principal: PrincipalContext, spaceId: string,
 
 function changes(store: SpaceStore, principal: PrincipalContext, spaceId: string, params: URLSearchParams) {
   const since = timestampParam(params, 'since');
-  if (!since) throw new HttpError(400, 'since is required');
+  const after = params.get('afterSequence');
+  if (after !== null && !/^\d+$/.test(after)) throw new HttpError(400, 'Invalid afterSequence');
   return listChanges(store, principal, spaceId, since, {
+    afterSequence: intParam(params, 'afterSequence', Number.MAX_SAFE_INTEGER, 0),
     kinds: kindsParam(params, ChangeKindSchema.options, 'change'),
     ...pageOptions(params), why: params.get('why')?.trim(),
   });

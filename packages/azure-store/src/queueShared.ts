@@ -130,6 +130,7 @@ export function applyPendingReadings(tx: Tx) {
     const { kind, record } = row;
     const stored = tx.row(kind, record.id)!;
     // Keep the stored ETag, and a sequence that puts the change after any older search index.
+    record.updatedSequence = sequence;
     tx.rows.set(stored.rowKey, { ...stored, data: JSON.stringify(record), sequence });
     changed.push(row);
   }
@@ -196,7 +197,7 @@ export async function settleReplacements(db: Storage, tenantId: string, spaceId:
       for (const row of rows) {
         bytes += rowBytes(row.record);
         if (count === maxFacts || bytes > maxBatchBytes) break;
-        putFact(tx, row, merge?.sequence);
+        putFact(tx, row, row.record.updatedSequence);
         count++;
       }
       const done = count === rows.length;

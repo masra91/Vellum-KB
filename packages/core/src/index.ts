@@ -12,7 +12,7 @@ export * from './syntheticVault.js';
 export * from './workErrors.js';
 export * from './fileSources.js';
 export { canAccessSpace } from './partition.js';
-export { cursorScope, changesPage, sourceSummary } from './pagination.js';
+export { type ChangedRecord, InvalidChangeQueryError, cursorScope, changeOptions, changeQuery, changesPage, recordChange, sourceSummary } from './pagination.js';
 export { activeEntities, activeEntity, sourceTiming, sourcePassage, entityCandidates, evidenceContext, sourceWebFields } from './recall.js';
 export * from './search.js';
 export * from './storeRecords.js';

@@ -64,7 +64,7 @@ describe.each([
       expect(lease!.sources[0]!.fencedContent).toBe(fenceUntrustedSource(content, id));
       expect((await store.listWorkItems(owner, spaceId)).find(w => w.id === workItem.id)!.leaseToken).toBeUndefined();
     }
-    expect(await head()).toBe(1);
+    expect(await head()).toBe(5); // Source and two enqueue/claim pairs. Duplicate enqueues are reads.
   });
 
   test('enforces lease bounds and hides ungranted queue counts on reads', async () => {
@@ -101,7 +101,7 @@ describe.each([
       claims: [{ ...claim('The station opened in 1912.'), contradictsClaimIds: [prior] }],
     });
     const id = second.savedClaimIds[0]!, reviewId = second.raisedReviewIds[0]!;
-    expect(await head()).toBe(3);
+    expect(await head()).toBe(7); // Source and two enqueue/claim/commit cycles.
     expect(await store.listReviews(owner, spaceId, 'open')).toMatchObject([{
       id: reviewId, kind: 'contradiction', subjectIds: [id, prior], sourceIds: [sourceId],
       question: 'Resolve conflicting claims', detail: 'The station opened in 1912.',

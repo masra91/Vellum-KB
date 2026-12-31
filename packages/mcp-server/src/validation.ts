@@ -1,4 +1,4 @@
-import { isoTime, MAX_ANSWER_CHARS, MAX_CONNECTION_NAME, MAX_WEB_URL_LENGTH, safeWebUrl, SPACE_PERMISSIONS, SPACE_SLUG_PATTERN, type AuditAction } from '@vellum/core';
+import { CHANGE_KINDS, isoTime, MAX_ANSWER_CHARS, MAX_CONNECTION_NAME, MAX_WEB_URL_LENGTH, safeWebUrl, SPACE_PERMISSIONS, SPACE_SLUG_PATTERN, type AuditAction } from '@vellum/core';
 import { z } from 'zod';
 
 export function isIsoTimestamp(val: string): boolean {
@@ -103,7 +103,7 @@ export const idempotencyKey = () => nonBlank('Use a key such as import-notes-001
 export const NonBlankStringSchema = z.string().trim().min(1);
 export const NonBlankWhySchema = whySchema();
 export const SearchKindSchema = z.enum(['entity', 'claim', 'source']);
-export const ChangeKindSchema = z.enum(['source', 'entity', 'claim', 'audit']);
+export const ChangeKindSchema = z.enum([...CHANGE_KINDS, 'audit']);
 export const SourceTitleSchema = sourceTitle();
 export const sourceFields = {
   title: sourceTitle(),
