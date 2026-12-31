@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { PrincipalContext, ResolveReviewInput, ResolveReviewResult, ReviewRecord } from './contracts.js';
-import { reviewResolutionScope, spaceMemberAllowsScope } from './connections.js';
-import { hasScope } from './storeRecords.js';
+import { reviewResolutionScope } from './connections.js';
 import { now, Operation } from './partition.js';
 import * as queue from './queue.js';
 import { answerExtraction, answerSource, repeatsAnswer, validateResolution } from './reviewAnswer.js';
@@ -33,12 +32,11 @@ export function resolveOpenReview(
   const prev = d.reviews.get(i.reviewId);
   if (!prev) throw new Error('Review not found');
   const dismiss = i.optionId === 'dismiss';
-  const role = d.space.members.find(member => member.principalId === p.principalId)?.role;
-  if (reviewResolutionScope(prev.kind, prev.options) === 'review_decide' || dismiss) {
-    if (!hasScope(p, 'review_decide') || !spaceMemberAllowsScope(role, 'review_decide'))
-      throw new ReviewDecisionAccessError();
-  }
-  if (claimedByOther(prev, p, new Date(Date.now()).toISOString()) && !(role === 'owner' && hasScope(p, 'review_decide')))
+  const canDecide = op.can('review_decide');
+  if ((reviewResolutionScope(prev.kind, prev.options) === 'review_decide' || dismiss) && !canDecide)
+    throw new ReviewDecisionAccessError();
+  const owner = d.space.ownerId === p.principalId && canDecide;
+  if (claimedByOther(prev, p, new Date(Date.now()).toISOString()) && !owner)
     throw new Error('Question conflict: claimed by another companion');
   if (prev.status !== 'open') {
     const repeatsMerge = d.entityMerges.has(prev.id) && repeatsEntityMerge(prev, i);

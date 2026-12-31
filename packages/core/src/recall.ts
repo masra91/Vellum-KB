@@ -24,8 +24,10 @@ export function sourceTiming(
 }
 
 export function normalizeEntityName(name: string) {
-  return name.normalize('NFKD').replace(/\p{Diacritic}/gu, '').normalize('NFKC')
-    .toLowerCase().trim().replace(/\s+/gu, ' ');
+  if (/^[a-zA-Z0-9_.-]+$/.test(name)) return name.toLowerCase();
+  const folded = name.normalize('NFKD').replace(/\p{Diacritic}/gu, '');
+  if (/^[a-zA-Z0-9_.-]+(?: [a-zA-Z0-9_.-]+)*$/.test(folded)) return folded.toLowerCase();
+  return folded.normalize('NFKC').toLowerCase().trim().replace(/\s+/gu, ' ');
 }
 
 type EntityMatchFields = Pick<EntityRecord, 'id' | 'name' | 'aliases' | 'mergedIntoEntityId'>;
@@ -33,8 +35,9 @@ type EntityMatchFields = Pick<EntityRecord, 'id' | 'name' | 'aliases' | 'mergedI
 export function activeEntity<T extends Pick<EntityRecord, 'mergedIntoEntityId'>>(
   lookup: (id: string) => T | undefined, id: string,
 ): T | undefined {
-  const visited = new Set<string>();
   let entity = lookup(id);
+  if (!entity?.mergedIntoEntityId) return entity;
+  const visited = new Set<string>();
   while (entity?.mergedIntoEntityId) {
     if (visited.has(id)) return undefined;
     visited.add(id);
@@ -45,30 +48,87 @@ export function activeEntity<T extends Pick<EntityRecord, 'mergedIntoEntityId'>>
 }
 
 export function activeEntities<T extends Pick<EntityRecord, 'mergedIntoEntityId'>>(entities: Iterable<T>) {
-  return Array.from(entities).filter(entity => !entity.mergedIntoEntityId);
+  const active: T[] = [];
+  for (const entity of entities) if (!entity.mergedIntoEntityId) active.push(entity);
+  return active;
+}
+
+// Only terminal IDs are compared with visible, active rows. An absent
+// target cannot match. Compress shared chains, including broken cycles.
+export function resolveMergedId(merged: Map<string, string>, id: string) {
+  let next = merged.get(id);
+  if (!next || !merged.has(next)) return next ?? id;
+  const path = new Set([id]);
+  while (merged.has(next) && !path.has(next)) {
+    path.add(next);
+    next = merged.get(next)!;
+  }
+  for (const retired of path) merged.set(retired, next);
+  return next;
+}
+
+export function unchanged(a: string[], b: string[]) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+const normalized = new WeakMap<EntityMatchFields, {
+  name: string; aliases: string[]; canonical: string; variants: string[];
+}>();
+
+function normalizedLabels(entity: EntityMatchFields) {
+  const prior = normalized.get(entity);
+  const { name, aliases } = entity;
+  if (prior && prior.name === name && unchanged(prior.aliases, aliases)) return prior;
+  const labels = { name, aliases: aliases.slice(), canonical: normalizeEntityName(name),
+    variants: aliases.map(normalizeEntityName) };
+  normalized.set(entity, labels);
+  return labels;
 }
 
 /** A lookup accepts IDs and partial matches. A list of proposed names and aliases requires equality. */
 export function entityCandidates<T extends EntityMatchFields>(visible: Iterable<T>, input: string | readonly string[]) {
-  const lookup = typeof input === 'string' ? input : undefined;
-  const names = new Set((typeof input === 'string' ? [input] : input).map(normalizeEntityName).filter(Boolean));
+  const needle = typeof input === 'string' ? normalizeEntityName(input) : undefined;
+  const names = new Set(typeof input === 'string' ? [needle!] : input.map(normalizeEntityName));
+  names.delete('');
   const candidates: (Omit<NonNullable<EntityLookup['candidates']>[number], 'entity'> & { entity: T })[] = [];
   if (!names.size) return candidates;
-  const needle = lookup === undefined ? undefined : normalizeEntityName(lookup);
-  const entities = [...visible];
-  const byId = new Map(entities.map(entity => [entity.id, entity]));
-  const exact = lookup === undefined ? undefined : activeEntity(id => byId.get(id), lookup);
-  for (const entity of activeEntities(entities)) {
-    if (entity.id === exact?.id) {
+  // Store iterators yield long-lived records. Azure supplies freshly decoded
+  // arrays, where retaining a second copy of every label costs more than it saves.
+  const transient = Array.isArray(visible);
+  const entities: T[] = transient ? visible : [...visible];
+  let exact: string | undefined;
+  if (typeof input === 'string') {
+    const merged = new Map<string, string>();
+    for (const entity of entities)
+      if (entity.mergedIntoEntityId) merged.set(entity.id, entity.mergedIntoEntityId);
+    exact = resolveMergedId(merged, input);
+  }
+  for (const entity of entities) {
+    if (entity.mergedIntoEntityId) continue;
+    if (entity.id === exact) {
       candidates.push({ entity, matchType: 'id', score: 1 });
       continue;
     }
-    const name = normalizeEntityName(entity.name);
-    const aliases = entity.aliases.map(normalizeEntityName);
-    if (names.has(name)) candidates.push({ entity, matchType: 'exact_name', score: 0.95 });
-    else if (aliases.some(alias => names.has(alias))) candidates.push({ entity, matchType: 'alias', score: 0.85 });
-    else if (needle && [name, ...aliases].some(label => label.includes(needle)))
-      candidates.push({ entity, matchType: 'partial', score: 0.5 });
+    const cached = transient ? undefined : normalizedLabels(entity);
+    const name = cached?.canonical ?? normalizeEntityName(entity.name);
+    if (names.has(name)) {
+      candidates.push({ entity, matchType: 'exact_name', score: 0.95 });
+      continue;
+    }
+    let partial = needle && name.includes(needle);
+    let aliasMatch = false;
+    for (const value of cached?.variants ?? entity.aliases) {
+      const alias = cached ? value : normalizeEntityName(value);
+      if (names.has(alias)) {
+        aliasMatch = true;
+        break;
+      }
+      if (needle && !partial) partial = alias.includes(needle);
+    }
+    if (aliasMatch) candidates.push({ entity, matchType: 'alias', score: 0.85 });
+    else if (partial) candidates.push({ entity, matchType: 'partial', score: 0.5 });
   }
   return candidates.sort((a, b) => b.score - a.score || a.entity.id.localeCompare(b.entity.id));
 }

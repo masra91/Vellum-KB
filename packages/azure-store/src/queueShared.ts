@@ -1,5 +1,5 @@
 import {
-  earlierReading, isSuperseded, queueStats, releaseLease, supersedeClaims, supersedeLinks, type ReadingStamp, type FactRow,
+  earlierReading, isSuperseded, newUlid, queueStats, releaseLease, supersedeClaims, supersedeLinks, type ReadingStamp, type FactRow,
 } from '@vellum/core';
 import type {
   QueueStats, ReviewRecord, SpaceRecord, WorkItem, WorkItemStatus,
@@ -32,9 +32,16 @@ export function transition(tx: Tx, w: WorkItem, status: WorkItemStatus) {
   tx.put('work', w.id, updated);
   return updated;
 }
-export function deadline(tx: Tx, seconds = 300) {
-  check(Number.isSafeInteger(seconds) && seconds >= 1 && seconds <= 3600, 'Invalid lease duration');
-  return new Date(tx.clock() + seconds * 1000).toISOString();
+
+/** Keep the initiating claim/fail audit and record the terminal transition in the same transaction. */
+export function auditDeadLetter(tx: Tx, workItemId: string, why: string, serverSeen: Record<string, unknown>) {
+  const auditId = newUlid();
+  tx.put('audit', auditId, {
+    id: auditId, tenantId: tx.tenantId, spaceId: tx.spaceId,
+    principalId: tx.actor.principalId, connectionId: tx.actor.connectionId,
+    ts: tx.now, sequence: tx.head.headSequence, action: 'queue.dead_letter', why,
+    subjectIds: { workItemId }, serverSeen, outcome: 'ok',
+  });
 }
 
 export function leased(tx: Tx, input: { workItemId: string; leaseToken: string }) {

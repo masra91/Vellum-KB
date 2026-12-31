@@ -1,10 +1,10 @@
 import {
-  fenceUntrustedSource, isActiveEntityMerge, newUlid, scansForEntities, waitingWorkBlockedBy, workerContext,
+  fenceUntrustedSource, isActiveEntityMerge, leaseDeadline, scansForEntities, waitingWorkBlockedBy, workerContext,
   workerInstructions, workOrder,
 } from '@vellum/core';
 import type { ClaimWorkInput, WorkItem } from '@vellum/core/contracts';
 import { id, Tx } from './storage.js';
-import { deadline, loadKnowledge, loadWorkInputs, transition } from './queueShared.js';
+import { auditDeadLetter, loadKnowledge, loadWorkInputs, transition } from './queueShared.js';
 
 export async function claim(tx: Tx, input: ClaimWorkInput) {
   const ready = tx
@@ -55,21 +55,7 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
       });
       w.errors = w.errors.slice(-20);
       transition(tx, w, 'dead_letter');
-      const auditId = newUlid();
-      tx.put('audit', auditId, {
-        id: auditId,
-        tenantId: tx.tenantId,
-        spaceId: tx.spaceId,
-        principalId: tx.actor.principalId,
-        connectionId: tx.actor.connectionId,
-        ts: tx.now,
-        sequence: tx.head.headSequence,
-        action: 'queue.dead_letter',
-        why: 'Lease expired on final attempt',
-        subjectIds: { workItemId: w.id },
-        serverSeen: { expiredWorkItemId: w.id, attempt: w.attempt },
-        outcome: 'ok',
-      });
+      auditDeadLetter(tx, w.id, 'Lease expired on final attempt', { expiredWorkItemId: w.id, attempt: w.attempt });
       continue;
     }
     tx.require('work', w.id);
@@ -96,7 +82,7 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
       leasedByConnection: tx.actor.connectionId,
       leasedByPrincipal: tx.actor.principalId,
       leasedAt: tx.now,
-      leaseExpiresAt: deadline(tx, input.leaseSeconds),
+      leaseExpiresAt: leaseDeadline(tx.clock(), input.leaseSeconds),
       updatedAt: tx.now,
       etag: id(),
     };

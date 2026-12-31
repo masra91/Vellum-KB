@@ -43,7 +43,7 @@ async function uploadGrant(
   { store, transfers, spaceUrl, maxBytes }: ToolContext, principal: PrincipalContext, spaceId: string, why: string,
   source?: UploadSource,
 ) {
-  if (!store.addFileSource) throw new Error('File uploads not supported by this store');
+  if (!store.addFileSourceStream) throw new Error('File uploads not supported by this store');
   const target = { kind: 'upload', spaceId } as const;
   const p = await filePrincipal(store, principal, target);
   const { token: uploadToken, expiresAt } = transfers.issue(p, target, source);
@@ -68,7 +68,7 @@ const addFields = {
   title: title.optional().describe('Give the source a title of up to 500 characters. Required for text; a file defaults to its filename.'),
   content: content.optional().describe('For text, provide the full text to save. Do not combine it with a file.'),
   contentBase64: nonEmpty('For a file, encode its bytes as standard base64, such as SGVsbG8= for Hello.').optional(),
-  mimeType: nonBlank('For a file, give its media type, such as application/pdf.').optional(),
+  mimeType: nonBlank('Give the original media type, such as video/mp4. Use application/octet-stream for an unknown binary file.').optional(),
   originalFilename: nonEmpty('For a file, give its filename including the extension, such as notes.pdf.').optional(),
   byteLength: z.number().int().min(1).optional().describe(
     'For a file over 512 KiB, give its size in bytes and omit contentBase64 to get an upload link.'),
@@ -180,7 +180,7 @@ export const sourceTools = [
       sourceId: nonBlank('Use the ID of the immutable source.'),
     },
     run: async ({ spaceId, sourceId }, { store, principal, transfers, spaceUrl }) => {
-      if (!store.getSourceFile) throw new Error('File downloads not supported by this store');
+      if (!store.getSourceFileStream) throw new Error('File downloads not supported by this store');
       const target = { kind: 'download', spaceId, sourceId } as const;
       const p = await filePrincipal(store, principal, target);
       const source = (await store.getSource(p, spaceId, sourceId))?.source;

@@ -239,7 +239,10 @@ describe('lease transactions', () => {
     await expect(store.commitWork(p, second))
       .rejects.toThrow(`Entity update conflict at headSequence ${commitSequence}`);
     await expect(store.commitWork(p, second)).rejects.toThrow('Conflicting entity IDs ["fleet","terminal"]');
-    expect(await store.listWorkItems(p, spaceId, 'leased')).toMatchObject([{ id: b.id, leaseToken: b.leaseToken }]);
+    const leased = await store.listWorkItems(p, spaceId, 'leased');
+    expect(leased).toMatchObject([{ id: b.id }]);
+    expect(leased[0]!.leaseToken).toBeUndefined();
+    expect((await store.heartbeatWork(p, proof(b))).leaseToken).toBe(b.leaseToken);
     await expect(store.commitWork(p, { ...second, expectedBaseSequence: commitSequence }))
       .resolves.toMatchObject({ commitSequence: commitSequence + 1 });
   });

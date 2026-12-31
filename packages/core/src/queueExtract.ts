@@ -1,3 +1,4 @@
+import { agentExtractionPayload } from './fileSources.js';
 import type { ClaimQuote, CommitWorkInput, EnqueueWorkInput, SourceRecord, WorkItem } from './contracts.js';
 import { now, Operation, type Partition, textSha256 } from './partition.js';
 import { currentTextVersion, filePageCount, pageAnchors, textHistory, textVersionFile } from './storeRecords.js';
@@ -5,20 +6,14 @@ import { validateCommitResult } from './validators.js';
 
 export function extractionWork(source: SourceRecord) {
   const common = { spaceId: source.spaceId, inputRefs: [source.id] };
-  if (source.extractionStatus === 'needs_ocr') {
+  const payload = agentExtractionPayload(source);
+  if (payload) {
     return {
       ...common,
       type: 'extract_text' as const,
       idempotencyKey: 'extract_text:' + source.id + ':' + source.contentHash,
       why: 'Extract readable text from the original file',
-      payload: {
-        sourceId: source.id,
-        sha256: source.contentHash,
-        mimeType: source.mimeType,
-        originalFilename: source.originalFilename,
-        byteSize: source.byteLength,
-        extractionHint: 'Run OCR/vision locally and commit extractedText with page anchors',
-      },
+      payload,
     };
   }
   return { ...common, type: 'extract_source' as const, why: 'Extract claims from the newly accepted source' };

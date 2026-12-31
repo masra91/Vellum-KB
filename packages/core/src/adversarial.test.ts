@@ -149,8 +149,10 @@ describe('partition custody', () => {
       expect(replay).toEqual({ ...first, idempotentReplay: true });
       await expect(store.enqueueWork(p, { ...input, payload: { ...input.payload, bands: [2, 1] } }))
         .rejects.toThrow(/conflict/i);
-      expect((await store.addSource(p, { ...sourceInput, idempotencyKey: input.idempotencyKey })).idempotentReplay)
-        .toBe(false);
+      const add = store.addSource(p, { ...sourceInput, idempotencyKey: input.idempotencyKey });
+      // Even with the owner's connection and receipt key, a worker cannot add sources.
+      if (p === worker) await expect(add).rejects.toThrow(/access denied/i);
+      else await expect(add).resolves.toMatchObject({ idempotentReplay: false });
     }
     // Receipts stay separate even though callers in the same space share one open job.
     expect(ids.size).toBe(2);

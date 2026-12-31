@@ -1,5 +1,5 @@
 import {
-  acceptedDirectives, commitEntityIds, committedClaim, committedEntity, earlierReading, EntityMatchConflictError,
+  acceptedDirectives, commitEntityIds, committedClaim, committedEntity, contradictionReview, earlierReading, EntityMatchConflictError,
   heldClaimReview, inspectEntityCreations, isOpenWork, pinnedQuote, redirectCommitEntities, rejectEntityConflicts,
   rereadReviews, rereadSources, restatedClaim, restatedLink, supersedeClaims, supersededClaim, supersedeLinks,
   suppressEntityMerge, validateCommitBaseline, validateMergeReviews, violatedCorrection, type FactRow,
@@ -141,24 +141,10 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     tx.put('claim', i, saved);
     newClaims.push(saved);
     if (correction) raisedReviewIds.push(review(tx, heldClaimReview(claim, correction), w.id));
-    else if (c.contradictsClaimIds?.length)
-      raisedReviewIds.push(
-        review(
-          tx,
-          {
-            kind: 'contradiction',
-            subjectIds: [i, ...c.contradictsClaimIds],
-            question: 'Resolve conflicting claims',
-            detail: c.statement,
-            sourceIds: claim.derivedFrom,
-            options: [
-              { id: 'keep', label: 'Keep both' },
-              { id: 'dispute', label: 'Dispute new claim' },
-            ],
-          },
-          w.id,
-        ),
-      );
+    else {
+      const question = contradictionReview(saved);
+      if (question) raisedReviewIds.push(review(tx, question, w.id));
+    }
     return i;
   });
   const newLinks: LinkRecord[] = [];

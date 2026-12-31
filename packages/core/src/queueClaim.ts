@@ -1,4 +1,4 @@
-import { workOrder } from './storeRecords.js';
+import { leaseDeadline, retryDelayMs, workOrder } from './storeRecords.js';
 import { randomUUID } from 'node:crypto';
 import type { ClaimWorkInput, ClaimWorkResult, FailWorkInput, HeartbeatWorkInput, WorkItem } from './contracts.js';
 import { sanitizeWorkError, sanitizeWorkItem } from './workErrors.js';
@@ -7,7 +7,7 @@ import { newUlid } from './ulid.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
 import { workerContext, workerInstructions } from './workerContext.js';
 import { waitingWorkBlockedBy } from './questions.js';
-import { after, describeLease, requireLease, transition } from './queueShared.js';
+import { describeLease, requireLease, transition } from './queueShared.js';
 
 export function claim(op: Operation, input: ClaimWorkInput): ClaimWorkResult | null {
   const d = op.data;
@@ -16,7 +16,7 @@ export function claim(op: Operation, input: ClaimWorkInput): ClaimWorkResult | n
   const ready = [...d.work.values()].filter(
     (item) =>
       !blocked.has(item.id) &&
-      (!input.capabilities || input.capabilities.includes(item.type)) &&
+      (!input.capabilities?.length || input.capabilities.includes(item.type)) &&
       item.dependsOn.every((id) => d.work.get(id)?.status === 'done') &&
       ((item.status === 'queued' && Date.parse(item.availableAt) <= time) ||
         (item.status === 'leased' && Date.parse(item.leaseExpiresAt!) <= time)),
@@ -52,7 +52,7 @@ export function claim(op: Operation, input: ClaimWorkInput): ClaimWorkResult | n
       leasedByConnection: op.principal.connectionId,
       leasedByPrincipal: op.principal.principalId,
       leasedAt: now(),
-      leaseExpiresAt: after(input.leaseSeconds ?? 300),
+      leaseExpiresAt: leaseDeadline(Date.now(), input.leaseSeconds),
     };
     const sourceTexts: string[] = [];
     const sources = item.inputRefs.flatMap((id) => {
@@ -90,7 +90,7 @@ export function claim(op: Operation, input: ClaimWorkInput): ClaimWorkResult | n
 
 export function heartbeat(op: Operation, input: HeartbeatWorkInput) {
   const current = requireLease(op, input);
-  const leaseExpiresAt = after(input.extendSeconds ?? 300);
+  const leaseExpiresAt = leaseDeadline(Date.now(), input.extendSeconds);
   const item = {
     ...sanitizeWorkItem(current),
     leaseExpiresAt: leaseExpiresAt > current.leaseExpiresAt! ? leaseExpiresAt : current.leaseExpiresAt,
@@ -116,7 +116,7 @@ export function fail(op: Operation, input: FailWorkInput) {
       retryable: input.retryable,
     },
   ];
-  if (!deadLettered) workItem.availableAt = after(Math.min(3600, 2 ** (current.attempt - 1)));
+  if (!deadLettered) workItem.availableAt = new Date(Date.now() + retryDelayMs(current.attempt)).toISOString();
   op.data.saveWork(workItem);
   op.seen.retryable = input.retryable;
   op.seen.deadLettered = deadLettered;

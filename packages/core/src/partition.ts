@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { citedTextVersions, currentTextVersion, queueStats, withUploadedText } from './storeRecords.js';
+import { citedTextVersions, currentTextVersion, memberHasScope, queueStats, withUploadedText } from './storeRecords.js';
 import type {
   AddFileSourceInput,
   ChangeItem,
@@ -7,6 +7,7 @@ import type {
   AuditAction,
   AuditEntry,
   ClaimRecord,
+  ConnectionScope,
   DirectiveRecord,
   EntityRecord,
   LinkRecord,
@@ -64,7 +65,7 @@ export class Partition {
   /** File text that a newer version has replaced. The current text stays with its source. */
   private readonly earlierTexts = new Rows<string>(this.journal);
   readonly replacements = new Rows<SourceRecord>(this.journal);
-  readonly originals = new Rows<Uint8Array>(this.journal);
+  readonly originals = new Rows<Buffer[]>(this.journal);
   readonly skipExtraction = new Rows<true>(this.journal);
   readonly entities = new Rows<EntityRecord>(this.journal);
   readonly claims = new Rows<ClaimRecord>(this.journal);
@@ -214,7 +215,7 @@ export class Partition {
   insertFile(
     principal: PrincipalContext,
     input: Omit<AddFileSourceInput, 'bytes'>,
-    { bytes, file, extract }: ReturnType<typeof prepareFileUpload>,
+    { chunks, file, extract }: Omit<ReturnType<typeof prepareFileUpload>, 'bytes'>,
     id = newUlid(),
     createdAt = now(),
   ) {
@@ -227,7 +228,7 @@ export class Partition {
       authoredByAgent: input.authoredByAgent ?? input.kind === 'agent-note',
       blobRef: prefix + '/original', textBlobRef: prefix + '/text.txt', preview: extracted.text.slice(0, 240),
     }), extracted.text, textSha256(extracted.text));
-    this.originals.set(id, bytes);
+    this.originals.set(id, chunks);
     this.saveSource({ source, rawContent: extracted.text });
     return source;
   }
@@ -265,6 +266,11 @@ export class Operation {
     readonly data: Partition,
     readonly principal: PrincipalContext,
   ) {}
+
+  can(scope: ConnectionScope) {
+    const member = this.data.space.members.find(m => m.principalId === this.principal.principalId);
+    return memberHasScope(this.principal, member?.role, scope);
+  }
 
   requireRecord(id: string) {
     if (!this.data.has(id)) throw new Error('Missing reference');

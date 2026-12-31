@@ -58,6 +58,7 @@ async function restoreLegacySnapshot(partitionKey: string) {
         CREATE TABLE graphSources(id TEXT PRIMARY KEY, sensitivity TEXT) WITHOUT ROWID;
         INSERT INTO graphSources SELECT id, 'confidential' FROM docs WHERE kind='source';
         UPDATE docs SET metadata = json_set(metadata, '$.sensitivity', 'confidential');
+        ALTER TABLE routing DROP COLUMN anchors;
         UPDATE routing SET data = json_set(data, '$.sensitivity', 'confidential');
       `);
     } finally {

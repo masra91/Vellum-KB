@@ -473,15 +473,21 @@ test('keeps alias routing, homonyms and claim framing across snapshots and delta
   job.result.entities = [
     { ...homonym, id: 'fruit', name: 'Winter Fruit Collective', aliases: ['Crisp'], tags: ['pippin'] },
     { ...homonym, id: 'job', name: 'Crisp', aliases: ['Picker'] },
+    { ...homonym, id: 'site', name: 'Glass Pier', aliases: ['Café Verde'], tags: ['Port West'] },
   ];
   await store.commitWork(p, job);
+  const pier = await store.addSource(p, { spaceId, title: 'Pier update', content: 'Torque readings.', why });
   for (const mode of ['delta', 'snapshot']) {
     if (mode === 'snapshot') await rebuildSpaceIndex(store, tenantId, spaceId);
+    // A word inside a longer canonical name enables the lowercase partial fallback.
+    expect((await store.search(p, spaceId, 'pier missing torque', { kinds: ['source'] })).hits)
+      .toMatchObject([{ id: pier.source.id, matchType: 'partial', termCoverage: 2 / 3 }]);
     const entity = await store.getEntity(p, spaceId, 'Crisp');
     expect(entity).toMatchObject({ ambiguous: true, entity: { id: 'job' }, candidates: [
       { matchType: 'exact_name', entity: { id: 'job' } }, { matchType: 'alias', entity: { id: 'fruit' } },
     ] });
-    for (const query of ['Crisp delicious', 'WFC delicious', 'pippin delicious']) {
+    for (const query of ['Crisp delicious', 'WFC delicious', 'pippin delicious', 'GP delicious',
+      'delicious CAFÉ Verde', 'Port West delicious']) {
       const found = await store.search(p, spaceId, query, { kinds: ['source'] });
       expect(found.hits).toMatchObject([{ id: source.id, matchType: 'alias', termCoverage: 1 }]);
     }

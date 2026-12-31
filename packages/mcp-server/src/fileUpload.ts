@@ -1,7 +1,6 @@
 import type { IncomingMessage } from 'node:http';
 import {
-  validateFileUpload,
-  type AddFileSourceInput,
+  type FileUploadStream, type FileSourceMetadata,
   type PrincipalContext,
   type SpaceStore,
 } from '@vellum/core';
@@ -138,7 +137,14 @@ class Multipart {
       } else if (this.state === 'body') {
         const at = data.indexOf(this.separator);
         if (at < 0 || data.length < at + this.separator.length + 2) {
-          const retain = at < 0 ? Math.max(0, data.length - this.separator.length + 1) : at;
+          // Keep only a possible partial delimiter. Most binary chunks pass
+          // through unchanged, without copying the next chunk to join a tail.
+          let retain = at < 0 ? data.length : at;
+          if (at < 0) {
+            const start = Math.max(0, data.length - this.separator.length + 1);
+            const cr = data.indexOf(0x0d, start);
+            if (cr >= 0) retain = cr;
+          }
           this.write(data.subarray(0, retain));
           data = data.subarray(retain);
           break;
@@ -197,55 +203,50 @@ export async function rejectedUpload(
   });
 }
 
-// Apply the same filename, MIME, signature and byte checks after either wire decoder.
-export function validatedUpload(input: AddFileSourceInput, maxBytes: number): AddFileSourceInput {
-  const { filename, mimeType, bytes } = input;
-  validateFileUpload({ filename, mimeType, bytes, maxBytes });
-  return input;
-}
-
+/** Only read through the file headers here. The store pulls each subsequent
+ * chunk, so a slow blob write applies backpressure all the way to the socket. */
 export async function readFileUpload(
-  req: IncomingMessage,
-  spaceId: string,
-  maxBytes: number,
-): Promise<AddFileSourceInput> {
+  req: IncomingMessage, spaceId: string, maxBytes: number,
+): Promise<FileUploadStream> {
   const type = req.headers['content-type'] ?? '';
   const media = mediaType(type);
-  const isForm = media === 'multipart/form-data';
-  const maxRequest = maxBytes + (isForm ? MAX_FORM_OVERHEAD : 0);
-  // Bound the number of retained allocations independently of chunking or
-  // boundary-like byte sequences in the submitted file.
-  const blocks: Buffer[] = [];
-  const blockSize = 64 * 1024;
-  let size = 0;
-  function writeFile(bytes: Buffer) {
-    if (size + bytes.length > maxBytes) tooLarge(maxBytes);
-    let pos = 0;
-    while (pos < bytes.length) {
-      const offset = size % blockSize;
-      if (offset === 0) blocks.push(Buffer.allocUnsafe(Math.min(maxBytes - size, blockSize)));
-      const copied = bytes.copy(blocks.at(-1)!, offset, pos);
-      size += copied;
-      pos += copied;
-    }
-  }
-  let form: Multipart | undefined;
+  const parts: Buffer[] = [];
+  const form = media === 'multipart/form-data' ? new Multipart(type, bytes => parts.push(bytes)) : undefined;
+  const maxRequest = maxBytes + (form ? MAX_FORM_OVERHEAD : 0);
+  if (Number(req.headers['content-length']) > maxRequest) tooLarge(maxBytes);
   let total = 0;
-  try {
-    if (Number(req.headers['content-length']) > maxRequest) tooLarge(maxBytes);
-    if (isForm) form = new Multipart(type, writeFile);
-    // Do not destroy the socket on an early 413. The client must receive the status.
-    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-      total += chunk.length;
-      if (total > maxRequest) tooLarge(maxBytes);
-      if (form) form.push(chunk);
-      else writeFile(chunk);
+  const body = req.iterator({ destroyOnReturn: false });
+  async function read() {
+    const next = await body.next();
+    if (next.done) {
+      form?.finish();
+      return false;
     }
-    form?.finish();
-  } catch (error) {
-    req.resume();
-    throw error;
+    total += next.value.length;
+    if (total > maxRequest) tooLarge(maxBytes);
+    if (form) form.push(next.value);
+    else parts.push(next.value);
+    return true;
   }
+  while (form && form.filename === undefined) {
+    if (!await read()) throw new Error('Invalid or incomplete multipart file');
+  }
+  const filename = form ? form.filename : req.headers['x-vellum-filename'];
+  if (typeof filename !== 'string') throw new Error('Invalid or missing filename');
+  const mimeType = form ? form.mimeType ?? '' : media;
+  async function* chunks() {
+    do {
+      yield* parts;
+      parts.length = 0;
+    } while (await read());
+  }
+  return {
+    spaceId, filename, mimeType, maxBytes, chunks: chunks(),
+    metadata: () => ({ spaceId, filename, mimeType, ...formMetadata(req, form) }),
+  };
+}
+
+function formMetadata(req: IncomingMessage, form?: Multipart): Omit<FileSourceMetadata, 'spaceId' | 'filename' | 'mimeType'> {
   const parsed = metadata.safeParse(Object.fromEntries(Object.keys(metadata.shape).map(
     (name) => [name, form?.fields.get(name) ?? req.headers['x-vellum-' + headerName(name)]])));
   if (!parsed.success) {
@@ -255,9 +256,5 @@ export async function readFileUpload(
   const { autoEnqueueExtract, autoEnqueue = autoEnqueueExtract, ...fields } = parsed.data;
   if (autoEnqueueExtract !== undefined && autoEnqueueExtract !== autoEnqueue)
     throw new Error('Invalid file metadata. autoEnqueue contradicts autoEnqueueExtract.');
-  const filename = form ? form.filename : req.headers['x-vellum-filename'];
-  if (typeof filename !== 'string') throw new Error('Invalid or missing filename');
-  const mimeType = form ? (form.mimeType ?? '') : media;
-  const bytes = Buffer.concat(blocks, size);
-  return validatedUpload({ spaceId, filename, mimeType, bytes, ...fields, autoEnqueue }, maxBytes);
+  return { ...fields, autoEnqueue };
 }

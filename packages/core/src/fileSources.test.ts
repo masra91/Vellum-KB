@@ -7,7 +7,7 @@ import {
   DEFAULT_DEV_PRINCIPAL as p,
   extractTextDeterministic,
   InMemorySpaceStore,
-  MAX_FILE_UPLOAD_BYTES,
+  MAX_FILE_UPLOAD_BYTES, MAX_EXTRACTION_BYTES,
   MAX_MCP_INLINE_FILE_BYTES,
   sanitizeUploadFilename,
   seedSyntheticVault,
@@ -36,7 +36,7 @@ const extractPdf = (...data: Buffer[]) => extractTextDeterministic('application/
 
 describe('upload validation and deterministic parsers', () => {
   it('enforces byte limits before parsing', () => {
-    expect(MAX_FILE_UPLOAD_BYTES).toBe(10 * 1024 * 1024);
+    expect(MAX_FILE_UPLOAD_BYTES).toBe(256 * 1024 * 1024);
     expect(MAX_MCP_INLINE_FILE_BYTES).toBe(512 * 1024);
     const file = png();
     expect(validateFileUpload({ ...file, maxBytes: file.bytes.length }).byteLength).toBe(file.bytes.length);
@@ -54,7 +54,10 @@ describe('upload validation and deterministic parsers', () => {
     ).toThrow();
     expect(sanitizeUploadFilename('q'.repeat(300) + '.pdf')).toMatch(/^q{1,176}\.pdf$/);
     expect(buildSafeContentDisposition('a"b;e.html', 'text/html', true)).toBe('attachment; filename="a_b_e.html"');
-    for (const mime of [...ALLOWED_FILE_MIMES, 'application/octet-stream', 'image/svg+xml', 'toString']) {
+    for (const mime of [
+      ...ALLOWED_FILE_MIMES, 'application/octet-stream', 'image/svg+xml', 'toString', 'text/html',
+      'image/png', 'image/gif', 'image/jpeg', 'image/webp', 'application/pdf', 'video/mp4',
+    ]) {
       expect(buildSafeContentDisposition('x', mime, false)).toMatch(/^attachment;/);
       expect(buildSafeContentDisposition('x', mime, true).startsWith('inline;')).toBe(
         ['image/png', 'image/gif', 'image/jpeg', 'image/webp', 'application/pdf'].includes(mime),
@@ -86,15 +89,9 @@ describe('upload validation and deterministic parsers', () => {
     }
   });
 
-  it('rejects active types, scripts, archives, nulls, broken UTF-8 and executable magic masquerading as text', () => {
+  it('rejects malformed types and active or binary content masquerading as text', () => {
     const plain = { filename: 'test.txt', mimeType: 'text/plain', bytes: Buffer.from('hello') };
-    for (const mimeType of [
-      'image/svg+xml',
-      'text/javascript',
-      'application/javascript',
-      'application/zip',
-      'application/x-msdownload',
-    ])
+    for (const mimeType of ['invalid', 'text/', 'text/plain; charset=utf-8', 'image/png\r\nX: header', '*/*'])
       expect(() => validateFileUpload({ ...plain, mimeType })).toThrow();
     for (const filename of ['x.SVG', 'x.js', 'x.exe', 'x.zip'])
       expect(() => validateFileUpload({ ...plain, filename })).toThrow();
@@ -413,7 +410,7 @@ describe('immutable originals and transactional OCR', () => {
         result: {
           extractedText: {
             sourceId: targetSourceId,
-            text: 'x'.repeat(MAX_FILE_UPLOAD_BYTES + 1),
+            text: 'x'.repeat(MAX_EXTRACTION_BYTES + 1),
           },
         },
       }),
