@@ -392,7 +392,7 @@ export class InMemorySpaceStore implements SpaceStore {
             origin: i.origin ?? 'manual',
             tags: i.tags,
             status: accepted ? 'accepted' : 'pending_review',
-            authoredByAgent: i.authoredByAgent ?? i.kind === 'agent-note',
+            authoredByAgent: i.authoredByAgent ?? p.authMethod === 'api_token',
             addedBy: p.principalId,
             connectionId: p.connectionId,
             contentHash: createHash('sha256').update(i.content).digest('hex'),

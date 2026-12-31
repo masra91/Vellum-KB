@@ -25,7 +25,8 @@ test('attributes each quote, renders approved guidance and reports shortening', 
     id: 'reading', date, statement: 'High tide', status: 'fact', reviewState: 'reviewed',
     quotes: [
       { ...citation, attribution: 'owner' },
-      { ...citation, attribution: 'model_extraction', extractionMethod: 'agent_ocr' },
+      { ...citation, attribution: 'model_extraction', extractionMethod: 'agent_ocr',
+        url: 'https://example.org/river', capturedAt: '2025-02-01T17:01:01Z' },
       { ...citation, attribution: 'web', url: 'https://example.org/tide', capturedAt: date },
       { ...citation, attribution: 'web', url: 'javascript:alert(1)' },
     ],
@@ -35,5 +36,7 @@ test('attributes each quote, renders approved guidance and reports shortening', 
   const html = renderToStaticMarkup(createElement(EntityPage, { page }));
   for (const label of ['Owner', 'Model description', 'agent ocr', 'Web page', 'as of', 'Feb 20, 2026',
     'href="https://example.org/tide"', '2 records were left out', 'Corrections and guidance']) expect(html).toContain(label);
+  expect(html).toContain('href="https://example.org/river"');
+  expect(html).toMatch(/Captured <time[^>]*>Feb 1, 2025<\/time> · Extracted <time[^>]*>Feb 20, 2026/);
   expect(html).not.toMatch(/javascript:|target="_blank"/);
 });

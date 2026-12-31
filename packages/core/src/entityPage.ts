@@ -1,6 +1,7 @@
 import type {
   ClaimRecord, EntityPage, EntityRecord, LinkRecord, PageSource, ReviewRecord, SourceRecord,
 } from './contracts.js';
+import { sourceWebFields } from './recall.js';
 
 const encoder = new TextEncoder();
 export const jsonBytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
@@ -23,12 +24,12 @@ function attribution(source: SourceRecord, ownerId: string, version?: number): P
   const text = source.textVersions?.find(t => t.version === (version ?? source.extractionVersion));
   const method = text?.method ?? source.extractionMethod;
   const date = source.effectiveAt ?? capturedAt ?? createdAt;
-  const base = { sourceId, title, date };
+  const base = { sourceId, title, date, ...sourceWebFields(source) };
   if (source.answerToReviewId) return { ...base, attribution: 'owner' };
   if (method === 'agent_ocr' || source.mimeType?.startsWith('image/'))
     return { ...base, attribution: 'model_extraction', extractionMethod: method ?? 'agent_ocr',
       date: text?.extractedAt ?? date };
-  if (url || capturedAt) return { ...base, attribution: 'web', url, capturedAt };
+  if (url || capturedAt) return { ...base, attribution: 'web' };
   if (source.kind === 'document' || source.originalBlobRef || source.originalFilename) return { ...base, attribution: 'document' };
   if (source.authoredByAgent || source.kind === 'agent-note')
     return { ...base, attribution: 'model_extraction', extractionMethod: method ?? 'inline_text' };

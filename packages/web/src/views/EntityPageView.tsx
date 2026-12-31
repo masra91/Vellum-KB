@@ -18,7 +18,9 @@ function Attribution({ source }: { source: PageSource }) {
   return (
     <div className="entity-page__source">
       <strong>{labels[attribution]}</strong>{extractionMethod && ` (${extractionMethod.replaceAll('_', ' ')})`}
-      {capturedAt ? ' as of ' : ' · '}<DateLine date={capturedAt ?? date} />
+      {attribution === 'model_extraction' && capturedAt
+        ? <> · Captured <DateLine date={capturedAt} /> · Extracted <DateLine date={date} /></>
+        : <>{capturedAt ? ' as of ' : ' · '}<DateLine date={capturedAt ?? date} /></>}
       <br />{url ? <a href={url} rel="noreferrer">{title} · {url}</a> : title}
     </div>
   );
