@@ -10,10 +10,10 @@ export const NAV_ITEMS = [
   { id: 'search', label: 'Search', icon: <IconSearch /> },
   { id: 'sources', label: 'Sources', icon: <IconSources /> },
   { id: 'claims', label: 'Entities & Claims', icon: <IconClaims /> },
-  { id: 'reviews', label: 'Review Queue', icon: <IconReview /> },
-  { id: 'queue', label: 'Work Queue', icon: <IconQueue /> },
-  { id: 'audit', label: 'Audit Explorer', icon: <IconAudit /> },
-  { id: 'connect', label: 'Connect MCP', icon: <IconPlug /> },
+  { id: 'reviews', label: 'Reviews', icon: <IconReview /> },
+  { id: 'queue', label: 'Work queue', icon: <IconQueue /> },
+  { id: 'audit', label: 'Audit log', icon: <IconAudit /> },
+  { id: 'connect', label: 'Connect apps', icon: <IconPlug /> },
 ] as const;
 
 export type AppViewId = typeof NAV_ITEMS[number]['id'] | 'signin' | 'entity';

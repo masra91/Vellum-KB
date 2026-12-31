@@ -10,7 +10,7 @@ const personal = '/api/spaces/personal-lab';
 const sourcePath = personal + '/sources';
 const button = (root, name) => root.getByRole('button', { name, exact: typeof name === 'string' });
 const nav = (page, name) => button(page.locator('.sidebar__nav'), name);
-const reviewBadge = (page) => nav(page, /Review Queue/).locator('.nav-badge');
+const reviewBadge = (page) => nav(page, /Reviews/).locator('.nav-badge');
 
 async function submit(page, locator, path, status, why) {
   const [response] = await Promise.all([
@@ -23,7 +23,7 @@ async function submit(page, locator, path, status, why) {
 }
 
 async function checkAudit(page, action, why) {
-  await nav(page, 'Audit Explorer').click();
+  await nav(page, 'Audit log').click();
   const row = page.locator('.audit-row').filter({ hasText: why });
   await expect(row).toHaveCount(1);
   await expect(row.getByText(action, { exact: true })).toBeVisible();
@@ -98,7 +98,7 @@ async function knowledgeJourney(page) {
 }
 
 async function reviewJourney(page) {
-  await nav(page, /Review Queue/).click();
+  await nav(page, /Reviews/).click();
   const count = Number(await reviewBadge(page).textContent());
   assert.ok(count > 1);
   const review = page.locator('.review-card').filter({ hasText: 'merge-lantern' });
@@ -160,7 +160,7 @@ async function sourceJourney(page, url) {
 
 async function queueJourney(page) {
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await nav(page, /Work Queue/).click();
+  await nav(page, /Work queue/).click();
   const dead = button(page, /^Failed\b/);
   const value = dead.locator('.kpi-card__value');
   const count = Number(await value.textContent());
@@ -183,7 +183,7 @@ async function queueJourney(page) {
   assert.equal(result.workItem.status, 'queued');
   await expect(value).toHaveText(String(count - 1));
   await expect(page.locator('.queue-row')).toHaveCount(count - 1);
-  await expect(nav(page, /Work Queue/)).not.toContainText('failed');
+  await expect(nav(page, /Work queue/)).not.toContainText('failed');
   await checkAudit(page, 'queue.requeue', why);
   console.log('PASS redacted failure history, dead-letter requeue, count drop and queue.requeue audit');
 }
@@ -451,7 +451,7 @@ async function recoveryJourney(browser, url) {
   expired.on('request', (request) => {
     if (new URL(request.url()).pathname === '/api/connections') privateRequests.push(request.url());
   });
-  await nav(expired, 'Connect MCP').click();
+  await nav(expired, 'Connect apps').click();
   await expect(expired.locator('.connect-endpoint')).toHaveText(url + '/mcp');
   await expect(expired.locator('.connect-space-id')).toHaveCount(0);
   await expect(button(expired, 'Copy ID')).toHaveCount(0);
@@ -520,7 +520,7 @@ async function connectJourney(page) {
   await page.locator('.account-btn').click();
   await button(page, 'Connect apps →').click();
   await expect(page).toHaveURL(/#connect$/);
-  await expect(nav(page, 'Connect MCP')).toHaveAttribute('aria-current', 'page');
+  await expect(nav(page, 'Connect apps')).toHaveAttribute('aria-current', 'page');
   const endpoint = new URL(page.url()).origin + '/mcp';
   await expect(page.locator('.connect-endpoint')).toHaveText(endpoint);
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -583,7 +583,7 @@ async function connectionsJourney(page) {
   await personal.selectOption('companion');
   await expect(page.locator('.toast')).toHaveText('Updated permissions for Claude.');
   await nav(page, 'Overview').click();
-  await nav(page, 'Connect MCP').click();
+  await nav(page, 'Connect apps').click();
   await expect(personal).toHaveValue('companion');
   await expect(harbor).toHaveValue('read');
   await expect(trust).toBeChecked();

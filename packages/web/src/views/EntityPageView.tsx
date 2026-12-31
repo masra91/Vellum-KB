@@ -4,6 +4,7 @@ import { safeWebUrl } from '../../../core/src/webSource.js';
 import { vellumClient } from '../api/client';
 import { EmptyState, ErrorBanner } from '../components/Feedback';
 import { entityHref } from '../lib/entityHref';
+import { EXTRACTION_METHOD_LABELS } from '../lib/sourceFiles';
 import '../styles/entityPage.css';
 
 const day = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
@@ -17,7 +18,7 @@ function Attribution({ source }: { source: PageSource }) {
   const url = safeWebUrl(source.url);
   return (
     <div className="entity-page__source">
-      <strong>{labels[attribution]}</strong>{extractionMethod && ` (${extractionMethod.replaceAll('_', ' ')})`}
+      <strong>{labels[attribution]}</strong>{extractionMethod && ` (${EXTRACTION_METHOD_LABELS[extractionMethod]})`}
       {attribution === 'model_extraction' && capturedAt
         ? <> · Captured <DateLine date={capturedAt} /> · Extracted <DateLine date={date} /></>
         : <>{capturedAt ? ' as of ' : ' · '}<DateLine date={capturedAt ?? date} /></>}

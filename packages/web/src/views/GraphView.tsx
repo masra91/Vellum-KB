@@ -658,7 +658,7 @@ export const GraphView = React.memo(function GraphView({
               className="graph-search-input"
               value={graphSearch}
               onChange={(e) => setGraphSearch(e.target.value)}
-              placeholder="Find entities on the graph…"
+              placeholder="Find entities…"
               aria-label="Highlight nodes in graph"
             />
             <div className="chip-group" role="group" aria-label="Filter entity kinds">

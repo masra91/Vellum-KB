@@ -116,17 +116,17 @@ async function captureViews(baseUrl, live) {
     await capture('06-claims-disputed-light.png', 'Claims Disputed Light');
 
     // 07: Reviews Light
-    await nav.getByRole('button', { name: /Review Queue/i }).click();
+    await nav.getByRole('button', { name: /Reviews/i }).click();
     await page.waitForSelector('.review-card');
     await capture('07-reviews-light.png', 'Reviews Light');
 
     // 08: Work Queue Monitor Light
-    await nav.getByRole('button', { name: /Work Queue/i }).click();
+    await nav.getByRole('button', { name: /Work queue/i }).click();
     await page.waitForSelector('.queue-kpi-grid');
     await capture('08-queue-monitor-light.png', 'Queue Monitor Light');
 
     // 09: Audit Explorer Light
-    await nav.getByRole('button', { name: 'Audit Explorer' }).click();
+    await nav.getByRole('button', { name: 'Audit log' }).click();
     await page.waitForSelector('.audit-verify-grid');
     await capture('09-audit-explorer-light.png', 'Audit Explorer Light');
 

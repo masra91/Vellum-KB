@@ -150,7 +150,7 @@ describe('ConnectView', () => {
     });
     const html = renderToStaticMarkup(createElement(App));
     expect(html).toContain('https://kb.example.test/mcp');
-    expect(html).toMatch(/<button[^>]*aria-current="page"[^>]*>(?:(?!<\/button>).)*Connect MCP/);
+    expect(html).toMatch(/<button[^>]*aria-current="page"[^>]*>(?:(?!<\/button>).)*Connect apps/);
   });
 });
 
