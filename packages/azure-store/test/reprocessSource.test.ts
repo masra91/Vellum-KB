@@ -104,6 +104,43 @@ async function rewrite(store: AzureSpaceStore | InMemorySpaceStore, spaceId: str
 }
 
 describe.each(['memory', 'Azure'])('%s repeated readings of a source', storage => {
+  test('C10 dependency 1 protects recoverable claims and links until their author is undone', async () => {
+    const f = await fixture(storage);
+    await (await f.lease('custom'))({ entities: [f.entities[1]!] });
+    const created = await (await f.lease('custom'))({ entities: [f.entities[0]!] });
+    const author = await (await f.lease('custom'))(f.facts);
+    const replacement = await (await f.lease())({ claims: [{ ...f.claim('The mill'), subjectEntityId: 'mill' }] });
+    const undo = (workItemId: string) => f.store.undoWorkCommit(owner, f.spaceId, { workItemId, why });
+    for (const fact of [await f.getClaim(author.savedClaimIds[0]!), await f.getLink(author.savedLinkIds[0]!)])
+      expect(fact).toMatchObject({ supersededByWorkItemId: replacement.workItemId });
+    expect(await undo(created.workItemId)).toMatchObject({
+      undone: false, code: 'DEPENDENT_WORK', dependentWorkItemIds: [author.workItemId],
+      dependentClaimIds: author.savedClaimIds, dependentLinkIds: author.savedLinkIds,
+    });
+    expect(await undo(replacement.workItemId)).toMatchObject({ undone: true });
+    expect(await f.current()).toEqual({ claims: author.savedClaimIds, links: author.savedLinkIds });
+    expect(await undo(author.workItemId)).toMatchObject({ undone: true });
+    expect(await undo(created.workItemId)).toMatchObject({ undone: true });
+  });
+
+  test('C10 dependency 5 protects an explicit parent even when the child commits no output', async () => {
+    const f = await fixture(storage);
+    const parent = await (await f.lease('custom'))({});
+    const { store, spaceId } = f;
+    await store.enqueueWork(owner, { spaceId, type: 'custom', inputRefs: [f.source],
+      parentWorkItemId: parent.workItemId, why });
+    const { workItem } = (await store.claimWork(owner, { spaceId }))!;
+    await store.commitWork(owner, { spaceId, workItemId: workItem.id, leaseToken: workItem.leaseToken!,
+      idempotencyKey: workItem.id, result: {}, why });
+    const undo = (workItemId: string) => store.undoWorkCommit(owner, spaceId, { workItemId, why });
+    expect(await undo(parent.workItemId)).toMatchObject({
+      undone: false, code: 'DEPENDENT_WORK', dependentWorkItemIds: [workItem.id],
+    });
+    expect(workItem).toMatchObject({ parentWorkItemId: parent.workItemId });
+    expect(await undo(workItem.id)).toMatchObject({ undone: true });
+    expect(await undo(parent.workItemId)).toMatchObject({ undone: true });
+  });
+
   test('C10 previews three mistakes together without consuming the lease or key', async () => {
     const f = await fixture(storage);
     const send = await f.lease();

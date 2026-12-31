@@ -68,6 +68,20 @@ async function fixture(storage: string) {
 const ids = (records: { id: string }[]) => records.map(({ id }) => id).sort();
 
 describe.each(['memory', 'Azure'])('%s entity merge', storage => {
+  test('C10 dependency 3 refuses stale survivor snapshots after a merge undo', async () => {
+    const f = await fixture(storage);
+    await f.resolve('merge');
+    const { workItemId } = await f.commit({ entities: [{ ...f.entities[0]!, summary: 'New survey' }] });
+    await f.resolve('undo');
+    const lookup = () => f.store.getEntity(owner, f.spaceId, survivor);
+    const split = await lookup();
+    expect(split!.entity.aliases).toEqual(f.entities[0]!.aliases);
+    expect(await f.store.undoWorkCommit(owner, f.spaceId, { workItemId, why })).toMatchObject({
+      undone: false, code: 'DEPENDENT_WORK', dependentReviewIds: [f.reviewId],
+    });
+    expect(await lookup()).toEqual(split);
+  });
+
   test('C10 blocks undo until an approved merge is reversed', async () => {
     const f = await fixture(storage);
     await f.resolve('merge');

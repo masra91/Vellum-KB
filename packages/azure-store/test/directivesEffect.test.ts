@@ -83,6 +83,41 @@ const size = ({ workItem, sources, instructions, ...context }: ClaimWorkResult) 
   Buffer.byteLength(JSON.stringify(context));
 
 describe.each(['memory', 'Azure'])('%s accepted directives', storage => {
+  test('C10 dependency 2 refuses to restore a claim corrected while retired', async () => {
+    const f = await fixture(storage);
+    const { workItemId } = await f.reprocess(f.sourceId, { claims: [f.fact(other, f.sourceId)] });
+    const directive = await f.direct(f.wrongId, 'accept');
+    expect(await f.claim(f.wrongId)).toMatchObject({ supersededByWorkItemId: workItemId });
+    expect(await f.store.undoWorkCommit(owner, f.spaceId, { workItemId, why })).toMatchObject({
+      undone: false, code: 'DEPENDENT_WORK', dependentDirectiveIds: [directive.id],
+    });
+    expect(await f.visible()).not.toContain(f.wrongId);
+  });
+
+  test('C10 dependency 4 names only later references to an updated entity', async () => {
+    const f = await fixture(storage);
+    const review = { kind: 'disambiguation' as const, question: 'Which bridge?', detail: 'Check name',
+      subjectIds: [bridge], sourceIds: [f.sourceId], options: [{ id: 'keep', label: 'Keep' }] };
+    const link = { fromEntityId: 'canal', toEntityId: bridge, relation: 'crossed_by', reason: other,
+      sourceIds: [f.sourceId] };
+    const run = () => f.work('custom', [bridge]);
+    await f.commit(await run(), { entities: [f.entity('canal', f.sourceId, 'Canal')], links: [link], reviews: [review] });
+    await f.direct(bridge, 'accept');
+    const update = async () => f.commit(await run(), { entities: [{ ...f.entity(bridge, f.sourceId), summary }] });
+    const undo = (workItemId: string) => f.store.undoWorkCommit(owner, f.spaceId, { workItemId, why });
+    expect(await undo((await update()).workItemId)).toMatchObject({ undone: true });
+    const edit = await update();
+    const inputOnly = await f.commit(await run(), {});
+    const later = await f.commit(await run(), { claims: [f.fact(other, f.sourceId)],
+      links: [link], reviews: [review] });
+    const directive = await f.direct(bridge, 'accept');
+    expect(await undo(edit.workItemId)).toMatchObject({
+      undone: false, code: 'DEPENDENT_WORK', dependentWorkItemIds: [inputOnly.workItemId, later.workItemId].sort(),
+      dependentClaimIds: later.savedClaimIds, dependentLinkIds: later.savedLinkIds,
+      dependentReviewIds: expect.arrayContaining(later.raisedReviewIds), dependentDirectiveIds: [directive.id],
+    });
+  });
+
   test('C10 previews a held claim and refuses undo of the directive target', async () => {
     const f = await fixture(storage);
     const correction = await f.direct(f.wrongId, 'accept');
