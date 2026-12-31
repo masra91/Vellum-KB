@@ -56,6 +56,8 @@ export async function undoCommit(tx: Tx, workItemId: string) {
   }
   for (const r of reviews) tx.put('review', r.id, r);
   for (const w of cancelled) tx.put('work', w.id, w);
+  // Journal the logical change once, even if physical rewrites need multiple batches.
+  for (const { kind, record } of facts) tx.change(kind, record);
   const { actions } = tx.tx;
   if (actions.length + facts.length + 2 <= 100 &&
       [...actions, ...facts].reduce((sum, r) => sum + rowBytes(r), 0) <= maxBatchBytes) {

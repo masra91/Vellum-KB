@@ -13,6 +13,8 @@ import type {
   PrincipalContext,
   QueueStats,
   ResolveReviewInput,
+  SourceApprovalBatchInput,
+  SourceApprovalBatchResult,
   ResolveReviewResult,
   ReviewRecord,
   SearchResponse,
@@ -542,6 +544,11 @@ export class VellumApiClient {
       return (await this.fetchJson<{ reviews: ReviewRecord[] }>(spaceUrl(spaceId, 'reviews', params), signal)).reviews;
     }
     return this.synthetic.listReviews(spaceId, status);
+  }
+
+  async resolveSourceApprovalBatch(spaceId: string, input: SourceApprovalBatchInput): Promise<SourceApprovalBatchResult> {
+    if (this.mode === 'live') return this.post(spaceUrl(spaceId, 'reviews/batch-resolve'), input);
+    return this.synthetic.resolveSourceApprovalBatch(spaceId, input);
   }
 
   async resolveReview(

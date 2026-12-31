@@ -1,17 +1,21 @@
-import type { EntityMergeHistory } from '@vellum/core';
+import { once } from 'node:events';
+import { PassThrough } from 'node:stream';
+import type { ChangedRecord, EntityMergeHistory } from '@vellum/core';
 import type { PendingEntityMerge } from './entityMergeSettlement.js';
 import type { PendingReading } from './queueShared.js';
 import { createHash, randomUUID } from 'node:crypto';
+import { gzipSync, gunzipSync } from 'node:zlib';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { TableTransaction, type TableClient } from '@azure/data-tables';
 import {
-  citedTextVersions, currentAuditOutcome, currentTextVersion, newUlid, pageAnchors, payloadSha256 as hashInput,
-  sanitizeWorkItem, sourceSummary, textHistory, textVersionFile, verifyQuoteInSource, withoutLegacyLabels,
+  CHANGE_KINDS, citedTextVersions, currentAuditOutcome, currentTextVersion, newUlid, pageAnchors, payloadSha256 as hashInput,
+  recordChange, sanitizeWorkItem, sourceSummary, textHistory, textVersionFile, verifyQuoteInSource, withoutLegacyLabels,
   withoutTextHistory,
 } from '@vellum/core';
 import type { ContainerClient } from '@azure/storage-blob';
 import type {
   AuditEntry,
+  ChangeItem,
   ClaimRecord,
   ConnectionScope,
   DirectiveRecord,
@@ -67,6 +71,57 @@ export async function retry<T>(fn: () => Promise<T>) {
       if (n >= 5 || ![409, 412].includes(status(e) ?? 0)) throw e;
       await sleep(5 * 2 ** n + Math.random() * 15);
     }
+}
+
+/** Stage uncommitted blocks as they arrive. Only end the stream (publishing the
+ * immutable blob) after validation, replay and quota checks have succeeded. */
+export function stageBlob(container: ContainerClient, path: string, contentType: string) {
+  const blob = container.getBlockBlobClient(path);
+  const stream = new PassThrough();
+  const metadata = { contentType, sha256: '' };
+  const uploaded = blob.uploadStream(stream, 1024 * 1024, 2, {
+    conditions: { ifNoneMatch: '*' }, blobHTTPHeaders: { blobContentType: contentType }, metadata,
+  });
+  // Unblock a producer waiting for drain if a block fails.
+  void uploaded.catch(error => stream.destroy(error));
+  return {
+    async write(chunk: Uint8Array) {
+      if (stream.destroyed) await uploaded;
+      if (!stream.write(chunk)) await once(stream, 'drain');
+    },
+    async commit(sha256: string) {
+      metadata.sha256 = sha256;
+      stream.end();
+      await uploaded;
+    },
+    abort() {
+      if (!stream.writableEnded) stream.destroy(new Error('Upload discarded'));
+    },
+  };
+}
+
+export class BlobIntegrityError extends Error {
+  constructor() { super('Source integrity failure'); }
+}
+
+/** Hold back the final chunk so a corrupt download cannot look complete. */
+export async function* verifiedBlob(container: ContainerClient, path: string, sha256: string, size: number) {
+  const response = await container.getBlobClient(path).download();
+  const body = response.readableStreamBody;
+  check(body, 'Missing blob stream');
+  const hash = createHash('sha256');
+  let length = 0;
+  let last: Buffer | undefined;
+  for await (const chunk of body) {
+    check(Buffer.isBuffer(chunk), 'Invalid blob chunk');
+    length += chunk.length;
+    if (length > size) throw new BlobIntegrityError();
+    hash.update(chunk);
+    if (last) yield last;
+    last = chunk;
+  }
+  if (length !== size || hash.digest('hex') !== sha256) throw new BlobIntegrityError();
+  if (last) yield last;
 }
 
 export async function immutable(
@@ -140,6 +195,16 @@ type Records = {
   };
 };
 type Kind = keyof Records;
+type RecordKind = Exclude<Kind, 'head' | 'entityMerge' | 'receipt' | 'audit'>;
+
+// Earlier installations only stored the latest row sequence. Keep that
+// starting point when the first journaled edit replaces a legacy row.
+function legacyChange(batch: Map<string, ChangeItem>, kind: RecordKind, row: Stored) {
+  const value = decode<RecordKind>(row);
+  if (value.updatedSequence !== undefined) return;
+  const date = 'updatedAt' in value ? value.updatedAt : value.createdAt;
+  recordChange(batch, Math.max(1, row.sequence), date, kind === 'work' ? 'work_item' : kind, value);
+}
 export type Stored = {
   data: string;
   sequence: number;
@@ -186,6 +251,9 @@ export function publicSpace(h: Records['head']): SpaceRecord {
 // snapshot and append an audit without invalidating other readers' snapshots.
 export class Tx {
   readonly tx = new TableTransaction();
+  private readonly changes = new Map<string, ChangeItem>();
+  private readonly baseline = new Map<string, ChangeItem>();
+  private sequence?: number;
   readonly rows = new Map<string, Stored>();
   // Row replacement invalidates the cache by identity. Work and review rows
   // are edited in-place by transaction handlers and must be decoded afresh.
@@ -223,6 +291,20 @@ export class Tx {
     this.rows.set(row.rowKey, row);
     this.head = decode<'head'>(row);
     check(this.head.tenantId === this.tenantId && this.head.spaceId === this.spaceId, 'Invalid head partition');
+    // Pre-journal writes (e.g. enqueue on an empty space) could leave the
+    // head at zero. Reserve revision one before any reader or writer uses
+    // the head. The next conditional head write persists it without a
+    // separate migration transaction or rewriting the original records.
+    if (this.head.headSequence === 0) {
+      const kinds = CHANGE_KINDS.map(k => k === 'work_item' ? 'work' : k);
+      const filter = this.kindFilter(kinds);
+      for await (const record of this.db.table.listEntities<Stored>({ queryOptions: { filter, select: ['sequence'] } })) {
+        if (record.sequence === 0) {
+          this.head.headSequence = 1;
+          break;
+        }
+      }
+    }
     return true;
   }
   authorize(p: PrincipalContext, scope: ConnectionScope) {
@@ -231,7 +313,7 @@ export class Tx {
   async load(...kinds: Kind[]) {
     return this.loadSince(undefined, ...kinds);
   }
-  async loadPoint(kind: 'source' | 'claim' | 'entity' | 'entityMerge' | 'work', id: string) {
+  async loadPoint(kind: 'review' | 'source' | 'claim' | 'entity' | 'entityMerge' | 'work', id: string) {
     // Out-of-domain IDs cannot be stored. Match the old scan's missing result.
     if (!validSegment(id)) return;
     const row = await findRow(this.db.table, this.pk, key(kind, id));
@@ -258,13 +340,16 @@ export class Tx {
     )
       return source;
   }
+  private kindFilter(kinds: Kind[]) {
+    const ranges = kinds.map((k) => "(RowKey ge '" + k + "!' and RowKey lt '" + k + "~')").join(' or ');
+    return "PartitionKey eq '" + this.pk + "' and (" + ranges + ')';
+  }
   async loadSince(sequence: number | undefined, ...kinds: Kind[]) {
     if (sequence !== undefined && sequence === this.head.headSequence) return;
     const delta = sequence === undefined ? '' : ' and sequence gt ' + sequence;
     if (!kinds.length) return;
-    const ranges = kinds.map((k) => "(RowKey ge '" + k + "!' and RowKey lt '" + k + "~')").join(' or ');
     for await (const r of this.db.table.listEntities<Stored>({
-      queryOptions: { filter: "PartitionKey eq '" + this.pk + "' and (" + ranges + ')' + delta },
+      queryOptions: { filter: this.kindFilter(kinds) + delta },
     }))
       this.rows.set(r.rowKey, r);
   }
@@ -303,6 +388,50 @@ export class Tx {
   require(k: Kind, i: string) {
     check(this.visible(k, i), 'Missing ' + k);
   }
+  // Keep a compact, immutable journal on the existing append-only audit row.
+  // This consumes no extra EGT slot (a commit can already use all 100).
+  // It is separate from audit.data and never carries audit or payload fields.
+  private changeColumns() {
+    if (!this.changes.size) return;
+    const columns: Record<string, string | number> = { changeSequence: this.head.headSequence };
+    const batch = [...this.baseline.values(), ...this.changes.values()];
+    const data = gzipSync(JSON.stringify(batch)).toString('base64');
+    // Large projections can move more facts than fit in a single Table string.
+    for (let i = 0; i < data.length; i += 32000) columns['changes' + i / 32000] = data.slice(i, i + 32000);
+    return columns;
+  }
+
+  async readChanges(after: number, kinds: RecordKind[]) {
+    if (after >= this.head.headSequence || !kinds.length) return [];
+    const baseline = new Map<string, ChangeItem>();
+    for (const kind of kinds) {
+      for (const row of this.rows.values())
+        if (row.rowKey.startsWith(kind + '!')) legacyChange(baseline, kind, row);
+    }
+    const changes: ChangeItem[] = [];
+    const filter = "PartitionKey eq '" + this.pk + "' and RowKey ge 'audit!' and RowKey lt 'audit~'" +
+      ' and changeSequence gt ' + after;
+    for await (const row of this.db.table.listEntities<Record<string, string>>({ queryOptions: { filter } })) {
+      let data = row.changes0!;
+      for (let i = 1; row['changes' + i]; i++) data += row['changes' + i];
+      const batch: ChangeItem[] = JSON.parse(gunzipSync(Buffer.from(data, 'base64')).toString());
+      for (const item of batch) {
+        // A concurrent first edit may have preserved a row we already read.
+        const key = item.kind + ':' + item.id;
+        if (baseline.get(key)?.sequence === item.sequence) baseline.delete(key);
+        changes.push(item);
+      }
+    }
+    return changes.concat([...baseline.values()]);
+  }
+
+  // Deferred projections change logically at commit, not during settlement.
+  change(kind: RecordKind, value: ChangedRecord) {
+    const old = this.row(kind, value.id);
+    if (old) legacyChange(this.baseline, kind, old);
+    recordChange(this.changes, this.bump(), this.now, kind === 'work' ? 'work_item' : kind, value);
+  }
+
   put<K extends Kind>(
     k: K,
     i: string,
@@ -311,6 +440,8 @@ export class Tx {
   ) {
     const rowKey = key(k, i),
       old = this.rows.get(rowKey);
+    if (k !== 'head' && k !== 'audit' && k !== 'receipt' && k !== 'entityMerge')
+      this.change(k, value as Records[RecordKind]);
     const data = JSON.stringify(value);
     check(data.length <= 32000, 'Table property exceeds 64 KiB. Reduce the item size.');
     const row = {
@@ -320,6 +451,7 @@ export class Tx {
       sequence: this.head.headSequence,
       ...(k === 'work' && { undoData: old?.undoData, undoHash: old?.undoHash }),
       ...(k === 'source' && old?.highestTextVersion && { highestTextVersion: old.highestTextVersion }),
+      ...(k === 'audit' && i === this.auditId && this.changeColumns()),
       // The hash and stage describe the current text. Other source updates keep them.
       ...(columns ?? (k === 'source' && old?.textHash ? { textHash: old.textHash, textStage: old.textStage } : undefined)),
     };
@@ -384,10 +516,13 @@ export class Tx {
     check(s.tenantId === this.tenantId && s.spaceId === this.spaceId, 'Invalid source');
     return this.prefix + 'sources/' + segment(s.id) + '/';
   }
-  async original(s: SourceRecord) {
+  originalPath(s: SourceRecord) {
     const path = this.sourcePath(s) + (s.originalBlobRef ? 'original' : 'raw.txt');
     check(s.blobRef === path && (s.originalBlobRef ?? path) === path, 'Invalid source');
-    const data = await this.db.container.getBlobClient(path).downloadToBuffer();
+    return path;
+  }
+  async original(s: SourceRecord) {
+    const data = await this.db.container.getBlobClient(this.originalPath(s)).downloadToBuffer();
     check(digest(data) === s.contentHash, 'Source integrity failure');
     return data;
   }
@@ -439,8 +574,11 @@ export class Tx {
     return data;
   }
   bump() {
-    this.head.updatedAt = this.now;
-    return ++this.head.headSequence;
+    if (this.sequence === undefined) {
+      this.head.updatedAt = this.now;
+      this.sequence = ++this.head.headSequence;
+    }
+    return this.sequence;
   }
   async replay<T>(
     action: AuditEntry['action'],

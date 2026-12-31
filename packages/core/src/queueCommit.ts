@@ -181,14 +181,10 @@ export function undoCommit(op: Operation, workItemId: string) {
   }
   d.advance();
   const { before, reviews, jobs, facts } = change;
-  for (const id of before.created) {
-    d.archivedEntities.set(id, d.entities.get(id)!);
-    d.entities.delete(id);
-    d.index.deleteEntity(id);
-  }
-  for (const e of before.previous) d.saveEntity(e);
+  for (const id of before.created) d.archiveEntity(id);
+  for (const e of before.previous) d.saveEntity({ ...e });
   if (before.source) {
-    const source = before.source;
+    const source = { ...before.source };
     const version = currentTextVersion(source);
     const rawContent = version ? d.textAt(source.id, version) : '';
     d.highestTextVersion.set(source.id, d.nextVersion(d.sources.get(source.id)!.source) - 1);

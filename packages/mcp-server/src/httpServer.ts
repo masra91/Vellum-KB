@@ -1,13 +1,13 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {
-  buildSafeContentDisposition,
+  buildSafeContentDisposition, downloadMimeType,
   canCreateSpace,
+  MAX_SOURCE_APPROVALS,
   connectionGeneration,
   effectiveSpacePermission,
   isConnectionActive,
@@ -16,7 +16,7 @@ import {
   sanitizeAuditEntry,
   scopesForSpacePermission,
   webSourceMetadata,
-  type AddFileSourceInput,
+  type FileSourceMetadata,
   type ClaimRecord,
   type ConnectionScope,
   type PrincipalContext,
@@ -43,7 +43,7 @@ export interface VellumServerOptions {
   mode?: string;
   storageBackend?: string;
   maxBodyBytes?: number;
-  /** Independent of the JSON body cap. May lower the 10 MiB file limit. */
+  /** Independent of the JSON body cap. May lower the 256 MiB file limit. */
   maxFileUploadBytes?: number;
   /** Share a high-entropy key across replicas, or use an ephemeral per-handler key. */
   fileTokenSecret?: string | Uint8Array;
@@ -102,6 +102,12 @@ const firstHeader = (value: string | string[] | undefined) => Array.isArray(valu
 // Keep the REST default refinement message for invalid timestamps.
 const RestAddSourceBodySchema = z.object({
   ...sourceFields, effectiveAt: z.string().trim().refine(isIsoTimestamp).optional(),
+}).strict();
+const RestSourceBatchSchema = z.object({
+  reviewIds: z.array(z.string().max(180)).min(1).max(MAX_SOURCE_APPROVALS),
+  optionId: z.enum(['approve', 'reject']),
+  note: z.string().max(2048).optional(),
+  why: NonBlankWhySchema.max(2048),
 }).strict();
 const RestResolveReviewBodySchema = z.object(reviewFields).strict();
 const RestQueueReasonSchema = z.object({ why: NonBlankWhySchema }).strict();
@@ -383,7 +389,7 @@ async function handleMcpRequest(
 
 // An upload grant is only issued to an agent. Its declared provenance cannot be changed by the POST,
 // and the article/clip rule holds even where the store cannot tell the agent from the local owner.
-function grantedUpload(input: AddFileSourceInput, granted: UploadSource = {}): AddFileSourceInput {
+function grantedUpload(input: FileSourceMetadata, granted: UploadSource = {}): FileSourceMetadata {
   const posted = webSourceMetadata(input), declared = { ...granted };
   for (const key of ['kind', 'url', 'capturedAt'] as const) {
     const value = key === 'kind' ? input.kind : posted[key];
@@ -415,13 +421,16 @@ async function handleFileRequest(
       params.has(upload ? 'fileToken' : 'uploadToken')) return rejectToken();
 
   let principal: PrincipalContext | null;
+  let granted: UploadSource | undefined;
   if (token === undefined) {
     principal = await authenticateRequest(req, res, options);
     if (!principal) return;
   } else {
     if (typeof token !== 'string' || query.length + Number(header !== undefined) !== 1) return rejectToken();
-    principal = options.fileTokens.verify(token, target);
-    if (!principal || !await fileTokenStillGranted(store, principal, spaceId)) return rejectToken();
+    const grant = options.fileTokens.verifyGrant(token, target);
+    if (!grant || !await fileTokenStillGranted(store, grant.principal, spaceId)) return rejectToken();
+    principal = grant.principal;
+    granted = grant.source;
     // Never combine a capability with a different explicit bearer identity.
     if (req.headers.authorization !== undefined) {
       const bearer = await authenticateRequest(req, res, options);
@@ -436,7 +445,7 @@ async function handleFileRequest(
   await requireRestAccess(store, principal, 'file_' + kind, [upload ? 'add_source' : 'read_sources'], spaceId);
   principal = await filePrincipal(store, principal, target);
   if (target.kind === 'upload') {
-    if (!store.addFileSource) throw new HttpError(501, 'File uploads not supported by this store');
+    if (!store.addFileSourceStream) throw new HttpError(501, 'File uploads not supported by this store');
     try {
       validateSameOriginIfPresent(req, options.publicOrigin);
       // Session resolvers validate the actual CSRF proof against the signed session.
@@ -461,18 +470,28 @@ async function handleFileRequest(
       });
       throw error;
     }
-    let input;
+    let validated = false;
     try {
-      input = await readFileUpload(req, spaceId, options.maxFileUploadBytes);
-      if (token !== undefined) input = grantedUpload(input, options.fileTokens.uploadSource(String(token), target));
+      const input = await readFileUpload(req, spaceId, options.maxFileUploadBytes);
+      const result = await store.addFileSourceStream(principal, {
+        ...input,
+        metadata() {
+          const posted = input.metadata();
+          const fields = token === undefined ? posted : grantedUpload(posted, granted);
+          validated = true;
+          return fields;
+        },
+      });
+      return sendCreated(res, result);
     } catch (error) {
-      await rejectedUpload(store, principal, spaceId, 'http', req.headers['x-vellum-why']?.toString());
+      // Drain on early rejection without destroying the socket before the 413 is sent.
+      req.resume();
+      if (!validated) await rejectedUpload(store, principal, spaceId, 'http', req.headers['x-vellum-why']?.toString());
       throw error;
     }
-    return sendCreated(res, await store.addFileSource(principal, input));
   }
-  if (!store.getSourceFile) throw new HttpError(501, 'File downloads not supported by this store');
-  const file = await store.getSourceFile(
+  if (!store.getSourceFileStream) throw new HttpError(501, 'File downloads not supported by this store');
+  const file = await store.getSourceFileStream(
     principal,
     spaceId,
     target.sourceId,
@@ -489,15 +508,13 @@ async function handleFileRequest(
     res.setHeader('Content-Security-Policy', "frame-ancestors 'self'");
   }
   res.setHeader('Content-Disposition', disposition);
-  res.setHeader('Content-Type', file.mimeType);
-  res.setHeader('Content-Length', file.bytes.length);
+  const mimeType = downloadMimeType(file.mimeType);
+  if (mimeType === 'application/octet-stream')
+    res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; frame-ancestors 'none'");
+  res.setHeader('Content-Type', mimeType);
+  res.setHeader('Content-Length', file.source.byteLength);
   res.setHeader('ETag', '"' + file.sha256 + '"');
-  const bytes = file.bytes;
-  function* chunks() {
-    const block = 64 * 1024;
-    for (let i = 0; i < bytes.length; i += block) yield bytes.subarray(i, i + block);
-  }
-  await pipeline(Readable.from(chunks(), { objectMode: false }), res);
+  await pipeline(file.downloadStream, res);
 }
 
 function requireMethod(actual: string | undefined, expected: string, allow: string | null = expected) {
@@ -561,8 +578,10 @@ function search(store: SpaceStore, principal: PrincipalContext, spaceId: string,
 
 function changes(store: SpaceStore, principal: PrincipalContext, spaceId: string, params: URLSearchParams) {
   const since = timestampParam(params, 'since');
-  if (!since) throw new HttpError(400, 'since is required');
+  const after = params.get('afterSequence');
+  if (after !== null && !/^\d+$/.test(after)) throw new HttpError(400, 'Invalid afterSequence');
   return listChanges(store, principal, spaceId, since, {
+    afterSequence: intParam(params, 'afterSequence', Number.MAX_SAFE_INTEGER, 0),
     kinds: kindsParam(params, ChangeKindSchema.options, 'change'),
     ...pageOptions(params), why: params.get('why')?.trim(),
   });
@@ -754,6 +773,13 @@ async function handleApiRequest(
       : await store.getEntity(principal, spaceId, id);
     if (!result) throw new HttpError(404, source ? 'Source not found' : 'Entity not found');
     return sendJson(res, 200, result);
+  }
+
+  if (segments.length === 5 && resource === 'reviews' && id === 'batch-resolve') {
+    requireMethod(method, 'POST');
+    requireBrowserProof(req);
+    const input = await mutation('resolve_source_batch', 'review_decide', RestSourceBatchSchema, 'source approval batch');
+    return sendJson(res, 200, await store.resolveSourceApprovalBatch(principal, spaceId, input));
   }
 
   if (segments.length !== 6 || !id) throw new HttpError(404, 'Not found');

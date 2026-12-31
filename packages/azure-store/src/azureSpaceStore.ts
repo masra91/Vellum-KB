@@ -1,11 +1,12 @@
 import {
-  activeEntities, activeEntity, visibleLink, ConnectionError, connectionReason, isGlobalAudit, normalizeSpacePermissions, principalForSpace, requireConnectionManager,
+  CHANGE_KINDS, activeEntities, activeEntity, visibleLink, ConnectionError, connectionReason, isGlobalAudit, normalizeSpacePermissions, principalForSpace, requireConnectionManager,
   newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError,
-  browsePage, changesPage, checkedWebMetadata, cursorScope, entityCandidates, evidenceContext, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming, sourceWebFields,
+  browsePage, changeOptions, changeQuery, changesPage, checkedWebMetadata, entityCandidates, evidenceContext, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming, sourceWebFields,
   citationResult, entityConnections, entityKnowledge, graphView, hasScope as can, isSuperseded, matchesClaim,
   deadLetterReason, leaseDeadline, memberHasScope, proposedDirective, retryDelayMs, uploadedSource, withoutLegacyLabels,
-  withoutTextHistory, withUploadedText,
-  questionList,
+  withUploadedText,
+  directSourceAllowed, requireSourceApproval, runSourceApprovalBatch,
+  questionList, describeFileUpload, downloadMimeType, streamFileUpload,
 } from '@vellum/core';
 import type {
   SpaceStore,
@@ -29,11 +30,12 @@ import type {
   AddSourceInput,
   AddFileSourceInput,
   AddFileSourceResult,
-  SourceFileDownload,
+  SourceFileDownload, FileSourceMetadata, FileUploadStream, SourceFileStream,
   AddDirectiveInput,
   AskQuestionInput,
   ClaimQuestionInput,
   ResolveReviewInput,
+  SourceApprovalBatchInput,
   UndoEntityMergeInput,
   EnqueueWorkInput,
   ClaimWorkInput,
@@ -49,7 +51,7 @@ import {
   digest,
   findRow,
   id,
-  immutable,
+  immutable, stageBlob, verifiedBlob,
   members,
   retry,
   segment,
@@ -179,6 +181,7 @@ export class AzureSpaceStore implements SpaceStore {
         pendingEntityMerge,
         pendingUndo: exists ? t.head.pendingUndo : undefined,
       };
+      if (exists) t.bump();
       setPendingReadings(t, unsettled);
       t.seen.operation = 'space.upsert';
       await t.finish('kb.changes.read', 'Configure space membership and defaults', { writeHead: true });
@@ -243,7 +246,7 @@ export class AzureSpaceStore implements SpaceStore {
     const requested = Object.keys(normalizeSpacePermissions(permissions));
     await Promise.all(requested.map(async spaceId => {
       const tx = new Tx(this.db, p.tenantId, spaceId, p);
-      if (!(await tx.open()) || !members(p, tx.head)) throw new ConnectionError(400, 'Invalid space in permissions');
+      if (!(await tx.open()) || tx.head.ownerId !== p.principalId || !members(p, tx.head)) throw new ConnectionError(400, 'Invalid space in permissions');
     }));
   }
   async appendAudit(entry: Omit<AuditEntry, 'id' | 'ts' | 'sequence'> & { ts?: string }) {
@@ -279,6 +282,7 @@ export class AzureSpaceStore implements SpaceStore {
     scope: ConnectionScope,
     kinds: readonly Kinds[number][],
     fn: (t: Tx, p: Principal) => Promise<T>,
+    consistency: 'snapshot' | 'journal' = 'snapshot',
   ): Promise<T> {
     // Callbacks must use this principal: it holds only the authority granted in this space.
     const p = principalForSpace(caller, spaceId);
@@ -296,8 +300,15 @@ export class AzureSpaceStore implements SpaceStore {
         if (
           (t.preview || !t.tx.actions.length) &&
           (await findRow(t.db.table, t.pk, 'head!'))?.etag !== t.row('head', '')!.etag
-        )
-          throw Object.assign(new Error('Space changed'), { statusCode: 412 });
+        ) {
+          if (consistency === 'snapshot') throw Object.assign(new Error('Space changed'), { statusCode: 412 });
+          // Journal entries through the original head cannot change. Recheck
+          // membership without starving a reader under continuous writes.
+          const current = new Tx(this.db, p.tenantId, spaceId, p);
+          check(await current.open(), 'Access denied');
+          current.authorize(p, scope);
+          check(members(p, current.head)?.role === members(p, t.head)?.role, 'Access denied');
+        }
         if (t.preview || t.skipAudit) return result;
         t.seen.operation = action;
         const actual = action === 'kb.source.download_file' && t.outcome !== 'ok' ? 'auth.denied' : action;
@@ -349,7 +360,8 @@ export class AzureSpaceStore implements SpaceStore {
           origin: x.origin ?? 'direct',
           tags: x.tags,
           kind: x.kind ?? 'note',
-          status: p.trustedDirectAdd ? 'accepted' : 'pending_review',
+          status: directSourceAllowed(p, x.spaceId, await this.getConnection(p, p.connectionId), Date.parse(t.now))
+            ? 'accepted' : 'pending_review',
           authoredByAgent: x.authoredByAgent ?? p.authMethod === 'api_token',
           addedBy: p.principalId,
           connectionId: p.connectionId,
@@ -362,6 +374,7 @@ export class AzureSpaceStore implements SpaceStore {
         };
         t.bump();
         t.put('source', i, source);
+        t.seen.status = source.status;
         const workItemId = submitSource(t, source, x.why, x.autoEnqueueExtract)?.id;
         await reserve();
         await immutable(t.db.container, blobRef, Buffer.from(x.content));
@@ -373,7 +386,37 @@ export class AzureSpaceStore implements SpaceStore {
     // Snapshot mutable bytes before the first await. Never JSON-serialize them
     // into a receipt, work payload or audit.
     const { bytes: data, ...x } = input;
-    const { bytes, file, extract } = prepareFileUpload({ ...x, bytes: data });
+    const upload = prepareFileUpload({ ...x, bytes: data });
+    return this.saveFile(p, x, upload, id(), path =>
+      immutable(this.db.container, path, upload.bytes, downloadMimeType(upload.file.mimeType)));
+  }
+
+  async addFileSourceStream(p: Principal, input: FileUploadStream): Promise<AddFileSourceResult> {
+    const actor = principalForSpace(p, input.spaceId);
+    const t = new Tx(this.db, actor.tenantId, input.spaceId, actor);
+    check(await t.open(), 'Access denied');
+    t.authorize(actor, 'add_source');
+    const { mimeType } = describeFileUpload(input.filename, input.mimeType);
+    const sourceId = id();
+    const path = t.prefix + 'sources/' + sourceId + '/original';
+    const blob = stageBlob(this.db.container, path, downloadMimeType(mimeType));
+    try {
+      const upload = await streamFileUpload(input, blob);
+      // A Table retry must reuse the same immutable original and never reread the HTTP body.
+      let committed: Promise<void> | undefined;
+      return await this.saveFile(p, upload.metadata, upload, sourceId, target => {
+        check(target === path, 'Invalid upload path');
+        return committed ??= blob.commit(upload.file.sha256);
+      });
+    } finally {
+      blob.abort();
+    }
+  }
+
+  private saveFile(
+    p: Principal, x: FileSourceMetadata, { file, extract }: Pick<ReturnType<typeof prepareFileUpload>, 'file' | 'extract'>,
+    i: string, publishOriginal: (path: string) => Promise<void>,
+  ) {
     const { filename, mimeType, sha256, byteLength } = file;
     const reserve = this.budget(p);
     return this.run(p, x.spaceId, 'kb.source.upload_file', x.why, 'add_source', [], async (t) => {
@@ -385,12 +428,14 @@ export class AzureSpaceStore implements SpaceStore {
         { ...x, sha256 },
         async () => {
           const extracted = extract();
-          const i = id(),
-            base = t.prefix + 'sources/' + i + '/';
+          const base = t.prefix + 'sources/' + i + '/';
           text = extracted.text;
           for (const ref of [x.supersedesSourceId, x.supersededBySourceId])
             if (ref) await t.loadSource(ref);
-          const source = compactPages(withUploadedText(uploadedSource(p, x, file, extracted, {
+          // A signed transfer without a permission map cannot gain trust after issuance.
+          const trustedDirectAdd = (p.spacePermissions !== undefined || p.trustedDirectAdd === true) &&
+            directSourceAllowed(p, x.spaceId, await this.getConnection(p, p.connectionId), Date.parse(t.now));
+          const source = compactPages(withUploadedText(uploadedSource({ ...p, trustedDirectAdd }, x, file, extracted, {
             ...sourceTiming(x, ref => t.visibleSource(ref)),
             tenantId: t.tenantId, spaceId: t.spaceId, id: i, createdAt: t.now,
             title: x.title?.trim() || filename, authoredByAgent: x.authoredByAgent ?? p.authMethod === 'api_token',
@@ -401,7 +446,7 @@ export class AzureSpaceStore implements SpaceStore {
           t.put('source', i, source, source.textBlobRef ? { textHash: digest(text) } : undefined);
           const item = submitSource(t, source, x.why, x.autoEnqueue);
           await reserve();
-          await immutable(t.db.container, source.blobRef, bytes, mimeType);
+          await publishOriginal(source.blobRef);
           if (source.textBlobRef)
             await immutable(t.db.container, source.textBlobRef, Buffer.from(text), 'text/plain');
           return {
@@ -427,6 +472,18 @@ export class AzureSpaceStore implements SpaceStore {
     i: string,
     reason = 'Download source file',
   ): Promise<SourceFileDownload | null> {
+    return this.readFile(p, s, i, reason, async (t, source) => ({ bytes: await t.original(source) }));
+  }
+  getSourceFileStream(
+    p: Principal, s: string, i: string, reason = 'Download source file',
+  ): Promise<SourceFileStream | null> {
+    return this.readFile(p, s, i, reason, async (t, source) => ({
+      downloadStream: verifiedBlob(t.db.container, t.originalPath(source), source.contentHash, source.byteLength),
+    }));
+  }
+  private readFile<T>(
+    p: Principal, s: string, i: string, reason: string, read: (t: Tx, source: SourceRecord) => Promise<T>,
+  ) {
     return this.run(p, s, 'kb.source.download_file', reason, 'read_sources', [], async (t) => {
       const source = await t.loadSource(i);
       if (!source || source.status === 'blocked' || source.status === 'deleted') {
@@ -434,14 +491,14 @@ export class AzureSpaceStore implements SpaceStore {
         return null;
       }
       t.require('source', i);
-      const bytes = await t.original(source);
+      const data = await read(t, source);
       const filename = source.originalFilename ?? source.id + '.txt';
       const mimeType = source.mimeType ?? 'text/plain';
       t.subjects.sourceId = i;
-      t.seen = { sha256: source.contentHash, byteLength: bytes.length, mimeType };
+      t.seen = { sha256: source.contentHash, byteLength: source.byteLength, mimeType };
       return {
         source: await t.withPages(source),
-        bytes,
+        ...data,
         filename,
         mimeType,
         sha256: source.contentHash,
@@ -575,16 +632,30 @@ export class AzureSpaceStore implements SpaceStore {
         return page;
       });
   }
-  listChanges(p: Principal, s: string, since: string, options: string | ChangesOptions = {}) {
-    const opts = typeof options === 'string' ? { why: options } : options;
+  listChanges(p: Principal, s: string, since?: string | ChangesOptions, options?: string | ChangesOptions) {
+    const opts = changeOptions(since, options);
     return this.run(p, s, 'kb.changes.read', opts.why ?? 'List changes', 'read', [], async (t, p) => {
-      const kinds = new Set(opts.kinds ?? [...knowledge, 'audit'] as const);
+      const query = changeQuery(p, s, opts, t.head.headSequence);
+      const { kinds, low } = query;
       if (!canAudit(t, p)) kinds.delete('audit');
-      await loadKnowledge(t, undefined, ...kinds);
-      return changesPage(cursorScope(p, s, t.head.headSequence), since, opts, {
-        sources: t.all('source').map(withoutTextHistory), entities: t.all('entity'), claims: t.all('claim'), auditEntries: t.all('audit'),
+      if (kinds.has('audit')) await t.load('audit');
+      const requested = CHANGE_KINDS.filter(kind => kinds.has(kind)).map(kind => kind === 'work_item' ? 'work' as const : kind);
+      // Read current summaries and any pre-journal rows first. On replacement
+      // a legacy row's original notification is preserved in the journal.
+      if (low < t.head.headSequence) {
+        // Each kind costs two comparisons, in addition to the partition and
+        // sequence. Keep each Table filter under the 15-comparison ceiling.
+        // An initial poll must also load pre-journal rows stored at zero.
+        const sinceSequence = low === 0 ? undefined : low;
+        await loadKnowledge(t, sinceSequence, ...requested.slice(0, 6));
+        if (requested.length > 6) await t.loadSince(sinceSequence, ...requested.slice(6));
+      }
+      const changes = await t.readChanges(low, requested);
+      return changesPage(query, changes, {
+        source: id => t.get('source', id), entity: id => t.get('entity', id), claim: id => t.get('claim', id),
+        auditEntries: t.all('audit'),
       }, can(p, 'read_sources'));
-    });
+    }, 'journal');
   }
   checkCitations(p: Principal, s: string, refs: CitationRef[], reason = 'Check citations') {
     return this.run(p, s, 'kb.citations.check', reason, 'read', [], async (t) => {
@@ -661,6 +732,21 @@ export class AzureSpaceStore implements SpaceStore {
     const x = { ...input };
     return this.run(p, x.spaceId, 'review.claim', x.why, 'review_answer', ['review'], async t => claimQuestion(t, x));
   }
+  async resolveSourceApprovalBatch(p: Principal, spaceId: string, input: SourceApprovalBatchInput) {
+    return runSourceApprovalBatch(spaceId, input, i =>
+      this.run(p, spaceId, 'review.resolve', i.why, 'review_decide', [], async (t, scoped) => {
+        await t.loadPoint('review', i.reviewId);
+        const review = requireSourceApproval(t.get('review', i.reviewId));
+        if (review.status === 'open') {
+          // Pending sources cannot have queued extraction work. Only a linked review needs sibling rows.
+          const source = await t.loadSource(review.sourceIds[0]!);
+          check(source?.status === 'pending_review', 'Source is not pending review');
+          if (review.workItemId) await t.load('review', 'work');
+        }
+        return resolveOpenReview(t, scoped, i, reviewHandlers, this.budget(scoped));
+      }));
+  }
+
   async resolveReview(p: Principal, x: ResolveReviewInput) {
     const reserve = this.budget(p);
     const scope = can(principalForSpace(p, x.spaceId), 'review_answer') ? 'review_answer' : 'review_decide';
@@ -810,7 +896,7 @@ export class AzureSpaceStore implements SpaceStore {
       check(w.status === 'dead_letter', 'Work is not dead-lettered');
       t.subjects.workItemId = i;
       return {
-        workItem: transition(t, { ...w, attempt: 0, availableAt: t.now, baseSequence: t.head.headSequence }, 'queued'),
+        workItem: transition(t, { ...w, attempt: 0, availableAt: t.now, baseSequence: t.bump() }, 'queued'),
         auditEntryId: t.auditId,
       };
     });

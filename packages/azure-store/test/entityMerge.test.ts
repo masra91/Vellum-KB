@@ -78,6 +78,20 @@ describe.each(['memory', 'Azure'])('%s entity merge', storage => {
     expect((await f.store.getGraph(owner, f.spaceId)).nodes).toEqual([]);
   });
 
+  test('publishes the review, both entities and every rerouted fact on merge and undo', async () => {
+    const f = await fixture(storage);
+    let afterSequence = f.seed.commitSequence;
+    for (const option of ['approve', 'undo']) {
+      await f.resolve(option);
+      const page = await f.store.listChanges(owner, f.spaceId, { afterSequence, limit: 1 });
+      expect(page.nextSequence).toBe(++afterSequence);
+      expect(page.items.every(item => item.sequence === afterSequence)).toBe(true);
+      expect(ids(page.items.filter(item => item.kind !== 'work_item'))).toEqual([
+        f.reviewId, survivor, retired, f.seed.savedClaimIds[1]!, ...f.seed.savedLinkIds,
+      ].sort());
+    }
+  });
+
   test('approves a merge and resolves old IDs, names, facts, links, citations, and directives', async () => {
     const f = await fixture(storage);
     const { store, spaceId, seed } = f;
@@ -414,6 +428,11 @@ test.each([0, 1])('Azurite exposes and resumes a merge and undo interrupted afte
     expect((await head()).pendingEntityMerge).toMatchObject({ direction: to === survivor ? 'merge' : 'undo' });
     const pointer = JSON.parse((await table.getEntity<{ data: string }>(partition, 'entity!' + retired)).data);
     expect(pointer.mergedIntoEntityId).toBe(to === survivor ? to : undefined);
+    const page = await fresh.listChanges(owner, spaceId, {
+      afterSequence: pointer.updatedSequence - 1, kinds: ['claim'], limit: 1,
+    });
+    expect(ids(page.items)).toEqual([...moved].sort());
+    expect(page.items.every(item => item.sequence === pointer.updatedSequence)).toBe(true);
     if (to === survivor) expect(pointer).toMatchObject({ mergedByReviewId: reviewId, mergedAt: expect.any(String) });
     const stored = new Set(await Promise.all(moved.map(physical)));
     expect(stored).toEqual(new Set(permitted ? [from, to] : [from]));

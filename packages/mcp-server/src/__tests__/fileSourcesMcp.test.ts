@@ -289,6 +289,8 @@ describe('transfer and agent OCR through real HTTP, MCP, FTS and store', () => {
     expect(response.headers.get('content-disposition')).toBe('attachment; filename="port.html"');
     expect(response.headers.get('x-frame-options')).toBe('DENY');
     expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(response.headers.get('content-type')).toBe('application/octet-stream');
+    expect(response.headers.get('content-security-policy')).toContain('sandbox');
     expect(await response.text()).toBe(html);
   });
 });
@@ -317,8 +319,10 @@ describe('file transport boundaries', () => {
   });
 
   it('returns 413 on oversized declared and chunked bodies even without a Content-Length', async ({ lab }) => {
+    const cap = 10 * 1024 * 1024;
+    const url = await localListener(lab, { maxFileUploadBytes: cap });
     const send = (body: Buffer | AsyncIterable<Buffer>) =>
-      fetch(lab.url + upload, {
+      fetch(url + upload, {
         method: 'POST',
         headers: { ...lab.headers('alpha'), ...headers },
         body,
@@ -329,7 +333,7 @@ describe('file transport boundaries', () => {
       for (let i = 0; i < 10; i++) yield oneMiB;
       yield Buffer.from('!');
     }
-    expect((await send(Buffer.alloc(MAX_FILE_UPLOAD_BYTES + 1, 65))).status).toBe(413);
+    expect((await send(Buffer.alloc(cap + 1, 65))).status).toBe(413);
     expect((await send(oversized())).status).toBe(413);
     const rejected = await lab.store.queryAudit(principals.alpha, { spaceId, action: 'kb.source.upload_file' });
     expect(rejected.entries).toHaveLength(2);
@@ -338,7 +342,7 @@ describe('file transport boundaries', () => {
   });
 
   it('accepts exactly 10 MiB over the file route and streams the full original back', async ({ lab }) => {
-    const bytes = Buffer.alloc(MAX_FILE_UPLOAD_BYTES, 7);
+    const bytes = Buffer.alloc(10 * 1024 * 1024, 7);
     bytes.write('GIF89a');
     const response = await rawUpload(lab, 'alpha', bytes, {
       'Content-Type': 'image/gif', 'X-Vellum-Filename': 'test.gif',
@@ -370,7 +374,7 @@ describe('file transport boundaries', () => {
       { 'Content-Type': 'application/pdf' },
       { 'Content-Type': 'image/png' },
     ];
-    const unsupported = ['image/svg+xml', 'application/javascript', 'application/zip', 'application/octet-stream'];
+    const unsupported = ['image/', 'invalid mime', 'application//zip', '*/*'];
     for (const extra of [...invalid, ...unsupported.map(type => ({ 'Content-Type': type }))]) {
       const result = await rawUpload(lab, 'alpha', 'invalid', extra);
       expect(result.status).toBe(unsupported.includes(extra['Content-Type'] ?? '') ? 415 : 400);
@@ -392,8 +396,10 @@ describe('file transport boundaries', () => {
     const req = Readable.from([...body].map((byte) => Buffer.from([byte]))) as IncomingMessage;
     req.headers = { 'content-type': 'multipart/form-data; boundary=frag' };
     const parsed = await readFileUpload(req, spaceId, bytes.length);
-    expect(Buffer.from(parsed.bytes)).toEqual(bytes);
-    expect(parsed).toMatchObject({ why, filename: 'demo.gif', mimeType: 'image/gif' });
+    const chunks = [];
+    for await (const chunk of parsed.chunks) chunks.push(chunk);
+    expect(Buffer.concat(chunks)).toEqual(bytes);
+    expect(parsed.metadata()).toMatchObject({ why, filename: 'demo.gif', mimeType: 'image/gif' });
   });
 
   it('preserves boundary-like file data and rejects malformed, duplicate, or path-bearing multipart fields', async ({ lab }) => {
@@ -608,12 +614,12 @@ describe('scoped capabilities and live authorization', () => {
 describe('file transport contracts', () => {
   it.for(['blocked', 'deleted'] as const)('withholds %s originals even if a store returns their bytes', async (status, { lab }) => {
     const { source } = await lab.invoke<AddFileSourceResult>('alpha', 'kb_add_source', file);
-    const original = await lab.store.getSourceFile(principals.alpha, spaceId, source.id, why);
+    const original = await lab.store.getSourceFileStream(principals.alpha, spaceId, source.id, why);
     const record = await lab.store.getSource(principals.alpha, spaceId, source.id);
     expect(original).toBeTruthy();
     expect(record).toBeTruthy();
     const unavailable = { ...source, status };
-    vi.spyOn(lab.store, 'getSourceFile').mockResolvedValue({ ...original!, source: unavailable });
+    vi.spyOn(lab.store, 'getSourceFileStream').mockResolvedValue({ ...original!, source: unavailable });
     vi.spyOn(lab.store, 'getSource').mockResolvedValue({ ...record!, source: unavailable });
     expect(await lab.invoke('alpha', 'kb_get_source_file_ref', { sourceId: source.id }, 'denied'))
       .toEqual({ code: 'TOOL_ERROR', error: 'Source file not found' });

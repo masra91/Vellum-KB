@@ -69,7 +69,10 @@ A refusal returns `undone: false` and `code: "DEPENDENT_WORK"` (HTTP 409) with `
 - **Shared metadata.** `title`, `kind`, `origin`, `tags`, `authoredByAgent`, `effectiveAt`, `effectiveUntil`, `supersedesSourceId`, `supersededBySourceId`, `autoEnqueueExtract`, `idempotencyKey`, `why` and `spaceId` mean the same for both. `effectiveUntil` and `tags` are stored and returned. Search ranking does not use them.
 - **Result.** `{ source, workItemId?, workItemType?, idempotentReplay, auditEntryId }`.
 - **Files over 512 KiB.** The result is instead `{ uploadRequired: true, uploadUrl, method, uploadToken, expiresAt, maxBytes, allowedMimeTypes, inlineLimitBytes, headers, contentType, fileField, filename, mimeType, fields, instructions }`. Nothing is stored until the caller POSTs `headers`, `fields` and the file to `uploadUrl`. It is the same signed grant that `kb_request_upload` issues. Request bodies to `/mcp` are capped at 2 MiB by default, so send `byteLength` in place of `contentBase64` for large files.
-- **Rejected.** A file above the upload limit, a disallowed MIME type or filename, a false file signature, malformed base64, or a `byteLength` that contradicts the bytes.
+- **Originals.** Raw and multipart uploads stream to storage with a 256 MiB default ceiling. Set `maxFileUploadBytes` to lower it. Grants advertise `allowedMimeTypes: ["*/*"]`. The server records the declared MIME type, SHA-256 and exact byte count.
+- **Processing.** Text and PDF text layers retain the 10 MiB parser budget. Images including HEIC/HEIF and scanned PDFs use `needs_ocr`. Audio, video, Office documents, unknown formats and text beyond the parser budget use `pending_extraction`. Accepted originals needing an agent queue `extract_text` unless `autoEnqueueExtract` is false.
+- **Downloads.** Five-minute signed links stream the original as an attachment by default. Only verified raster formats and PDFs permit explicit inline preview. Active and unknown types use `application/octet-stream`, a sandbox and `nosniff`.
+- **Rejected.** Empty or oversized files, malformed media types, unsafe filenames, false file signatures, malformed base64 and a `byteLength` that contradicts the bytes.
 
 ### Browsing without search words
 
@@ -81,6 +84,16 @@ A refusal returns `undone: false` and `code: "DEPENDENT_WORK"` (HTTP 409) with `
 - Items never hold source text, previews or original bytes. Titles, names, origins and aliases are shortened with `…`. A page stays under 32 KiB, so it may hold fewer than `limit` items.
 - Order is creation time, then ID. The cursor is the last returned position, so records added or changed during a walk cause no repeats or gaps. It is valid only for the same caller, space, target and filters.
 - Each page is audited as `kb.changes.read`.
+
+### Polling for changes
+
+`kb_list_changes` and `GET /api/spaces/:spaceId/changes` require `read`. Start with `afterSequence: 0` (the default without `since`). Process `items` in ascending `(sequence, kind, id)` order and save `nextSequence` as the next exclusive lower bound. Each reader owns its number. A numbered page keeps a transaction together even when it exceeds `limit` (default 50). While `hasMore` is true, continue immediately. `headSequence` reports the space revision at the start of the read.
+
+Items identify changes to `source`, `entity`, `claim`, `link`, `review`, `directive` and `work_item` records. Job notifications require queue access. Use `kinds` and an optional ISO `since` to narrow the feed. Grouped source summaries, entities and claims show current records. Azure spaces that predate the journal expose each surviving record at its last stored sequence, using sequence 1 for legacy rows stored at zero. A new write advances past this baseline.
+
+Each call is audited as `kb.changes.read`. Audits never advance the head. Numbered polls reject `audit` in `kinds`, even alongside other kinds or when both `since` and `afterSequence` are supplied (HTTP 400, MCP `INVALID_INPUT`). Use `audit_query` or supply `since` without `afterSequence` to read audit history.
+
+Timestamp-only calls return the latest change per record. Pages interleave the record kinds, newest first within each kind, followed by authorized audits in chronological order. The default groups are sources, entities, claims and audits. Follow `nextCursor` with the same filters for a bounded walk. Each walk freezes the audit tail. If the space revision changes, restart the timestamp walk.
 
 ### Connecting with no prior knowledge
 

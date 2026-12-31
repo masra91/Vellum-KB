@@ -79,6 +79,23 @@ const nothingRestored = async (spaceId: string) => {
   expect(await Array.fromAsync(recovery.container.listBlobsFlat())).toEqual([]);
 };
 
+test('backup and restore stream large originals and verify the stored hash', async () => {
+  const f = await fixture();
+  const block = Buffer.alloc(1024 * 1024, 7);
+  const metadata = { ...f.add, filename: 'film.mp4', mimeType: 'video/mp4' };
+  const { source } = await f.store.addFileSourceStream(owner, {
+    ...metadata, maxBytes: 11 * block.length, metadata: () => metadata,
+    chunks: (async function* () { for (let i = 0; i < 11; i++) yield block; })(),
+  });
+  expect(await f.run()).toMatchObject({ bytesCopied: f.bytes + source.byteLength });
+  const restored = f.recovered();
+  await restoreSpaceFromBackup(restored, backup.container, tenantId, f.spaceId);
+  const original = await restored.getSourceFileStream(owner, f.spaceId, source.id);
+  const actual = createHash('sha256');
+  for await (const chunk of original!.downloadStream) actual.update(chunk);
+  expect(actual.digest('hex')).toBe(source.contentHash);
+});
+
 test('a space restored from the backup alone matches every row and source hash, and works', async () => {
   const f = await fixture();
   // Enough rows to need several transactions.

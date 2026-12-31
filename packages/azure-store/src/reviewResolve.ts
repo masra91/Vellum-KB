@@ -1,6 +1,6 @@
 import {
   answerExtraction, answerSource, claimedByOther, clearQuestionClaim, hasScope,
-  repeatsAnswer, repeatsEntityMerge, reviewResolutionScope, validateResolution,
+  repeatsSourceApproval, repeatsAnswer, repeatsEntityMerge, reviewResolutionScope, validateResolution,
 } from '@vellum/core';
 import type {
   PrincipalContext, ResolveReviewInput, ResolveReviewResult, ReviewRecord,
@@ -32,12 +32,13 @@ export async function resolveOpenReview(
   check(owner || !claimedByOther(previous, p, t.now), 'Question conflict: claimed by another companion');
   const r = clearQuestionClaim(previous);
   t.require('review', reviewId);
+  if (r.kind === 'source_approval') t.subjects.sourceId = r.sourceIds[0];
   if (r.status !== 'open') {
     const repeatsMerge = repeatsEntityMerge(r, x);
     if (repeatsMerge) await t.loadPoint('entityMerge', reviewId);
-    check(repeatsAnswer(r, x) || (repeatsMerge && t.visible('entityMerge', reviewId)), 'Review already resolved');
+    check(repeatsSourceApproval(r, x) || repeatsAnswer(r, x) || (repeatsMerge && t.visible('entityMerge', reviewId)), 'Review already resolved');
     t.outcome = 'idempotent_replay';
-    t.subjects.sourceId = r.answerSourceId;
+    if (r.answerSourceId) t.subjects.sourceId = r.answerSourceId;
     return { review: r, auditEntryId: t.auditId, idempotentReplay: true };
   }
   validateResolution(r, x);

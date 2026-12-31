@@ -4,7 +4,7 @@ import { ContainerClient } from '@azure/storage-blob';
 import { AzureSpaceStore } from './azureSpaceStore.js';
 import {
   check, decode, digest, findRow, id, immutable, partition, retry, segment, status, system, Tx,
-  type Storage, type Stored,
+  type Storage, type Stored, stageBlob, verifiedBlob, BlobIntegrityError,
 } from './storage.js';
 import { buildSnapshot, indexPath } from './sqliteSnapshot.js';
 import { publish } from './queue.js';
@@ -14,9 +14,10 @@ import { mergeSnapshotPath } from './entityMergeSettlement.js';
 async function consistent(t: Tx) {
   const row = await findRow(t.db.table, t.pk, 'head!');
   const head = row && decode<'head'>(row);
-  // Leases may change the ETag without changing knowledge. When a projection clears at
-  // the same sequence, restart so a backup cannot lose the marker for rows it read earlier.
-  if (!head || head.headSequence !== t.head.headSequence ||
+  // If a projection clears at the same sequence, restart so a backup cannot
+  // lose the marker for rows it read earlier.
+  // Compare persisted revisions even when open() reserved a legacy baseline.
+  if (!head || head.headSequence !== decode<'head'>(t.row('head', '')!).headSequence ||
       Boolean(head.pendingUndo) !== Boolean(t.head.pendingUndo) ||
       Boolean(head.pendingEntityMerge) !== Boolean(t.head.pendingEntityMerge) ||
       (head.pendingReadings?.length ?? 0) !== (t.head.pendingReadings?.length ?? 0))
@@ -172,7 +173,39 @@ async function publishPending(t: Tx, present: Map<string, StoredFile>) {
   }
   return pending ? listFiles(t.db.container, t) : present;
 }
-// Files are at most 10 MiB, so a few in flight fit the job's memory.
+/** Keep small objects on the single-PUT path. Stage larger originals block by
+ * block and only publish after the source hash matches the table snapshot. */
+async function copyFile(
+  from: ContainerClient, to: ContainerClient, path: string, hash: string, file: StoredFile, verifyTarget = false,
+) {
+  if (file.size <= 10 * 1024 * 1024) {
+    const data = await from.getBlobClient(path).downloadToBuffer();
+    if (digest(data) !== hash) return false;
+    await immutable(to, path, data, file.type);
+    return !verifyTarget || digest(await to.getBlobClient(path).downloadToBuffer()) === hash;
+  }
+  const blob = stageBlob(to, path, file.type);
+  try {
+    for await (const chunk of verifiedBlob(from, path, hash, file.size)) await blob.write(chunk);
+    try {
+      await blob.commit(hash);
+    } catch (error) {
+      if (![409, 412].includes(status(error) ?? 0)) throw error;
+      // A concurrent backup can win the conditional create. Check its bytes too.
+      verifyTarget = true;
+    }
+    if (verifyTarget) {
+      for await (const _ of verifiedBlob(to, path, hash, file.size)) { /* drain and verify */ }
+    }
+    return true;
+  } catch (error) {
+    if (error instanceof BlobIntegrityError) return false;
+    throw error;
+  } finally {
+    blob.abort();
+  }
+}
+
 async function each<T>(items: T[], fn: (item: T) => Promise<void>) {
   const queue = items.values();
   await Promise.all(Array.from({ length: 4 }, async () => {
@@ -215,18 +248,16 @@ export async function backupSpace(
       }
       return;
     }
-    const data = await container.getBlobClient(path).downloadToBuffer();
-    if (digest(data) !== hash) {
+    if (!await copyFile(container, backupContainer, path, hash, file)) {
       problems.push({ path, problem: 'hash mismatch' });
       return;
     }
-    await immutable(backupContainer, path, data, file.type);
     if (artifact) {
       result.artifactsCopied++;
-      result.artifactBytesCopied += data.length;
+      result.artifactBytesCopied += file.size;
     } else {
       result.filesCopied++;
-      result.bytesCopied += data.length;
+      result.bytesCopied += file.size;
     }
   });
   // Rows go last, after the files they reference. A damaged file must not stop
@@ -266,19 +297,13 @@ export async function restoreSpaceFromBackup(
   if (problems.length) throw new BackupFileError('Backup is incomplete', problems);
   let filesRestored = 0, bytesRestored = 0;
   await each(files, async ({ path, hash, artifact }) => {
-    const data = await backupContainer.getBlobClient(path).downloadToBuffer();
-    if (digest(data) === hash) {
-      await immutable(container, path, data, saved.get(path)!.type);
-      // Check what the target stored, not just what was sent.
-      if (digest(await container.getBlobClient(path).downloadToBuffer()) === hash) {
-        if (!artifact) {
-          filesRestored++;
-          bytesRestored += data.length;
-        }
-        return;
-      }
+    const file = saved.get(path)!;
+    if (!await copyFile(backupContainer, container, path, hash, file, true))
+      problems.push({ path, problem: 'hash mismatch' });
+    else if (!artifact) {
+      filesRestored++;
+      bytesRestored += file.size;
     }
-    problems.push({ path, problem: 'hash mismatch' });
   });
   if (problems.length) throw new BackupFileError('Restore stopped', problems);
 

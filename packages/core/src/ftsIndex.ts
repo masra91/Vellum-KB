@@ -1,4 +1,4 @@
-import { readFts, type FtsRequest } from './search.js';
+import { ftsLiteral, readFts, type FtsRequest } from './search.js';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import type { ClaimRecord, EntityRecord, LinkRecord, SearchHitItem, SourceRecord } from './contracts.js';
 
@@ -17,8 +17,18 @@ export function sanitizeFtsQuery(raw: string): string {
     .replaceAll('\0', ' ')
     .split(/\s+/)
     .filter((word) => /[\p{L}\p{N}\p{Co}]/u.test(word))
-    .map((word) => '"' + word.replaceAll('"', '""') + '"')
+    .map(ftsLiteral)
     .join(' ');
+}
+
+// Both the live index and immutable snapshots must tokenize identical text.
+export function entityBody({ summary, aliases, tags }: EntityRecord) {
+  return [summary, ...aliases, ...tags].join(' ');
+}
+export function claimBody({ statement, quotes }: ClaimRecord) {
+  const parts = [statement];
+  for (const { quote } of quotes) parts.push(quote);
+  return parts.join(' ');
 }
 
 /** One database per tenant/space. A snapshot is self-contained and has no live WAL. */
@@ -101,9 +111,11 @@ export class SqliteFtsIndex {
     };
     // Nested savepoints flush FTS5's pending terms on every row. Only
     // replacements need an inner savepoint to recover the prior body.
-    if (record && this.db.isTransaction && !lookup()) return insert(true);
+    const batch = record && this.db.isTransaction;
+    const prior = batch ? lookup() : undefined;
+    if (batch && !prior) return insert(true);
     this.transaction(() => {
-      const old = lookup();
+      const old = prior ?? lookup();
       if (old) this.statement('DELETE FROM fts_bodies WHERE rowid = ?').run(BigInt(Number(old.rowid) * 3 + tag));
       if (record) insert(false);
       else remove();
@@ -111,22 +123,12 @@ export class SqliteFtsIndex {
   }
 
   upsertEntity(record: EntityRecord) {
-    this.replaceBody(
-      'entity',
-      record.id,
-      record.mergedIntoEntityId ? undefined : record,
-      record.name,
-      [record.summary, ...record.aliases, ...record.tags].join(' '),
-    );
+    if (record.mergedIntoEntityId) this.replaceBody('entity', record.id);
+    else this.replaceBody('entity', record.id, record, record.name, entityBody(record));
   }
   upsertClaim(record: ClaimRecord, subjectName = '') {
-    this.replaceBody(
-      'claim',
-      record.id,
-      record.undoneAt ? undefined : record,
-      subjectName || record.statement,
-      [record.statement, ...record.quotes.map((q) => q.quote)].join(' '),
-    );
+    if (record.undoneAt) this.replaceBody('claim', record.id);
+    else this.replaceBody('claim', record.id, record, subjectName || record.statement, claimBody(record));
   }
   upsertSource(record: SourceRecord, rawContent = record.preview) {
     this.replaceBody('source', record.id, record, record.title, rawContent);
@@ -158,7 +160,9 @@ export class SqliteFtsIndex {
   searchBodies(query: string, options: SearchBodiesOptions | number = {}): SearchHitItem[] {
     const { kinds = ['entity', 'claim', 'source'], limit } = typeof options === 'number' ? { limit: options } : options;
     const expression = sanitizeFtsQuery(query);
-    return [...this.read({ expression, kinds, limit: limit === undefined ? -1 : Math.max(0, Math.trunc(limit)) })]
-      .map(({ hit }) => hit);
+    const hits: SearchHitItem[] = [];
+    const count = limit === undefined ? -1 : Math.max(0, Math.trunc(limit));
+    for (const { hit } of this.read({ expression, kinds, limit: count })) hits.push(hit);
+    return hits;
   }
 }
