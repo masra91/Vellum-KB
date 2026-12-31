@@ -134,7 +134,7 @@ export const App: React.FC = () => {
     item.type === 'extract_text' && item.inputRefs.includes(readerSourceId) &&
     (item.status === 'queued' || item.status === 'leased')) : undefined, [bundle, readerSourceId]);
 
-  const displayName = session?.principal?.displayName ?? 'Signed Out';
+  const displayName = session?.principal?.displayName ?? 'Signed out';
 
   return (
     <div className="app-shell">
@@ -170,12 +170,12 @@ export const App: React.FC = () => {
               className="search-trigger"
               disabled={!spaceReady}
               onClick={() => setPaletteOpen(true)}
-              aria-label="Open instant search command palette"
+              aria-label="Open quick search"
             >
               <IconSearch size={15} />
               <span className="search-trigger__placeholder truncate">
                 {isAuthenticated
-                  ? 'Search entities, claims, sources…'
+                  ? 'Search entities, claims, and sources…'
                   : 'Sign in to search your spaces…'}
               </span>
               <span className="kbd-hint">⌘K</span>
@@ -231,7 +231,7 @@ export const App: React.FC = () => {
             <div className="empty-state" style={{ paddingTop: 96 }}>
               <LatticeMark size={40} stroke="var(--viridian)" />
               <p className="empty-state__title">
-                {!session ? 'Opening your study…' : spaceId ? `Loading ${spaceName}…` : 'No accessible spaces found'}
+                {!session ? 'Opening Vellum…' : spaceId ? `Loading ${spaceName}…` : 'No spaces available'}
               </p>
             </div>
           ) : (

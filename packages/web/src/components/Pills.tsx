@@ -123,8 +123,17 @@ const queueStyles: Record<WorkItemStatus, PillStyle> = {
   cancelled: ['stone', '–'],
 };
 
+const queueLabels: Record<WorkItemStatus, string> = {
+  leased: 'Active',
+  queued: 'Queued',
+  done: 'Completed',
+  needs_review: 'Needs review',
+  dead_letter: 'Failed',
+  cancelled: 'Canceled',
+};
+
 export function QueueStatusPill({ status }: { status: WorkItemStatus }) {
-  return glyphPill(status, styleFor(queueStyles, status, 'cancelled'), true);
+  return glyphPill(Object.hasOwn(queueLabels, status) ? queueLabels[status] : status, styleFor(queueStyles, status, 'cancelled'), true);
 }
 
 export const ReviewKindPill: React.FC<{ kind: ReviewRecord['kind'] }> = ({ kind }) => {

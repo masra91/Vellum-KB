@@ -17,12 +17,26 @@ interface QueueViewProps {
   onError: (message: string) => void;
 }
 
+const WORK_LABELS: Record<WorkItem['type'], string> = {
+  extract_source: 'Extract facts',
+  extract_text: 'Read image text',
+  describe_media: 'Describe media',
+  convert_document: 'Convert document',
+  compress_media: 'Compress media',
+  transcode_media: 'Convert media',
+  resolve_entities: 'Resolve entities',
+  verify_claims: 'Verify claims',
+  compose_summary: 'Write summary',
+  reprocess_source: 'Reprocess source',
+  custom: 'Custom job',
+};
+
 const STATUS_CARDS: Array<{ key: WorkItemStatus; label: string; statField: keyof QueueStats; tone?: MetricTone }> = [
   { key: 'queued', label: 'Queued', statField: 'queued' },
-  { key: 'leased', label: 'Leased (Active)', statField: 'leased', tone: 'viridian' },
-  { key: 'done', label: 'Done', statField: 'done' },
-  { key: 'needs_review', label: 'Needs Review', statField: 'needsReview', tone: 'ember' },
-  { key: 'dead_letter', label: 'Dead Letter', statField: 'deadLetter', tone: 'oxide' },
+  { key: 'leased', label: 'Active', statField: 'leased', tone: 'viridian' },
+  { key: 'done', label: 'Completed', statField: 'done' },
+  { key: 'needs_review', label: 'Needs review', statField: 'needsReview', tone: 'ember' },
+  { key: 'dead_letter', label: 'Failed', statField: 'deadLetter', tone: 'oxide' },
 ];
 
 export const QueueView = React.memo(function QueueView({
@@ -60,7 +74,7 @@ export const QueueView = React.memo(function QueueView({
   async function submitRequeue(workItemId: string) {
     const why = requeueWhy.trim();
     if (!why) {
-      setRequeueError('Please enter a rationale ("Why") before requeuing.');
+      setRequeueError('Enter a reason to retry this job.');
       return;
     }
     setBusyId(workItemId);
@@ -68,12 +82,12 @@ export const QueueView = React.memo(function QueueView({
     try {
       const res = await vellumClient.requeueWorkItem(spaceId, workItemId, why);
       resetRequeue();
-      onSuccess(`Requeued ${workItemId} and logged audit entry ${res.auditEntryId}.`);
+      onSuccess(`Job ${workItemId} queued. Audit entry ${res.auditEntryId}.`);
     } catch (err) {
-      const msg = errorMessage(err, 'Unable to requeue work item.');
+      const msg = errorMessage(err, 'Could not queue the job. Try again.');
       // Preserve requeueTarget & requeueWhy draft on failure
       setRequeueError(msg);
-      onError(`Requeue failed: ${msg}`);
+      onError(`Could not retry job: ${msg}`);
     } finally {
       setBusyId(null);
     }
@@ -82,13 +96,13 @@ export const QueueView = React.memo(function QueueView({
   return (
     <div className="view-enter">
       <PageHeader
-        eyebrow="Transactional Agent Work Queue"
-        title="Work Queue Monitor"
-        subtitle="Leased execution with optimistic ETag concurrency, bounded retries, deterministic verbatim-citation gates, and inspectable dead-letter recovery."
+        eyebrow="Jobs"
+        title="Work queue"
+        subtitle="Track queued, active, completed, and failed jobs."
       >
         {statusFilter !== 'all' && (
           <button type="button" className="btn btn--sm" onClick={() => setStatusFilter('all')}>
-            Show all statuses ({items.length})
+            Show all jobs ({items.length})
           </button>
         )}
       </PageHeader>
@@ -114,7 +128,7 @@ export const QueueView = React.memo(function QueueView({
       {/* Work Items List */}
       <div className="queue-list stack">
         {!filtered.length && (
-          <EmptyState title="No work items in this queue" role="status" />
+          <EmptyState title="No jobs in this queue" role="status" />
         )}
         {filtered.map((item) => {
           const showErr = Boolean(expandedErrors[item.id]);
@@ -125,11 +139,11 @@ export const QueueView = React.memo(function QueueView({
               <div className="queue-row__top split-row wrap">
                 <div className="chip-group" style={{ gap: 7 }}>
                   <QueueStatusPill status={item.status} />
-                  <span className="pill pill--mono pill--deep">{item.type}</span>
+                  <span className="pill pill--mono pill--deep">{Object.hasOwn(WORK_LABELS, item.type) ? WORK_LABELS[item.type] : item.type}</span>
                   <span className="font-mono" style={{ fontWeight: 600, fontSize: '0.84rem' }}>
                     {item.id}
                   </span>
-                  <span className="pill pill--mono pill--stone">P{item.priority}</span>
+                  <span className="pill pill--mono pill--stone">Priority {item.priority}</span>
                   <span className="pill pill--mono pill--stone">
                     Attempt {item.attempt}/{item.maxAttempts}
                   </span>
@@ -155,7 +169,7 @@ export const QueueView = React.memo(function QueueView({
                       onClick={() => resetRequeue(isRequeuing ? null : item.id)}
                     >
                       <IconRefresh size={13} />
-                      Requeue
+                      Retry job
                     </button>
                   )}
                 </div>
@@ -168,18 +182,9 @@ export const QueueView = React.memo(function QueueView({
                     {item.inputRefs.join(', ') || 'none'}
                   </strong>
                 </span>
-                <span>
-                  Instr <code className="font-mono">{item.instructionVersion}</code>
-                </span>
-                <span>
-                  ETag <code className="font-mono">{item.etag}</code>
-                </span>
-                <span>
-                  Base seq <code className="font-mono">#{item.baseSequence}</code>
-                </span>
                 {item.leasedByConnection && (
                   <span className="pill pill--mono pill--sprout">
-                    Lease: {item.leasedByConnection} ({formatCountdown(item.leaseExpiresAt, nowMs)})
+                    Assigned to {item.leasedByConnection} ({formatCountdown(item.leaseExpiresAt, nowMs)})
                   </span>
                 )}
                 {item.commitSequence && (
@@ -196,7 +201,7 @@ export const QueueView = React.memo(function QueueView({
                 >
                   <div className="field">
                     <label htmlFor={`rq-${item.id}`} className="field__label">
-                      Why are you requeuing {item.id}? (logged to Audit Trail)
+                      Reason for retrying {item.id} (required)
                     </label>
                     <input
                       id={`rq-${item.id}`}
@@ -224,7 +229,7 @@ export const QueueView = React.memo(function QueueView({
                       disabled={!requeueWhy.trim() || busyId === item.id}
                       onClick={() => void submitRequeue(item.id)}
                     >
-                      {busyId === item.id ? 'Requeuing…' : 'Confirm Requeue'}
+                      {busyId === item.id ? 'Queueing…' : 'Confirm retry'}
                     </button>
                   </div>
                 </div>
@@ -233,7 +238,7 @@ export const QueueView = React.memo(function QueueView({
               {showErr && item.errors.length > 0 && (
                 <div className="error-history stack">
                   <div style={{ fontSize: '0.73rem', fontWeight: 650, color: 'var(--oxide-ink)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-                    Failure History ({item.errors.length} attempts)
+                    Failure history ({item.errors.length} attempts)
                   </div>
                   {item.errors.map((err) => (
                     <div key={`${item.id}-${err.attempt}`} className="error-entry">
@@ -243,7 +248,7 @@ export const QueueView = React.memo(function QueueView({
                         </span>
                         <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
                           <span className={`pill pill--mono ${err.retryable ? 'pill--gold' : 'pill--oxide'}`}>
-                            {err.retryable ? 'retryable' : 'non-retryable'}
+                            {err.retryable ? 'Automatic retry' : 'No automatic retry'}
                           </span>
                           <span className="font-mono mono-caption">
                             {formatRelativeTime(err.at)}

@@ -30,7 +30,6 @@ export const OverviewView = React.memo(function OverviewView({
   onOpenEntity,
   onOpenAddSource,
 }: OverviewViewProps) {
-  const firstName = displayName.split(' ')[0] || 'Mason';
   // Project the full graph layout into the preview. Running the full-size
   // repulsion model on a tiny canvas pushes most nodes onto its boundaries.
   const { miniNodes, nodeById, labeledIds } = useMemo(() => {
@@ -59,7 +58,7 @@ export const OverviewView = React.memo(function OverviewView({
   const { counts, queue } = overview;
   const queueHealthText =
     queue.deadLetter > 0
-      ? `${queue.deadLetter} dead-letter · ${queue.leased} active`
+      ? `${queue.deadLetter} failed · ${queue.leased} active`
       : `${queue.leased} active · ${queue.queued} queued`;
 
   return (
@@ -67,10 +66,10 @@ export const OverviewView = React.memo(function OverviewView({
       <div className="overview-hero">
         <div>
           <p className="page-header__eyebrow">
-            Study Home · Sequence #{overview.space.headSequence}
+            Welcome back, {displayName.split(' ')[0] || 'Mason'}.
           </p>
           <h1 className="overview-hero__greeting">
-            Welcome back, {firstName}. Here is {overview.space.name}.
+            {overview.space.name}
           </h1>
           {overview.space.description && (
             <p className="overview-hero__desc">{overview.space.description}</p>
@@ -90,13 +89,13 @@ export const OverviewView = React.memo(function OverviewView({
 
       {/* KPI Cards */}
       <section className="kpi-grid" aria-label="Study metrics">
-        <MetricCard label="Sources" value={counts.sources} detail="Immutable & fenced" onClick={() => onNavigate('sources')}>
+        <MetricCard label="Sources" value={counts.sources} detail="Read-only originals" onClick={() => onNavigate('sources')}>
           <span className="pill pill--stone">raw</span>
         </MetricCard>
-        <MetricCard label="Entities" value={counts.entities} detail="Connected knowledge web" onClick={() => onNavigate('graph')}>
+        <MetricCard label="Entities" value={counts.entities} detail="In this space" onClick={() => onNavigate('graph')}>
           <span className="pill pill--viridian">{counts.links} links</span>
         </MetricCard>
-        <MetricCard label="Claims" value={counts.claims} detail="Verbatim quote checked" onClick={() => onNavigate('claims')}>
+        <MetricCard label="Claims" value={counts.claims} detail="Quotes checked" onClick={() => onNavigate('claims')}>
           <span className="pill pill--slate">cited</span>
         </MetricCard>
         <MetricCard label="Reviews" value={counts.openReviews} detail="Merges & contradictions"
@@ -111,10 +110,10 @@ export const OverviewView = React.memo(function OverviewView({
         <MetricCard label="Work Queue" value={queue.queued + queue.leased} detail={queueHealthText}
           tone={queue.deadLetter > 0 ? 'oxide' : 'viridian'} onClick={() => onNavigate('queue')}>
           <span className={`pill ${queue.deadLetter > 0 ? 'pill--oxide' : 'pill--sprout'}`}>
-            {queue.deadLetter > 0 ? `${queue.deadLetter} DLQ` : 'Healthy'}
+            {queue.deadLetter > 0 ? `${queue.deadLetter} failed` : 'Healthy'}
           </span>
         </MetricCard>
-        <MetricCard label="Audit Trail" value={counts.auditEntries} detail="Append-only with “Why”" onClick={() => onNavigate('audit')}>
+        <MetricCard label="Audit Trail" value={counts.auditEntries} detail="Actions and reasons" onClick={() => onNavigate('audit')}>
           <span className="pill pill--mono pill--stone">#{overview.space.headSequence}</span>
         </MetricCard>
       </section>
@@ -240,7 +239,7 @@ export const OverviewView = React.memo(function OverviewView({
 
           {openReviews.length === 0 ? (
             <EmptyState title="All clear" card={false} style={{ padding: '32px 12px' }}>
-              No open contradictions, merges, or pending agent drafts require your sign-off.
+              No reviews are waiting.
             </EmptyState>
           ) : (
             <div className="spotlight-list stack">
@@ -272,11 +271,11 @@ export const OverviewView = React.memo(function OverviewView({
               Recent Audit Trail
             </h2>
             <p className="section-head__desc">
-              Every read, ingest, review decision, and queue transition records an immutable “Why”
+              Recent actions and their reasons
             </p>
           </div>
           <button type="button" className="btn btn--ghost btn--sm" onClick={() => onNavigate('audit')}>
-            Open Audit Explorer →
+            Open Audit log →
           </button>
         </div>
 

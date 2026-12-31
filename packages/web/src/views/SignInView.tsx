@@ -19,13 +19,13 @@ interface SignInViewProps {
 function formatAuthMethod(method: AuthProvider): string {
   switch (method) {
     case 'microsoft':
-      return 'Microsoft Entra ID';
+      return 'Microsoft';
     case 'google':
-      return 'Google OIDC';
+      return 'Google';
     case 'apple':
-      return 'Apple OIDC';
+      return 'Apple';
     case 'api_token':
-      return 'API Token (api_token)';
+      return 'Access token';
     default:
       return String(method);
   }
@@ -44,7 +44,7 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
     setActiveProvider(provider);
     const url = getAuthLoginUrl(provider);
     if (live) window.location.assign(url);
-    else onNotify(`Standalone synthetic preview has no live OIDC server (live mode navigates to ${url}).`);
+    else onNotify(`Sign-in is unavailable in the sample study. Open the live study to sign in.`);
   }
 
   async function handleSignOut() {
@@ -53,7 +53,7 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
     try {
       setSignOutError(await onSignOut());
     } catch (err) {
-      setSignOutError(errorMessage(err, 'Sign-out failed on the server.'));
+      setSignOutError(errorMessage(err, 'Could not sign out. Try again.'));
     } finally {
       setSigningOut(false);
     }
@@ -64,20 +64,20 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
   return (
     <div className="view-enter">
       <PageHeader
-        eyebrow="Identity &amp; Scoped Access"
-        title={principal ? 'Account, Sign-In & MCP Tokens' : 'Sign in to Vellum'}
-        subtitle="Microsoft-first federated OIDC/PKCE authentication with Google and Apple ready to plug in, fail-closed to your single-user allowlist."
+        eyebrow="Account access"
+        title={principal ? 'Your account' : 'Sign in to Vellum'}
+        subtitle="Sign in and manage account access."
       >
         <div className="page-header__actions">
           <span className="pill pill--viridian">
             <IconShield size={13} />
-            Single-user allowlist · Fail-closed
+            Private access
           </span>
           <span className="pill pill--mono pill--slate">
-            {live ? 'Live @vellum/mcp-server' : 'Standalone synthetic study'}
+            {live ? 'Live' : 'Sample study'}
           </span>
           <button type="button" className="btn btn--sm" onClick={onConnect}>
-            Connect MCP clients →
+            Connect apps →
           </button>
         </div>
       </PageHeader>
@@ -103,7 +103,7 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
             </div>
             <div>
               <h2 id="auth-card-heading" style={{ fontSize: '1.25rem' }}>
-                {principal ? 'Active Vellum Session' : 'Sign in to Vellum'}
+                {principal ? 'Signed in' : 'Sign in to Vellum'}
               </h2>
               <p style={{ margin: '2px 0 0', fontSize: '0.8rem', color: 'var(--stone)' }}>
                 {principal ? (
@@ -112,7 +112,7 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
                     <span className="font-mono">{formatAuthMethod(principal.authMethod)}</span>
                   </>
                 ) : (
-                  'Signed out — authenticate with a configured provider to access your private spaces.'
+                  'Sign in to open your private spaces.'
                 )}
               </p>
             </div>
@@ -122,7 +122,7 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
             <div className="notice-banner notice-banner--ember" role="status">
               <IconShield size={15} />
               <span>
-                Your browser is currently signed out. Choose an enabled provider below to sign in.
+                Choose an available sign-in option.
               </span>
             </div>
           )}
@@ -154,7 +154,7 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
           {principal && (
             <div className="split-row">
               <span className="font-mono mono-caption">
-                CSRF header: X-CSRF-Token · Login: /auth/login/:provider
+                Your session
               </span>
               <button
                 type="button"
@@ -173,12 +173,12 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
               style={{ padding: '13px 15px', gap: 8 }}
             >
               <div className="split-row">
-                <span style={{ fontSize: '0.78rem', fontWeight: 600 }}>Active Principal Context</span>
+                <span style={{ fontSize: '0.78rem', fontWeight: 600 }}>Account details</span>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px 12px', fontSize: '0.76rem' }}>
                 {[
-                  ['Principal ID', principal.principalId],
-                  ['Auth Method', principal.authMethod],
+                  ['Account ID', principal.principalId],
+                  ['Sign-in method', formatAuthMethod(principal.authMethod)],
                   ['Tenant', principal.tenantId],
                   ['Connection', principal.connectionId],
                   ['Allowed Spaces', principal.allowedSpaces.join(', ')],
@@ -195,21 +195,20 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
           <div className="notice-banner" style={{ fontSize: '0.78rem' }}>
             <IconShield size={15} />
             <span>
-              Multi-tenant partitioning (<code className="font-mono">tenantId + spaceId</code>) is active from Day 1 while{' '}
-              <code className="font-mono">ALLOWED_PRINCIPALS</code> fails closed to your verified identity.
+              Access is limited to your verified account.
             </span>
           </div>
         </section>
 
-        {/* Right: Scoped MCP Connection Tokens Summary (ZERO real secrets) */}
+        {/* Right: Connection tokens Summary (ZERO real secrets) */}
         <section className="vellum-card auth-card stack" aria-labelledby="tokens-heading">
           <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
             <div>
               <h2 id="tokens-heading" style={{ fontSize: '1.22rem' }}>
-                Scoped MCP Connection Tokens
+                Connection tokens
               </h2>
               <p style={{ margin: '3px 0 0', fontSize: '0.8rem', color: 'var(--stone)' }}>
-                Only SHA-256 digests are persisted on the server. Raw bearer secrets are never stored or rendered.
+                Tokens are hashed on the server. Raw tokens never appear in the browser.
               </p>
             </div>
             {live ? (
@@ -223,13 +222,13 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
             <div className="vellum-card vellum-card--recessed stack" style={{ padding: '18px 18px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: '0.88rem' }}>
                 <IconShield size={16} />
-                <span>Server-side hashed token registry</span>
+                <span>App access</span>
               </div>
               <p style={{ fontSize: '0.84rem', color: 'var(--ink-2)', lineHeight: 1.55 }}>
-                Managed server-side via hashed connection token table — raw tokens are never exposed to the browser.
+                Manage app access on the Connect page.
               </p>
               <p style={{ fontSize: '0.78rem', color: 'var(--stone)', lineHeight: 1.5 }}>
-                Agent connections authenticate directly to <code className="font-mono">/mcp</code> using OAuth 2.1 or scoped bearer tokens verified via SHA-256 + timing-safe comparison.
+                Connected apps sign in with OAuth or use limited-access tokens.
               </p>
             </div>
           ) : (
@@ -245,7 +244,7 @@ export const SignInView = React.memo(function SignInView({ session, onNotify, on
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                       <span className={`pill ${tok.trustedDirectAdd ? 'pill--sprout' : 'pill--stone'}`}>
-                        {tok.trustedDirectAdd ? 'Direct-add' : 'Review-gated'}
+                        {tok.trustedDirectAdd ? 'Adds without review' : 'Needs review'}
                       </span>
                     </div>
                   </div>

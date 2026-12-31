@@ -39,7 +39,7 @@ export function CreateSpaceModal({ onClose, onSuccess }: CreateSpaceModalProps) 
     if (submitting) return;
     if (!name.trim()) return setError('Enter a space name.');
     if (!SPACE_SLUG_PATTERN.test(slug || suggestSpaceSlug(name))) {
-      return setError('Enter a slug starting with a lowercase letter or digit. Use only lowercase letters, digits and hyphens.');
+      return setError('Start the ID with a lowercase letter or number. Use only those characters and hyphens.');
     }
     setError(null);
     setSubmitting(true);
@@ -52,8 +52,8 @@ export function CreateSpaceModal({ onClose, onSuccess }: CreateSpaceModalProps) 
     } catch (err) {
       if (!mounted.current) return;
       setError(err instanceof ApiHttpError && err.status === 409
-        ? 'Space already exists. Choose a different slug.'
-        : errorMessage(err, 'Unable to create the space.'));
+        ? 'Space already exists. Choose a different ID.'
+        : errorMessage(err, 'Could not create the space. Try again.'));
     } finally {
       if (mounted.current) setSubmitting(false);
     }
@@ -78,7 +78,7 @@ export function CreateSpaceModal({ onClose, onSuccess }: CreateSpaceModalProps) 
                 onChange={(event) => setName(event.target.value)} />
             </label>
             <label className="field">
-              <span className="field__label">Slug / ID (optional)</span>
+              <span className="field__label">Space ID (optional)</span>
               <input className="input" value={slug} maxLength={63} spellCheck={false}
                 onChange={(event) => setCustomSlug(event.target.value)} />
             </label>

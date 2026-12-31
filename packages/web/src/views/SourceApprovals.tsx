@@ -95,7 +95,7 @@ export function SourceApprovals({ spaceId, reviews, disabled, onBusy, onSuccess,
             <h2>Source approvals</h2>
             {check(reviews, 'Select all pending sources')}
           </div>
-          <p className="muted-note">Grouped by connection and 15-minute import window. Each decision gets its own audit entry.</p>
+          <p className="muted-note">Sources are grouped by connection and import time. Each decision is logged.</p>
           {imports(reviews).map(group => {
             const first = group[0]!;
             const heading = `${first.raisedByConnection} · ${formatShortDate(first.createdAt)}`;

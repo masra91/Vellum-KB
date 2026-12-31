@@ -39,9 +39,9 @@ export const SourcesView = React.memo(function SourcesView({
   return (
     <div className="view-enter">
       <PageHeader
-        eyebrow="Immutable Raw Corpus"
+        eyebrow="Library"
         title="Sources"
-        subtitle="Every source is stored read-only and fenced as untrusted data — never interpreted as agent instructions."
+        subtitle="Originals stay read-only and are never run as instructions."
       >
         <div className="page-header__actions">
           <button type="button" className="btn btn--primary" onClick={onOpenAddSource}>
@@ -75,7 +75,7 @@ export const SourcesView = React.memo(function SourcesView({
 
       {filtered.length === 0 ? (
         <EmptyState title="No sources match these filters">
-          Clear your filters or add a new immutable source to this space.
+          Clear filters or add a source.
         </EmptyState>
       ) : (
         <div className="sources-grid paired-grid">

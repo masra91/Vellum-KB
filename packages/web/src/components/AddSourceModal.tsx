@@ -24,12 +24,12 @@ function savedMessage({ source, workItemId, workItemType }: AddFileSourceResult)
     const state = source.status === 'pending_review' ? 'Pending review'
       : extractionStatus ? EXTRACTION_LABELS[extractionStatus] : 'Original saved';
     const queued = workItemType === 'extract_text' || extractionStatus === 'needs_ocr'
-      ? 'agent OCR' : 'entity and claim extraction';
+      ? 'image text' : 'entity and claim extraction';
     return `Uploaded “${title}”. ${state}${workItemId ? ` · ${queued} queued (${workItemId})` : ''}.`;
   }
   return workItemId
-    ? `Saved immutable source “${title}” & queued extraction (${workItemId}).`
-    : `Saved immutable source “${title}”.`;
+    ? `Saved source “${title}” and queued extraction (${workItemId}).`
+    : `Saved source “${title}”.`;
 }
 
 const emptyDraft = { title: '', why: '', url: '', capturedAt: '', autoEnqueue: true };
@@ -93,7 +93,7 @@ export const AddSourceModal = React.memo(function AddSourceModal({
     e.preventDefault();
     if (submitting || issue) return;
     if (!why.trim() || (upload ? !file : !title.trim() || !content.trim())) {
-      setError(upload ? 'Select a file and enter an audit rationale.' : 'Enter a title, raw content and audit rationale.');
+      setError(upload ? 'Choose a file and enter a reason.' : 'Enter a title, source text, and a reason.');
       return;
     }
     if (url.trim() && !safeWebUrl(url)) {
@@ -136,7 +136,7 @@ export const AddSourceModal = React.memo(function AddSourceModal({
       onClose();
     } catch (err) {
       if (!mountedRef.current) return;
-      const msg = errorMessage(err, 'Unable to save source.');
+      const msg = errorMessage(err, 'Could not save the source. Try again.');
       setError(msg);
       onError(`Failed to save source: ${msg}`);
     } finally {
@@ -157,9 +157,9 @@ export const AddSourceModal = React.memo(function AddSourceModal({
       <form ref={panelRef} className="modal-panel" tabIndex={-1} onSubmit={handleSubmit} aria-busy={submitting}>
         <div className="modal-panel__header">
           <div>
-            <h2 id="add-source-title" className="modal-panel__title">Add immutable source</h2>
+            <h2 id="add-source-title" className="modal-panel__title">Add source</h2>
             <p className="field__help">
-              <strong>{spaceName}</strong> · Originals are read-only. Vellum treats their contents as untrusted data.
+              <strong>{spaceName}</strong> · Originals stay read-only and are never run as instructions.
             </p>
           </div>
           <button type="button" className="icon-btn" disabled={submitting} onClick={onClose} aria-label="Close modal">
@@ -241,7 +241,7 @@ export const AddSourceModal = React.memo(function AddSourceModal({
                   <label htmlFor="src-title" className="field__label">{upload ? 'Title (optional)' : 'Title'}</label>
                   <input ref={titleInputRef} id="src-title" className="input" value={title}
                     onChange={(e) => updateDraft({ title: e.target.value })}
-                    placeholder={upload ? file?.name || 'Use the filename' : 'e.g. Substation 4 Active Harmonic Filter Vendor Brief'}
+                    placeholder={upload ? file?.name || 'Use the filename' : 'e.g. Project meeting notes'}
                     required={!upload} />
                 </div>
 
@@ -262,15 +262,15 @@ export const AddSourceModal = React.memo(function AddSourceModal({
               {!upload && (
                 <>
                   <div className="field">
-                    <label htmlFor="src-origin" className="field__label">Origin URI or file path (optional)</label>
+                    <label htmlFor="src-origin" className="field__label">Original address or file path (optional)</label>
                     <input id="src-origin" className="input" value={origin} onChange={(e) => setOrigin(e.target.value)}
-                      placeholder="docs/notes/harmonic-filter.md or https://…" />
+                      placeholder="notes/meeting.md or https://…" />
                   </div>
                   <div className="field">
-                    <label htmlFor="src-content" className="field__label">Raw source text (stored immutably)</label>
+                    <label htmlFor="src-content" className="field__label">Source text</label>
                     <textarea id="src-content" className="textarea" rows={5} value={content}
                       onChange={(e) => setContent(e.target.value)}
-                      placeholder="Paste verbatim notes, transcript excerpt, or specification text…" required />
+                      placeholder="Paste the original text…" required />
                   </div>
                 </>
               )}
@@ -289,13 +289,13 @@ export const AddSourceModal = React.memo(function AddSourceModal({
               </div>
 
               <div className="field">
-                <label htmlFor="src-why" className="field__label">Audit rationale (mandatory “Why”)</label>
+                <label htmlFor="src-why" className="field__label">Reason (required)</label>
                 <input id="src-why" className="input" value={why} onChange={(e) => updateDraft({ why: e.target.value })}
-                  placeholder="Why are you adding this source to the study?" required />
+                  placeholder="Why are you adding this source?" required />
               </div>
               <label className="source-enqueue">
                 <input type="checkbox" checked={autoEnqueue} onChange={(e) => updateDraft({ autoEnqueue: e.target.checked })} />
-                {upload ? 'Queue extraction / OCR automatically' : <span>Queue <code className="font-mono">extract_source</code> automatically</span>}
+                {upload ? 'Extract text automatically' : 'Extract facts automatically'}
               </label>
             </fieldset>
           </div>
@@ -306,7 +306,7 @@ export const AddSourceModal = React.memo(function AddSourceModal({
           <button type="button" className="btn" disabled={submitting} onClick={onClose}>Cancel</button>
           <button type="submit" className="btn btn--primary" disabled={submitting || (upload && (!file || !!issue))}>
             {upload && <IconUpload size={15} />}
-            {upload ? submitting ? 'Uploading…' : 'Upload file' : submitting ? 'Saving…' : 'Save immutable source'}
+            {upload ? submitting ? 'Uploading…' : 'Upload file' : submitting ? 'Saving…' : 'Save source'}
           </button>
         </div>
       </form>

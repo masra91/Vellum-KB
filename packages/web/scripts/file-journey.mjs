@@ -22,8 +22,8 @@ export async function fileJourney(page, liveUploadUrl) {
   const upload = dialog.getByRole('button', { name: 'Upload file', exact: true });
   const picker = dialog.locator('input[type=file]');
   const titleField = dialog.locator('#src-title');
-  const rationale = dialog.getByLabel(/Audit rationale/);
-  const queue = dialog.getByRole('checkbox', { name: 'Queue extraction / OCR automatically' });
+  const rationale = dialog.getByLabel('Reason (required)');
+  const queue = dialog.getByRole('checkbox', { name: 'Extract text automatically' });
   const imageTitle = 'December survey · loop 04';
   const pdfTitle = 'Commissioning procedure · berth 04';
   const why = 'Keep the wiring survey with the original field record.';
@@ -52,7 +52,7 @@ export async function fileJourney(page, liveUploadUrl) {
       await upload.click();
     }
     await expect(dialog).toBeHidden();
-    await expect(page.locator('.toast')).toContainText(state === 'ready' ? 'Text extracted' : 'Pending OCR');
+    await expect(page.locator('.toast')).toContainText(state === 'ready' ? 'Text extracted' : 'Image text pending');
     await expect(card(title).locator('[data-extraction]')).toHaveAttribute('data-extraction', state);
   }
 
@@ -101,16 +101,16 @@ export async function fileJourney(page, liveUploadUrl) {
   await assertViewerLayout(page, 'upload retry');
   if (!liveUploadUrl) await dropFile(page, scan);
   await save(imageTitle, 'needs_ocr');
-  await expect(page.locator('.toast')).toContainText('agent OCR queued');
-  await filter('Pending OCR').click();
+  await expect(page.locator('.toast')).toContainText('image text queued');
+  await filter('Image text pending').click();
   await expect(card(imageTitle)).toBeVisible();
   await expect(page.locator('.source-card:not(:has([data-extraction="needs_ocr"]))')).toHaveCount(0);
   await card(imageTitle).click();
   const image = dialog.getByRole('img', { name: imageTitle });
   await expect(image).toBeVisible();
   await image.evaluate((el) => el.decode());
-  await expect(dialog).toContainText('queued for an external vision/OCR agent');
-  await expect(dialog).toContainText('SHA-256');
+  await expect(dialog).toContainText('An agent will read the text when the job runs.');
+  await expect(dialog).toContainText('Fingerprint');
   await checkDownload(page, scan);
   await assertViewerLayout(page, 'uploaded raster file');
   await page.keyboard.press('Escape');
@@ -134,7 +134,7 @@ export async function fileJourney(page, liveUploadUrl) {
   await expect(pages.last()).toContainText('Field acceptance record');
   await checkDownload(page, spec);
   await assertViewerLayout(page, 'PDF pages');
-  await tab('Extracted Text (Pages)').focus();
+  await tab('Extracted text by page').focus();
   const response = liveUploadUrl && page.waitForResponse((r) => r.url().endsWith('/file?disposition=inline'));
   await page.keyboard.press('End');
   const frame = dialog.locator('iframe');
@@ -151,7 +151,7 @@ export async function fileJourney(page, liveUploadUrl) {
     assert.notEqual(res.headers()['x-frame-options']?.toUpperCase(), 'DENY');
   }
   await assertViewerLayout(page, 'PDF inline preview');
-  await tab('Extracted Text (Pages)').click();
+  await tab('Extracted text by page').click();
   await page.keyboard.press('Escape');
   await filter('All').click();
 

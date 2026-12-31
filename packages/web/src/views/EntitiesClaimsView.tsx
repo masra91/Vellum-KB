@@ -101,9 +101,9 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
   return (
     <div className="view-enter">
       <PageHeader
-        eyebrow="Grounded Knowledge Ledger"
+        eyebrow="Library"
         title="Entities &amp; Claims"
-        subtitle="Every claim is tagged with epistemic status, review state, and exact verbatim quotes verified against immutable sources."
+        subtitle="See claim status, review decisions, and quotes checked against the originals."
       >
         <TabList label="Entities and Claims views" value={tab} onChange={setTab} tabs={[
           { value: 'entities', label: 'Entities ', count: entities.length },
@@ -115,13 +115,13 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
       {tab !== 'contradictions' && (
         <div className="filter-bar">
           <SearchField label="Filter items" value={search} onChange={setSearch}
-            placeholder={tab === 'entities' ? 'Filter entities by name, alias, tag…' : 'Filter claims or verbatim quotes…'} />
+            placeholder={tab === 'entities' ? 'Filter entities by name, alias, tag…' : 'Filter claims or quotes…'} />
 
           {tab === 'entities' ? (
             <FilterChips label="Entity kind filter" labels={kindLabels} value={kindFilter} onChange={setKindFilter} />
           ) : (
             <>
-              <FilterSelect label="Filter by epistemic status" all="All epistemic statuses"
+              <FilterSelect label="Filter by claim status" all="All claim statuses"
                 value={statusFilter} onChange={setStatusFilter}>
                 <option value="fact">Fact</option>
                 <option value="interpretation">Interpretation</option>
@@ -226,7 +226,7 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
                       </span>
                     </div>
                     <button type="button" className="btn btn--ember btn--sm" onClick={onJumpToReviews}>
-                      Resolve in Review Queue →
+                      Resolve in Reviews →
                     </button>
                   </div>
 

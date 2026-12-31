@@ -126,9 +126,9 @@ export function EntityPageView({ spaceId, entityId }: { spaceId: string; entityI
     <button className="btn btn--sm" onClick={() => { setFailed(false); setAttempt(n => n + 1); }}>Retry</button>
   </ErrorBanner>;
   if (!entityId?.trim() || result?.status === 'not_found') return <EmptyState title="Entity not found">
-    <a href="#claims?tab=entities">Browse entities in this space</a>
+    <a href="#claims?tab=entities">Browse entities</a>
   </EmptyState>;
-  if (!result) return <EmptyState title="Opening the entity page…" role="status" />;
+  if (!result) return <EmptyState title="Loading entity…" role="status" />;
   if (result.status === 'ambiguous') return <EmptyState title="Choose an entity">
     {result.candidates.map(c => <a key={c.id} href={entityHref(c.id, spaceId)}>{c.name} ({c.kind}) </a>)}
   </EmptyState>;

@@ -229,9 +229,9 @@ const mark =
 const roleDescriptions: Record<SpacePermissionSet, string> = {
   none: 'The space stays hidden.',
   read: 'Search and read knowledge, sources, reviews and the work queue.',
-  worker: 'Read the space, process queued jobs and enqueue follow-up work.',
+  worker: 'Read, run queued jobs, and queue follow-up work.',
   companion: 'Read the space, add sources, propose corrections and pass along your answers to review questions.',
-  'worker+companion': 'Both roles for agents that do queue work and help you add or review knowledge.',
+  'worker+companion': 'Run jobs and help add or review knowledge.',
   admin: 'An existing grant can still approve sources and directives, requeue failed jobs and read the audit log.',
 };
 const options = SPACE_PERMISSION_CHOICES.map(permission =>
@@ -279,10 +279,10 @@ function agentChoice(agents: readonly McpConnectionRecord[], hidden: number, spa
   if (!agents.length) return '';
   return `<fieldset>
 <legend>Which agent is signing in?</legend>
-<label class="choice"><input type="radio" name="existingConnectionId" value="" checked><span><strong>Create a new agent</strong><small>Starts with its own ID, history and permissions.</small></span></label>
+<label class="choice"><input type="radio" name="existingConnectionId" value="" checked><span><strong>Create a new agent</strong><small>Gets its own ID, history and permissions.</small></span></label>
 <div class="agents">
 <p class="subhead">Reconnect an existing agent</p>
-<p class="hint">Keeps the agent’s ID, name, history and permissions shown here, and signs out its previous session immediately. A revoked or expired agent becomes active again.</p>
+<p class="hint">Reconnect to keep the agent’s ID, name, history and permissions. This signs out its previous session immediately and restores expired or revoked access.</p>
 ${agents.map(agent => agentRow(agent, spaceNames)).join('\n')}
 ${hidden ? `<p class="hint">${hidden} older ${hidden === 1 ? 'agent is' : 'agents are'} not shown.</p>` : ''}
 </div>
@@ -321,7 +321,7 @@ export function consentPage({ redirect, spaces, agents = [], hiddenAgents = 0, p
 <main>
 <header>${mark}<span>Vellum · Knowledge Study</span></header>
 <h1>Connect to Vellum?</h1>
-<p class="label">You will be returned to</p>
+<p class="label">After approval, you’ll return to</p>
 <p class="chip">${escapeHtml(callbackOrigin)}</p>
 <code class="callback">${escapeHtml(redirect)}</code>
 <form method="post" autocomplete="off">
@@ -330,20 +330,20 @@ ${agentChoice(agents, hiddenAgents, new Map(spaces.map(space => [space.spaceId, 
 <div class="new-only">
 <div class="field">
 <label for="connection-name">${agents.length ? 'New agent name' : 'Connection name'}</label>
-<p class="hint" id="connection-name-hint">Optional. Helps you recognize this connection later.</p>
+<p class="hint" id="connection-name-hint">Optional. Use a name you’ll recognize.</p>
 <input id="connection-name" name="connection_name" type="text" maxlength="${MAX_CONNECTION_NAME}" value="${escapeHtml(clientLabel(redirect))}" aria-describedby="connection-name-hint">
 </div>
 <fieldset aria-describedby="spaces-hint">
 <legend>${agents.length ? 'New agent permissions' : 'Space permissions'}</legend>
-<p class="hint" id="spaces-hint">Choose what this connection may do in each space.</p>
-${spaces.length ? `<ul>\n${spaces.map(spaceRow).join('\n')}\n</ul>` : '<p class="hint">You have no spaces yet. This connection will start with no access.</p>'}
+<p class="hint" id="spaces-hint">Choose permissions for each space.</p>
+${spaces.length ? `<ul>\n${spaces.map(spaceRow).join('\n')}\n</ul>` : '<p class="hint">This connection starts with no access because you have no spaces.</p>'}
 </fieldset>
 </div>
 <dl>
 ${SPACE_PERMISSION_CHOICES.map(permissionMeaning).join('\n')}
 ${agents.some(agent => Object.values(agent.spacePermissions).includes('admin')) ? permissionMeaning('admin') : ''}
 </dl>
-<p class="note"><span class="new-only">Spaces you leave unselected, and spaces you create later, default to <strong>No access</strong>.</span> You can change or revoke these permissions at any time in <strong>Connect MCP</strong>, and changes apply immediately. The connection stays active while used and expires after 30 days without use.</p>
+<p class="note"><span class="new-only">Skipped and future spaces default to <strong>No access</strong>.</span> Change or revoke access in <strong>Connections</strong>. Changes apply immediately. Access expires after 30 days of inactivity.</p>
 <div class="actions">
 <button type="submit" name="approve" value="yes">Allow access</button>
 <a href="/">Cancel</a>

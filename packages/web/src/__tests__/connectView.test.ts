@@ -48,7 +48,7 @@ describe('ConnectView', () => {
 
   it('tells a visitor what to choose when a cold start defeats auto-detect', () => {
     const html = render();
-    expect(html).toContain('scales to zero when idle');
+    expect(html).toContain('If auto-detect times out while Vellum is starting');
     expect(html).toContain('<strong>OAuth → Automatic registration (DCR)</strong>');
   });
 
@@ -87,13 +87,13 @@ describe('ConnectView', () => {
     const html = renderToStaticMarkup(createElement(ConnectView, {
       onNotify: () => {}, canManageConnections: true, sessionGen: 1,
     }));
-    expect(html).toContain('Connections Manager');
+    expect(html).toContain('id="connections-heading" class="connect-panel__title">Connections</h2>');
     expect(html).toContain('Loading connections…');
   });
 
   it('explains that OAuth connections expire after 30 days without use', () => {
-    expect(render('chatgpt')).toContain('Sign in again after 30 days without use.');
-    expect(render()).toContain('Connections expire after 30 days without use.');
+    expect(render('chatgpt')).toContain('Sign in again after 30 days of inactivity.');
+    expect(render()).toContain('Connections expire after 30 days of inactivity.');
   });
 
   it('shows last use and the inactivity deadline and marks an idle connection expired', () => {
@@ -138,10 +138,10 @@ describe('ConnectView', () => {
     expect(never).toContain('<code>conn_lasting</code>');
     expect(never).toContain('<dt>Owner</dt><dd><code>owner-account</code></dd>');
     expect(never).not.toContain('Reconnected');
-    expect(never).not.toContain('To reconnect this agent');
+    expect(never).not.toContain('Sign in from the app and select this agent');
     expect(card({ sessionGeneration: 2, reconnectedAt: at })).toContain(`<dt>Reconnected</dt><dd><time dateTime="${at}">just now</time>`);
-    expect(card({ status: 'revoked', revokedAt: at })).toContain('To reconnect this agent, sign in again from its client');
-    expect(card({ status: 'revoked', revokedAt: at, kind: 'bearer' })).not.toContain('To reconnect this agent');
+    expect(card({ status: 'revoked', revokedAt: at })).toContain('Sign in from the app and select this agent');
+    expect(card({ status: 'revoked', revokedAt: at, kind: 'bearer' })).not.toContain('Sign in from the app and select this agent');
   });
 
   it('is what a visitor sees at the connect address before any session exists', () => {

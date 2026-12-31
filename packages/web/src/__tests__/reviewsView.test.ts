@@ -92,7 +92,7 @@ describe('Dismissing a question', () => {
     view.type('why-question', rationale);
     await view.dismiss();
     expect(resolve).not.toHaveBeenCalled();
-    expect(view.errors()).toEqual([expect.stringContaining('rationale')]);
+    expect(view.errors()).toEqual([expect.stringContaining('Enter a reason')]);
   });
 
   it('sends the rationale the owner wrote', async () => {

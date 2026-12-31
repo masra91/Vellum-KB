@@ -17,8 +17,8 @@ const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest(
 describe('Extraction status and file metadata', () => {
   it.each([
     ['ready', 'Text extracted'],
-    ['needs_ocr', 'Pending OCR'],
-    ['pending_extraction', 'Pending extraction'],
+    ['needs_ocr', 'Image text pending'],
+    ['pending_extraction', 'Text pending'],
     ['failed', 'Extraction failed'],
   ] as const)('renders %s with a visible text label and decorative glyph', (status, label) => {
     const html = renderToStaticMarkup(createElement(ExtractionStatusPill, { status }));

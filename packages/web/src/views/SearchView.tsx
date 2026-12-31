@@ -33,14 +33,14 @@ export const SearchView = React.memo(function SearchView({ spaceId, initialQuery
   return (
     <div className="view-enter">
       <PageHeader
-        eyebrow="Instant Full-Text Recall"
-        title="Search Study"
-        subtitle="Sub-50ms ranked search across entities, verbatim-cited claims, and immutable source text."
+        eyebrow="Library"
+        title="Search"
+        subtitle="Search entities, claims, and sources."
       >
         {result && (
           <div className="page-header__actions">
             <span className="pill pill--mono pill--slate" role="status">
-              {hits.length} {hits.length === 1 ? 'result' : 'results'} · index seq #{result.indexSequence} · {result.elapsedMs.toFixed(1)}ms
+              {hits.length} {hits.length === 1 ? 'result' : 'results'} · {result.elapsedMs.toFixed(1)}ms
             </span>
           </div>
         )}
@@ -60,14 +60,14 @@ export const SearchView = React.memo(function SearchView({ spaceId, initialQuery
       )}
 
       {!trimmedQuery ? (
-        <EmptyState title="Enter a search query">
-          Search across entities, verbatim-cited claims, and immutable sources. Try &ldquo;ferry&rdquo;, &ldquo;Cascadia&rdquo;, &ldquo;Substation 4&rdquo;, or &ldquo;glycol&rdquo;.
+        <EmptyState title="Start a search">
+          Enter a name, keyword, or phrase.
         </EmptyState>
       ) : loading ? (
-        <EmptyState title="Searching study…" />
+        <EmptyState title="Searching…" />
       ) : hits.length === 0 ? (
-        <EmptyState title="No matching records found">
-          Try clearing a filter or searching for a person, system, or measurement like &ldquo;Substation 4&rdquo; or &ldquo;glycol&rdquo;.
+        <EmptyState title="No matches">
+          Try another search or clear a filter.
         </EmptyState>
       ) : (
         <div className="claims-list stack">
