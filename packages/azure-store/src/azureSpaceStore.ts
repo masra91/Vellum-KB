@@ -169,6 +169,7 @@ export class AzureSpaceStore implements SpaceStore {
       const unsettled = exists ? pendingReadings(t) : [];
       const pendingEntityMerge = exists ? t.head.pendingEntityMerge : undefined;
       if (onlyCreate && exists) return;
+      if (exists) await t.loadGenerations();
       check(
         space.members.some((m) => m.principalId === space.ownerId && m.role === 'owner') &&
           new Set(space.members.map((m) => m.principalId)).size === space.members.length,
@@ -180,6 +181,8 @@ export class AzureSpaceStore implements SpaceStore {
         indexSequence: exists ? t.head.indexSequence : 0,
         indexHash: exists ? t.head.indexHash : undefined,
         pendingEntityMerge,
+        pendingCorrection: exists ? t.head.pendingCorrection : undefined,
+        graphPublishedAt: exists ? t.head.graphPublishedAt : undefined,
       };
       if (exists) t.bump();
       setPendingReadings(t, unsettled);
@@ -191,6 +194,7 @@ export class AzureSpaceStore implements SpaceStore {
     return retry(async () => {
       const t = new Tx(this.db, tenantId, spaceId, system);
       if (!(await t.open())) return null;
+      await t.loadGenerations();
       await t.finish('kb.changes.read', 'Read space metadata');
       return spaceRecord(t);
     });
@@ -294,6 +298,7 @@ export class AzureSpaceStore implements SpaceStore {
         check(exists, 'Access denied');
         t.authorize(p, scope);
         why(reason);
+        if (action.startsWith('generation.')) await t.loadGenerations();
         await loadKnowledge(t, undefined, ...kinds);
         const result = await fn(t, p);
         // A read can span pages and blob downloads. Retry if data or membership changed.
@@ -639,7 +644,7 @@ export class AzureSpaceStore implements SpaceStore {
     return this.run(p, s, 'kb.evidence', reason, 'read', [], async (t) => {
       t.subjects.claimId = i;
       // A pending replacement is described by the claims around it.
-      if (pendingReadings(t).length) await loadKnowledge(t, undefined, 'claim');
+      if (t.head.pendingCorrection || pendingReadings(t).length) await loadKnowledge(t, undefined, 'claim');
       else {
         await t.loadPoint('claim', i);
         if (t.head.pendingEntityMerge && t.visible('claim', i)) await applyPendingEntityMerge(t);
@@ -728,7 +733,7 @@ export class AzureSpaceStore implements SpaceStore {
           first.entityId !== undefined && t.loadPoint('entity', first.entityId),
         ]);
         if (first.claimId !== undefined) {
-          if (pendingReadings(t).length) await loadKnowledge(t, undefined, 'claim');
+          if (t.head.pendingCorrection || pendingReadings(t).length) await loadKnowledge(t, undefined, 'claim');
           else if (t.head.pendingEntityMerge) await applyPendingEntityMerge(t);
         }
       } else if (first) await loadKnowledge(t, undefined, ...knowledge);
@@ -851,7 +856,7 @@ export class AzureSpaceStore implements SpaceStore {
 
   private async settleFacts(tx: Tx) {
     // The transaction already stands. A later write can resume if storage is unavailable here.
-    if (tx.head.pendingEntityMerge || pendingReadings(tx).length)
+    if (tx.head.pendingCorrection || tx.head.pendingEntityMerge || pendingReadings(tx).length)
       await settleReplacements(this.db, tx.tenantId, tx.spaceId).catch(() => {});
   }
 
@@ -876,13 +881,15 @@ export class AzureSpaceStore implements SpaceStore {
         }
         Object.assign(t.head, head);
         t.bump();
-        const enqueuedWorkIds = enqueueBatch(t, generation.id, sources.splice(0, 98));
+        // Reserve head, audit and both generation rows on the first rebuild.
+        const enqueuedWorkIds = enqueueBatch(t, generation.id, sources.splice(0, 96));
         return { generation, enqueuedWorkIds, auditEntryId: t.auditId, sources };
       });
     const { sources, ...result } = start;
     while (sources.length) {
       const batch = sources.splice(0, 98);
       const ids = await this.run(p, spaceId, 'queue.enqueue', why, scope, ['source'], async t => {
+        await t.loadGenerations();
         check(t.head.generations?.some(g => g.id === result.generation.id && g.status === 'building'),
           'Conflict: rebuild is no longer building');
         return enqueueBatch(t, result.generation.id, batch);
@@ -910,17 +917,17 @@ export class AzureSpaceStore implements SpaceStore {
   switchGeneration(p: Principal, { spaceId, generationId, why }: SwitchGenerationInput) {
     return this.run(p, spaceId, 'generation.switch', why, generationScope(principalForSpace(p, spaceId)),
       ['entity', 'claim', 'link', 'review', 'work'], async t => {
-      const head = activateGeneration(t.head, generationId);
-      t.seen = { generationId, previousGenerationId: t.head.activeGenerationId };
-      // Clearing both snapshot fields forces a full active-only delta on the first read,
-      // even if the new graph predates the old snapshot. Maintenance can republish later.
-      Object.assign(t.head, head, { indexHash: undefined, indexSequence: 0 });
-      t.bump();
-      t.head.graphPublishedAt = t.head.headSequence;
-      t.selectGraph(generationId);
-      t.publishGraph();
-      return { ...head, auditEntryId: t.auditId };
-    });
+        const head = activateGeneration(t.head, generationId);
+        t.seen = { generationId, previousGenerationId: t.head.activeGenerationId };
+        // Clearing both snapshot fields forces a full active-only delta on the first read,
+        // even if the new graph predates the old snapshot. Maintenance can republish later.
+        Object.assign(t.head, head, { indexHash: undefined, indexSequence: 0 });
+        t.bump();
+        t.head.graphPublishedAt = t.head.headSequence;
+        t.selectGraph(generationId);
+        t.publishGraph();
+        return { ...head, auditEntryId: t.auditId };
+      });
   }
 
   enqueueWork(p: Principal, x: EnqueueWorkInput) {
@@ -931,7 +938,10 @@ export class AzureSpaceStore implements SpaceStore {
       can(scoped, 'queue_work') ? 'queue_work' : 'queue_admin';
     return this.run(p, x.spaceId, 'queue.enqueue', x.why, scope, [], async t => {
       return t.replay('queue.enqueue', x.idempotencyKey, x, async () => {
-        if (x.targetGenerationId !== undefined) t.selectGraph(requireBuilding(t.head, x.targetGenerationId));
+        if (x.targetGenerationId !== undefined) {
+          await t.loadGenerations();
+          t.selectGraph(requireBuilding(t.head, x.targetGenerationId));
+        }
         if (x.parentWorkItemId || x.dependsOn?.length) await t.load('work', 'source', 'entity');
         else await Promise.all([t.load('work'), loadWorkInputs(t, [x])]);
         const { item: workItem, alreadyOpen } = makeWork(t, x);

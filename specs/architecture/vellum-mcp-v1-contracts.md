@@ -43,6 +43,8 @@ A space starts with `activeGenerationId = gen_0`. Legacy graph records and work 
 
 The server pins ordinary jobs to the active graph at enqueue time. Rebuild jobs carry `targetGenerationId` and pass it to their follow-ups. Open-job matching, worker context, entity matching, reference checks, supersession and merge routing use that job's graph. Archived jobs wait until their graph is active again. Attempts to commit a lease against an archived graph fail. The regular reader APIs always use the active graph, including point lookups, citations, browse counts, search, evidence and graph edges.
 
+Workers receive the local `targetEntityId` for a matching directive. Matching follows the same name, kind and merge rules as `kb_get_entity`. A source can carry a directive before its entity exists in the rebuild. In that case the worker receives the directive without a `targetEntityId`.
+
 Every new or updated entity, new claim and new link from `queue_commit` carries `generationId` and a `run` with these fields.
 
 | Field | Meaning |
@@ -125,6 +127,8 @@ A description leaves the original, extraction state and all text versions unchan
 
 Items identify changes to `source`, `entity`, `claim`, `link`, `review`, `directive` and `work_item` records. Job notifications require queue access. Use `kinds` and an optional ISO `since` to narrow the feed. Grouped source summaries, entities and claims show current records. Azure spaces that predate the journal expose each surviving record at its last stored sequence, using sequence 1 for legacy rows stored at zero. A new write advances past this baseline.
 
+Numbered polls include graph records, worker reviews and jobs only for the active generation. Rebuilds advance the space revision while their records remain private. A switch publishes all newly visible graph records, worker reviews and jobs together at the switch revision. Sources, directives and shared answers remain visible throughout. After a switch, resume with the saved sequence if a cursor from the previous graph is rejected.
+
 Each call is audited as `kb.changes.read`. Audits never advance the head. Numbered polls reject `audit` in `kinds`, even alongside other kinds or when both `since` and `afterSequence` are supplied (HTTP 400, MCP `INVALID_INPUT`). Use `audit_query` or supply `since` without `afterSequence` to read audit history.
 
 Timestamp-only calls return the latest change per record. Pages interleave the record kinds, newest first within each kind, followed by authorized audits in chronological order. The default groups are sources, entities, claims and audits. Follow `nextCursor` with the same filters for a bounded walk. Each walk freezes the audit tail. If the space revision changes, restart the timestamp walk.
@@ -173,4 +177,8 @@ All four routes below are relative to `/api/spaces/:spaceId/generations`. They r
 
 Comparison considers live records only. It groups subjects by normalized kind and name, reserves equal statements with equal claim status, then pairs remaining claims one-to-one. A shared source takes priority, followed by overlapping significant statement terms outside the subject name. Record ID breaks ties. The response includes `addedClaims`, `missingClaims`, `changedClaims` with before/after records, and `changedEntities` for summary or alias differences. `entitySummary` and `linkSummary` give baseline and candidate counts. `runs` groups visible record counts by extraction run, including the reported model and agent.
 
-Check the job list and comparison before switching. On Azure, enqueueing more than 98 jobs uses additional audited batches. An interruption can leave a partially populated building graph. The owner chooses when to activate it. Switching atomically archives the previous graph, activates the selected one, increments the space sequence and records the audit. Memory rebuilds the derived SQLite rows inside its transaction. Azure invalidates the snapshot pointer in the conditional head transaction. Search immediately builds an active-only view until maintenance publishes a new immutable snapshot. Switching back retains shared decisions made since the first switch.
+Check the job list and comparison before switching. On Azure, the first batch holds up to 96 jobs. Additional audited batches hold up to 98 each. An interruption can leave a partially populated building graph. The owner chooses when to activate it. Switching atomically archives the previous graph, activates the selected one, increments the space sequence and records the audit. Memory rebuilds the derived SQLite rows inside its transaction. Azure invalidates the snapshot pointer in the conditional head transaction. Search immediately builds an active-only view until maintenance publishes a new immutable snapshot. Switching back retains shared decisions made since the first switch.
+
+Azure keeps the active ID on the space head. From the first rebuild onward, each generation has a separate `generation!<id>` row in the space partition, including its notes, model and previous ID. Backups preserve these rows. On legacy spaces the inline list remains authoritative until a conditional head write completes migration.
+
+A large correction commits the accepted directive and review, audit journal and pending correction marker together. Readers apply the decision to matching older claims until background writes finish in batches of at most 90 table actions. These writes preserve the original revision. Maintenance resumes interrupted batches.

@@ -8,15 +8,16 @@ import { id, Tx } from './storage.js';
 import { auditDeadLetter, loadKnowledge, loadWorkInputs, transition } from './queueShared.js';
 
 export async function claim(tx: Tx, input: ClaimWorkInput) {
-  const ready = tx
-    .all('work')
+  const eligible = tx.all('work')
     .filter(
       (w) =>
-        runnable(tx.head, w) && ((w.status === 'queued' && w.availableAt <= tx.now) ||
+        ((w.status === 'queued' && w.availableAt <= tx.now) ||
           (w.status === 'leased' && w.leaseExpiresAt! <= tx.now)) &&
         (!input.capabilities?.length || input.capabilities.includes(w.type)) &&
         w.dependsOn.every((d) => tx.get('work', d)?.status === 'done'),
     );
+  if (eligible.some(w => jobGeneration(w) !== tx.generationId)) await tx.loadGenerations();
+  const ready = eligible.filter(w => runnable(tx.head, w));
   if (!ready.length) return null;
   // Reviews decide which jobs are waiting on an owner, so one context read covers every ready job.
   // Claims and links matter only for entity inputs, and the other entities only for jobs that scan source text.

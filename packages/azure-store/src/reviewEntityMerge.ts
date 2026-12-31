@@ -24,7 +24,7 @@ function saveFacts(tx: Tx, snapshot: EntityMergeSnapshot, direction: EntityMerge
 async function loadMergeFacts(tx: Tx) {
   // An entity routing change becomes the next projection on the head. Finish older
   // projections before taking its snapshot so the order of their effects is fixed.
-  if (tx.head.pendingEntityMerge || tx.head.pendingReadings?.length) {
+  if (tx.head.pendingCorrection || tx.head.pendingEntityMerge || tx.head.pendingReadings?.length) {
     await settleReplacements(tx.db, tx.tenantId, tx.spaceId);
     throw Object.assign(new Error('Space changed while settling facts'), { statusCode: 412 });
   }

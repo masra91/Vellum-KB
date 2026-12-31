@@ -1,5 +1,5 @@
 import {
-  initialGeneration, earlierReading, isSuperseded, newUlid, queueStats, releaseLease, supersedeClaims, supersedeLinks, type ReadingStamp, type FactRow,
+  acceptDirective, initialGeneration, earlierReading, newUlid, queueStats, releaseLease, supersedeClaims, supersedeLinks, type ReadingStamp, type FactRow,
 } from '@vellum/core';
 import type {
   QueueStats, ReviewRecord, SpaceRecord, WorkItem, WorkItemStatus,
@@ -156,6 +156,34 @@ export function applyPendingReadings(tx: Tx) {
   return changed;
 }
 
+/** Reapply only to claims older than the decision. Entity merges drain this
+ * projection before changing routing, and later readings see the overlay. */
+async function applyPendingCorrection(tx: Tx): Promise<FactRow[]> {
+  const { directiveId, sequence } = tx.head.pendingCorrection!;
+  await tx.loadPoint('directive', directiveId);
+  const directive = tx.get('directive', directiveId);
+  check(directive?.status === 'accepted' && directive.resolvedAt && directive.resolvedBy, 'Missing accepted correction');
+  await tx.load('entity');
+  await tx.loadGenerations();
+  const original = tx.generationId;
+  const rows: FactRow[] = [];
+  for (const { id } of tx.head.generations!) {
+    tx.selectGraph(id);
+    const older = tx.all('claim').filter(c => tx.row('claim', c.id)!.sequence < sequence);
+    const { superseded } = acceptDirective(directive, older, {
+      entity: i => tx.get('entity', i), claim: i => tx.get('claim', i), isSource: i => tx.visible('source', i),
+    }, directive.resolvedAt, directive.resolvedBy);
+    for (const record of superseded) {
+      const stored = tx.row('claim', record.id)!;
+      record.updatedSequence = sequence;
+      tx.rows.set(stored.rowKey, { ...stored, sequence, data: JSON.stringify(record) });
+      rows.push({ kind: 'claim', record });
+    }
+  }
+  tx.selectGraph(original);
+  return rows;
+}
+
 type Kinds = Parameters<Tx['load']>;
 /** Use this instead of Tx.load wherever claims or links are read. */
 export async function loadKnowledge(tx: Tx, since: number | undefined, ...kinds: Kinds) {
@@ -164,9 +192,12 @@ export async function loadKnowledge(tx: Tx, since: number | undefined, ...kinds:
   if (!facts.length) return;
   const merge = tx.head.pendingEntityMerge;
   const readings = pendingReadings(tx);
+  const correction = tx.head.pendingCorrection;
   // An index delta also needs physical rows the committed projections would update.
-  if (since !== undefined && ((merge && merge.sequence > since) || readings.some(r => r.sequence > since)))
+  if (since !== undefined && ((merge && merge.sequence > since) ||
+      (correction && correction.sequence > since) || readings.some(r => r.sequence > since)))
     await tx.load(...facts);
+  if (correction && facts.includes('claim')) await applyPendingCorrection(tx);
   if (merge) await applyPendingEntityMerge(tx);
   if (readings.length) applyPendingReadings(tx);
 }
@@ -192,12 +223,16 @@ export async function settleReplacements(db: Storage, tenantId: string, spaceId:
       const tx = new Tx(db, tenantId, spaceId, system);
       if (!(await tx.open())) return false;
       const merge = tx.head.pendingEntityMerge;
-      if (!merge && !pendingReadings(tx).length) return false;
-      await tx.load('claim', 'link');
-      // An entity merge predates any pending readings. Keep its true sequence when rewriting
-      // rows so the newer reading will still see them as earlier facts.
-      const rows = merge ? await applyPendingEntityMerge(tx) : applyPendingReadings(tx);
-      const maxFacts = merge ? 97 : 98; // Leave room for the head and audit, plus a slot for merge batches.
+      const correction = tx.head.pendingCorrection;
+      if (!merge && !correction && !pendingReadings(tx).length) return false;
+      if (correction) await tx.load('claim');
+      else await tx.load('claim', 'link');
+      // A merge or correction predates any pending readings. Keep its original
+      // sequence so later readings still see these as earlier facts.
+      const rows = correction ? await applyPendingCorrection(tx) :
+        merge ? await applyPendingEntityMerge(tx) : applyPendingReadings(tx);
+      // Include head and audit in the 90-action correction batch limit.
+      const maxFacts = correction ? 88 : merge ? 97 : 98;
       let count = 0, bytes = 0;
       for (const row of rows) {
         bytes += rowBytes(row.record);
@@ -208,13 +243,15 @@ export async function settleReplacements(db: Storage, tenantId: string, spaceId:
       }
       const done = count === rows.length;
       if (done) {
-        if (merge) tx.head.pendingEntityMerge = undefined;
+        if (correction) tx.head.pendingCorrection = undefined;
+        else if (merge) tx.head.pendingEntityMerge = undefined;
         else setPendingReadings(tx, []);
       }
-      const operation = merge ? 'Finish moving merged entity facts' : 'Finish replacing earlier facts';
+      const operation = correction ? 'Finish applying correction' :
+        merge ? 'Finish moving merged entity facts' : 'Finish replacing earlier facts';
       tx.seen = { operation, ...(merge ? { movedCount: count } : { supersededCount: count }) };
       await tx.finish('kb.changes.read', operation, { writeHead: true });
-      return !done || Boolean(merge && pendingReadings(tx).length);
+      return !done || pendingReadings(tx).length > 0;
     });
   }
 }

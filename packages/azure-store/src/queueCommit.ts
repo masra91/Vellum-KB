@@ -1,6 +1,6 @@
 import {
   descriptionMismatch, workerOutputs,
-  extractionRun, commitEntityIds, committedClaim, committedEntity, contradictionReview, earlierReading, EntityMatchConflictError,
+  jobGeneration, extractionRun, commitEntityIds, committedClaim, committedEntity, contradictionReview, earlierReading, EntityMatchConflictError,
   heldClaimReview, inspectEntityCreations, isOpenWork, pinnedQuote, redirectCommitEntities, rejectEntityConflicts,
   rereadReviews, rereadSources, restatedClaim, restatedLink, supersedeClaims, supersededClaim, supersedeLinks,
   suppressEntityMerge, validateCommitBaseline, validateMergeReviews, violatedCorrection, type FactRow,
@@ -16,6 +16,7 @@ import { directiveTargets, sharedDirectives } from './reviewDirective.js';
 
 export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWorkResult> {
   const w = leased(tx, input);
+  if (jobGeneration(w) !== tx.generationId) await tx.loadGenerations();
   const run = extractionRun(tx.head, w, input);
   tx.selectGraph(run.generationId);
   const provenance = { run, generationId: run.generationId };

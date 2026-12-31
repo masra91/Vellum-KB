@@ -213,8 +213,8 @@ function answeredQuestion(review: ReviewRecord): AnsweredQuestion {
   };
 }
 
-function workerDirective(directive: DirectiveRecord): WorkerContextDirective {
-  const { id, kind, targetId, payload, targetStatement, targetEntity, resolvedAt } = directive;
+function workerDirective(directive: DirectiveRecord, targetEntityId?: string): WorkerContextDirective {
+  const { id, kind, targetId, payload, targetStatement, resolvedAt } = directive;
   const summary = clip(directive.summary);
   const statement = targetStatement === undefined ? undefined : clip(targetStatement);
   const large = JSON.stringify(payload ?? {}).length > MAX_TEXT_CHARS;
@@ -222,25 +222,38 @@ function workerDirective(directive: DirectiveRecord): WorkerContextDirective {
   return {
     id, kind, targetId, summary, ...(!large && payload && { payload }),
     ...(statement !== undefined && { targetStatement: statement }),
-    ...(targetEntity && { targetEntityId: targetEntity.id }),
+    ...(targetEntityId && { targetEntityId }),
     ...(resolvedAt && { acceptedAt: resolvedAt }), ...(shortened && { shortened: true as const }),
   };
 }
 
 /** Accepted directives about the job's inputs come first, then those about entities its sources mention. */
 function relevantDirectives(
-  item: WorkItem, inputs: readonly EntityRecord[], matched: readonly EntityRecord[],
+  item: WorkItem, inputs: readonly EntityRecord[], matched: readonly EntityRecord[], all: Map<string, EntityRecord>,
   directives: Iterable<DirectiveRecord>, targets: DirectiveTargets,
 ) {
-  const refs = new Set(item.inputRefs);
-  const direct: DirectiveRecord[] = [], mentioned: DirectiveRecord[] = [];
+  const sources = new Set(item.inputRefs.filter(targets.isSource));
+  const direct: WorkerContextDirective[] = [], mentioned: WorkerContextDirective[] = [];
   for (const directive of acceptedDirectives(directives, targets)) {
-    const { targetId, targetIds = [], targetSourceIds = [] } = directive;
-    // An entity gains sources after the directive was saved.
-    const sources = [...targetSourceIds, ...(targets.entity(targetId)?.derivedFrom ?? [])];
-    if ([...targetIds, ...sources].some(id => refs.has(id)) || inputs.some(e => targetsEntity(directive, e, targets)))
-      direct.push(directive);
-    else if (matched.some(e => targetsEntity(directive, e, targets))) mentioned.push(directive);
+    const { targetEntity, targetIds = [], targetSourceIds = [] } = directive;
+    // An ID is local to a graph. Prefer the actual input or mention, then look
+    // up a source job's anchor by the same identity and merge rules as getEntity.
+    const applies = (entity: EntityRecord) => targetsEntity(directive, entity, targets);
+    const input = targetEntity && inputs.find(applies);
+    const mention = targetEntity && matched.find(applies);
+    let local = input ?? mention;
+    if (targetEntity && !local && sources.size) {
+      for (const entity of all.values()) {
+        if (!entity.mergedIntoEntityId && applies(entity)) {
+          local = entity;
+          break;
+        }
+      }
+    }
+    const onSource = targetSourceIds.some(id => sources.has(id)) || local?.derivedFrom.some(id => sources.has(id));
+    if (input || onSource || (!targetEntity && targetIds.some(id => sources.has(id))))
+      direct.push(workerDirective(directive, local?.id));
+    else if (mention) mentioned.push(workerDirective(directive, mention.id));
   }
   return [...direct, ...mentioned];
 }
@@ -304,12 +317,8 @@ export function workerContext(
       counts.get(b.id)! - counts.get(a.id)! || byText(a.name, b.name) || byText(a.id, b.id));
   }
 
-  let directives = relevantDirectives(item, inputs, matched, records.directives, {
+  let directives = relevantDirectives(item, inputs, matched, all, records.directives, {
     entity: id => all.get(id), claim: id => claimsById.get(id), isSource: id => item.inputRefs.includes(id) && !all.has(id),
-  }).map(directive => {
-    const view = workerDirective(directive);
-    if (view.targetEntityId) view.targetEntityId = canonical(view.targetEntityId);
-    return view;
   });
   const addDirectives = (limit: number) => {
     directives = directives.filter(directive => {

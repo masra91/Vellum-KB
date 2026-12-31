@@ -18,6 +18,7 @@ async function consistent(t: Tx) {
   // lose the marker for rows it read earlier.
   // Compare persisted revisions even when open() reserved a legacy baseline.
   if (!head || head.headSequence !== decode<'head'>(t.row('head', '')!).headSequence ||
+      head.pendingCorrection?.sequence !== t.head.pendingCorrection?.sequence ||
       Boolean(head.pendingEntityMerge) !== Boolean(t.head.pendingEntityMerge) ||
       (head.pendingReadings?.length ?? 0) !== (t.head.pendingReadings?.length ?? 0))
     throw Object.assign(new Error('Space changed'), { statusCode: 412 });

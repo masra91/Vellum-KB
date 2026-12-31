@@ -305,3 +305,28 @@ test('a restored backup retains the immutable snapshot needed to undo an entity 
   expect(await restored.getClaim(owner, f.spaceId, receipt.savedClaimIds[0]!))
     .toMatchObject({ subjectEntityId: 'summer-fruit' });
 });
+
+test('generation metadata survives backup and restore independently of the compact head', async () => {
+  const f = await fixture();
+  const { spaceId, store } = f;
+  const ids = ['gen_0'];
+  for (let i = 0; i < 14; i++) {
+    const { generation } = await store.startRebuildGeneration(owner, {
+      spaceId, enqueue: false, notes: String(i).padEnd(2048, 'n'), model: 'm'.repeat(200), why,
+    });
+    ids.push(generation.id);
+  }
+  await store.switchGeneration(owner, { spaceId, generationId: ids[1]!, why });
+  const expected = await store.listGenerations(owner, spaceId);
+  await f.run();
+  const restored = f.recovered();
+  await restoreSpaceFromBackup(restored, backup.container, tenantId, spaceId);
+  expect(await restored.listGenerations(owner, spaceId)).toEqual(expected);
+  const saved = await rows(recovery.table, spaceId);
+  const head = JSON.parse((saved.get('head!') as { data: string }).data);
+  expect(head.generations).toBeUndefined();
+  expect(head.activeGenerationId).toBe(ids[1]);
+  for (const id of ids) expect(saved.has('generation!' + id)).toBe(true);
+  await restored.switchGeneration(owner, { spaceId, generationId: 'gen_0', why });
+  expect((await restored.getEntity(owner, spaceId, 'orchard'))?.entity.name).toBe('Orchard');
+});

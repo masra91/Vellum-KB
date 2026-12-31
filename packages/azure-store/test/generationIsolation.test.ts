@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import type { CommitWorkInput, PrincipalContext, SpaceStore } from '@vellum/core';
 import { AzureSpaceStore } from '../src/index.js';
+import { rebuildSpaceIndex } from '../src/maintenance.js';
+import { settleReplacements } from '../src/queueShared.js';
 import { emulator } from './emulator.js';
 import { memoryStore } from './specs/harness.js';
 
@@ -47,7 +49,7 @@ async function park(storage: string) {
   expect(original).toHaveLength(49);
   expect(rebuilt).toHaveLength(49);
   const correct = () => accept(original[0]!, 'correction', 'Park opened June');
-  return { ...f, original, candidate, rebuilt, correct };
+  return { ...f, original, candidate, rebuilt, correct, read };
 }
 
 describe.each(['memory', 'Azure'])('%s generation isolation', storage => {
@@ -78,6 +80,28 @@ describe.each(['memory', 'Azure'])('%s generation isolation', storage => {
     expect((await claim()).acceptedDirectives.map(d => d.summary).sort()).toEqual(['Arbor guidance', 'Arbor is south']);
   });
 
+  test('uses only the local entity for new source associations and omits unresolved anchors', async () => {
+    const { store, owner, claim, accept, commit } = await fixture(storage);
+    const { source } = await store.addSource(owner, { spaceId, why, title: 'Arbor', content: 'Arbor' });
+    await commit({ entities: [{ id: 'x', name: 'Arbor', kind: 'place', derivedFrom: [source.id] }] });
+    const guidance = await accept('x', 'guidance', 'Arbor guidance');
+    const other = (await store.addSource(owner, {
+      spaceId, why, title: 'Beacon', content: 'Beacon', autoEnqueueExtract: false,
+    })).source;
+    const { generation } = await store.startRebuildGeneration(owner, { spaceId, why, enqueue: false });
+    const enqueue = (sourceId: string) => store.enqueueWork(owner, {
+      spaceId, why, type: 'extract_source', targetGenerationId: generation.id, inputRefs: [sourceId],
+    });
+    await enqueue(other.id);
+    await commit({ entities: [{ id: 'x', name: 'Beacon', kind: 'place', derivedFrom: [other.id] }] });
+    await enqueue(other.id);
+    expect((await claim()).acceptedDirectives).toEqual([]);
+    await enqueue(source.id);
+    const { acceptedDirectives } = await claim();
+    expect(acceptedDirectives).toMatchObject([{ id: guidance }]);
+    expect(acceptedDirectives[0]).not.toHaveProperty('targetEntityId');
+  });
+
   test('applies a single correction across 98 matching claims in two graphs', async () => {
     const { store, owner, activate, candidate, original, rebuilt, correct } = await park(storage);
     const id = await correct();
@@ -87,6 +111,46 @@ describe.each(['memory', 'Azure'])('%s generation isolation', storage => {
       expect(await store.getClaim!(owner, spaceId, ids[48]!)).toMatchObject({ supersededByDirectiveId: id });
     }
   }, 30000);
+
+  test('publishes the new graph as a single revision only at activation', async () => {
+    const { store, owner, start, activate, commit, accept } = await fixture(storage);
+    const { source } = await store.addSource(owner, { spaceId, why, title: 'Map', content: 'North pier' });
+    const read = (name: string) => commit({
+      entities: ['pier', 'harbor'].map(id => ({ id, name: id + name, kind: 'place', derivedFrom: [source.id] })),
+      claims: [{ subjectEntityId: 'pier', statement: name, status: 'fact', quotes: [{ sourceId: source.id, quote: 'North pier' }] }],
+      links: [{ fromEntityId: 'pier', toEntityId: 'harbor', relation: 'in', reason: 'Map', sourceIds: [source.id] }],
+      reviews: [{ kind: 'disambiguation', question: 'Which pier?', detail: name, sourceIds: [source.id],
+        subjectIds: ['pier'], options: [{ id: 'east', label: 'East' }] }],
+    });
+    const original = await read('Old');
+    const candidate = await start();
+    const rebuilt = await read('New');
+    const poll = (afterSequence: number) => store.listChanges(owner, spaceId, { afterSequence, limit: 200 });
+    const before = await poll(original.commitSequence);
+    expect(before.items).toEqual([]);
+    expect(before.nextSequence).toBe(rebuilt.commitSequence);
+    const guidance = await accept('pier', 'guidance', 'Check the map');
+    const shared = await poll(before.nextSequence);
+    expect(shared.items.map(i => i.kind)).toEqual(['directive', 'review', 'directive', 'review']);
+    let after = shared.nextSequence;
+    for (const [id, saved, name] of [[candidate, rebuilt, 'New'], ['gen_0', original, 'Old']] as const) {
+      await activate(id);
+      const page = await poll(after);
+      expect(page.nextSequence).toBe(after + 1);
+      expect(page.items.every(i => i.sequence === page.nextSequence)).toBe(true);
+      expect(page.items.map(i => i.id)).toEqual([saved.savedClaimIds[0], 'harbor', 'pier', saved.savedLinkIds[0],
+        saved.raisedReviewIds[0], saved.workItemId]);
+      expect(page.claims).toMatchObject([{ statement: name }]);
+      expect(page.entities.map(e => e.name)).toEqual(['harbor' + name, 'pier' + name]);
+      const history = await poll(0);
+      expect(history.items.some(i => i.id === guidance)).toBe(true);
+      expect(history.items.some(i => i.id === source.id)).toBe(true);
+      const other = saved === original ? rebuilt : original;
+      const hidden = [other.workItemId, ...other.savedClaimIds, ...other.savedLinkIds, ...other.raisedReviewIds];
+      expect(history.items.filter(i => hidden.includes(i.id))).toEqual([]);
+      after = page.nextSequence;
+    }
+  });
 
   test('switches back with fourteen full sets of generation notes', async () => {
     const { store, owner, activate } = await fixture(storage);
@@ -102,5 +166,85 @@ describe.each(['memory', 'Azure'])('%s generation isolation', storage => {
     const list = await store.listGenerations(owner, spaceId);
     expect(list.activeGenerationId).toBe('gen_0');
     expect(list.generations.map(g => g.id)).toEqual(['gen_0', ...ids]);
+  });
+});
+
+test.each([0, 1])('Azure resumes a 147-claim correction interrupted after %i batches', async permitted => {
+  const { store, owner, start, read, original, candidate, rebuilt, correct } = await park('Azure');
+  const third = await start();
+  const last = await read();
+  const tenant = owner.tenantId, pk = tenant + '__' + spaceId;
+  const { table } = clients;
+  const head = async () => JSON.parse((await table.getEntity<{ data: string }>(pk, 'head!')).data);
+  const physical = async () => {
+    const claims = [];
+    for await (const row of table.listEntities<{ data: string }>()) {
+      if (row.rowKey!.startsWith('claim!')) claims.push(JSON.parse(row.data));
+    }
+    return claims;
+  };
+  await rebuildSpaceIndex(store as AzureSpaceStore, tenant, spaceId);
+  const search = (reader: SpaceStore) => reader.search(owner, spaceId, 'Park opened May', { kinds: ['claim'] });
+  expect((await search(store)).hits.length).toBeGreaterThan(0);
+  const submit = table.submitTransaction.bind(table);
+  let atomic: string[] = [];
+  const batches: number[] = [];
+  const spy = vi.spyOn(table, 'submitTransaction').mockImplementation(async (actions, options) => {
+    const keys = actions.map(([, row]) => row.rowKey);
+    if (keys.some(k => k.startsWith('directive!'))) atomic = keys;
+    if (keys.some(k => k.startsWith('claim!'))) {
+      batches.push(actions.length);
+      if (batches.length > permitted) throw new Error('Interrupted settlement');
+    }
+    return submit(actions, options);
+  });
+  let id: string;
+  try { id = await correct(); } finally { spy.mockRestore(); }
+  expect(atomic.map(key => key.split('!')[0]).sort()).toEqual(['audit', 'directive', 'head', 'review']);
+  expect(batches).toHaveLength(permitted + 1);
+  expect(Math.max(...batches)).toBeLessThanOrEqual(90);
+  const { pendingCorrection, headSequence } = await head();
+  expect(pendingCorrection).toMatchObject({ directiveId: id, sequence: headSequence });
+  expect((await physical()).filter(c => c.supersededByDirectiveId)).toHaveLength(permitted * 88);
+  const fresh = new AzureSpaceStore(clients);
+  const poll = () => fresh.listChanges(owner, spaceId, { afterSequence: headSequence - 1, kinds: ['claim'], limit: 1 });
+  expect((await poll()).items.map(i => i.id)).toEqual([...original].sort());
+  for (const [generationId, ids] of [['gen_0', original], [candidate, rebuilt], [third, last]] as const) {
+    if (generationId !== 'gen_0') await fresh.switchGeneration(owner, { spaceId, generationId, why });
+    expect((await fresh.listClaims(owner, spaceId)).claims).toEqual([]);
+    expect((await fresh.getEntity(owner, spaceId, 'park'))?.claims).toEqual([]);
+    expect(await fresh.getClaim(owner, spaceId, ids[48]!)).toMatchObject({ supersededByDirectiveId: id });
+    expect((await search(fresh)).hits).toEqual([]);
+    await rebuildSpaceIndex(fresh, tenant, spaceId);
+    expect((await search(fresh)).hits).toEqual([]);
+  }
+  const before = await head();
+  expect(before.pendingCorrection).toEqual(pendingCorrection);
+  await settleReplacements(clients, tenant, spaceId);
+  expect((await head()).pendingCorrection).toBeUndefined();
+  expect((await head()).headSequence).toBe(before.headSequence);
+  const persisted = await physical();
+  expect(persisted).toHaveLength(147);
+  expect(persisted.every(c => c.supersededByDirectiveId === id && c.updatedSequence === headSequence)).toBe(true);
+  expect((await poll()).items.map(i => i.id)).toEqual([...last].sort());
+}, 30000);
+
+test('Azure opens an inline generation list and migrates it on the first write', async () => {
+  const { owner, activate, store } = await fixture('Azure');
+  const partitionKey = owner.tenantId + '__' + spaceId, rowKey = 'head!';
+  const head = async () => JSON.parse((await clients.table.getEntity<{ data: string }>(partitionKey, rowKey)).data);
+  const [original] = (await store.listGenerations(owner, spaceId)).generations;
+  const generations = [original!, ...Array.from({ length: 105 }, (_, i) => ({
+    ...original!, id: 'gen_' + String(i + 1).padStart(3, '0'), status: 'building', notes: 'legacy ' + i,
+  }))];
+  await clients.table.updateEntity({ partitionKey, rowKey, data: JSON.stringify({ ...await head(), generations }) }, 'Merge');
+  expect((await store.listGenerations(owner, spaceId)).generations).toEqual(generations);
+  await activate('gen_105');
+  expect((await head()).generations).toBeUndefined();
+  const fresh = new AzureSpaceStore(clients);
+  expect((await fresh.listGenerations(owner, spaceId)).generations).toHaveLength(106);
+  await activate('gen_0');
+  expect((await fresh.listGenerations(owner, spaceId)).generations.at(-1)).toMatchObject({
+    id: 'gen_105', status: 'archived', notes: 'legacy 104',
   });
 });
