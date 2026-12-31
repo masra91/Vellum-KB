@@ -63,10 +63,10 @@ Feature: Source ingest and immutable files
 
     Examples:
       | problem                | transport | result              |
-      | "an unsupported type"  | streaming | "invalid"           |
+      | "a malformed type"  | streaming | "invalid"           |
       | "a mismatched header"  | streaming | "invalid"           |
       | "executable bytes"     | multipart | "invalid"           |
-      | "an SVG image"         | multipart | "invalid"           |
+      | "SVG disguised as text"         | multipart | "invalid"           |
       | "a script extension"   | streaming | "invalid"           |
       | "script contents"      | streaming | "invalid"           |
       | "archive bytes"        | streaming | "invalid"           |
@@ -94,3 +94,20 @@ Feature: Source ingest and immutable files
     When the owner rejects the upload
     And the owner requests the original again
     Then the file appears missing
+
+  Scenario Outline: An original that needs an agent stays downloadable in <storage>
+    Given a private <storage> library for media
+    When the owner uploads "<file>" as "<mime>" by <transport>
+    Then an agent is asked to extract text from the original
+    And a preview request returns the unchanged file as a safe attachment
+
+    Examples:
+      | storage | file       | mime                   | transport |
+      | memory  | voice.m4a  | audio/mp4              | streaming |
+      | Azure   | voice.m4a  | audio/mp4              | streaming |
+      | memory  | film.mp4   | video/mp4              | multipart |
+      | Azure   | film.mp4   | video/mp4              | multipart |
+      | memory  | report.bin | application/x-report   | streaming |
+      | Azure   | report.bin | application/x-report   | streaming |
+      | memory  | icon.svg   | image/svg+xml          | multipart |
+      | Azure   | icon.svg   | image/svg+xml          | multipart |

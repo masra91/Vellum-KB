@@ -1100,6 +1100,22 @@ export interface AddFileSourceInput extends SourceTiming, WebSourceMetadata {
   autoEnqueue?: boolean;
 }
 
+export type FileSourceMetadata = Omit<AddFileSourceInput, 'bytes'>;
+
+/** Multipart fields may follow the file. Validate them after draining chunks, before publication. */
+export interface FileUploadStream {
+  spaceId: string;
+  filename: string;
+  mimeType: string;
+  maxBytes: number;
+  chunks: AsyncIterable<Uint8Array>;
+  metadata(): FileSourceMetadata;
+}
+
+export interface SourceFileStream extends Omit<SourceFileDownload, 'bytes'> {
+  downloadStream: AsyncIterable<Uint8Array>;
+}
+
 export interface AddFileSourceResult {
   source: SourceRecord;
   workItemId?: string;
@@ -1213,6 +1229,8 @@ export interface SpaceStore {
 
   // Sources
   addSource(principal: PrincipalContext, input: AddSourceInput): Promise<AddSourceResult>;
+  addFileSourceStream?(principal: PrincipalContext, input: FileUploadStream): Promise<AddFileSourceResult>;
+  getSourceFileStream?(principal: PrincipalContext, spaceId: SpaceId, sourceId: string, why?: string): Promise<SourceFileStream | null>;
   addFileSource?(principal: PrincipalContext, input: AddFileSourceInput): Promise<AddFileSourceResult>;
   getSourceFile?(principal: PrincipalContext, spaceId: SpaceId, sourceId: string, why?: string): Promise<SourceFileDownload | null>;
   listSources(principal: PrincipalContext, spaceId: SpaceId): Promise<{ sources: SourceRecord[] }>;
