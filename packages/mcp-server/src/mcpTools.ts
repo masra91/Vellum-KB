@@ -3,6 +3,7 @@ import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import type { PrincipalContext, SpaceStore } from '@vellum/core';
 import { FileTokens, uploadLimit } from './fileTokens.js';
 import type { ToolContext } from './toolShared.js';
+import { isolateTelemetry, type VellumTelemetry } from './telemetry.js';
 import { canInvokeInSpace, reachableSpaces } from './authTypes.js';
 import { recallTools, registerStartTool, startToolDefinition } from './toolsRecall.js';
 import { sourceTools } from './toolsSources.js';
@@ -69,7 +70,7 @@ const tools = [...recallTools, ...sourceTools, ...reviewTools, ...queueTools, ..
 export function createVellumMcpServer(
   store: SpaceStore,
   principal: PrincipalContext,
-  options: FileToolOptions & { version?: string } = {},
+  options: FileToolOptions & { version?: string; telemetry?: VellumTelemetry } = {},
 ): McpServer {
   const server = new McpServer(
     { name: 'vellum-mcp', version: options.version ?? '0.1.0' },
@@ -78,6 +79,7 @@ export function createVellumMcpServer(
   const context: ToolContext = {
     store,
     principal,
+    telemetry: isolateTelemetry(options.telemetry),
     transfers: options.fileTokens ?? new FileTokens(options.fileTokenSecret),
     maxBytes: uploadLimit(options.maxFileUploadBytes),
     spaceUrl: spaceId => (options.fileBaseUrl ?? '') + '/api/spaces/' + encodeURIComponent(spaceId),

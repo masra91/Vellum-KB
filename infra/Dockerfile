@@ -20,6 +20,8 @@ COPY --from=build /srv/packages/azure-store/package.json ./packages/azure-store/
 COPY --from=build /srv/packages/azure-store/dist ./packages/azure-store/dist
 COPY --from=build /srv/packages/mcp-server/package.json ./packages/mcp-server/
 COPY --from=build /srv/packages/mcp-server/dist ./packages/mcp-server/dist
+# Versions that conflict with a root-level copy are installed inside the workspace.
+COPY --from=build /srv/packages/mcp-server/node_modules ./packages/mcp-server/node_modules
 COPY --from=build /srv/packages/web/dist ./packages/web/dist
 COPY infra/server.mjs infra/maintenance.mjs ./infra/
 USER node
