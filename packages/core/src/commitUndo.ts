@@ -2,8 +2,9 @@ import type {
   ClaimRecord, CommitDependencies, DirectiveRecord, EntityRecord, LinkRecord, ReviewRecord, SourceRecord,
   UndoWorkCommitResult, WorkItem,
 } from './contracts.js';
+import { jobGeneration, type GenerationGraph } from './generations.js';
 import { isActiveEntityMerge, type EntityMergeHistory, type FactRow } from './entityMerge.js';
-import { acceptedDirectives, isSuperseded, releaseLease, violatedCorrection, type DirectiveTargets } from './storeRecords.js';
+import { acceptedDirectives, isSuperseded, releaseLease, targetsEntity, violatedCorrection, type DirectiveTargets } from './storeRecords.js';
 import { newUlid } from './ulid.js';
 
 /** Private commit history. Only updated entities need before-images. Facts carry their own provenance. */
@@ -26,6 +27,7 @@ export function commitHistory(
 
 interface UndoContext {
   jobs: WorkItem[];
+  graphFacts(generationId: string): Pick<GenerationGraph, 'claims' | 'links'>;
   merge(id: string): EntityMergeHistory | undefined;
   history(id: string): CommitHistory | undefined;
   claims: ClaimRecord[];
@@ -114,6 +116,12 @@ function dependencies(job: WorkItem, before: CommitHistory, ctx: UndoContext): C
     (!isSuperseded(fact) || (fact.supersededByWorkItemId && !undone.has(fact.supersededByWorkItemId)));
   for (const w of ctx.jobs) {
     if (w.id === job.id || w.undoneAt || w.status === 'cancelled') continue;
+    // Entity IDs are local. Explicit dependencies and source text span graphs.
+    if (jobGeneration(w) !== jobGeneration(job)) {
+      if (w.dependsOn.includes(job.id) || (before.source && later.has(w.id) && w.inputRefs.includes(before.source.id)))
+        work.add(w.id);
+      continue;
+    }
     const child = before.children.includes(w.id);
     if (child && !w.commitSequence) continue; // Cancel only jobs actually spawned here.
     if (child || w.dependsOn.includes(job.id) || references(w.inputRefs, w.commitSequence)) work.add(w.id);
@@ -127,29 +135,40 @@ function dependencies(job: WorkItem, before: CommitHistory, ctx: UndoContext): C
     }
     if (before.source && w.inputRefs.includes(before.source.id)) work.add(w.id);
   }
-  for (const c of ctx.claims) {
-    if (!relevant(c)) continue;
-    const subjects = [c.subjectEntityId, ...(c.relatedEntityIds ?? []), ...(c.contradictsClaimIds ?? [])];
-    if (references(subjects, revision(c)) ||
-        (before.source && later.has(c.workItemId!) && c.derivedFrom.includes(before.source.id))) {
-      claims.add(c.id);
-      include(c.workItemId);
+  // Only an OCR rollback can invalidate citations outside this graph. A job
+  // can cite shared text even when the file was not one of its lease inputs.
+  const local = jobGeneration(job);
+  const graphs = new Set([local]);
+  if (before.source) for (const w of ctx.jobs) if (later.has(w.id)) graphs.add(jobGeneration(w));
+  const citesSource = (workItemId: string | undefined, ids: string[]) =>
+    before.source && workItemId && later.has(workItemId) && ids.includes(before.source.id);
+  for (const id of graphs) {
+    const graph = id === local ? ctx : ctx.graphFacts(id);
+    for (const c of graph.claims) {
+      if (!relevant(c)) continue;
+      const subjects = [c.subjectEntityId, ...(c.relatedEntityIds ?? []), ...(c.contradictsClaimIds ?? [])];
+      if ((id === local && references(subjects, revision(c))) || citesSource(c.workItemId, c.derivedFrom)) {
+        claims.add(c.id);
+        include(c.workItemId);
+      }
     }
-  }
-  for (const l of ctx.links) {
-    if (!relevant(l)) continue;
-    if (references([l.fromEntityId, l.toEntityId], revision(l)) ||
-        (before.source && later.has(l.workItemId!) && l.sourceIds.includes(before.source.id))) {
-      links.add(l.id);
-      include(l.workItemId);
+    for (const l of graph.links) {
+      if (!relevant(l)) continue;
+      if ((id === local && references([l.fromEntityId, l.toEntityId], revision(l))) || citesSource(l.workItemId, l.sourceIds)) {
+        links.add(l.id);
+        include(l.workItemId);
+      }
     }
   }
   for (const d of ctx.directives) {
+    const anchor = d.targetEntity && ctx.targets.entity(d.targetEntity.id);
+    if (anchor && d.targetId === anchor.id && !targetsEntity(d, anchor, ctx.targets)) continue;
     if (d.status !== 'rejected' && references([d.targetId, ...(d.targetIds ?? [])], d.updatedSequence))
       directives.add(d.id);
   }
   for (const id of directives) output.add(id);
   for (const r of ctx.reviews) {
+    if (r.workItemId && jobGeneration(r) !== jobGeneration(job)) continue;
     if (r.mergeUndoneAt) {
       // The split removed inherited names and sources. A survivor snapshot
       // captured before the split would put those values back.

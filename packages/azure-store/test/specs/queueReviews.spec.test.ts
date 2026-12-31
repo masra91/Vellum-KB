@@ -4,7 +4,7 @@ import {
   type AddDirectiveResult,
   type AddSourceResult,
   type BrowsePage,
-  type ClaimRecord,
+  type ClaimRecord, type GraphResponse,
   type AskQuestionResult,
   type ClaimQuestionResult,
   type ClaimWorkResult,
@@ -25,7 +25,7 @@ import {
 } from '@vellum/core';
 import { wiringScan } from '../../../core/src/syntheticFiles.js';
 import { bindFeature } from '../../../../specs/behavior/gherkin.js';
-import { AzureSpaceStore } from '../../src/index.js';
+import { AzureSpaceStore, rebuildSpaceIndex } from '../../src/index.js';
 import { bearerApi, json, memoryStore, post, sessions } from './harness.js';
 import { emulator } from '../emulator.js';
 
@@ -144,7 +144,10 @@ async function library(storage: string) {
   async function reviews(status: ReviewRecord['status'], actor = 'owner') {
     return (await json<{ reviews: ReviewRecord[] }>(await request('/reviews?status=' + status, {}, actor))).reviews;
   }
-  return { call, tool, denied, request, addSource, enqueue, claim, take, queue, reviews };
+  async function snapshot() {
+    if (store instanceof AzureSpaceStore) await rebuildSpaceIndex(store, tenantId, spaceId);
+  }
+  return { snapshot, call, tool, denied, request, addSource, enqueue, claim, take, queue, reviews };
 }
 
 function lease(item: WorkItem) {
@@ -160,6 +163,9 @@ type Library = Awaited<ReturnType<typeof library>>;
 type QueueWorld = {
   library: Library;
   workId: string;
+  candidate: string;
+  answerId: string;
+  rebuilt: ClaimWorkResult;
   taken: ClaimWorkResult;
   races: Awaited<ReturnType<Library['claim']>>[];
   holder: string;
@@ -889,6 +895,161 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
         .toMatch(/denied/i);
     }
     expect(await w.library.queue()).toMatchObject({ stats: { queued: 1, leased: 0 }, items: [{ id: w.workId }] });
+  });
+  const answer = 'Juniper bridge belongs to the city.';
+  const wrong = 'The opening was in April.';
+  const corrected = 'The opening was in June.';
+  function reading(sourceId: string, edition: string): CommitWorkInput['result'] {
+    const entity = (id: string, name: string) => ({
+      id, name, kind: 'place', derivedFrom: [sourceId], summary: edition,
+    });
+    const fact = (subjectEntityId: string, statement: string, quote: string) => ({
+      subjectEntityId, statement, status: 'fact' as const, quotes: [{ sourceId, quote }],
+    });
+    return {
+      entities: [entity('bridge', 'Juniper bridge'), entity(edition, edition)],
+      claims: [fact('bridge', wrong, 'April'), fact('bridge', edition + ' route', 'route'),
+        fact(edition, edition + ' district', 'district')],
+      links: [{ fromEntityId: 'bridge', toEntityId: edition, relation: 'serves', reason: edition, sourceIds: [sourceId] }],
+    };
+  }
+  bind('a first agent records facts and the owner answers a question and corrects a fact', async w => {
+    const lib = w.library;
+    w.source = await lib.addSource('Juniper bridge opened in April. The route serves the district.');
+    const id = w.source.source.id;
+    await lib.enqueue([id]);
+    w.taken = await lib.take();
+    const saved = await lib.tool<CommitWorkResult>('worker-one', 'queue_commit', {
+      ...submission(w.taken.workItem, {
+        ...reading(id, 'Bluewater'),
+        reviews: [{ kind: 'clarification', subjectIds: [id], sourceIds: [id], question: 'Who owns it?',
+          detail: 'Check the owner', options: [{ id: 'city', label: 'City' }] }],
+      }), model: 'alpha',
+    });
+    const proposal = await lib.tool<AddDirectiveResult>('owner', 'kb_add_directive', {
+      kind: 'correction', targetId: saved.savedClaimIds[0], summary: corrected, why,
+    });
+    await json(await lib.request('/reviews/' + proposal.reviewId + '/resolve', post({ optionId: 'accept', why })));
+    const decision = await json<{ review: ReviewRecord }>(await lib.request(
+      '/reviews/' + saved.raisedReviewIds[0] + '/resolve', post({ answerText: answer, why })));
+    w.answerId = decision.review.answerSourceId!;
+    const job = await lib.take();
+    expect(job.workItem.inputRefs).toEqual([w.answerId]);
+    await lib.tool('worker-one', 'queue_commit', submission(job.workItem));
+    await lib.snapshot();
+    await verifyEdition(w, 'Bluewater', 'gen_0', w.taken, 'worker-one', 'alpha');
+  });
+  bind('a different agent rebuilds from the shared sources using another model', async w => {
+    const lib = w.library;
+    const { generation } = await json<{ generation: { id: string } }>(await lib.request('/generations',
+      post({ why, model: 'beta', notes: 'Trial' })), 201);
+    w.candidate = generation.id;
+    const inputs = [];
+    for (let i = 0; i < 2; i++) {
+      const job = await lib.take('worker-two');
+      expect(job.workItem).toMatchObject({ targetGenerationId: w.candidate, type: 'extract_source' });
+      const id = job.workItem.inputRefs[0]!;
+      inputs.push(id);
+      if (id === w.answerId)
+        expect(job.answeredQuestions).toEqual(expect.arrayContaining([expect.objectContaining({ answerText: answer })]));
+      const result = id === w.answerId ? {} : reading(id, 'Greenfield');
+      const commit = submission(job.workItem, result);
+      expect(await lib.tool('worker-two', 'queue_commit', { ...commit, dryRun: true }))
+        .toMatchObject({ valid: false, problems: [{ field: 'model' }] });
+      expect(await lib.tool('worker-two', 'queue_commit', { ...commit, dryRun: true, model: 'beta' }))
+        .toMatchObject({ valid: true, problems: [] });
+      expect(await lib.denied('worker-two', 'queue_commit', commit)).toMatch(/model/i);
+      if (id !== w.answerId) {
+        w.rebuilt = job;
+        expect(job.matchedEntities).toEqual([]);
+        expect(job.acceptedDirectives).toMatchObject([{ summary: corrected }]);
+        expect(job.answeredQuestions).toEqual(expect.arrayContaining([expect.objectContaining({ answerText: answer })]));
+      }
+      const saved = await lib.tool<CommitWorkResult>('worker-two', 'queue_commit', { ...commit, model: 'beta' });
+      if (id !== w.answerId) expect(saved.raisedReviewIds).toHaveLength(1);
+    }
+    expect(inputs.sort()).toEqual([w.source.source.id, w.answerId].sort());
+  });
+  async function verifyEdition(w: QueueWorld, edition: string, generationId: string, job: ClaimWorkResult,
+    agent: string, model: string) {
+    const lib = w.library;
+    const other = edition === 'Bluewater' ? 'Greenfield' : 'Bluewater';
+    const run = { generationId, agent, model, runId: job.workItem.id,
+      instructionHash: createHash('sha256').update(job.instructions).digest('hex'),
+      inputRefs: [{ id: w.source.source.id, textVersion: 1 }] };
+    const lookup = await readEntity(w, 'reader', 'bridge');
+    const page = await lib.tool('reader', 'kb_entity_page', { entityId: 'bridge' });
+    expect(page).toMatchObject({ status: 'found', entity: { summary: edition },
+      facts: [{ statement: edition + ' route' }], connections: [{ entityId: edition }] });
+    expect(await json(await lib.request('/entities/bridge/page', {}, 'reader'))).toEqual(page);
+    expect(await lib.tool('reader', 'kb_entity_page', { entityId: other })).toEqual({ status: 'not_found' });
+    expect(lookup.entity).toMatchObject({ summary: edition, generationId, run });
+    expect(lookup.directives).toMatchObject([{ summary: corrected }]);
+    expect(lookup.claims).toMatchObject([{ statement: edition + ' route', generationId, run }]);
+    expect(lookup.links).toMatchObject([{ toEntityId: edition, generationId, run }]);
+    expect(await lib.tool('reader', 'kb_get_connections', { entityId: 'bridge' }))
+      .toMatchObject({ outgoing: [{ toEntityId: edition, run }] });
+    const claims = await json<{ claims: ClaimRecord[] }>(await lib.request('/claims', {}, 'reader'));
+    expect(claims.claims).toHaveLength(2);
+    for (const claim of claims.claims) expect(claim.run).toMatchObject(run);
+    const evidence = await lib.tool<EvidenceBundle>('reader', 'kb_evidence', { query: edition });
+    expect(evidence.claims).toHaveLength(2);
+    for (const { claim } of evidence.claims) expect(claim.run).toMatchObject(run);
+    const graph = await json<GraphResponse>(await lib.request('/graph', {}, 'reader'));
+    expect(graph.edges).toMatchObject([{ to: edition, run }]);
+    const found = await lib.tool<SearchResponse>('reader', 'kb_search', { query: edition, kinds: ['claim'] });
+    expect(found.hits).toMatchObject([{ run }, { run }]);
+    const browse = await lib.tool<BrowsePage>('reader', 'kb_browse', { target: 'entities' });
+    expect(browse.items.map(e => e.id).sort()).toEqual(['bridge', edition].sort());
+    expect((await lib.tool<SearchResponse>('reader', 'kb_search', { query: other })).hits).toEqual([]);
+    expect((await lib.tool<SearchResponse>('reader', 'kb_search', { query: 'city', kinds: ['source'] })).hits)
+      .toMatchObject([{ id: w.answerId }]);
+  }
+  bind('only the original graph is visible while the owner compares generations', async w => {
+    const lib = w.library;
+    await verifyEdition(w, 'Bluewater', 'gen_0', w.taken, 'worker-one', 'alpha');
+    await lib.snapshot();
+    await verifyEdition(w, 'Bluewater', 'gen_0', w.taken, 'worker-one', 'alpha');
+    const diff = await json(await lib.request('/generations/compare?baselineId=gen_0&candidateId=' + w.candidate));
+    expect(diff).toMatchObject({
+      addedClaims: [{ statement: 'Greenfield district' }], missingClaims: [{ statement: 'Bluewater district' }],
+      changedClaims: [{ before: { statement: 'Bluewater route' }, after: { statement: 'Greenfield route' } }],
+      changedEntities: [{ before: { summary: 'Bluewater' }, after: { summary: 'Greenfield' } }],
+      entitySummary: { baseline: 2, candidate: 2 }, linkSummary: { baseline: 1, candidate: 1 },
+      runs: { baseline: [{ model: 'alpha' }], candidate: [{ model: 'beta' }] },
+    });
+    expect(await json(await lib.request('/generations'))).toMatchObject({ activeGenerationId: 'gen_0',
+      generations: [{ status: 'active' }, { id: w.candidate, status: 'building' }] });
+  });
+  bind('the owner switches to the rebuilt graph', async w => {
+    expect(await json(await w.library.request('/generations/switch', post({ generationId: w.candidate, why }))))
+      .toMatchObject({ activeGenerationId: w.candidate });
+  });
+  bind('only the rebuilt facts, links and their extraction run are visible', async w => {
+    await verifyEdition(w, 'Greenfield', w.candidate, w.rebuilt, 'worker-two', 'beta');
+    await w.library.snapshot();
+    await verifyEdition(w, 'Greenfield', w.candidate, w.rebuilt, 'worker-two', 'beta');
+  });
+  bind('switching back restores the original graph with the same owner decisions', async w => {
+    await json(await w.library.request('/generations/switch', post({ generationId: 'gen_0', why })));
+    await verifyEdition(w, 'Bluewater', 'gen_0', w.taken, 'worker-one', 'alpha');
+    expect(await json(await w.library.request('/generations'))).toMatchObject({
+      activeGenerationId: 'gen_0', generations: [{ status: 'active' }, { status: 'archived' }],
+    });
+  });
+  bind('readers, workers and companions cannot inspect, rebuild or switch generations', async w => {
+    for (const actor of ['reader', 'worker-one', 'companion-one', 'session-editor']) {
+      for (const [path, init] of [['', {}], ['', post({ why })], ['/compare?baselineId=gen_0&candidateId=test', {}],
+        ['/switch', post({ generationId: 'gen_0', why })]] as const)
+        expect((await w.library.request('/generations' + path, init, actor)).status).toBe(403);
+    }
+  });
+  bind('generation writes require a reason and reject a foreign origin', async w => {
+    for (const [path, params] of [['', {}], ['/switch', { generationId: 'gen_0' }]] as const) {
+      expect((await w.library.request('/generations' + path, post({ ...params, why: ' ' }))).status).toBe(400);
+      expect((await w.library.request('/generations' + path, { ...post({ ...params, why }),
+        headers: { origin: 'https://other.example', 'content-type': 'application/json' } })).status).toBe(403);
+    }
   });
   return () => ({} as QueueWorld);
 });

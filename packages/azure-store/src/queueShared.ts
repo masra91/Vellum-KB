@@ -1,5 +1,5 @@
 import {
-  undoFacts, earlierReading, isSuperseded, newUlid, queueStats, releaseLease, supersedeClaims, supersedeLinks, type ReadingStamp, type FactRow,
+  acceptDirective, undoFacts, initialGeneration, earlierReading, newUlid, queueStats, releaseLease, supersedeClaims, supersedeLinks, type ReadingStamp, type FactRow,
 } from '@vellum/core';
 import type {
   QueueStats, ReviewRecord, SpaceRecord, WorkItem, WorkItemStatus,
@@ -88,6 +88,7 @@ export function review(
     tenantId,
     spaceId,
     workItemId,
+    ...(workItemId && { generationId: tx.generationId }),
     status: 'open',
     raisedByConnection: tx.actor.connectionId,
     createdAt: tx.now,
@@ -108,6 +109,7 @@ export function review(
 
 /** A committed reading whose earlier facts are not all rewritten yet. */
 export interface PendingReading extends ReadingStamp {
+  generationId?: string;
   /** The commit's sequence. Only rows older than this are affected. */
   sequence: number;
   sourceIds: string[];
@@ -134,7 +136,9 @@ export function applyPendingReadings(tx: Tx) {
     tx.rows.set(stored.rowKey, { ...stored, data: JSON.stringify(record), sequence });
     changed.push(row);
   }
+  const original = tx.generationId;
   for (const reading of pendingReadings(tx)) {
+    tx.selectGraph(reading.generationId ?? initialGeneration);
     const { sequence, sourceIds, at, workItemId } = reading;
     const older = (kind: 'claim' | 'link', i: string) => tx.row(kind, i)!.sequence < sequence;
     const claims = tx.all('claim');
@@ -148,11 +152,42 @@ export function applyPendingReadings(tx: Tx) {
     supersedeLinks(earlierLinks.retired, [...added, ...earlierLinks.kept], reading)
       .forEach(record => overlay({ kind: 'link', record }, sequence));
   }
+  tx.selectGraph(original);
   return changed;
+}
+
+/** Reapply only to claims older than the decision. Entity merges drain this
+ * projection before changing routing, and later readings see the overlay. */
+async function applyPendingCorrection(tx: Tx): Promise<FactRow[]> {
+  const { directiveId, sequence } = tx.head.pendingCorrection!;
+  await tx.loadPoint('directive', directiveId);
+  const directive = tx.get('directive', directiveId);
+  check(directive?.status === 'accepted' && directive.resolvedAt && directive.resolvedBy, 'Missing accepted correction');
+  await tx.load('entity');
+  await tx.loadGenerations();
+  const original = tx.generationId;
+  const rows: FactRow[] = [];
+  for (const { id } of tx.head.generations!) {
+    tx.selectGraph(id);
+    const older = tx.all('claim').filter(c => tx.row('claim', c.id)!.sequence < sequence);
+    const { superseded } = acceptDirective(directive, older, {
+      entity: i => tx.get('entity', i), claim: i => tx.get('claim', i), isSource: i => tx.visible('source', i),
+    }, directive.resolvedAt, directive.resolvedBy);
+    for (const record of superseded) {
+      const stored = tx.row('claim', record.id)!;
+      record.updatedSequence = sequence;
+      tx.rows.set(stored.rowKey, { ...stored, sequence, data: JSON.stringify(record) });
+      rows.push({ kind: 'claim', record });
+    }
+  }
+  tx.selectGraph(original);
+  return rows;
 }
 
 function applyPendingUndo(tx: Tx) {
   const stamp = tx.head.pendingUndo!;
+  const original = tx.generationId;
+  tx.selectGraph(stamp.generationId ?? initialGeneration);
   const rows = undoFacts(
     tx.all('claim').filter(c => tx.row('claim', c.id)!.sequence < stamp.sequence),
     tx.all('link').filter(l => tx.row('link', l.id)!.sequence < stamp.sequence), stamp);
@@ -161,6 +196,7 @@ function applyPendingUndo(tx: Tx) {
     record.updatedSequence = stamp.sequence;
     tx.rows.set(stored.rowKey, { ...stored, data: JSON.stringify(record), sequence: stamp.sequence });
   }
+  tx.selectGraph(original);
   return rows;
 }
 
@@ -173,9 +209,12 @@ export async function loadKnowledge(tx: Tx, since: number | undefined, ...kinds:
   const undo = tx.head.pendingUndo;
   const merge = tx.head.pendingEntityMerge;
   const readings = pendingReadings(tx);
+  const correction = tx.head.pendingCorrection;
   // An index delta also needs physical rows the committed projections would update.
-  if (since !== undefined && ((undo && undo.sequence > since) || (merge && merge.sequence > since) || readings.some(r => r.sequence > since)))
+  if (since !== undefined && ((undo && undo.sequence > since) || (merge && merge.sequence > since) ||
+      (correction && correction.sequence > since) || readings.some(r => r.sequence > since)))
     await tx.load(...facts);
+  if (correction && facts.includes('claim')) await applyPendingCorrection(tx);
   if (undo) applyPendingUndo(tx);
   if (merge) await applyPendingEntityMerge(tx);
   if (readings.length) applyPendingReadings(tx);
@@ -203,29 +242,36 @@ export async function settleReplacements(db: Storage, tenantId: string, spaceId:
       if (!(await tx.open())) return false;
       const merge = tx.head.pendingEntityMerge;
       const undo = tx.head.pendingUndo;
-      if (!undo && !merge && !pendingReadings(tx).length) return false;
-      await tx.load('claim', 'link');
-      // An entity merge predates any pending readings. Keep its true sequence when rewriting
-      // rows so the newer reading will still see them as earlier facts.
-      const rows = undo ? applyPendingUndo(tx) : merge ? await applyPendingEntityMerge(tx) : applyPendingReadings(tx);
-      const maxFacts = merge ? 97 : 98; // Leave room for the head and audit, plus a slot for merge batches.
+      const correction = tx.head.pendingCorrection;
+      if (!undo && !merge && !correction && !pendingReadings(tx).length) return false;
+      if (correction) await tx.load('claim');
+      else await tx.load('claim', 'link');
+      // An undo, merge or correction predates any pending readings. Keep its original
+      // sequence so later readings still see these as earlier facts.
+      const rows = correction ? await applyPendingCorrection(tx) :
+        undo ? applyPendingUndo(tx) : merge ? await applyPendingEntityMerge(tx) : applyPendingReadings(tx);
+      // Include head and audit in the 90-action correction batch limit.
+      const maxFacts = correction ? 88 : merge ? 97 : 98;
       let count = 0, bytes = 0;
       for (const row of rows) {
         bytes += rowBytes(row.record);
         if (count === maxFacts || bytes > maxBatchBytes) break;
+        tx.selectGraph(row.record.generationId ?? initialGeneration);
         putFact(tx, row, row.record.updatedSequence);
         count++;
       }
       const done = count === rows.length;
       if (done) {
-        if (undo) tx.head.pendingUndo = undefined;
+        if (correction) tx.head.pendingCorrection = undefined;
+        else if (undo) tx.head.pendingUndo = undefined;
         else if (merge) tx.head.pendingEntityMerge = undefined;
         else setPendingReadings(tx, []);
       }
-      const operation = undo ? 'Finish undoing committed facts' : merge ? 'Finish moving merged entity facts' : 'Finish replacing earlier facts';
+      const operation = correction ? 'Finish applying correction' :
+        undo ? 'Finish undoing committed facts' : merge ? 'Finish moving merged entity facts' : 'Finish replacing earlier facts';
       tx.seen = { operation, ...(merge ? { movedCount: count } : { supersededCount: count }) };
       await tx.finish('kb.changes.read', operation, { writeHead: true });
-      return !done || Boolean((merge || undo) && pendingReadings(tx).length);
+      return !done || pendingReadings(tx).length > 0;
     });
   }
 }

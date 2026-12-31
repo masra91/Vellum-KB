@@ -1,3 +1,4 @@
+import { initialGeneration } from './generations.js';
 import { createHash } from 'node:crypto';
 import {
   CHANGE_KINDS, type ChangeItem, type ChangeKind, type ChangesOptions, type ChangesPage,
@@ -59,15 +60,26 @@ export function sourceSummary({ pages, pageRanges, ...summary }: SourceRecord & 
 }
 
 export type ChangedRecord = Pick<SourceRecord, 'id' | 'updatedSequence' | 'extractionVersion' | 'extractionStatus'> &
-  { status?: string };
+  { status?: string; generationId?: string; targetGenerationId?: string; workItemId?: string; answerSourceId?: string };
+
+/** Only shared records (including answered questions) cross generation boundaries. */
+export function changeGeneration(kind: ChangeKind, row: ChangedRecord) {
+  if (kind === 'source' || kind === 'directive' || (kind === 'review' && (!row.workItemId || row.answerSourceId)))
+    return undefined;
+  return row.targetGenerationId ?? row.generationId ?? initialGeneration;
+}
+
+type JournalEntry = ChangeItem & { generationId?: string };
 
 /** All writes to one record in a transaction publish just its final state. */
 export function recordChange(batch: Map<string, ChangeItem>, sequence: number, changedAt: string,
-  kind: ChangeKind, record: ChangedRecord) {
+  kind: ChangeKind, record: ChangedRecord, activeGenerationId?: string) {
   record.updatedSequence = sequence;
+  const generationId = changeGeneration(kind, record);
+  if (generationId && activeGenerationId && generationId !== activeGenerationId) return;
   const { id, status, extractionStatus, extractionVersion } = record;
   batch.set(kind + ':' + id, {
-    sequence, kind, id, changedAt, ...(status && { status }),
+    sequence, kind, id, changedAt, ...(generationId && { generationId }), ...(status && { status }),
     ...(extractionStatus && { extractionStatus }), ...(extractionVersion && { extractionVersion }),
   });
 }
@@ -81,7 +93,7 @@ export function changeOptions(since?: string | ChangesOptions, options?: string 
 
 export class InvalidChangeQueryError extends Error {}
 
-export function changeQuery(p: PrincipalContext, spaceId: string, opts: ChangesOptions, headSequence: number) {
+export function changeQuery(p: PrincipalContext, spaceId: string, opts: ChangesOptions, headSequence: number, generation = initialGeneration) {
   const date = opts.since;
   const cutoff = date === undefined ? -Infinity : isoTime(date);
   const after = opts.afterSequence ?? 0;
@@ -96,7 +108,7 @@ export function changeQuery(p: PrincipalContext, spaceId: string, opts: ChangesO
     );
   // Timestamp walks hydrate current records. Only numbered continuations
   // can rely on the immutable journal across revisions.
-  const scope = ['changes', cursorScope(p, spaceId, legacy ? headSequence : 0), date, [...kinds].sort(), legacy];
+  const scope = ['changes', cursorScope(p, spaceId, legacy ? headSequence : 0), date, [...kinds].sort(), legacy, generation];
   const position = pagePosition(scope, opts.cursor);
   if (!hasScope(p, 'queue_read') && !hasScope(p, 'queue_work')) kinds.delete('work_item');
   const limit = pageSize(opts.limit, 50);
@@ -112,7 +124,7 @@ export function changeQuery(p: PrincipalContext, spaceId: string, opts: ChangesO
           high > headSequence || typeof auditHigh !== 'string') throw Error();
     } catch { throw new Error('Invalid cursor'); }
   }
-  return { cutoff, kinds, position, limit, low, high, headSequence, auditHigh, legacy };
+  return { generation, cutoff, kinds, position, limit, low, high, headSequence, auditHigh, legacy };
 }
 
 interface ChangeRecords {
@@ -123,13 +135,16 @@ interface ChangeRecords {
 }
 
 export function changesPage(
-  query: ReturnType<typeof changeQuery>, changes: Iterable<ChangeItem>, records: ChangeRecords, readSources: boolean,
+  query: ReturnType<typeof changeQuery>, changes: Iterable<JournalEntry>, records: ChangeRecords, readSources: boolean,
 ): ChangesPage {
   const { cutoff, kinds, position, limit, legacy, low, high, headSequence } = query;
   const auditHigh = query.auditHigh ?? records.auditEntries.reduce((id, a) => a.id > id ? a.id : id, '');
   const order = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
   let rows: ChangeItem[] = [];
-  for (const item of changes) {
+  for (const { generationId, ...item } of changes) {
+    // Old unscoped graph and queue entries belong to the original generation.
+    const graph = generationId ?? changeGeneration(item.kind, item);
+    if (graph && graph !== query.generation) continue;
     if (item.sequence > low && item.sequence <= high && kinds.has(item.kind) && Date.parse(item.changedAt) > cutoff)
       rows.push(item);
   }

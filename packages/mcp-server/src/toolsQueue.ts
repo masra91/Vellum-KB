@@ -164,6 +164,7 @@ export const queueTools = [
     fields: {
       ...leaseFields(),
       idempotencyKey: idempotencyKey(),
+      model: nonBlank('Name the model used for extraction. Required on rebuild jobs with targetGenerationId.').optional(),
       dryRun: z.boolean().optional().describe('Check every field without saving, consuming the key or releasing the lease. Returns problems and fixes.'),
       expectedBaseSequence: optionalCount('Copy the claimed work item’s baseSequence, such as 42, so the commit conflicts if an entity it updates was written later.'),
       why: whySchema(),

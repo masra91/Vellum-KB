@@ -256,6 +256,20 @@ Feature: Work queue and OCR lifecycle
     Then readers, editors and a work-only owner can inspect the queue
     And readers and editors still cannot claim or add work
 
+  Scenario Outline: A graph rebuild can be compared, activated and reversed
+    Given a private library backed by <storage>
+    And a first agent records facts and the owner answers a question and corrects a fact
+    When a different agent rebuilds from the shared sources using another model
+    Then only the original graph is visible while the owner compares generations
+    When the owner switches to the rebuilt graph
+    Then only the rebuilt facts, links and their extraction run are visible
+    And switching back restores the original graph with the same owner decisions
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
   Scenario Outline: A worker previews a reading with three independent errors
     Given a private library backed by <storage>
     And a source that needs a survey
@@ -274,6 +288,16 @@ Feature: Work queue and OCR lifecycle
     Then only the committed version can be downloaded as an attachment
     And the original download still matches the upload
     And a worker can choose the method when the job leaves it open
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
+  Scenario Outline: Graph generation administration is restricted to owners
+    Given a private library backed by <storage>
+    Then readers, workers and companions cannot inspect, rebuild or switch generations
+    And generation writes require a reason and reject a foreign origin
 
     Examples:
       | storage |

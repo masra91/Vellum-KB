@@ -54,6 +54,7 @@ export async function resolveOpenReview(
       id: sourceId, blobRef: t.prefix + 'sources/' + sourceId + '/raw.txt', contentHash: digest(answerText),
       createdAt: t.now,
     });
+    delete r.generationId;
     r.answerText = answerText;
     r.answerSourceId = sourceId;
     t.subjects.sourceId = sourceId;

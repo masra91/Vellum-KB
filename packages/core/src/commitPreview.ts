@@ -1,7 +1,8 @@
 import type {
   ClaimQuote, ClaimRecord, CommitPreview, CommitWorkInput, DirectiveRecord, EntityRecord, LinkRecord,
-  ReviewRecord, SourceRecord, WorkItem,
+  ReviewRecord, SourceRecord, SpaceRecord, WorkItem,
 } from './contracts.js';
+import { extractionRun, InvalidModelError } from './generations.js';
 import { redirectCommitEntities, validateMergeReviews } from './entityMerge.js';
 import {
   acceptedDirectives, committedClaim, committedEntity, earlierReading, inspectEntityCreations,
@@ -13,7 +14,7 @@ import { MAX_EXTRACTION_BYTES } from './fileSources.js';
 import { newUlid } from './ulid.js';
 
 interface PreviewContext {
-  head: number;
+  space: SpaceRecord;
   work: Map<string, WorkItem>;
   entities: Map<string, EntityRecord>;
   claims: Map<string, ClaimRecord>;
@@ -34,7 +35,8 @@ interface PreviewContext {
 /** Validate independent fields against one authorized snapshot. Never allocate a receipt or a queue item. */
 export function previewCommit(input: CommitWorkInput, ctx: PreviewContext): CommitPreview {
   const { result, workItemId, idempotencyKey } = input;
-  const { head, azure, work, claims, source } = ctx;
+  const { azure, work, claims, source } = ctx;
+  const head = ctx.space.headSequence;
   const item = work.get(workItemId);
   const { extractedText, reviews = [], followUpWork = [] } = result;
   const problems: CommitPreview['problems'] = [], violatedCorrections: CommitPreview['violatedCorrections'] = [];
@@ -55,6 +57,15 @@ export function previewCommit(input: CommitWorkInput, ctx: PreviewContext): Comm
     ids.forEach((id, i) => accepted(id, path + '[' + i + ']'));
   }
   check(item ? 'leaseToken' : 'workItemId', 'INVALID_LEASE', 'Claim the job and use its live token on the same connection.', ctx.lease);
+  if (item && !problems.length) {
+    try { extractionRun(ctx.space, item, input); }
+    catch (error) {
+      const message = error instanceof Error ? error.message : 'Invalid extraction run';
+      if (error instanceof InvalidModelError)
+        problem('model', 'INVALID_MODEL', message, 'Supply the model name used for extraction, up to 200 characters.');
+      else problem('workItemId', 'INVALID_RUN', message, 'Claim work in an active or building generation.');
+    }
+  }
   if (!idempotencyKey?.trim() || (azure && idempotencyKey.length > 512) || ctx.usedKey)
     problem('idempotencyKey', 'INVALID_KEY', 'Invalid or previously used key', 'Supply a fresh nonblank key of at most 512 characters.');
   const baseline = input.expectedBaseSequence ?? item?.baseSequence ?? head;

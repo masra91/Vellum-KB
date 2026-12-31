@@ -60,7 +60,7 @@ export function readEntityPage(
   const subjects = new Set([...claims, ...links].map(row => row.id));
   const targetMatches = (id: string) => subjects.has(id) || touches(id);
   const directives = acceptedDirectives(rows.directives, rows).filter(d =>
-    targetsEntity(d, survivor, rows) || targetMatches(d.targetId) || d.targetIds?.some(targetMatches));
+    d.targetEntity ? targetsEntity(d, survivor, rows) : targetMatches(d.targetId) || d.targetIds?.some(targetMatches));
   for (const d of directives) subjects.add(d.id);
   const owner = rows.ownerId === principal.principalId && hasScope(principal, 'review_decide');
   const reviews = questionList(rows.reviews, principal, new Date().toISOString(),

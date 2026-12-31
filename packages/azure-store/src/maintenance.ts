@@ -18,8 +18,9 @@ async function consistent(t: Tx) {
   // lose the marker for rows it read earlier.
   // Compare persisted revisions even when open() reserved a legacy baseline.
   if (!head || head.headSequence !== decode<'head'>(t.row('head', '')!).headSequence ||
-      Boolean(head.pendingUndo) !== Boolean(t.head.pendingUndo) ||
-      Boolean(head.pendingEntityMerge) !== Boolean(t.head.pendingEntityMerge) ||
+      head.pendingCorrection?.sequence !== t.head.pendingCorrection?.sequence ||
+      head.pendingUndo?.sequence !== t.head.pendingUndo?.sequence ||
+      head.pendingEntityMerge?.sequence !== t.head.pendingEntityMerge?.sequence ||
       (head.pendingReadings?.length ?? 0) !== (t.head.pendingReadings?.length ?? 0))
     throw Object.assign(new Error('Space changed'), { statusCode: 412 });
 }
@@ -159,7 +160,10 @@ function expectedFiles(t: Tx) {
       files.set(path, { path, hash: history, artifact: true });
     }
   }
-  for (const { snapshotHash: hash } of t.all('entityMerge')) {
+  // A restore must support undo after switching back to any archived graph.
+  for (const row of t.rows.values()) {
+    if (!row.rowKey.startsWith('entityMerge!')) continue;
+    const { snapshotHash: hash } = decode<'entityMerge'>(row);
     const path = mergeSnapshotPath(t, hash);
     files.set(path, { path, hash });
   }

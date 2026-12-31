@@ -1,3 +1,4 @@
+import { generationList, initialGeneration } from './generations.js';
 import type { CommitHistory } from './commitUndo.js';
 import type { PendingArtifact } from './workerOutputs.js';
 import { createHash } from 'node:crypto';
@@ -20,7 +21,7 @@ import type {
 } from './contracts.js';
 import type { EntityMergeHistory, EntityMergeSnapshot } from './entityMerge.js';
 import { uploadedSource, type prepareFileUpload } from './fileSources.js';
-import { type ChangedRecord, recordChange } from './pagination.js';
+import { type ChangedRecord, changeGeneration, recordChange } from './pagination.js';
 import { sourceTiming } from './recall.js';
 import { SqliteFtsIndex } from './ftsIndex.js';
 import { sanitizeAuditEntry } from './workErrors.js';
@@ -75,14 +76,56 @@ export class Partition {
   readonly artifactBytes = new Rows<Buffer[]>(this.journal);
   readonly originals = new Rows<Buffer[]>(this.journal);
   readonly skipExtraction = new Rows<true>(this.journal);
-  readonly entities = new Rows<EntityRecord>(this.journal);
-  readonly claims = new Rows<ClaimRecord>(this.journal);
-  readonly links = new Rows<LinkRecord>(this.journal);
-  readonly entityMerges = new Rows<EntityMergeHistory & { snapshot: EntityMergeSnapshot }>(this.journal);
+  private newGraph() {
+    return {
+      archivedEntities: new Rows<EntityRecord>(this.journal),
+      entities: new Rows<EntityRecord>(this.journal),
+      claims: new Rows<ClaimRecord>(this.journal),
+      links: new Rows<LinkRecord>(this.journal),
+      entityMerges: new Rows<EntityMergeHistory & { snapshot: EntityMergeSnapshot }>(this.journal),
+    };
+  }
+  private readonly graphs = new Rows<ReturnType<Partition['newGraph']>>(this.journal);
+  private target?: string;
+  get generationId() { return this.target ?? this.space.activeGenerationId ?? initialGeneration; }
+  get graph() { return this.graphs.get(this.generationId)!; }
+  get entities() { return this.graph.entities; }
+  get claims() { return this.graph.claims; }
+  get links() { return this.graph.links; }
+  get entityMerges() { return this.graph.entityMerges; }
+
+  addGraph(id: string) { this.graphs.set(id, this.newGraph()); }
+  graphRecords(id: string) {
+    const graph = this.graphs.get(id)!;
+    return { entities: graph.entities.values(), claims: graph.claims.values(), links: graph.links.values() };
+  }
+
+  /** Operations are synchronous. Always restore the reader's graph, even after a rejected commit. */
+  withGeneration<T>(id: string, apply: () => T) {
+    const previous = this.target;
+    this.target = id;
+    try { return apply(); } finally { this.target = previous; }
+  }
+
+  publishGraph() {
+    for (const [kind, rows] of [
+      ['entity', this.entities.values()], ['claim', this.claims.values()], ['link', this.links.values()],
+      ['review', this.visibleReviews()], ['work_item', this.work.values()],
+    ] as const) {
+      for (const row of rows)
+        if (changeGeneration(kind, row) === this.generationId) this.changed(kind, { ...row });
+    }
+  }
+
+  rebuildGraphIndex() {
+    this.index.clearGraph();
+    for (const entity of this.entities.values()) this.index.upsertEntity(entity);
+    for (const claim of this.claims.values()) this.index.upsertClaim(claim, this.entities.get(claim.subjectEntityId)?.name);
+    for (const link of this.links.values()) this.index.upsertLink(link);
+  }
   readonly reviews = new Rows<ReviewRecord>(this.journal);
   readonly directives = new Rows<DirectiveRecord>(this.journal);
   readonly commitHistory = new Rows<CommitHistory>(this.journal);
-  readonly archivedEntities = new Rows<EntityRecord>(this.journal);
   readonly work = new Rows<WorkItem>(this.journal);
   readonly receipts = new Rows<{ hash: string; response: unknown; subjectIds: AuditEntry['subjectIds'] }>(this.journal);
   audit: AuditEntry[] = [];
@@ -90,7 +133,18 @@ export class Partition {
   private batch?: Map<string, ChangeItem>;
   private sequence?: number;
 
-  constructor(public space: SpaceRecord) {}
+  constructor(public space: SpaceRecord) {
+    this.space = { ...space, ...generationList(space) };
+    for (const { id } of this.space.generations!) this.addGraph(id);
+  }
+
+  visibleReview(review?: ReviewRecord) {
+    if (review && (!review.workItemId || review.answerSourceId ||
+        (review.generationId ?? initialGeneration) === this.generationId)) return review;
+  }
+  *visibleReviews() {
+    for (const review of this.reviews.values()) if (this.visibleReview(review)) yield review;
+  }
 
   get key() {
     return { tenantId: this.space.tenantId, spaceId: this.space.spaceId };
@@ -149,7 +203,7 @@ export class Partition {
   }
 
   private changed(kind: ChangeItem['kind'], row: ChangedRecord) {
-    if (this.batch) recordChange(this.batch, this.advance(), this.space.updatedAt, kind, row);
+    if (this.batch) recordChange(this.batch, this.advance(), this.space.updatedAt, kind, row, this.space.activeGenerationId);
   }
 
   /** Imported fixtures have only their current rows, with no earlier history. */
@@ -179,22 +233,22 @@ export class Partition {
   }
   saveEntity(entity: EntityRecord) {
     this.changed('entity', entity);
-    this.index.upsertEntity(entity);
+    if (this.generationId === this.space.activeGenerationId) this.index.upsertEntity(entity);
     this.entities.set(entity.id, entity);
   }
   archiveEntity(id: string) {
     const entity = { ...this.entities.get(id)! };
     this.changed('entity', entity);
-    this.archivedEntities.set(id, entity);
+    this.graph.archivedEntities.set(id, entity);
     this.entities.delete(id);
-    this.index.deleteEntity(id);
+    if (this.generationId === this.space.activeGenerationId) this.index.deleteEntity(id);
   }
   entitySequence(id: string) {
     return this.entities.get(id)!.updatedSequence!;
   }
   saveClaim(claim: ClaimRecord) {
     this.changed('claim', claim);
-    this.index.upsertClaim(claim, this.entities.get(claim.subjectEntityId)?.name);
+    if (this.generationId === this.space.activeGenerationId) this.index.upsertClaim(claim, this.entities.get(claim.subjectEntityId)?.name);
     this.claims.set(claim.id, claim);
   }
   saveSource(row: SourceContent) {
@@ -253,7 +307,7 @@ export class Partition {
 
   saveLink(link: LinkRecord) {
     this.changed('link', link);
-    this.index.upsertLink(link);
+    if (this.generationId === this.space.activeGenerationId) this.index.upsertLink(link);
     this.links.set(link.id, link);
   }
   saveReview(review: ReviewRecord) {

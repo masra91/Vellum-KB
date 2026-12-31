@@ -8,8 +8,8 @@ import { gzipSync, gunzipSync } from 'node:zlib';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { TableTransaction, type TableClient } from '@azure/data-tables';
 import {
-  CHANGE_KINDS, citedTextVersions, currentAuditOutcome, currentTextVersion, newUlid, pageAnchors, payloadSha256 as hashInput,
-  recordChange, sanitizeWorkItem, sourceSummary, textHistory, textVersionFile, verifyQuoteInSource, withoutLegacyLabels,
+  CHANGE_KINDS, changeGeneration, recordChange, generationList, initialGeneration, citedTextVersions, currentAuditOutcome, currentTextVersion, newUlid, pageAnchors, payloadSha256 as hashInput,
+  sanitizeWorkItem, sourceSummary, textHistory, textVersionFile, verifyQuoteInSource, withoutLegacyLabels,
   withoutTextHistory,
 } from '@vellum/core';
 import type { ContainerClient } from '@azure/storage-blob';
@@ -20,6 +20,7 @@ import type {
   ConnectionScope,
   DirectiveRecord,
   EntityRecord,
+  GraphGeneration,
   LinkRecord,
   PrincipalContext,
   ReviewRecord,
@@ -177,6 +178,7 @@ function compactHistory(source: StoredSource): StoredSource {
   return { ...source, textVersions };
 }
 type Records = {
+  generation: GraphGeneration;
   source: StoredSource;
   entity: EntityRecord;
   claim: ClaimRecord;
@@ -188,15 +190,17 @@ type Records = {
   audit: AuditEntry;
   receipt: { hash: string; result: unknown };
   head: SpaceRecord & {
+    graphPublishedAt?: number;
     auditSequence?: number;
     indexHash?: string;
+    pendingCorrection?: { directiveId: string; sequence: number };
     pendingEntityMerge?: PendingEntityMerge;
     pendingReadings?: PendingReading[];
-    pendingUndo?: import('@vellum/core').UndoProjection & { sequence: number };
+    pendingUndo?: import('@vellum/core').UndoProjection & { sequence: number; generationId?: string };
   };
 };
 type Kind = keyof Records;
-type RecordKind = Exclude<Kind, 'head' | 'entityMerge' | 'receipt' | 'audit'>;
+type RecordKind = Exclude<Kind, 'generation' | 'head' | 'entityMerge' | 'receipt' | 'audit'>;
 
 // Earlier installations only stored the latest row sequence. Keep that
 // starting point when the first journaled edit replaces a legacy row.
@@ -247,7 +251,7 @@ export async function findRow<T extends object = Stored>(table: TableClient, pk:
   }
 }
 export function publicSpace(h: Records['head']): SpaceRecord {
-  const { auditSequence, indexHash, pendingEntityMerge, pendingReadings, pendingUndo, ...space } = h;
+  const { graphPublishedAt, auditSequence, indexHash, pendingCorrection, pendingUndo, pendingEntityMerge, pendingReadings, ...space } = h;
   return space;
 }
 
@@ -289,11 +293,35 @@ export class Tx {
     this.clock = db.now ?? Date.now;
     this.now = new Date(this.clock()).toISOString();
   }
+  // Only derived rows use generation-local keys. The legacy keys are gen_0.
+  private target?: string;
+  get generationId() { return this.target ?? this.head.activeGenerationId ?? initialGeneration; }
+  selectGraph(id: string) { this.target = id; }
+  private storageKey(kind: Kind, id: string) {
+    if (kind === 'entity' || kind === 'claim' || kind === 'link' || kind === 'entityMerge') {
+      if (this.generationId !== initialGeneration) return key(kind, this.generationId + '!' + id);
+    }
+    return key(kind, id);
+  }
+  private inGraph(kind: Kind, row: Stored) {
+    if (kind === 'entity' || kind === 'claim' || kind === 'link' || kind === 'entityMerge') {
+      const prefix = this.storageKey(kind, '');
+      return row.rowKey.startsWith(prefix) && !row.rowKey.includes('!', prefix.length);
+    }
+    if (kind === 'review') {
+      const review = decode<'review'>(row);
+      return !review.workItemId || !!review.answerSourceId ||
+        (review.generationId ?? initialGeneration) === this.generationId;
+    }
+    return true;
+  }
+
   async open() {
     const row = await findRow(this.db.table, this.pk, 'head!');
     if (!row) return false;
     this.rows.set(row.rowKey, row);
     this.head = decode<'head'>(row);
+    this.head.activeGenerationId ??= initialGeneration;
     check(this.head.tenantId === this.tenantId && this.head.spaceId === this.spaceId, 'Invalid head partition');
     // Pre-journal writes (e.g. enqueue on an empty space) could leave the
     // head at zero. Reserve revision one before any reader or writer uses
@@ -311,16 +339,61 @@ export class Tx {
     }
     return true;
   }
+  // Most operations only need the active pointer. Keep point reads independent
+  // of rebuild count and leave gen_0 implicit until a space has a second graph.
+  async loadGenerations() {
+    if (this.head.generations) return; // legacy inline list or already loaded
+    await this.load('generation');
+    const generations = this.all('generation');
+    if (generations.length) {
+      generations.sort((a, b) => a.id === initialGeneration ? -1 : b.id === initialGeneration ? 1 :
+        a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+      this.head.generations = generations;
+    } else {
+      check(this.head.activeGenerationId === initialGeneration, 'Missing generation records');
+      this.head.generations = generationList(this.head).generations;
+    }
+  }
+
+  private async saveGenerations() {
+    const { generations, ...compact } = this.head;
+    const stored = this.row('head', '');
+    const legacy = stored && decode<'head'>(stored).generations;
+    if (legacy?.length && !this.preview) {
+      // A legacy head can contain more rows than fit beside an ordinary write.
+      // Stage only immutable copies of its original entries. Until the conditional
+      // head replacement succeeds, readers still use the entire inline list.
+      await this.load('generation');
+      const missing = legacy.filter(g => !this.row('generation', g.id));
+      while (missing.length) {
+        const batch = new TableTransaction();
+        for (const g of missing.splice(0, 90)) batch.createEntity({
+          partitionKey: this.pk, rowKey: key('generation', g.id), data: JSON.stringify(g),
+          sequence: stored!.sequence,
+        });
+        await this.db.table.submitTransaction(batch.actions);
+      }
+      await this.load('generation');
+    }
+    if (generations && !this.preview && (generations.length > 1 || legacy)) {
+      for (const generation of generations) {
+        if (this.row('generation', generation.id)?.data !== JSON.stringify(generation))
+          this.put('generation', generation.id, generation);
+      }
+    }
+    this.put('head', '', compact);
+  }
+
   authorize(p: PrincipalContext, scope: ConnectionScope) {
     authorize(this.head, p, scope);
   }
   async load(...kinds: Kind[]) {
     return this.loadSince(undefined, ...kinds);
   }
-  async loadPoint(kind: 'review' | 'source' | 'claim' | 'entity' | 'entityMerge' | 'work', id: string) {
+  async loadPoint(kind: 'directive' | 'review' | 'source' | 'claim' | 'entity' | 'entityMerge' | 'work', id: string) {
     // Out-of-domain IDs cannot be stored. Match the old scan's missing result.
     if (!validSegment(id)) return;
-    const row = await findRow(this.db.table, this.pk, key(kind, id));
+    const row = await findRow(this.db.table, this.pk, this.storageKey(kind, id));
     if (row) this.rows.set(row.rowKey, row);
   }
   async loadSource(sourceId: string) {
@@ -358,7 +431,9 @@ export class Tx {
       this.rows.set(r.rowKey, r);
   }
   row(k: Kind, i: string) {
-    return this.rows.get(key(k, i));
+    if (typeof i !== 'string' || i.includes('!')) return;
+    const row = this.rows.get(this.storageKey(k, i));
+    return row && this.inGraph(k, row) ? row : undefined;
   }
   visible(k: Kind, i: string) {
     const row = this.row(k, i);
@@ -379,14 +454,14 @@ export class Tx {
     const prefix = k + '!';
     let count = 0;
     for (const row of this.rows.values())
-      if (row.rowKey.startsWith(prefix) && !row.inactive) count++;
+      if (row.rowKey.startsWith(prefix) && !row.inactive && this.inGraph(k, row)) count++;
     return count;
   }
   all<K extends Kind>(k: K): Records[K][] {
     const result: Records[K][] = [];
     const prefix = k + '!';
     for (const r of this.rows.values())
-      if (r.rowKey.startsWith(prefix) && !r.inactive) result.push(decode<K>(r));
+      if (r.rowKey.startsWith(prefix) && !r.inactive && this.inGraph(k, r)) result.push(decode<K>(r));
     return result;
   }
   require(k: Kind, i: string) {
@@ -414,7 +489,7 @@ export class Tx {
     const baseline = new Map<string, ChangeItem>();
     for (const kind of kinds) {
       for (const row of this.rows.values())
-        if (row.rowKey.startsWith(kind + '!')) legacyChange(baseline, kind, row);
+        if (row.rowKey.startsWith(kind + '!') && this.inGraph(kind, row)) legacyChange(baseline, kind, row);
     }
     const changes: ChangeItem[] = [];
     const filter = "PartitionKey eq '" + this.pk + "' and RowKey ge 'audit!' and RowKey lt 'audit~'" +
@@ -435,9 +510,25 @@ export class Tx {
 
   // Deferred projections change logically at commit, not during settlement.
   change(kind: RecordKind, value: ChangedRecord) {
+    const name = kind === 'work' ? 'work_item' : kind;
+    const generation = changeGeneration(name, value);
+    if (generation && generation !== this.head.activeGenerationId) {
+      value.updatedSequence = this.bump();
+      return;
+    }
     const old = this.row(kind, value.id);
     if (old) legacyChange(this.baseline, kind, old);
-    recordChange(this.changes, this.bump(), this.now, kind === 'work' ? 'work_item' : kind, value);
+    recordChange(this.changes, this.bump(), this.now, name, value);
+  }
+
+  // Publish the newly visible rows without changing their physical ETags or commit baselines.
+  publishGraph() {
+    for (const kind of ['entity', 'claim', 'link', 'review', 'work'] as const) {
+      const name = kind === 'work' ? 'work_item' : kind;
+      for (const row of this.all(kind))
+        if (changeGeneration(name, row) === this.generationId)
+          recordChange(this.changes, this.bump(), this.now, name, row);
+    }
   }
 
   put<K extends Kind>(
@@ -446,9 +537,9 @@ export class Tx {
     value: Records[K],
     columns?: Pick<Stored, 'textHash' | 'textStage' | 'highestTextVersion' | 'inactive' | 'undoData' | 'undoHash' | 'descriptionFiles' | 'pendingFiles'>,
   ) {
-    const rowKey = key(k, i),
+    const rowKey = this.storageKey(k, i),
       old = this.rows.get(rowKey);
-    if (k !== 'head' && k !== 'audit' && k !== 'receipt' && k !== 'entityMerge')
+    if (k !== 'generation' && k !== 'head' && k !== 'audit' && k !== 'receipt' && k !== 'entityMerge')
       this.change(k, value as Records[RecordKind]);
     const data = JSON.stringify(value);
     check(data.length <= 32000, 'Table property exceeds 64 KiB. Reduce the item size.');
@@ -696,7 +787,7 @@ export class Tx {
       return audit;
     }
     this.put('audit', audit.id, audit);
-    this.put('head', '', this.head);
+    await this.saveGenerations();
     const actions = this.tx.actions;
     // Reserve MIME headers per subrequest. Never split an atomic mutation.
     check(actions.length <= 100, 'EGT exceeds 100 entities. Reduce the batch.');

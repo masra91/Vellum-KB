@@ -1,6 +1,6 @@
 import { gzipSync, gunzipSync } from 'node:zlib';
-import { currentTextVersion, planUndo, type CommitHistory } from '@vellum/core';
-import { directiveTargets } from './reviewDirective.js';
+import { currentTextVersion, jobGeneration, planUndo, type CommitHistory } from '@vellum/core';
+import { directiveTargets, sharedDirectives } from './reviewDirective.js';
 import { check, digest, immutable, type Tx } from './storage.js';
 import { maxBatchBytes, putFact, rowBytes, settleReplacements } from './queueShared.js';
 
@@ -27,20 +27,28 @@ async function loadHistory(tx: Tx, id: string): Promise<CommitHistory | undefine
 export async function undoCommit(tx: Tx, workItemId: string) {
   const jobs = tx.all('work');
   const job = tx.get('work', workItemId);
+  if (job) tx.selectGraph(jobGeneration(job));
   const history = new Map<string, CommitHistory | undefined>();
   if (job?.commitSequence && !job.undoneAt) {
-    for (const w of jobs) if (!w.undoneAt && (w.commitSequence ?? 0) >= job.commitSequence)
+    for (const w of jobs) if (jobGeneration(w) === tx.generationId && !w.undoneAt && (w.commitSequence ?? 0) >= job.commitSequence)
       history.set(w.id, await loadHistory(tx, w.id));
   }
   const { result, change } = planUndo(workItemId, {
+    graphFacts(id) {
+      const original = tx.generationId;
+      tx.selectGraph(id);
+      try { return { claims: tx.all('claim'), links: tx.all('link') }; }
+      finally { tx.selectGraph(original); }
+    },
     merge: id => tx.get('entityMerge', id), jobs, history: id => history.get(id), claims: tx.all('claim'), links: tx.all('link'),
-    reviews: tx.all('review'), directives: tx.all('directive'), targets: directiveTargets(tx),
+    reviews: tx.all('review'), directives: [...sharedDirectives(tx), ...tx.all('directive').filter(d => d.status === 'pending_review')],
+    targets: directiveTargets(tx),
   }, tx.now, tx.auditId);
   if (!change) {
     tx.skipAudit = true;
     return result;
   }
-  if (tx.head.pendingUndo || tx.head.pendingEntityMerge || tx.head.pendingReadings?.length) {
+  if (tx.head.pendingCorrection || tx.head.pendingUndo || tx.head.pendingEntityMerge || tx.head.pendingReadings?.length) {
     await settleReplacements(tx.db, tx.tenantId, tx.spaceId);
     throw Object.assign(new Error('Space changed while settling facts'), { statusCode: 412 });
   }
@@ -63,6 +71,6 @@ export async function undoCommit(tx: Tx, workItemId: string) {
   if (actions.length + facts.length + 2 <= 100 &&
       [...actions, ...facts].reduce((sum, r) => sum + rowBytes(r), 0) <= maxBatchBytes) {
     for (const row of facts) putFact(tx, row);
-  } else tx.head.pendingUndo = { ...projection, sequence };
+  } else tx.head.pendingUndo = { ...projection, sequence, generationId: tx.generationId };
   return result;
 }

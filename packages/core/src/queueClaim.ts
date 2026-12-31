@@ -5,7 +5,9 @@ import { sanitizeWorkError, sanitizeWorkItem } from './workErrors.js';
 import { now, Operation } from './partition.js';
 import { newUlid } from './ulid.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
-import { workerContext, workerInstructions } from './workerContext.js';
+import { jobGeneration, leaseInstructions, runnable } from './generations.js';
+import { sharedDirectives } from './reviewDirective.js';
+import { workerContext } from './workerContext.js';
 import { waitingWorkBlockedBy } from './questions.js';
 import { describeLease, requireLease, transition } from './queueShared.js';
 
@@ -15,7 +17,7 @@ export function claim(op: Operation, input: ClaimWorkInput): ClaimWorkResult | n
   const blocked = waitingWorkBlockedBy(d.reviews.values());
   const ready = [...d.work.values()].filter(
     (item) =>
-      !blocked.has(item.id) &&
+      runnable(d.space, item) && !blocked.has(item.id) &&
       (!input.capabilities?.length || input.capabilities.includes(item.type)) &&
       item.dependsOn.every((id) => d.work.get(id)?.status === 'done') &&
       ((item.status === 'queued' && Date.parse(item.availableAt) <= time) ||
@@ -44,45 +46,48 @@ export function claim(op: Operation, input: ClaimWorkInput): ClaimWorkResult | n
       );
       continue;
     }
-    const workItem: WorkItem = {
-      ...transition(item, 'leased'),
-      attempt: item.attempt + 1,
-      baseSequence: d.advance(),
-      leaseToken: randomUUID(),
-      leasedByConnection: op.principal.connectionId,
-      leasedByPrincipal: op.principal.principalId,
-      leasedAt: now(),
-      leaseExpiresAt: leaseDeadline(Date.now(), input.leaseSeconds),
-    };
-    const sourceTexts: string[] = [];
-    const sources = item.inputRefs.flatMap((id) => {
-      op.requireRecord(id);
-      const row = d.sources.get(id);
-      if (!row) return [];
-      if (row.source.status !== 'accepted') throw new Error('Unaccepted source');
-      sourceTexts.push(row.rawContent);
-      return [
-        {
-          id,
-          title: row.source.title,
-          fencedContent: fenceUntrustedSource(row.rawContent, id),
-        },
-      ];
+    return d.withGeneration(jobGeneration(item), () => {
+      const workItem: WorkItem = {
+        ...transition(item, 'leased'),
+        attempt: item.attempt + 1,
+        baseSequence: d.advance(),
+        leaseToken: randomUUID(),
+        leasedByConnection: op.principal.connectionId,
+        leasedByPrincipal: op.principal.principalId,
+        leasedAt: now(),
+        leaseExpiresAt: leaseDeadline(Date.now(), input.leaseSeconds),
+      };
+      const sourceTexts: string[] = [];
+      const sources = item.inputRefs.flatMap((id) => {
+        op.requireRecord(id);
+        const row = d.sources.get(id);
+        if (!row) return [];
+        if (row.source.status !== 'accepted') throw new Error('Unaccepted source');
+        sourceTexts.push(row.rawContent);
+        return [
+          {
+            id,
+            title: row.source.title,
+            fencedContent: fenceUntrustedSource(row.rawContent, id),
+          },
+        ];
+      });
+      const instructions = leaseInstructions(workItem, id => d.sources.get(id)?.source);
+      d.saveWork(workItem);
+      describeLease(op, workItem);
+      return {
+        workItem,
+        sources,
+        instructions,
+        ...workerContext(workItem, sourceTexts, {
+          entities: d.entities.values(),
+          claims: d.claims.values(),
+          links: d.links.values(),
+          reviews: d.visibleReviews(),
+          directives: sharedDirectives(d),
+        }),
+      };
     });
-    d.saveWork(workItem);
-    describeLease(op, workItem);
-    return {
-      workItem,
-      sources,
-      instructions: workerInstructions(item.type),
-      ...workerContext(workItem, sourceTexts, {
-        entities: d.entities.values(),
-        claims: d.claims.values(),
-        links: d.links.values(),
-        reviews: d.reviews.values(),
-        directives: d.directives.values(),
-      }),
-    };
   }
   op.seen.available = 0;
   return null;

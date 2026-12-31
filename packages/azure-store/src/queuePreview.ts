@@ -1,4 +1,5 @@
-import { previewCommit, type SourceRecord, type ClaimQuote, type CommitWorkInput } from '@vellum/core';
+import { sharedDirectives } from './reviewDirective.js';
+import { jobGeneration, previewCommit, type SourceRecord, type ClaimQuote, type CommitWorkInput } from '@vellum/core';
 import { leased } from './queueShared.js';
 import { commit } from './queueCommit.js';
 import { extraction } from './queueExtract.js';
@@ -21,14 +22,18 @@ export async function preview(tx: Tx, input: CommitWorkInput) {
     }
   }
   const w = tx.get('work', workItemId);
+  if (w && jobGeneration(w) !== tx.generationId) {
+    await tx.loadGenerations();
+    tx.selectGraph(jobGeneration(w));
+  }
   let extractionError: unknown, nextVersion: number | undefined;
   if (result.extractedText && w?.type === 'extract_text' && w.inputRefs.includes(result.extractedText.sourceId)) {
     try { nextVersion = (await extraction(tx, w, result.extractedText)).extractionVersion; } catch (e) { extractionError = e; }
   }
   const report = previewCommit(input, {
-    head: tx.head.headSequence, work: new Map(tx.all('work').map(w => [w.id, w])),
+    space: tx.head, work: new Map(tx.all('work').map(w => [w.id, w])),
     entities: new Map(tx.all('entity').map(e => [e.id, e])), claims: new Map(tx.all('claim').map(c => [c.id, c])),
-    directives: tx.all('directive'), source: id => cited.get(id) ?? tx.visibleSource(id), text: q => texts.get(q),
+    directives: sharedDirectives(tx), source: id => cited.get(id) ?? tx.visibleSource(id), text: q => texts.get(q),
     sequence: id => tx.row('entity', id)!.sequence,
     hasRecord: id => tx.visible('source', id) || tx.visible('claim', id), lease: () => leased(tx, input),
     pendingFiles: tx.pendingFiles(workItemId),

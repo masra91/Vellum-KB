@@ -33,7 +33,7 @@ import type {
   SearchOptions,
   SourceRecord,
   CreateConnectionInput,
-  CreateSpaceInput,
+  CreateSpaceInput, CompareGenerationsInput, StartRebuildInput, SwitchGenerationInput,
   McpConnectionRecord,
   SpaceRecord,
   SpaceStore,
@@ -41,6 +41,9 @@ import type {
   WorkItem,
   WorkItemStatus,
 } from './contracts.js';
+import {
+  activateGeneration, beginGeneration, compareGraphs, jobGeneration, generationList, generationScope, readerSpace, requireBuilding,
+} from './generations.js';
 import { newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError } from './spaceCreation.js';
 import {
   ConnectionError, connectionAudit, connectionReason, GLOBAL_AUDIT_SPACE, isGlobalAudit, newConnectionRecord,
@@ -59,7 +62,7 @@ import { ReviewDecisionAccessError, resolveOpenReview, type ReviewHandlers } fro
 import { leaseQuestion, planQuestion, questionList } from './questions.js';
 import { requireSourceApproval, runSourceApprovalBatch } from './sourceApprovalBatch.js';
 import { resolveSourceApproval } from './reviewSourceApproval.js';
-import { directiveTargets, resolveDirective, resolveHeldClaim } from './reviewDirective.js';
+import { sharedDirectives, directiveTargets, resolveDirective, resolveHeldClaim } from './reviewDirective.js';
 import { resolveContradiction } from './reviewContradiction.js';
 import { resolveEntityMerge, undoEntityMerge } from './reviewEntityMerge.js';
 import { newUlid } from './ulid.js';
@@ -167,7 +170,7 @@ export class InMemorySpaceStore implements SpaceStore {
   async listSpaces(p: PrincipalContext) {
     return [...this.partitions.values()]
       .filter((d) => canAccessSpace(principalForSpace(p, d.space.spaceId), d.space))
-      .map((d) => this.run(p, d.space.spaceId, 'kb.changes.read', 'List accessible spaces', (op) => op.data.space));
+      .map((d) => this.run(p, d.space.spaceId, 'kb.changes.read', 'List accessible spaces', (op) => readerSpace(op.data.space)));
   }
 
   async createSpace(principal: PrincipalContext, input: CreateSpaceInput) {
@@ -181,7 +184,7 @@ export class InMemorySpaceStore implements SpaceStore {
       ts: space.createdAt, why: SPACE_CREATED_REASON, subjectIds: {}, outcome: 'ok', serverSeen: {},
     });
     this.partitions.set(key, partition);
-    return structuredClone(space);
+    return structuredClone(partition.space);
   }
 
   async listConnections(principal: PrincipalContext) {
@@ -253,7 +256,7 @@ export class InMemorySpaceStore implements SpaceStore {
       // live partition owns the revision, including any intervening writes.
       const config = structuredClone(withoutLegacyLabels(space));
       current.transaction(() => {
-        current.space = { ...config, headSequence: current.space.headSequence };
+        current.space = { ...config, ...generationList(current.space), headSequence: current.space.headSequence };
         current.advance();
       });
     }
@@ -688,7 +691,7 @@ export class InMemorySpaceStore implements SpaceStore {
       const page = readEntityPage(op.principal, options, {
         ...directiveTargets(d), ownerId: d.space.ownerId, source: id => d.sources.get(id)?.source,
         entities: d.entities.values(), claims: d.claims.values(), links: d.links.values(),
-        directives: d.directives.values(), reviews: d.reviews.values(),
+        directives: sharedDirectives(d), reviews: d.visibleReviews(),
       });
       if (page.status === 'found') op.subjects.entityId = page.entity.id;
       op.seen = { entityPage: page.status };
@@ -703,7 +706,7 @@ export class InMemorySpaceStore implements SpaceStore {
       const entity = candidates[0]?.entity;
       if (!entity) return null;
       op.subjects = { entityId: entity.id };
-      const knowledge = entityKnowledge(entity, d.claims.values(), d.directives.values(), directiveTargets(d));
+      const knowledge = entityKnowledge(entity, d.claims.values(), sharedDirectives(d), directiveTargets(d));
       const links = [...d.links.values()].filter(
         (l) => visibleLink(l) && [l.fromEntityId, l.toEntityId].includes(entity.id),
       );
@@ -739,7 +742,7 @@ export class InMemorySpaceStore implements SpaceStore {
     const opts = changeOptions(since, options);
     return this.run(p, spaceId, 'kb.changes.read', opts.why ?? 'Catch up on recent changes', (op) => {
       const { data: d, principal } = op;
-      const query = changeQuery(principal, spaceId, opts, d.space.headSequence);
+      const query = changeQuery(principal, spaceId, opts, d.space.headSequence, d.space.activeGenerationId);
       const { kinds } = query;
       return changesPage(query, d.changesAfter(query.low), {
         source: id => d.sources.get(id)?.source, entity: id => d.entities.get(id), claim: id => d.claims.get(id),
@@ -806,7 +809,7 @@ export class InMemorySpaceStore implements SpaceStore {
   async listReviews(p: PrincipalContext, spaceId: string, status?: ReviewRecord['status']) {
     return this.run(p, spaceId, 'kb.changes.read', 'Inspect review decisions', ({ data, principal }) => {
       const owner = data.space.ownerId === principal.principalId && hasScope(principal, 'review_decide');
-      return questionList(data.reviews.values(), principal, new Date(Date.now()).toISOString(),
+      return questionList(data.visibleReviews(), principal, new Date(Date.now()).toISOString(),
         hasScope(principal, 'review_answer') && !owner, status);
     });
   }
@@ -816,7 +819,7 @@ export class InMemorySpaceStore implements SpaceStore {
       const { data, principal } = op;
       const time = new Date(Date.now()).toISOString();
       const result = planQuestion(input, {
-        reviews: [...data.reviews.values()], now: time, auditEntryId: op.auditId,
+        reviews: [...data.visibleReviews()], now: time, auditEntryId: op.auditId,
         getWork: id => data.work.get(id),
         hasSource: id => {
           const source = data.sources.get(id)?.source;
@@ -835,7 +838,7 @@ export class InMemorySpaceStore implements SpaceStore {
 
   async claimQuestion(p: PrincipalContext, input: ClaimQuestionInput) {
     return this.run(p, input.spaceId, 'review.claim', input.why, op => {
-      const review = leaseQuestion(op.data.reviews.get(input.reviewId), op.principal,
+      const review = leaseQuestion(op.data.visibleReview(op.data.reviews.get(input.reviewId)), op.principal,
         new Date(Date.now()).toISOString(), input.leaseSeconds);
       op.data.saveReview(review);
       return { review, auditEntryId: op.auditId };
@@ -875,9 +878,56 @@ export class InMemorySpaceStore implements SpaceStore {
     });
   }
 
+  async listGenerations(p: PrincipalContext, spaceId: string) {
+    return this.run(p, spaceId, 'generation.list', 'List graph generations', op => generationList(op.data.space),
+      { scope: generationScope(principalForSpace(p, spaceId)) });
+  }
+
+  async startRebuildGeneration(p: PrincipalContext, input: StartRebuildInput) {
+    const { spaceId, why } = input;
+    return this.run(p, spaceId, 'generation.start', why, op => {
+      const d = op.data;
+      const { head, generation } = beginGeneration(d.space, input, op.principal.principalId, now());
+      d.space = { ...d.space, ...head };
+      d.addGraph(generation.id);
+      d.advance();
+      const enqueuedWorkIds: string[] = [];
+      if (input.enqueue !== false) d.withGeneration(generation.id, () => {
+        for (const { source } of d.sources.values()) {
+          if (source.status !== 'accepted') continue;
+          const { id } = queue.enqueueChild(op, { spaceId, type: 'extract_source', inputRefs: [source.id], why });
+          enqueuedWorkIds.push(id);
+        }
+      });
+      op.seen = { generationId: generation.id, enqueued: enqueuedWorkIds.length };
+      return { generation, enqueuedWorkIds, auditEntryId: op.auditId };
+    }, { write: true, scope: generationScope(principalForSpace(p, spaceId)) });
+  }
+
+  async compareGenerations(p: PrincipalContext, input: CompareGenerationsInput) {
+    return this.run(p, input.spaceId, 'generation.compare', 'Compare graph generations',
+      ({ data }) => compareGraphs(data.space, input, id => data.graphRecords(id)),
+      { scope: generationScope(principalForSpace(p, input.spaceId)) });
+  }
+
+  async switchGeneration(p: PrincipalContext, { spaceId, generationId, why }: SwitchGenerationInput) {
+    return this.run(p, spaceId, 'generation.switch', why, op => {
+      const d = op.data;
+      const head = activateGeneration(d.space, generationId);
+      op.seen = { generationId, previousGenerationId: d.space.activeGenerationId };
+      d.space = { ...d.space, ...head };
+      d.advance();
+      d.publishGraph();
+      d.rebuildGraphIndex();
+      return { ...head, auditEntryId: op.auditId };
+    }, { write: true, scope: generationScope(principalForSpace(p, spaceId)) });
+  }
+
   async enqueueWork(p: PrincipalContext, input: EnqueueWorkInput): ReturnType<SpaceStore['enqueueWork']> {
     const i = structuredClone(input);
-    const scope = hasScope(principalForSpace(p, i.spaceId), 'queue_work') ? 'queue_work' : 'queue_admin';
+    const scoped = principalForSpace(p, i.spaceId);
+    const scope = i.targetGenerationId !== undefined ? generationScope(scoped) :
+      hasScope(scoped, 'queue_work') ? 'queue_work' : 'queue_admin';
     return this.run(
       p,
       i.spaceId,
@@ -886,7 +936,8 @@ export class InMemorySpaceStore implements SpaceStore {
       (op) => {
         assertPrivatePayload(i);
         return op.once('queue.enqueue', i.idempotencyKey, i, () => {
-          const { workItem, alreadyOpen } = queue.enqueue(op, i);
+          const { workItem, alreadyOpen } = i.targetGenerationId === undefined ? queue.enqueue(op, i) :
+            op.data.withGeneration(requireBuilding(op.data.space, i.targetGenerationId), () => queue.enqueue(op, i));
           op.subjects = { workItemId: workItem.id };
           op.seen = { type: workItem.type, depth: workItem.depth, ...(alreadyOpen && { alreadyOpen }) };
           return { workItem, ...(alreadyOpen && { alreadyOpen }), idempotentReplay: false, auditEntryId: op.auditId };
@@ -924,8 +975,9 @@ export class InMemorySpaceStore implements SpaceStore {
         const d = op.data;
         const file = i.result.extractedText && d.sources.get(i.result.extractedText.sourceId);
         const key = JSON.stringify([p.principalId, p.connectionId, 'queue.commit', i.idempotencyKey]);
-        return previewCommit(i, {
-          head: d.space.headSequence, work: d.work, claims: d.claims, entities: d.entities, directives: d.directives.values(),
+        const item = d.work.get(i.workItemId);
+        return d.withGeneration(item ? jobGeneration(item) : d.generationId, () => previewCommit(i, {
+          space: d.space, work: d.work, claims: d.claims, entities: d.entities, directives: sharedDirectives(d),
           source: id => d.sources.get(id)?.source, text: q => d.textAt(q.sourceId, q.textVersion),
           sequence: id => d.entitySequence(id), hasRecord: id => d.has(id), lease: () => requireLease(op, i),
           pendingFiles: d.pendingFiles.get(i.workItemId) ?? [],
@@ -935,7 +987,7 @@ export class InMemorySpaceStore implements SpaceStore {
             validateVersionedResult(d, { extractedText: i.result.extractedText }, 0);
             if (!file || !d.originals.has(file.source.id)) throw Error('Invalid extraction source');
           },
-        });
+        }));
       }
       assertText(i.idempotencyKey, 'Idempotency key');
       for (const work of i.result.followUpWork ?? []) assertPrivatePayload(work);
@@ -1028,13 +1080,13 @@ export class InMemorySpaceStore implements SpaceStore {
       const d = op.data;
       const audit = op.can('audit_read') ? d.audit : [];
       return {
-        space: d.space,
+        space: readerSpace(d.space),
         counts: {
           sources: d.sources.size,
           entities: activeEntities(d.entities.values()).length,
           claims: [...d.claims.values()].filter((c) => !isSuperseded(c)).length,
           links: [...d.links.values()].filter(visibleLink).length,
-          openReviews: [...d.reviews.values()].filter((r) => r.status === 'open').length,
+          openReviews: [...d.visibleReviews()].filter((r) => r.status === 'open').length,
           auditEntries: audit.length,
         },
         queue: op.can('queue_read') ? op.stats() : queueStats(spaceId, []),

@@ -1,13 +1,14 @@
 import {
-  acceptedDirectives, currentTextVersion, committedClaim, committedEntity, earlierReading, EntityMatchConflictError,
+  currentTextVersion, committedClaim, committedEntity, earlierReading, EntityMatchConflictError,
   heldClaimReview, inspectEntityCreations, pinnedQuote, rejectEntityConflicts, rereadReviews,
   rereadSources, restatedClaim, restatedLink, supersedeClaims, supersededClaim, supersedeLinks,
   validateCommitBaseline, violatedCorrection,
 } from './storeRecords.js';
 import { commitEntityIds, redirectCommitEntities, suppressEntityMerge, validateMergeReviews } from './entityMerge.js';
 import { contradictionReview } from './reviewContradiction.js';
-import { directiveTargets } from './reviewDirective.js';
-import type { CommitWorkInput, CommitWorkResult, WorkCommitReviewInput } from './contracts.js';
+import { directiveTargets, sharedDirectives } from './reviewDirective.js';
+import type { WorkItem, ExtractionRunMetadata, CommitWorkInput, CommitWorkResult, WorkCommitReviewInput } from './contracts.js';
+import { extractionRun, jobGeneration } from './generations.js';
 import { commitHistory, planUndo } from './commitUndo.js';
 import { now, Operation } from './partition.js';
 import { newUlid } from './ulid.js';
@@ -18,9 +19,15 @@ import { workerOutputs } from './workerOutputs.js';
 import { requireLease, transition } from './queueShared.js';
 
 export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult {
+  const item = requireLease(op, input);
+  const run = extractionRun(op.data.space, item, input);
+  return op.data.withGeneration(run.generationId, () => save(op, input, item, run));
+}
+
+function save(op: Operation, input: CommitWorkInput, item: WorkItem, run: ExtractionRunMetadata): CommitWorkResult {
   const { result } = input;
   const d = op.data;
-  const item = requireLease(op, input);
+  const provenance = { run, generationId: run.generationId };
   const { headSequence } = d.space;
   const baseline = input.expectedBaseSequence ?? item.baseSequence;
   validateCommitBaseline(baseline, headSequence);
@@ -67,11 +74,11 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   const earlierLinks = earlierReading(d.links.values(), reread);
   const commitSequence = d.advance();
   const savedEntityIds = entityWrites.map(({ entity, id, prior }) => {
-    d.saveEntity(committedEntity(entity, prior, { ...d.key, id, updatedAt: ts }));
+    d.saveEntity(committedEntity(entity, prior, { ...d.key, ...provenance, id, updatedAt: ts }));
     return id;
   });
   const targets = directiveTargets(d);
-  const accepted = acceptedDirectives(d.directives.values(), targets);
+  const accepted = sharedDirectives(d);
   const recorded = accepted.length ? [...d.claims.values()] : [];
   const heldReviews: WorkCommitReviewInput[] = [];
   const newClaimIds: string[] = [];
@@ -84,7 +91,7 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
     const id = newUlid();
     // Any extracted text is already saved, so this pins to the version just checked.
     const quotes = claim.quotes.map((quote) => pinnedQuote(quote, d.sources.get(quote.sourceId)!.source));
-    const saved = committedClaim({ ...claim, quotes }, { ...d.key, id, updatedAt: ts }, item.id, connection);
+    const saved = committedClaim({ ...claim, quotes }, { ...d.key, ...provenance, id, updatedAt: ts }, item.id, connection);
     const correction = violatedCorrection(saved, accepted, recorded, targets);
     if (!correction) {
       const restated = restatedClaim(saved, earlierClaims.kept);
@@ -104,7 +111,7 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
     const id = newUlid();
     const { fromEntityId, toEntityId, relation, reason, sourceIds, collapsedByEntityMerge } = link;
     d.saveLink({
-      ...d.key, id, workItemId: item.id, fromEntityId, toEntityId, relation, reason, sourceIds, reviewState: 'unreviewed', createdAt: ts,
+      ...d.key, ...provenance, id, workItemId: item.id, fromEntityId, toEntityId, relation, reason, sourceIds, reviewState: 'unreviewed', createdAt: ts,
       ...(collapsedByEntityMerge && { collapsedByEntityMerge }),
     });
     newLinkIds.push(id);
@@ -118,7 +125,7 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   const reviews = [
     ...(result.reviews ?? []),
     ...heldReviews,
-    ...rereadReviews(earlierClaims.kept, earlierLinks.kept, reread, d.reviews.values()),
+    ...rereadReviews(earlierClaims.kept, earlierLinks.kept, reread, d.visibleReviews()),
   ];
   for (const id of newClaimIds) {
     const question = contradictionReview(d.claims.get(id)!);
@@ -126,7 +133,7 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   }
   const raisedReviewIds = reviews.flatMap((review) => {
     review.subjectIds.forEach((ref) => op.requireRecord(ref));
-    if (suppressEntityMerge(review, entity, d.reviews.values(), () => ({
+    if (suppressEntityMerge(review, entity, d.visibleReviews(), () => ({
       claims: d.claims.values(), links: d.links.values(),
     }))) return [];
     const id = newUlid();
@@ -135,6 +142,7 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
       ...d.key,
       id,
       status: 'open',
+      generationId: run.generationId,
       raisedByConnection: connection,
       workItemId: item.id,
       createdAt: ts,
@@ -172,11 +180,19 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
 }
 
 export function undoCommit(op: Operation, workItemId: string) {
+  const item = op.data.work.get(workItemId);
+  if (!item) throw Error('Committed work item not found');
+  return op.data.withGeneration(jobGeneration(item), () => undoInGraph(op, workItemId));
+}
+
+function undoInGraph(op: Operation, workItemId: string) {
   const d = op.data;
   const { result, change } = planUndo(workItemId, {
+    graphFacts: id => d.graphRecords(id),
     merge: id => d.entityMerges.get(id), jobs: [...d.work.values()], history: id => d.commitHistory.get(id),
-    claims: [...d.claims.values()], links: [...d.links.values()], reviews: [...d.reviews.values()],
-    directives: [...d.directives.values()], targets: directiveTargets(d),
+    claims: [...d.claims.values()], links: [...d.links.values()], reviews: [...d.visibleReviews()],
+    directives: [...sharedDirectives(d), ...[...d.directives.values()].filter(d => d.status === 'pending_review')],
+    targets: directiveTargets(d),
   }, now(), op.auditId);
   if (!change) {
     op.skipAudit = true;

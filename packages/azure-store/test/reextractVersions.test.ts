@@ -10,7 +10,7 @@ import { backupSpace, gcOrphanBlobs, rebuildSpaceIndex, restoreSpaceFromBackup }
 import { emulator } from './emulator.js';
 import { privateSpace } from './space.js';
 import { createLocalDevAuthResolver } from '../../mcp-server/src/index.js';
-import { connect, json, memoryStore, serve } from './specs/harness.js';
+import { connect, json, memoryStore, post, serve } from './specs/harness.js';
 
 const clients = emulator();
 const recovery = emulator();
@@ -124,6 +124,18 @@ describe.each(['memory', 'Azure'])('%s text versions', storage => {
     expect((await f.source(id)).rawContent).toBe(third);
   });
 
+  test('undo protects shared text cited by a rebuild even outside its lease inputs', async () => {
+    const f = await fixture(storage);
+    const { id } = await f.upload();
+    const ocr = await f.extract(id, first);
+    const { generation } = await f.store.startRebuildGeneration(owner, { spaceId: f.spaceId, why, enqueue: false });
+    await f.enqueue({ type: 'custom', inputRefs: [], targetGenerationId: generation.id });
+    const job = (await f.claim('custom')).workItem;
+    const saved = await f.store.commitWork(owner, { ...f.submission(job, f.circuit(id, first, 1)), model: 'beta' });
+    expect(await f.store.undoWorkCommit(owner, f.spaceId, { workItemId: ocr.workItemId, why }))
+      .toMatchObject({ undone: false, dependentClaimIds: saved.savedClaimIds, dependentWorkItemIds: [job.id] });
+  });
+
   test('API token sources default to agent authorship and respect explicit attribution', async () => {
     const f = await fixture(storage);
     for (const authoredByAgent of [undefined, false]) {
@@ -182,6 +194,24 @@ describe.each(['memory', 'Azure'])('%s text versions', storage => {
       facts: [{ quotes: [{ ...source, quote: 'rated 43 V', textVersion: 1 }] }],
       connections: [{ entityId: 'relay', sources: [source] }],
     });
+    const { spaceId, store } = f;
+    const { generation } = await store.startRebuildGeneration(owner, { spaceId, why });
+    const job = (await f.claim('extract_source')).workItem;
+    const rebuild = { ...f.submission(job, f.circuit(id, 'rated 43 V', 1)), model: 'beta' };
+    expect(await store.commitWork(owner, { ...rebuild, result: f.circuit(id, 'kestrel', 1), dryRun: true }))
+      .toMatchObject({ valid: false, problems: [{ message: expect.stringMatching(/descriptions cannot be cited/i) }] });
+    const rebuilt = await store.commitWork(owner, rebuild);
+    await store.switchGeneration(owner, { spaceId, generationId: generation.id, why });
+    expect(await f.found('kestrel')).toEqual([id]);
+    expect(await page('circuit')).toMatchObject({ facts: [{ quotes: [{ ...source, textVersion: 1 }] }], connections: [] });
+    await store.switchGeneration(owner, { spaceId, generationId: 'gen_0', why });
+    const undo = { workItemId: rebuilt.workItemId, why };
+    expect(await json(await fetch(url + '/api/spaces/' + spaceId + '/work/' + undo.workItemId + '/undo', post({ why }))))
+      .toMatchObject({ undone: true, idempotentReplay: false });
+    const replay = await client.callTool({ name: 'queue_undo_commit', arguments: { spaceId, ...undo } });
+    expect(JSON.parse((replay.content as Array<{ text: string }>)[0]!.text)).toMatchObject({ undone: true, idempotentReplay: true });
+    expect(await page('circuit')).toEqual(mcp);
+    expect(await f.found('kestrel')).toEqual([id]);
     await f.store.undoWorkCommit(owner, f.spaceId, { workItemId: saved.workItemId, why });
     expect(await page('circuit')).toEqual(before);
     expect(await page('relay')).toEqual({ status: 'not_found' });

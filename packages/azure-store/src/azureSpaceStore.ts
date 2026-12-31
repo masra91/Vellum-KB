@@ -1,4 +1,5 @@
 import {
+  activateGeneration, beginGeneration, compareGraphs, generationList, generationScope, readerSpace, requireBuilding,
   CHANGE_KINDS, activeEntities, activeEntity, visibleLink, ConnectionError, connectionReason, isGlobalAudit, normalizeSpacePermissions, principalForSpace, requireConnectionManager,
   newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError,
   browsePage, changeOptions, changeQuery, changesPage, checkedWebMetadata, entityCandidates, evidenceContext, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming, sourceWebFields,
@@ -11,7 +12,7 @@ import {
 } from '@vellum/core';
 import type {
   ArtifactGrant, SourceArtifact, SpaceStore,
-  CreateSpaceInput,
+  CreateSpaceInput, StartRebuildInput, SwitchGenerationInput, CompareGenerationsInput,
   CreateConnectionInput,
   McpConnectionRecord,
   UpdateConnectionGrantsInput,
@@ -85,7 +86,7 @@ import { preview } from './queuePreview.js';
 import { enqueueExtraction } from './queueExtract.js';
 import { resolveOpenReview, type ReviewHandlers } from './reviewResolve.js';
 import { resolveSourceApproval } from './reviewSourceApproval.js';
-import { directiveTargets, resolveDirective, resolveHeldClaim } from './reviewDirective.js';
+import { sharedDirectives, directiveTargets, resolveDirective, resolveHeldClaim } from './reviewDirective.js';
 import { resolveContradiction } from './reviewContradiction.js';
 import { resolveEntityMerge, undoEntityMerge } from './reviewEntityMerge.js';
 import { applyPendingEntityMerge } from './entityMergeSettlement.js';
@@ -147,6 +148,7 @@ export class AzureSpaceStore implements SpaceStore {
   async createSpace(principal: Principal, input: CreateSpaceInput) {
     const space = newSpaceRecord(principal, input, new Date((this.db.now ?? Date.now)()).toISOString());
     const tx = new Tx(this.db, space.tenantId, space.spaceId, principal);
+    Object.assign(space, generationList(space));
     tx.head = space;
     try {
       // With no loaded head, the transaction inserts both the head and its audit entry.
@@ -170,17 +172,20 @@ export class AzureSpaceStore implements SpaceStore {
       const unsettled = exists ? pendingReadings(t) : [];
       const pendingEntityMerge = exists ? t.head.pendingEntityMerge : undefined;
       if (onlyCreate && exists) return;
+      if (exists) await t.loadGenerations();
       check(
         space.members.some((m) => m.principalId === space.ownerId && m.role === 'owner') &&
           new Set(space.members.map((m) => m.principalId)).size === space.members.length,
         'Invalid membership',
       );
       t.head = {
-        ...space,
+        ...space, ...generationList(exists ? t.head : space),
         headSequence: exists ? t.head.headSequence : 0,
         indexSequence: exists ? t.head.indexSequence : 0,
         indexHash: exists ? t.head.indexHash : undefined,
         pendingEntityMerge,
+        pendingCorrection: exists ? t.head.pendingCorrection : undefined,
+        graphPublishedAt: exists ? t.head.graphPublishedAt : undefined,
         pendingUndo: exists ? t.head.pendingUndo : undefined,
       };
       if (exists) t.bump();
@@ -193,6 +198,7 @@ export class AzureSpaceStore implements SpaceStore {
     return retry(async () => {
       const t = new Tx(this.db, tenantId, spaceId, system);
       if (!(await t.open())) return null;
+      await t.loadGenerations();
       await t.finish('kb.changes.read', 'Read space metadata');
       return spaceRecord(t);
     });
@@ -210,7 +216,7 @@ export class AzureSpaceStore implements SpaceStore {
       if (members(principalForSpace(p, s.spaceId), s))
         spaces.push(
           await this.run(p, s.spaceId, 'kb.changes.read', 'List accessible spaces', 'read', [], async (t) =>
-            spaceRecord(t),
+            readerSpace(spaceRecord(t)),
           ),
         );
     }
@@ -296,6 +302,7 @@ export class AzureSpaceStore implements SpaceStore {
         check(exists, 'Access denied');
         t.authorize(p, scope);
         why(reason);
+        if (action.startsWith('generation.')) await t.loadGenerations();
         await loadKnowledge(t, undefined, ...kinds);
         const result = await fn(t, p);
         // A read can span pages and blob downloads. Retry if data or membership changed.
@@ -309,12 +316,16 @@ export class AzureSpaceStore implements SpaceStore {
           const current = new Tx(this.db, p.tenantId, spaceId, p);
           check(await current.open(), 'Access denied');
           current.authorize(p, scope);
+          if (current.head.activeGenerationId !== t.head.activeGenerationId)
+            throw Object.assign(new Error('Generation changed'), { statusCode: 412 });
           check(members(p, current.head)?.role === members(p, t.head)?.role, 'Access denied');
         }
         if (t.preview || t.skipAudit) return result;
         t.seen.operation = action;
         const actual = action === 'kb.source.download_file' && t.outcome !== 'ok' ? 'auth.denied' : action;
-        await t.finish(actual, reason);
+        await t.finish(actual, reason, {
+          writeHead: action === 'generation.start' || action === 'generation.switch',
+        });
         return result;
       });
     } catch (error) {
@@ -638,7 +649,7 @@ export class AzureSpaceStore implements SpaceStore {
     return this.run(p, s, 'kb.evidence', reason, 'read', [], async (t) => {
       t.subjects.claimId = i;
       // A pending replacement is described by the claims around it.
-      if (t.head.pendingUndo || pendingReadings(t).length) await loadKnowledge(t, undefined, 'claim');
+      if (t.head.pendingCorrection || t.head.pendingUndo || pendingReadings(t).length) await loadKnowledge(t, undefined, 'claim');
       else {
         await t.loadPoint('claim', i);
         if (t.head.pendingEntityMerge && t.visible('claim', i)) await applyPendingEntityMerge(t);
@@ -658,7 +669,7 @@ export class AzureSpaceStore implements SpaceStore {
         const page = readEntityPage(scoped, options, {
           ...directiveTargets(t), ownerId: t.head.ownerId, source: id => t.visibleSource(id),
           entities: t.all('entity'), claims: t.all('claim'), links: t.all('link'),
-          directives: t.all('directive'), reviews: t.all('review'),
+          directives: sharedDirectives(t), reviews: t.all('review'),
         });
         if (page.status === 'found') t.subjects.entityId = page.entity.id;
         t.seen = { entityPage: page.status };
@@ -673,7 +684,7 @@ export class AzureSpaceStore implements SpaceStore {
       t.subjects.entityId = entity.id;
       return {
         entity, candidates, ambiguous: candidates.length > 1,
-        ...entityKnowledge(entity, t.all('claim'), t.all('directive'), directiveTargets(t)),
+        ...entityKnowledge(entity, t.all('claim'), sharedDirectives(t), directiveTargets(t)),
         links: t.all('link').filter((l) => visibleLink(l) && [l.fromEntityId, l.toEntityId].includes(entity.id)),
       };
     });
@@ -701,7 +712,7 @@ export class AzureSpaceStore implements SpaceStore {
   listChanges(p: Principal, s: string, since?: string | ChangesOptions, options?: string | ChangesOptions) {
     const opts = changeOptions(since, options);
     return this.run(p, s, 'kb.changes.read', opts.why ?? 'List changes', 'read', [], async (t, p) => {
-      const query = changeQuery(p, s, opts, t.head.headSequence);
+      const query = changeQuery(p, s, opts, t.head.headSequence, t.head.activeGenerationId);
       const { kinds, low } = query;
       if (!canAudit(t, p)) kinds.delete('audit');
       if (kinds.has('audit')) await t.load('audit');
@@ -712,7 +723,8 @@ export class AzureSpaceStore implements SpaceStore {
         // Each kind costs two comparisons, in addition to the partition and
         // sequence. Keep each Table filter under the 15-comparison ceiling.
         // An initial poll must also load pre-journal rows stored at zero.
-        const sinceSequence = low === 0 ? undefined : low;
+        // A switch can publish a graph whose physical rows predate the poll.
+        const sinceSequence = low === 0 || (t.head.graphPublishedAt ?? 0) > low ? undefined : low;
         await loadKnowledge(t, sinceSequence, ...requested.slice(0, 6));
         if (requested.length > 6) await t.loadSince(sinceSequence, ...requested.slice(6));
       }
@@ -739,7 +751,7 @@ export class AzureSpaceStore implements SpaceStore {
           first.entityId !== undefined && t.loadPoint('entity', first.entityId),
         ]);
         if (first.claimId !== undefined) {
-          if (t.head.pendingUndo || pendingReadings(t).length) await loadKnowledge(t, undefined, 'claim');
+          if (t.head.pendingCorrection || t.head.pendingUndo || pendingReadings(t).length) await loadKnowledge(t, undefined, 'claim');
           else if (t.head.pendingEntityMerge) await applyPendingEntityMerge(t);
         }
       } else if (first) await loadKnowledge(t, undefined, ...knowledge);
@@ -864,15 +876,92 @@ export class AzureSpaceStore implements SpaceStore {
 
   private async settleFacts(tx: Tx) {
     // The transaction already stands. A later write can resume if storage is unavailable here.
-    if (tx.head.pendingUndo || tx.head.pendingEntityMerge || pendingReadings(tx).length)
+    if (tx.head.pendingCorrection || tx.head.pendingUndo || tx.head.pendingEntityMerge || pendingReadings(tx).length)
       await settleReplacements(this.db, tx.tenantId, tx.spaceId).catch(() => {});
   }
 
+  listGenerations(p: Principal, spaceId: string) {
+    return this.run(p, spaceId, 'generation.list', 'List graph generations',
+      generationScope(principalForSpace(p, spaceId)), [], async t => generationList(t.head));
+  }
+
+  async startRebuildGeneration(p: Principal, input: StartRebuildInput) {
+    const { spaceId, why } = input;
+    const scope = generationScope(principalForSpace(p, spaceId));
+    let reserved = 0;
+    // The generation and its first jobs commit together. Further batches use the same
+    // generation and the original accepted source list, rechecking grants on each write.
+    const start = await this.run(p, spaceId, 'generation.start', why, scope,
+      input.enqueue === false ? [] : ['source'], async t => {
+        const { generation, head } = beginGeneration(t.head, input, t.actor.principalId, t.now);
+        const sources = t.all('source').filter(s => s.status === 'accepted').map(s => s.id);
+        if (sources.length > reserved) {
+          await this.budget(p, sources.length - reserved)();
+          reserved = sources.length;
+        }
+        Object.assign(t.head, head);
+        t.bump();
+        // Reserve head, audit and both generation rows on the first rebuild.
+        const enqueuedWorkIds = enqueueBatch(t, generation.id, sources.splice(0, 96));
+        return { generation, enqueuedWorkIds, auditEntryId: t.auditId, sources };
+      });
+    const { sources, ...result } = start;
+    while (sources.length) {
+      const batch = sources.splice(0, 98);
+      const ids = await this.run(p, spaceId, 'queue.enqueue', why, scope, ['source'], async t => {
+        await t.loadGenerations();
+        check(t.head.generations?.some(g => g.id === result.generation.id && g.status === 'building'),
+          'Conflict: rebuild is no longer building');
+        return enqueueBatch(t, result.generation.id, batch);
+      });
+      result.enqueuedWorkIds.push(...ids);
+    }
+    return result;
+
+    function enqueueBatch(t: Tx, generationId: string, ids: string[]) {
+      t.selectGraph(generationId);
+      t.seen = { generationId, enqueued: ids.length };
+      return ids.map(id => makeWork(t, { spaceId, type: 'extract_source', inputRefs: [id], why }, []).item.id);
+    }
+  }
+
+  compareGenerations(p: Principal, input: CompareGenerationsInput) {
+    return this.run(p, input.spaceId, 'generation.compare', 'Compare graph generations',
+      generationScope(principalForSpace(p, input.spaceId)), ['entity', 'claim', 'link'], async t =>
+        compareGraphs(t.head, input, id => {
+          t.selectGraph(id);
+          return { entities: t.all('entity'), claims: t.all('claim'), links: t.all('link') };
+        }));
+  }
+
+  switchGeneration(p: Principal, { spaceId, generationId, why }: SwitchGenerationInput) {
+    return this.run(p, spaceId, 'generation.switch', why, generationScope(principalForSpace(p, spaceId)),
+      ['entity', 'claim', 'link', 'review', 'work'], async t => {
+        const head = activateGeneration(t.head, generationId);
+        t.seen = { generationId, previousGenerationId: t.head.activeGenerationId };
+        // Clearing both snapshot fields forces a full active-only delta on the first read,
+        // even if the new graph predates the old snapshot. Maintenance can republish later.
+        Object.assign(t.head, head, { indexHash: undefined, indexSequence: 0 });
+        t.bump();
+        t.head.graphPublishedAt = t.head.headSequence;
+        t.selectGraph(generationId);
+        t.publishGraph();
+        return { ...head, auditEntryId: t.auditId };
+      });
+  }
+
   enqueueWork(p: Principal, x: EnqueueWorkInput) {
+    x = { ...x };
     const reserve = this.budget(p);
-    const scope = can(principalForSpace(p, x.spaceId), 'queue_work') ? 'queue_work' : 'queue_admin';
+    const scoped = principalForSpace(p, x.spaceId);
+    const scope = x.targetGenerationId !== undefined ? generationScope(scoped) :
+      can(scoped, 'queue_work') ? 'queue_work' : 'queue_admin';
     return this.run(p, x.spaceId, 'queue.enqueue', x.why, scope, [], async t => {
       return t.replay('queue.enqueue', x.idempotencyKey, x, async () => {
+        if (x.targetGenerationId !== undefined) {
+          await t.loadGenerations();
+          t.selectGraph(requireBuilding(t.head, x.targetGenerationId));
+        }
         if (x.parentWorkItemId || x.dependsOn?.length) await t.load('work', 'source', 'entity');
         else await Promise.all([t.load('work'), loadWorkInputs(t, [x])]);
         const { item: workItem, alreadyOpen } = makeWork(t, x);
@@ -1033,7 +1122,7 @@ export class AzureSpaceStore implements SpaceStore {
       await loadKnowledge(t, undefined, ...kinds);
       const audit = includeAudit ? auditRows(t) : [];
       return {
-        space: spaceRecord(t),
+        space: readerSpace(spaceRecord(t)),
         counts: {
           sources: t.count('source'), entities: activeEntities(t.all('entity')).length,
           claims: t.all('claim').filter(c => !isSuperseded(c)).length,

@@ -41,12 +41,13 @@ export function graphView(
     const id = claim.subjectEntityId;
     if (!isSuperseded(claim)) counts.set(id, (counts.get(id) ?? 0) + 1);
   }
-  const nodes = activeEntities(entities).map(({ id, kind, name, summary, tags, reviewState, derivedFrom }) => ({
+  const nodes = activeEntities(entities).map(({ id, kind, name, summary, tags, reviewState, derivedFrom, run, generationId }) => ({
     id, kind, name, summary, tags, reviewState,
+    ...(run && { run, generationId }),
     claimCount: counts.get(id) ?? 0, sourceCount: derivedFrom.length,
   }));
-  const edges = [...links].filter(visibleLink).map(({ id, fromEntityId: from, toEntityId: to, relation, reason }) =>
-    ({ id, from, to, relation, reason }));
+  const edges = [...links].filter(visibleLink).map(({ id, fromEntityId: from, toEntityId: to, relation, reason, run, generationId }) =>
+    ({ id, from, to, relation, reason, ...(run && { run, generationId }) }));
   return { spaceId, nodes, edges };
 }
 
@@ -123,10 +124,12 @@ export function acceptedDirectives(directives: Iterable<DirectiveRecord>, record
 /** Match by name and kind only once the original entity is gone, so a namesake is never affected. */
 export function targetsEntity({ targetEntity: target }: DirectiveRecord, entity: EntityRecord, records: DirectiveTargets) {
   if (!target) return false;
-  if (target.id === entity.id) return true;
+  const matches = (record: EntityRecord) =>
+    target.name === normalized(record.name) && target.kind === normalized(record.kind);
   const anchored = records.entity(target.id);
-  if (anchored) return activeEntity(records.entity, anchored.id)?.id === entity.id;
-  return target.name === normalized(entity.name) && target.kind === normalized(entity.kind);
+  // A different rebuild can reuse the ID for an unrelated entity.
+  if (anchored && matches(anchored)) return activeEntity(records.entity, anchored.id)?.id === entity.id;
+  return matches(entity);
 }
 
 /** An entity as `getEntity` returns it: active claims, and the accepted directives about it. */
@@ -368,11 +371,12 @@ export function queuedWork(
   };
 }
 
-type WorkIdentity = Pick<EnqueueWorkInput, 'type' | 'inputRefs' | 'payload'>;
+type WorkIdentity = Pick<EnqueueWorkInput, 'type' | 'inputRefs' | 'payload'> &
+  Pick<WorkItem, 'generationId' | 'targetGenerationId'>;
 
 /** Identifies the task itself. Input order, repeated inputs and object key order do not change it. */
-export function workFingerprint({ type, inputRefs, payload = {} }: WorkIdentity) {
-  return payloadSha256([type, [...new Set(inputRefs)].sort(), payload]);
+export function workFingerprint({ type, inputRefs, payload = {}, generationId, targetGenerationId }: WorkIdentity) {
+  return payloadSha256([targetGenerationId ?? generationId ?? 'gen_0', type, [...new Set(inputRefs)].sort(), payload]);
 }
 
 export function isOpenWork({ status }: Pick<WorkItem, 'status'>) {
