@@ -2,15 +2,21 @@ import type {
   AddDirectiveInput, CitationCheckResult, CitationRef, ClaimQuote, ClaimRecord, ConnectionScope, DirectiveAnchor,
   DirectiveRecord, EnqueueWorkInput, EntityRecord, ExtractedPageAnchor, GraphResponse,
   LinkRecord, ListClaimsOptions, PrincipalContext, QueueStats, ReviewRecord, SourcePageAnchor, SourceRecord,
-  SourceTextVersion, SpaceRecord, Supersession,
+  SourceTextVersion, SpaceRecord, SpaceRole, Supersession,
   WorkCommitClaimInput, WorkCommitEntityInput, WorkCommitLinkInput, WorkCommitReviewInput, WorkItem, WorkItemStatus,
 } from './contracts.js';
 import { activeEntities, activeEntity, entityCandidates } from './recall.js';
-import { RESTORE_CLAIM } from './connections.js';
+import { RESTORE_CLAIM, spaceMemberAllowsScope } from './connections.js';
 import { payloadSha256, verifyQuoteInSource } from './validators.js';
 
 export function hasScope(p: PrincipalContext, scope: ConnectionScope) {
   return p.scopes.includes('admin') || p.scopes.includes(scope);
+}
+
+/** Intersect this space's connection grants with the member role, including on embedded reads. */
+export function memberHasScope(p: PrincipalContext, role: SpaceRole | undefined, scope: ConnectionScope) {
+  return spaceMemberAllowsScope(role, scope) &&
+    (hasScope(p, scope) || (scope === 'queue_read' && p.scopes.includes('queue_work')));
 }
 
 /** A later review decision may rewrite the state of a replaced claim. It stays replaced. */
@@ -329,6 +335,20 @@ export function queueStats(spaceId: string, visible: Iterable<WorkItem>): QueueS
       stats.oldestQueuedAt = createdAt;
   }
   return stats;
+}
+
+/** Keep the production schedule. The first failure waits two seconds, doubling up to one minute. */
+export function retryDelayMs(attempt: number) {
+  return Math.min(60_000, 1_000 * 2 ** attempt);
+}
+
+export function deadLetterReason(retryable: boolean) {
+  return retryable ? 'Retry budget exhausted' : 'Worker reported a permanent failure';
+}
+
+export function leaseDeadline(nowMs: number, seconds = 300) {
+  if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 3600) throw new Error('Invalid lease duration');
+  return new Date(nowMs + seconds * 1000).toISOString();
 }
 
 export function workOrder(a: WorkItem, b: WorkItem) {

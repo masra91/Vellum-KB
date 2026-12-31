@@ -1,4 +1,4 @@
-import { hasScope, spaceMemberAllowsScope } from '@vellum/core';
+import { memberHasScope } from '@vellum/core';
 import type { ConnectionScope, PrincipalContext, SpaceRecord } from '@vellum/core/contracts';
 import { check } from './storage.js';
 
@@ -13,12 +13,5 @@ export function members(p: PrincipalContext, space: SpaceRecord) {
 }
 
 export function authorize(head: SpaceRecord, p: PrincipalContext, scope: ConnectionScope) {
-  const m = members(p, head);
-  check(
-    m &&
-      (hasScope(p, scope) ||
-        (scope === 'queue_read' && p.scopes.includes('queue_work'))),
-    'Access denied',
-  );
-  check(spaceMemberAllowsScope(m.role, scope), 'Access denied');
+  check(memberHasScope(p, members(p, head)?.role, scope), 'Access denied');
 }
