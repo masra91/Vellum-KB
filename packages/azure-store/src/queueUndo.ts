@@ -53,7 +53,7 @@ export async function undoCommit(tx: Tx, workItemId: string) {
     const current = tx.get('source', source.id)!;
     const textHash = tx.textVersions(current).find(v => v.version === currentTextVersion(source))?.sha256;
     const highestTextVersion = Math.max(current.extractionVersion!, tx.row('source', source.id)?.highestTextVersion ?? 0);
-    tx.put('source', source.id, source, { textHash, highestTextVersion });
+    tx.put('source', source.id, source, { textHash, textStage: undefined, highestTextVersion });
   }
   for (const r of reviews) tx.put('review', r.id, r);
   for (const w of cancelled) tx.put('work', w.id, w);

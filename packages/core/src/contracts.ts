@@ -264,6 +264,42 @@ export interface WebSourceMetadata {
   capturedAt?: string;
 }
 
+export const ARTIFACT_KINDS = ['converted', 'compressed', 'transcoded', 'thumbnail'] as const;
+export type ArtifactKind = typeof ARTIFACT_KINDS[number];
+
+interface WorkerOutput {
+  workItemId: string;
+  agent: string;
+  producedBy: PrincipalId;
+  method: string;
+  createdAt: string;
+  version: number;
+}
+
+export interface SourceDescription extends WorkerOutput {
+  kind: 'description';
+  text: string;
+}
+
+export interface SourceArtifact extends WorkerOutput {
+  artifactId: string;
+  kind: ArtifactKind;
+  blobRef: string;
+  filename: string;
+  mimeType: string;
+  byteLength: number;
+  contentHash: string;
+}
+
+/** A transfer can prove possession of a lease without exposing the lease token. */
+export interface ArtifactGrant {
+  workItemId: string;
+  leaseHash: string;
+  sourceId: string;
+  artifactKind: ArtifactKind;
+  method: string;
+}
+
 export interface SourceRecord extends SourceTiming, WebSourceMetadata {
   updatedSequence?: number;
   tenantId: TenantId;
@@ -295,6 +331,9 @@ export interface SourceRecord extends SourceTiming, WebSourceMetadata {
   extractionVersion?: number;
   /** Every text version, oldest first. Absent on files saved before versions were recorded, and in summaries. */
   textVersions?: SourceTextVersion[];
+  /** Discovery only. Never part of rawContent, OCR, or claim evidence. */
+  sourceDescriptions?: SourceDescription[];
+  artifacts?: SourceArtifact[];
   /** Current text-extraction lifecycle state for binary/file sources. */
   extractionStatus?: ExtractionStatus;
   /** How the derived text was obtained. */
@@ -518,6 +557,10 @@ export interface CitationCheckResult {
 export type WorkItemType =
   | 'extract_source'
   | 'extract_text'
+  | 'describe_media'
+  | 'convert_document'
+  | 'compress_media'
+  | 'transcode_media'
   | 'resolve_entities'
   | 'verify_claims'
   | 'compose_summary'
@@ -798,6 +841,9 @@ export interface CommitWorkInput {
     reviews?: WorkCommitReviewInput[];
     followUpWork?: Array<Omit<EnqueueWorkInput, 'spaceId' | 'parentWorkItemId'>>;
     extractedText?: WorkCommitExtractedTextInput;
+    description?: { sourceId: string; text: string; method: string };
+    /** IDs returned by successful uploads under this lease. */
+    artifacts?: string[];
     summary?: string;
   };
   agentMeta?: AgentClaimedMeta;
@@ -952,6 +998,7 @@ export interface SearchHitItem extends WebSourceMetadata {
   id: string;
   title: string;
   snippet: string;
+  matchKind?: 'description';
   /** Raw FTS5 BM25, lower is better. The response order also accounts for evidence and time. */
   rank: number;
   score?: number;
@@ -999,6 +1046,48 @@ export interface EvidenceBundle extends EvidenceStrength {
     disputed: boolean;
   }>;
 }
+
+export interface EntityPageOptions {
+  /** Supply exactly one of entityId or query. */
+  entityId?: string;
+  query?: string;
+  maxBytes?: number;
+}
+
+export interface PageSource extends WebSourceMetadata {
+  sourceId: string;
+  title: string;
+  attribution: 'owner' | 'web' | 'document' | 'model_extraction';
+  date: string;
+  extractionMethod?: ExtractionMethod;
+}
+
+export interface EntityPage {
+  status: 'found';
+  entity: Pick<EntityRecord, 'id' | 'name' | 'kind' | 'aliases' | 'summary' | 'tags'>;
+  resolvedFromEntityId?: string;
+  facts: Array<Pick<ClaimRecord, 'id' | 'statement' | 'status' | 'reviewState'> & {
+    date: string;
+    quotes: Array<PageSource & Pick<ClaimQuote, 'quote' | 'textVersion'>>;
+  }>;
+  connections: Array<Pick<LinkRecord, 'id' | 'relation' | 'reason'> & {
+    direction: 'incoming' | 'outgoing';
+    entityId: string;
+    name: string;
+    sources: PageSource[];
+  }>;
+  directives: Array<Pick<DirectiveRecord, 'id' | 'kind' | 'summary' | 'targetId' | 'resolvedAt'>>;
+  openQuestions: Array<Pick<ReviewRecord, 'id' | 'kind' | 'question' | 'detail' | 'createdAt'>>;
+  truncated: boolean;
+  omitted: { facts: number; connections: number; directives: number; openQuestions: number };
+}
+
+export type EntityPageResult = EntityPage | { status: 'not_found' } | {
+  status: 'ambiguous';
+  candidates: Array<Pick<EntityRecord, 'id' | 'name' | 'kind'>>;
+  truncated: boolean;
+  omitted: { candidates: number };
+};
 
 export interface EntityLookup {
   entity: EntityRecord;
@@ -1190,6 +1279,7 @@ export interface FileUploadStream {
 }
 
 export interface SourceFileStream extends Omit<SourceFileDownload, 'bytes'> {
+  artifact?: SourceArtifact;
   downloadStream: AsyncIterable<Uint8Array>;
 }
 
@@ -1319,7 +1409,9 @@ export interface SpaceStore {
   // Sources
   addSource(principal: PrincipalContext, input: AddSourceInput): Promise<AddSourceResult>;
   addFileSourceStream?(principal: PrincipalContext, input: FileUploadStream): Promise<AddFileSourceResult>;
-  getSourceFileStream?(principal: PrincipalContext, spaceId: SpaceId, sourceId: string, why?: string): Promise<SourceFileStream | null>;
+  checkArtifactUpload?(principal: PrincipalContext, spaceId: string, grant: ArtifactGrant, why: string): Promise<void>;
+  uploadArtifact?(principal: PrincipalContext, grant: ArtifactGrant, input: FileUploadStream): Promise<{ artifactId: string }>;
+  getSourceFileStream?(principal: PrincipalContext, spaceId: SpaceId, sourceId: string, why?: string, artifactId?: string): Promise<SourceFileStream | null>;
   addFileSource?(principal: PrincipalContext, input: AddFileSourceInput): Promise<AddFileSourceResult>;
   getSourceFile?(principal: PrincipalContext, spaceId: SpaceId, sourceId: string, why?: string): Promise<SourceFileDownload | null>;
   listSources(principal: PrincipalContext, spaceId: SpaceId): Promise<{ sources: SourceRecord[] }>;
@@ -1330,11 +1422,14 @@ export interface SpaceStore {
     sourceId: string,
     queryOrOffset: PassageOptions,
     why: string,
-  ): Promise<WebSourceMetadata & { sourceId: string; title: string; passage: string; matched: boolean } | null>;
+  ): Promise<WebSourceMetadata & Pick<SourceRecord, 'sourceDescriptions' | 'artifacts'> & {
+    sourceId: string; title: string; passage: string; matched: boolean;
+  } | null>;
 
   // Entities, Claims, Links, Search & Citations
   search(principal: PrincipalContext, spaceId: SpaceId, query: string, opts?: SearchOptions): Promise<SearchResponse>;
   evidence(principal: PrincipalContext, spaceId: SpaceId, query: string, opts?: { limit?: number; why?: string }): Promise<EvidenceBundle>;
+  getEntityPage(principal: PrincipalContext, spaceId: SpaceId, options: EntityPageOptions): Promise<EntityPageResult>;
   getEntity(principal: PrincipalContext, spaceId: SpaceId, entityIdOrName: string, why?: string): Promise<EntityLookup | null>;
   listEntities(principal: PrincipalContext, spaceId: SpaceId): Promise<{ entities: EntityRecord[] }>;
   /** Omits superseded claims unless `includeSuperseded` is set or `reviewState` asks for them. */

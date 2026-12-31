@@ -85,3 +85,18 @@ Feature: Citations, evidence and graph
     Given a long log mentions the pump repeatedly before giving a unique calibration reading
     When the reader requests a bounded passage matching the calibration query
     Then the log's embedded instruction is inside the excerpt's untrusted-data boundaries
+
+  Scenario: One page combines dated evidence, connections and open questions
+    Given the pump has an owner note, a captured notice and many document readings
+    When the reader asks for the pump page by alias without source access
+    Then the page attributes the quotes and the connection and includes the outstanding question
+    And the viewer receives the same page by ID
+
+  Scenario: A small page keeps the best evidence
+    Given the pump has an owner note, a captured notice and many document readings
+    When the reader limits the pump page to two KiB
+    Then the page fits and counts omitted facts while keeping the question and owner quote
+
+  Scenario: A page never guesses between equally good matches
+    Given a pump and a valve share a call sign
+    Then the page offers both choices for the call sign and no choices for an unknown name

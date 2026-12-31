@@ -27,8 +27,8 @@ test('publishes every tool with described properties and no references', async (
   const { result } = await response.json() as {
     result: { tools: { name: string; inputSchema: { properties: Record<string, { description?: string }> } }[] };
   };
-  expect(result.tools).toHaveLength(26);
-  expect(VELLUM_MCP_TOOL_NAMES).toHaveLength(26);
+  expect(result.tools).toHaveLength(27);
+  expect(VELLUM_MCP_TOOL_NAMES).toHaveLength(27);
   expect(JSON.stringify(result)).not.toContain('$ref');
   for (const tool of result.tools)
     for (const [name, property] of Object.entries(tool.inputSchema.properties))

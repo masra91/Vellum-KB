@@ -124,7 +124,7 @@ export async function extraction(tx: Tx, w: WorkItem, result: WorkCommitExtracte
 }
 
 /** Stage a commit's extracted text on its source, with its own audit entry. */
-export function saveExtraction(
+export async function saveExtraction(
   tx: Tx,
   updated: SourceRecord,
   extractedText: WorkCommitExtractedTextInput,
@@ -136,7 +136,7 @@ export function saveExtraction(
   // Keep the canonical path free until the EGT wins. A stale lease or
   // concurrent loser must never pin its own bytes at a version's path.
   const textHash = digest(extractedText.text);
-  tx.put('source', updated.id, updated, { textHash, textStage: staged });
+  await tx.putWorkerSource(updated, { textHash, textStage: staged });
   tx.subjects.sourceId = updated.id;
   const auditId = newUlid();
   tx.put('audit', auditId, {

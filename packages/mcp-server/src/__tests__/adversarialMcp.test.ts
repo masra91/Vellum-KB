@@ -23,6 +23,7 @@ const calls = {
   kb_browse: [read, { target: 'sources' }],
   kb_search: [read, { query: 'survey' }],
   kb_evidence: [read, { query: 'survey' }],
+  kb_entity_page: [read, { entityId: 'site' }],
   kb_get_entity: [read, { entityIdOrName: 'site' }],
   kb_get_connections: [read, { entityId: 'site' }],
   kb_get_source_passage: [['read_sources'], { sourceId: 'source' }],
@@ -247,7 +248,7 @@ it('redacts before failWork and on MCP and REST reads of legacy work and audit r
   expect(legacyWork.errors[0]!.message).toBe(failure);
 });
 
-it.each(['beta', 'annex'] as const)('keeps all 26 tools isolated from real %s records and leases', async (actor) => {
+it.each(['beta', 'annex'] as const)('keeps all 27 tools isolated from real %s records and leases', async (actor) => {
   const lab = await startLab();
   const { store, invoke } = lab;
   const foreign = principals[actor];
@@ -280,6 +281,7 @@ it.each(['beta', 'annex'] as const)('keeps all 26 tools isolated from real %s re
   expect(await invoke('alpha', 'queue_status')).toMatchObject({ items: [], stats: { leased: 0, queued: 0, deadLetter: 0 } });
   expect(await invoke('alpha', 'queue_claim', { why })).toMatchObject({ claimed: false, workItem: null });
   expect(await invoke('alpha', 'audit_query', { action: 'kb.source.add' })).toMatchObject({ totalMatched: 0 });
+  expect(await invoke('alpha', 'kb_entity_page', { entityId: row.entityId })).toEqual({ status: 'not_found' });
   expect(await invoke('alpha', 'kb_get_entity', { entityIdOrName: row.entityId })).toMatchObject({ found: false });
   expect(await invoke('alpha', 'kb_get_connections', { entityId: row.entityId })).toEqual({ incoming: [], outgoing: [] });
   expect(await invoke('alpha', 'kb_get_source_passage', { sourceId: row.sourceId }))

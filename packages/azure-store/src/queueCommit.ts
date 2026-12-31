@@ -1,4 +1,5 @@
 import {
+  descriptionMismatch, workerOutputs,
   commitHistory, quoteProblem, acceptedDirectives, commitEntityIds, committedClaim, committedEntity, contradictionReview, earlierReading, EntityMatchConflictError,
   heldClaimReview, inspectEntityCreations, isOpenWork, pinnedQuote, redirectCommitEntities, rejectEntityConflicts,
   rereadReviews, rereadSources, restatedClaim, restatedLink, supersedeClaims, supersededClaim, supersedeLinks,
@@ -32,7 +33,8 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   const { entities, links, claims: redirectedClaims, redirects } = redirectCommitEntities(input.result, entity, () => tx.all('entity'));
   check(w.type !== 'extract_text' || extractedText, 'Missing extracted text');
   // Reserve work, receipt, audit and head, plus source and extraction audit for OCR.
-  const maxItems = extractedText ? 94 : 96;
+  const outputs = workerOutputs(w, input.result, tx.pendingFiles(w.id), id => tx.visibleSource(id), now);
+  const maxItems = (extractedText ? 94 : 96) - outputs.size;
   const items = entities.length + (input.result.claims?.length ?? 0) + links.length + reviews.length;
   check(items + followUpWork.length <= maxItems, 'EGT exceeds 100 entities');
   function source(ref: string) {
@@ -78,10 +80,12 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     check(c.statement.trim() && c.quotes.length, 'Missing statement or claim quote');
     for (const { sourceId, quote, startOffset, endOffset, textVersion } of c.quotes) {
       source(sourceId);
+      const cited = tx.get('source', sourceId)!;
       const raw = updated?.id === sourceId && textVersion === updated.extractionVersion
-        ? extractedText!.text : await tx.textAt(tx.get('source', sourceId)!, textVersion);
-      check(raw !== undefined, 'Invalid source text version');
-      check(!quoteProblem(raw, { sourceId, quote, startOffset, endOffset }, true), 'Quote does not match source');
+        ? extractedText!.text : await tx.textAt(cited, textVersion);
+      if (raw === undefined || quoteProblem(raw, { sourceId, quote, startOffset, endOffset }, true))
+        throw new Error(descriptionMismatch(await tx.withDescriptions(cited), quote, input.result.description) ??
+          (raw === undefined ? 'Invalid source text version' : 'Quote does not match source'));
     }
     c.contradictsClaimIds?.forEach((i) => tx.require('claim', i));
   }
@@ -112,6 +116,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   const questions = rereadReviews(
     earlierClaims.kept, earlierLinks.kept, reread, reread.length ? tx.all('review') : []);
   const commitSequence = tx.bump();
+  for (const record of outputs.values()) await tx.putWorkerSource(record);
   const base = { tenantId, spaceId, createdAt: now, reviewState: 'unreviewed' as const };
   const ids = entityWrites.map(({ entity, id: i, prior }) => {
     tx.put('entity', i, committedEntity(entity, prior, { tenantId, spaceId, id: i, updatedAt: now }));
@@ -205,7 +210,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     ...savedClaimIds.filter(id => !newClaims.some(c => c.id === id)),
     ...savedLinkIds.filter(id => !newLinks.some(l => l.id === id)),
   ], updated && tx.get('source', updated.id));
-  if (updated && extractedText) saveExtraction(tx, updated, extractedText, staged, commitSequence, input.why);
+  if (updated && extractedText) await saveExtraction(tx, updated, extractedText, staged, commitSequence, input.why);
   if (!tx.preview) await immutable(tx.db.container, staged, bytes);
   const completed = {
     ...w,

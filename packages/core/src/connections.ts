@@ -24,6 +24,7 @@ export const MCP_TOOL_PERMISSIONS = {
   kb_search: 'read',
   kb_evidence: 'read',
   kb_get_entity: 'read',
+  kb_entity_page: 'read',
   kb_get_connections: 'read',
   kb_get_source_passage: 'read',
   kb_get_source_file_ref: 'read',
@@ -32,6 +33,7 @@ export const MCP_TOOL_PERMISSIONS = {
   kb_list_reviews: 'read',
   queue_status: 'read',
   kb_add_source: 'companion',
+  // New sources require Companion. The leased artifact mode separately requires queue_work.
   kb_request_upload: 'companion',
   kb_add_directive: 'companion',
   queue_enqueue: 'worker',

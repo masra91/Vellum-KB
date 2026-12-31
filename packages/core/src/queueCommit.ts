@@ -14,6 +14,7 @@ import { newUlid } from './ulid.js';
 import { assertText } from './validators.js';
 import { enqueueChild } from './queueEnqueue.js';
 import { commitFollowUps, saveExtraction, validateVersionedResult } from './queueExtract.js';
+import { workerOutputs } from './workerOutputs.js';
 import { requireLease, transition } from './queueShared.js';
 
 export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult {
@@ -26,6 +27,7 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   const extracted = result.extractedText;
   if (item.type === 'extract_text' && !extracted) throw new Error('An extractedText result is required');
   if (extracted && !item.inputRefs.includes(extracted.sourceId)) throw new Error('Invalid extraction input reference');
+  const outputs = workerOutputs(item, result, d.pendingFiles.get(item.id) ?? [], id => d.sources.get(id)?.source, now());
   validateVersionedResult(d, result, item.depth);
   // Deciding these has effects of its own, so a worker must not word the question.
   if (result.reviews?.some(({ kind }) => kind === 'directive' || kind === 'source_approval'))
@@ -55,6 +57,7 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
   const ts = now();
   const connection = op.principal.connectionId;
   const previousSource = extracted && d.sources.get(extracted.sourceId)?.source;
+  for (const [id, source] of outputs) d.saveSource({ ...d.sources.get(id)!, source });
   if (extracted) saveExtraction(op, item, extracted, input.why);
   function requireEntity(id: string) {
     if (!d.entities.has(id)) throw new Error('Missing entity reference');

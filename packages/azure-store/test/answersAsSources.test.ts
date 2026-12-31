@@ -127,6 +127,9 @@ describe.each(['memory', 'Azure'])('%s answers as sources', storage => {
       claims: [{ subjectEntityId: 'trust', statement: quote, status: 'fact', quotes: [{ sourceId, quote }] }],
     });
     expect(savedClaimIds).toHaveLength(1);
+    expect(await f.store.getEntityPage(owner, f.spaceId, { entityId: 'trust' })).toMatchObject({
+      facts: [{ quotes: [{ sourceId, quote, attribution: 'owner' }] }],
+    });
 
     const [entry] = (await f.store.queryAudit(owner, { spaceId: f.spaceId, action: 'review.resolve' })).entries;
     expect(entry).toMatchObject({ why, outcome: 'ok', subjectIds: { reviewId, sourceId } });

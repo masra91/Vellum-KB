@@ -1,4 +1,5 @@
 import type { CommitHistory } from './commitUndo.js';
+import type { PendingArtifact } from './workerOutputs.js';
 import { createHash } from 'node:crypto';
 import { citedTextVersions, currentTextVersion, memberHasScope, queueStats, withUploadedText } from './storeRecords.js';
 import type {
@@ -70,6 +71,8 @@ export class Partition {
     return Math.max(currentTextVersion(source) ?? 0, this.highestTextVersion.get(source.id) ?? 0) + 1;
   }
   readonly replacements = new Rows<SourceRecord>(this.journal);
+  readonly pendingFiles = new Rows<PendingArtifact[]>(this.journal);
+  readonly artifactBytes = new Rows<Buffer[]>(this.journal);
   readonly originals = new Rows<Buffer[]>(this.journal);
   readonly skipExtraction = new Rows<true>(this.journal);
   readonly entities = new Rows<EntityRecord>(this.journal);
@@ -196,7 +199,8 @@ export class Partition {
   }
   saveSource(row: SourceContent) {
     this.changed('source', row.source);
-    if (row.source.status === 'accepted' && (!row.source.extractionStatus || row.source.extractionStatus === 'ready'))
+    const { status, extractionStatus, sourceDescriptions } = row.source;
+    if (status === 'accepted' && (!extractionStatus || extractionStatus === 'ready' || sourceDescriptions?.length))
       this.index.upsertSource(row.source, row.rawContent);
     this.sources.set(row.source.id, row);
     if (row.source.status === 'accepted' && row.source.supersedesSourceId)
@@ -239,7 +243,7 @@ export class Partition {
     const source = withUploadedText(uploadedSource(principal, input, file, extracted, {
       ...sourceTiming(input, ref => this.sources.get(ref)?.source),
       ...this.key, id, createdAt, title: input.title ?? file.filename,
-      authoredByAgent: input.authoredByAgent ?? input.kind === 'agent-note',
+      authoredByAgent: input.authoredByAgent ?? principal.authMethod === 'api_token',
       blobRef: prefix + '/original', textBlobRef: prefix + '/text.txt', preview: extracted.text.slice(0, 240),
     }), extracted.text, textSha256(extracted.text));
     this.originals.set(id, chunks);
@@ -257,6 +261,12 @@ export class Partition {
     this.reviews.set(review.id, review);
   }
   saveWork(work: WorkItem) {
+    if (work.leaseToken !== this.work.get(work.id)?.leaseToken) {
+      for (const { artifactId, sourceId } of this.pendingFiles.get(work.id) ?? [])
+        if (!this.sources.get(sourceId)?.source.artifacts?.some(a => a.artifactId === artifactId))
+          this.artifactBytes.delete(artifactId);
+      this.pendingFiles.delete(work.id);
+    }
     this.changed('work_item', work);
     this.work.set(work.id, work);
   }

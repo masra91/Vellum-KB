@@ -16,7 +16,7 @@ interface OverviewViewProps {
   theme: 'light' | 'dark';
   displayName: string;
   onNavigate: (view: AppViewId) => void;
-  onSelectEntityInGraph: (entityId: string) => void;
+  onOpenEntity: (entityId: string) => void;
   onOpenAddSource: () => void;
 }
 
@@ -27,7 +27,7 @@ export const OverviewView = React.memo(function OverviewView({
   theme,
   displayName,
   onNavigate,
-  onSelectEntityInGraph,
+  onOpenEntity,
   onOpenAddSource,
 }: OverviewViewProps) {
   const firstName = displayName.split(' ')[0] || 'Mason';
@@ -128,7 +128,7 @@ export const OverviewView = React.memo(function OverviewView({
                 Knowledge Graph Preview
               </h2>
               <p className="section-head__desc">
-                Click any node to inspect its verified claims, quotes, and connections
+                Select a node to read its facts, quotes and connections.
               </p>
             </div>
             <button type="button" className="btn btn--ghost btn--sm" onClick={() => onNavigate('graph')}>
@@ -179,12 +179,12 @@ export const OverviewView = React.memo(function OverviewView({
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        onSelectEntityInGraph(node.id);
+                        onOpenEntity(node.id);
                       }
                     }}
                     onClick={(e) => {
                       e.stopPropagation();
-                      onSelectEntityInGraph(node.id);
+                      onOpenEntity(node.id);
                     }}
                   >
                     <title>{node.name}</title>

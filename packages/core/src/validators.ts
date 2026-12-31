@@ -31,6 +31,15 @@ export function verifyQuoteInSource(sourceContent: string, quote: string) {
   return { matched: true, startOffset, endOffset };
 }
 
+export function descriptionMismatch(
+  source: SourceRecord | undefined, quote: string, proposed?: CommitWorkInput['result']['description'],
+) {
+  if (source?.status === 'accepted' && typeof quote === 'string' && (
+    (proposed?.sourceId === source.id && verifyQuoteInSource(proposed.text, quote).matched) ||
+    source.sourceDescriptions?.some(d => verifyQuoteInSource(d.text, quote).matched)
+  )) return 'Model descriptions cannot be cited as claim evidence';
+}
+
 export function assertText(value: string, field: string) {
   if (!value?.trim()) throw new Error(field + ' must not be empty');
 }
@@ -121,7 +130,9 @@ export function validateCommitResult(
     for (const citation of claim.quotes) {
       const raw = source(citation.sourceId);
       const problem = quoteProblem(raw, citation);
-      if (problem === 'quote') throw new Error('Quote not found in cited source');
+      if (problem === 'quote') throw new Error(
+        descriptionMismatch(sourcesById.get(citation.sourceId)?.source, citation.quote, result.description)
+        ?? 'Quote not found in cited source');
       if (problem) throw new Error('Quote offsets do not match cited source');
     }
   }

@@ -206,7 +206,7 @@ export async function rejectedUpload(
 /** Only read through the file headers here. The store pulls each subsequent
  * chunk, so a slow blob write applies backpressure all the way to the socket. */
 export async function readFileUpload(
-  req: IncomingMessage, spaceId: string, maxBytes: number,
+  req: IncomingMessage, spaceId: string, maxBytes: number, mode: 'source' | 'artifact' = 'source',
 ): Promise<FileUploadStream> {
   const type = req.headers['content-type'] ?? '';
   const media = mediaType(type);
@@ -242,7 +242,13 @@ export async function readFileUpload(
   }
   return {
     spaceId, filename, mimeType, maxBytes, chunks: chunks(),
-    metadata: () => ({ spaceId, filename, mimeType, ...formMetadata(req, form) }),
+    metadata() {
+      const fields = formMetadata(req, form);
+      // The signed grant fixes all worker provenance. This POST carries only file data and why.
+      if (mode === 'artifact' && Object.entries(fields).some(([key, value]) => key !== 'why' && value !== undefined))
+        throw new Error('Invalid source metadata on artifact upload');
+      return { spaceId, filename, mimeType, ...fields };
+    },
   };
 }
 

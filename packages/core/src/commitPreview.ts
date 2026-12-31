@@ -7,7 +7,8 @@ import {
   acceptedDirectives, committedClaim, committedEntity, earlierReading, inspectEntityCreations,
   rereadReviews, rereadSources, validateCommitBaseline, violatedCorrection,
 } from './storeRecords.js';
-import { quoteProblem } from './validators.js';
+import { workerOutputs, type PendingArtifact } from './workerOutputs.js';
+import { descriptionMismatch, quoteProblem } from './validators.js';
 import { MAX_EXTRACTION_BYTES } from './fileSources.js';
 import { newUlid } from './ulid.js';
 
@@ -23,6 +24,7 @@ interface PreviewContext {
   hasRecord(id: string): boolean;
   lease(): void;
   extraction(): void;
+  pendingFiles: PendingArtifact[];
   usedKey: boolean;
   checkChild?(child: { payload?: WorkItem['payload'] }): void;
   nextVersion?: number;
@@ -58,6 +60,9 @@ export function previewCommit(input: CommitWorkInput, ctx: PreviewContext): Comm
   const baseline = input.expectedBaseSequence ?? item?.baseSequence ?? head;
   check('expectedBaseSequence', 'INVALID_BASE', 'Read the current sequence and use a revision no later than ' + head + '.',
     () => validateCommitBaseline(baseline, head));
+  if (item) check(result.description || item.type === 'describe_media' ? 'result.description' : 'result.artifacts',
+    'INVALID_OUTPUT', 'Use the assigned source, method and files from this lease.',
+    () => workerOutputs(item, result, ctx.pendingFiles, source, item.createdAt));
   if (item?.type === 'extract_text' && !extractedText)
     problem('result.extractedText', 'MISSING_TEXT', 'This job requires a transcription', 'Supply the file ID and extracted text.');
   if (extractedText) {
@@ -145,12 +150,14 @@ export function previewCommit(input: CommitWorkInput, ctx: PreviewContext): Comm
       if (!row) return;
       const raw = extractedText?.sourceId === q.sourceId &&
         (q.textVersion === undefined || q.textVersion === ctx.nextVersion) ? extractedText.text : ctx.text(q);
-      if (raw === undefined) return problem(ref + '.textVersion', 'INVALID_VERSION', 'Unknown text version', 'Use a recorded version or omit textVersion.');
       if (!q.quote.trim()) return;
-      const field = quoteProblem(raw, q, !!azure);
-      if (field === 'quote')
-        problem(ref + '.quote', 'QUOTE_MISMATCH', 'Quote does not match source', 'Copy verbatim text from the cited version.');
-      else if (field)
+      const field = raw === undefined ? 'quote' : quoteProblem(raw, q, !!azure);
+      if (field === 'quote') {
+        const mismatch = descriptionMismatch(row, q.quote, result.description);
+        if (raw === undefined && !mismatch)
+          return problem(ref + '.textVersion', 'INVALID_VERSION', 'Unknown text version', 'Use a recorded version or omit textVersion.');
+        problem(ref + '.quote', 'QUOTE_MISMATCH', mismatch ?? 'Quote does not match source', 'Copy verbatim text from the cited version.');
+      } else if (field)
         problem(ref + '.' + field, 'INVALID_OFFSET', 'Invalid quote offsets', 'Match the exact UTF-16 range or omit both offsets.');
     });
     const saved = committedClaim(claim, { tenantId: item?.tenantId ?? '', spaceId: input.spaceId, id: '', updatedAt: '' }, workItemId, '');

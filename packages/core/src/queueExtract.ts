@@ -2,7 +2,7 @@ import { agentExtractionPayload } from './fileSources.js';
 import type { ClaimQuote, CommitWorkInput, EnqueueWorkInput, SourceRecord, WorkItem } from './contracts.js';
 import { now, Operation, type Partition, textSha256 } from './partition.js';
 import { currentTextVersion, filePageCount, pageAnchors, textHistory, textVersionFile } from './storeRecords.js';
-import { validateCommitResult } from './validators.js';
+import { descriptionMismatch, validateCommitResult } from './validators.js';
 
 export function extractionWork(source: SourceRecord) {
   const common = { spaceId: source.spaceId, inputRefs: [source.id] };
@@ -73,8 +73,10 @@ export function validateVersionedResult(d: Partition, result: CommitWorkInput['r
       if (current(quote)) continue;
       const source = d.sources.get(quote.sourceId)?.source;
       const rawContent = d.textAt(quote.sourceId, quote.textVersion);
-      if (!source || rawContent === undefined) throw new Error('Invalid source text version');
-      validateCommitResult({ claims: [{ ...claim, quotes: [quote] }] }, new Map([[source.id, { source, rawContent }]]), depth);
+      if (!source || rawContent === undefined) throw new Error(
+        descriptionMismatch(source, quote.quote, result.description) ?? 'Invalid source text version');
+      validateCommitResult({ claims: [{ ...claim, quotes: [quote] }], description: result.description },
+        new Map([[source.id, { source, rawContent }]]), depth);
     }
     return quotes.length || !claim.quotes.length ? [{ ...claim, quotes }] : [];
   });

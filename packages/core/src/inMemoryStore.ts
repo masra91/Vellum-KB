@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Serializer } from 'node:v8';
 import type {
-  AddDirectiveInput,
+  ArtifactGrant, AddDirectiveInput,
   AddDirectiveResult,
   AddFileSourceInput,
   AddFileSourceResult,
@@ -13,6 +13,7 @@ import type {
   AuditEntry,
   AuditQueryFilter,
   BrowseOptions,
+  EntityPageOptions,
   CitationRef,
   ClaimQuestionInput,
   ClaimWorkInput,
@@ -52,6 +53,7 @@ import { sanitizeAuditEntry, sanitizeWorkItem } from './workErrors.js';
 import { previewCommit } from './commitPreview.js';
 import { requireLease } from './queueShared.js';
 import { validateVersionedResult } from './queueExtract.js';
+import { artifactLease, checkArtifactTarget, passageOutputs, pendingArtifact } from './workerOutputs.js';
 import * as queue from './queue.js';
 import { ReviewDecisionAccessError, resolveOpenReview, type ReviewHandlers } from './reviewResolve.js';
 import { leaseQuestion, planQuestion, questionList } from './questions.js';
@@ -71,6 +73,7 @@ import {
   citationResult, entityConnections, entityKnowledge, graphView, hasScope, isSuperseded, matchesClaim, visibleLink,
   deadLetterReason, memberHasScope, proposedDirective, queueStats, withoutTextHistory,
 } from './storeRecords.js';
+import { readEntityPage } from './readEntityPage.js';
 import { assertText } from './validators.js';
 
 export { browsePage };
@@ -395,7 +398,7 @@ export class InMemorySpaceStore implements SpaceStore {
             origin: i.origin ?? 'manual',
             tags: i.tags,
             status: accepted ? 'accepted' : 'pending_review',
-            authoredByAgent: i.authoredByAgent ?? i.kind === 'agent-note',
+            authoredByAgent: i.authoredByAgent ?? p.authMethod === 'api_token',
             addedBy: p.principalId,
             connectionId: p.connectionId,
             contentHash: createHash('sha256').update(i.content).digest('hex'),
@@ -460,6 +463,40 @@ export class InMemorySpaceStore implements SpaceStore {
     );
   }
 
+  private artifactTarget(op: Operation, grant: ArtifactGrant) {
+    const item = requireLease(op, artifactLease(grant, op.data.work.get(grant.workItemId)));
+    const source = checkArtifactTarget(item, grant, op.data.sources.get(grant.sourceId)?.source);
+    op.subjects.sourceId = source.id;
+    op.seen.artifactKind = grant.artifactKind;
+    return { item, source };
+  }
+
+  async checkArtifactUpload(p: PrincipalContext, spaceId: string, grant: ArtifactGrant, why: string) {
+    this.run(p, spaceId, 'kb.source.file_ref', why, op => {
+      this.artifactTarget(op, grant);
+    }, { scope: 'queue_work' });
+  }
+
+  async uploadArtifact(p: PrincipalContext, grant: ArtifactGrant, input: FileUploadStream) {
+    const { spaceId } = input;
+    grant = { ...grant };
+    await this.checkArtifactUpload(p, spaceId, grant, 'Validate worker upload lease');
+    const blocks = new FileChunks();
+    const { file, metadata } = await streamFileUpload(input, blocks);
+    return this.run(p, spaceId, 'kb.source.upload_file', metadata.why, op => {
+      const { item, source } = this.artifactTarget(op, grant);
+      const artifactId = newUlid();
+      const path = source.originalBlobRef!.slice(0, -'original'.length) + 'derived/' + artifactId;
+      op.data.pendingFiles.set(item.id, pendingArtifact(grant, file, artifactId, path,
+        op.data.pendingFiles.get(item.id) ?? [], item, now()));
+      op.data.artifactBytes.set(artifactId, blocks.finish());
+      // As on Azure, the pending upload changes only the leased work item.
+      op.data.saveWork({ ...item });
+      Object.assign(op.seen, { artifactId, sha256: file.sha256, byteLength: file.byteLength });
+      return { artifactId };
+    }, { write: true, scope: 'queue_work' });
+  }
+
   async getSourceFile(
     p: PrincipalContext,
     spaceId: string,
@@ -479,7 +516,7 @@ export class InMemorySpaceStore implements SpaceStore {
   }
 
   async getSourceFileStream(
-    p: PrincipalContext, spaceId: string, sourceId: string, why = 'Download immutable source file',
+    p: PrincipalContext, spaceId: string, sourceId: string, why = 'Download immutable source file', artifactId?: string,
   ): Promise<SourceFileStream | null> {
     // Keep original chunks outside run()'s structured clone. Only detached slices leave the store.
     let chunks: Buffer[] = [];
@@ -490,7 +527,9 @@ export class InMemorySpaceStore implements SpaceStore {
       why,
       (op) => {
         const source = op.data.sources.get(sourceId)?.source;
-        const original = op.data.originals.get(sourceId);
+        const artifact = source?.artifacts?.find(a => a.artifactId === artifactId);
+        const original = artifactId === undefined ? op.data.originals.get(sourceId)
+          : artifact && op.data.artifactBytes.get(artifactId);
         if (
           !source ||
           !original ||
@@ -502,11 +541,13 @@ export class InMemorySpaceStore implements SpaceStore {
           op.outcome = 'rejected';
           return null;
         }
-        const { mimeType, originalFilename: filename, contentHash: sha256, extractionStatus } = source;
-        op.seen = { sha256, mimeType, byteLength: source.byteLength, extractionStatus };
+        const { contentHash: sha256, byteLength } = artifact ?? source;
+        const mimeType = artifact?.mimeType ?? source.mimeType;
+        const filename = artifact?.filename ?? source.originalFilename;
+        op.seen = { sha256, mimeType, byteLength, extractionStatus: source.extractionStatus, artifactId };
         chunks = original;
         return {
-          source,
+          source, ...(artifact && { artifact }),
           filename,
           mimeType,
           sha256,
@@ -543,7 +584,7 @@ export class InMemorySpaceStore implements SpaceStore {
       if (text === undefined) return null;
       const { start, length, ...passage } = sourcePassage(text, sourceId, query);
       op.seen = { start, length, ...(query.textVersion !== undefined && { textVersion: query.textVersion }) };
-      return { sourceId, title: row.source.title, ...sourceWebFields(row.source), ...passage };
+      return { sourceId, title: row.source.title, ...sourceWebFields(row.source), ...passageOutputs(row.source), ...passage };
     }, { subjects: { sourceId } });
   }
 
@@ -641,6 +682,20 @@ export class InMemorySpaceStore implements SpaceStore {
     });
   }
 
+  async getEntityPage(p: PrincipalContext, spaceId: string, options: EntityPageOptions) {
+    return this.run(p, spaceId, 'kb.entity.read', 'Read entity page', op => {
+      const d = op.data;
+      const page = readEntityPage(op.principal, options, {
+        ...directiveTargets(d), ownerId: d.space.ownerId, source: id => d.sources.get(id)?.source,
+        entities: d.entities.values(), claims: d.claims.values(), links: d.links.values(),
+        directives: d.directives.values(), reviews: d.reviews.values(),
+      });
+      if (page.status === 'found') op.subjects.entityId = page.entity.id;
+      op.seen = { entityPage: page.status };
+      return page;
+    });
+  }
+
   async getEntity(p: PrincipalContext, spaceId: string, name: string, why = 'Inspect entity and related claims') {
     return this.run(p, spaceId, 'kb.entity.read', why, (op) => {
       const d = op.data;
@@ -704,7 +759,7 @@ export class InMemorySpaceStore implements SpaceStore {
             ? op.data.citedText(row.source, citation, claimId === undefined ? undefined : op.data.claims.get(claimId))
             : undefined,
           claimId === undefined ? undefined : op.data.claims.has(claimId),
-          entityId === undefined ? undefined : op.data.entities.has(entityId));
+          entityId === undefined ? undefined : op.data.entities.has(entityId), row?.source);
       });
     });
   }
@@ -873,6 +928,7 @@ export class InMemorySpaceStore implements SpaceStore {
           head: d.space.headSequence, work: d.work, claims: d.claims, entities: d.entities, directives: d.directives.values(),
           source: id => d.sources.get(id)?.source, text: q => d.textAt(q.sourceId, q.textVersion),
           sequence: id => d.entitySequence(id), hasRecord: id => d.has(id), lease: () => requireLease(op, i),
+          pendingFiles: d.pendingFiles.get(i.workItemId) ?? [],
           usedKey: d.receipts.has(key), checkChild: assertPrivatePayload,
           nextVersion: file && d.nextVersion(file.source),
           extraction: () => {

@@ -15,7 +15,7 @@ const why = 'Exercise the start-here flow';
 const lease = { workItemId: 'missing', leaseToken: 'missing', why };
 // Valid arguments for every space tool, with spaceId left out.
 const spaceToolArgs: Record<Exclude<VellumMcpToolName, 'kb_start'>, Record<string, unknown>> = {
-  kb_search: { query: 'x' }, kb_evidence: { query: 'x' }, kb_get_entity: { entityIdOrName: 'x' },
+  kb_search: { query: 'x' }, kb_evidence: { query: 'x' }, kb_get_entity: { entityIdOrName: 'x' }, kb_entity_page: { entityId: 'x' },
   kb_get_connections: { entityId: 'x' }, kb_get_source_passage: { sourceId: 'x' },
   kb_get_source_file_ref: { sourceId: 'x' }, kb_list_changes: { since: at },
   kb_browse: { target: 'sources' }, kb_check_citations: { citations: [{ sourceId: 'x', quote: 'x' }] }, kb_list_reviews: {}, queue_status: {},
@@ -38,7 +38,7 @@ const noSpaces = {
 function expectDescribedSchema(schema: unknown, location: string) {
   if (!schema || typeof schema !== 'object') return;
   for (const [key, value] of Object.entries(schema)) {
-    expect(key, location).not.toBe('$ref');
+    expect(['$ref', '$defs'], location).not.toContain(key);
     if (key === 'properties') {
       for (const [property, definition] of Object.entries(value as Record<string, { description?: string }>)) {
         expect(definition.description?.trim(), location + '.' + property).toBeTruthy();
@@ -236,7 +236,7 @@ export function startHereScenarios(createStore: () => SpaceStore) {
   });
 
   const abilities: Partial<Record<VellumMcpToolName, readonly string[]>> = {
-    kb_add_source: ['companion'], kb_request_upload: ['companion'],
+    kb_add_source: ['companion'], kb_request_upload: ['companion', 'worker'],
     kb_add_directive: ['companion'], kb_resolve_review: ['companion'],
     kb_ask_question: ['companion'], kb_claim_question: ['companion'],
     queue_enqueue: ['worker'], queue_claim: ['worker'], queue_heartbeat: ['worker'],
@@ -248,7 +248,7 @@ export function startHereScenarios(createStore: () => SpaceStore) {
       abilities[name].some(required => role === required || role === 'worker+companion')));
 
   test.each([
-    ['none', 1], ['read', 12], ['worker', 17], ['companion', 18], ['worker+companion', 23], ['admin', 26],
+    ['none', 1], ['read', 13], ['worker', 19], ['companion', 19], ['worker+companion', 24], ['admin', 27],
   ] as const)('lists and authorizes the %s catalog with %i tools', async (permission, count) => {
     const { agent, connect } = await world();
     const spaceId = 'field-notes';
@@ -259,7 +259,12 @@ export function startHereScenarios(createStore: () => SpaceStore) {
     for (const name of VELLUM_MCP_TOOL_NAMES) {
       const args = name === 'kb_start' ? {} : { spaceId, ...spaceToolArgs[name] };
       const result = await call(name, args);
-      if (expected.includes(name)) {
+      if (name === 'kb_request_upload' && permission === 'worker') {
+        expect(result.data.code).toBe('FORBIDDEN_SCOPE');
+        const derived = await call(name, { spaceId, ...lease, sourceId: 'x', artifactKind: 'compressed', method: 'png' });
+        expect(derived.data.code).toBe('TOOL_ERROR');
+        expect(derived.data.error).toMatch(/lease/i);
+      } else if (expected.includes(name)) {
         // Missing fixture IDs may produce a domain error after authorization.
         expect(result.data.code ?? '', name).not.toMatch(/^FORBIDDEN/);
         expect(result.data.error ?? '', name).not.toMatch(/access denied|forbidden/i);
@@ -347,12 +352,12 @@ export function startHereScenarios(createStore: () => SpaceStore) {
     }
   });
 
-  test('lists 26 described tools, none of which requires spaceId', async () => {
+  test('lists 27 described tools, none of which requires spaceId', async () => {
     const { agent, connect } = await world();
     const { client } = await connect(agent({ 'field-notes': 'admin' }));
     const { tools } = await client.listTools();
     expect(tools.map(tool => tool.name)).toEqual([...VELLUM_MCP_TOOL_NAMES]);
-    expect(tools).toHaveLength(26);
+    expect(tools).toHaveLength(27);
     for (const tool of tools) {
       expectDescribedSchema(tool.inputSchema, tool.name);
       expect(tool.inputSchema.additionalProperties, tool.name).toBe(false);

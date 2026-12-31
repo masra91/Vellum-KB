@@ -6,7 +6,7 @@ Feature: MCP and HTTP contracts
 
   Scenario: A legacy admin agent discovers the complete capability catalog
     When the agent requests the MCP tool catalog
-    Then exactly the 26 advertised library capabilities are available
+    Then exactly the 27 advertised library capabilities are available
 
   Scenario Outline: Only changes ask an agent for a reason on the <backend> library store
     Given an agent can use every capability on the <backend> library store
