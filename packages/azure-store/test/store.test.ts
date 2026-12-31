@@ -432,7 +432,7 @@ test('concurrent read audits leave the head unchanged during rebuild and backup'
         await Promise.all(Array.from({ length: 12 }, () => store.listEntities(p, spaceId)));
         expect((await get(pk, key)).etag).toBe(before.etag);
         if (maintain === backupSpaceTablesToBlob) {
-          // A lease changes the ETag without advancing the knowledge sequence.
+          // A lease now changes the head, so the backup must retry its scan.
           await store.claimWork(p, { spaceId });
           expect((await get(pk, key)).etag).not.toBe(before.etag);
         }
@@ -442,7 +442,7 @@ test('concurrent read audits leave the head unchanged during rebuild and backup'
     });
     try {
       await maintain(store, tenantId, spaceId);
-      expect(checks).toBe(2);
+      expect(checks).toBe(maintain === backupSpaceTablesToBlob ? 4 : 2);
     } finally {
       spy.mockRestore();
     }

@@ -1,5 +1,10 @@
+import { initialGeneration } from './generations.js';
 import { createHash } from 'node:crypto';
-import type { ChangesOptions, ChangesPage, PrincipalContext, SourceRecord } from './contracts.js';
+import {
+  CHANGE_KINDS, type ChangeItem, type ChangeKind, type ChangesOptions, type ChangesPage,
+  type PrincipalContext, type SourceRecord,
+} from './contracts.js';
+import { hasScope, withoutTextHistory } from './storeRecords.js';
 import { isoTime } from './recall.js';
 import { sanitizeAuditEntry } from './workErrors.js';
 
@@ -46,49 +51,147 @@ export function pageSize(limit: number | undefined, fallback: number) {
 
 /** Neither full page text nor compact Azure offsets belong in a summary. */
 export function sourceSummary({ pages, pageRanges, ...summary }: SourceRecord & { pageRanges?: unknown }, readSources = false): SourceRecord {
-  if (!readSources) summary.preview = '';
+  if (!readSources) {
+    summary.preview = '';
+    delete summary.sourceDescriptions;
+    delete summary.artifacts;
+  }
   return summary;
 }
 
-type Changes = Pick<ChangesPage, 'sources' | 'entities' | 'claims' | 'auditEntries'>;
+export type ChangedRecord = Pick<SourceRecord, 'id' | 'updatedSequence' | 'extractionVersion' | 'extractionStatus'> &
+  { status?: string; generationId?: string; targetGenerationId?: string; workItemId?: string; answerSourceId?: string };
+
+/** Only shared records (including answered questions) cross generation boundaries. */
+export function changeGeneration(kind: ChangeKind, row: ChangedRecord) {
+  if (kind === 'source' || kind === 'directive' || (kind === 'review' && (!row.workItemId || row.answerSourceId)))
+    return undefined;
+  return row.targetGenerationId ?? row.generationId ?? initialGeneration;
+}
+
+type JournalEntry = ChangeItem & { generationId?: string };
+
+/** All writes to one record in a transaction publish just its final state. */
+export function recordChange(batch: Map<string, ChangeItem>, sequence: number, changedAt: string,
+  kind: ChangeKind, record: ChangedRecord, activeGenerationId?: string) {
+  record.updatedSequence = sequence;
+  const generationId = changeGeneration(kind, record);
+  if (generationId && activeGenerationId && generationId !== activeGenerationId) return;
+  const { id, status, extractionStatus, extractionVersion } = record;
+  batch.set(kind + ':' + id, {
+    sequence, kind, id, changedAt, ...(generationId && { generationId }), ...(status && { status }),
+    ...(extractionStatus && { extractionStatus }), ...(extractionVersion && { extractionVersion }),
+  });
+}
+
+/** Preserve both the positional timestamp/reason API and an options-only poll. */
+export function changeOptions(since?: string | ChangesOptions, options?: string | ChangesOptions): ChangesOptions {
+  if (typeof since === 'object') return since;
+  const opts = typeof options === 'string' ? { why: options } : options;
+  return { ...opts, since: since ?? opts?.since };
+}
+
+export class InvalidChangeQueryError extends Error {}
+
+export function changeQuery(p: PrincipalContext, spaceId: string, opts: ChangesOptions, headSequence: number, generation = initialGeneration) {
+  const date = opts.since;
+  const cutoff = date === undefined ? -Infinity : isoTime(date);
+  const after = opts.afterSequence ?? 0;
+  if (!Number.isSafeInteger(after) || after < 0) throw new Error('Invalid afterSequence');
+  // Timestamp-only clients expect grouped knowledge and a frozen audit tail.
+  // Read audits never enter the numbered stream or advance the space head.
+  const legacy = date !== undefined && opts.afterSequence === undefined;
+  const kinds = new Set<ChangeKind | 'audit'>(opts.kinds ?? (legacy ? ['source', 'entity', 'claim', 'audit'] : CHANGE_KINDS));
+  if (!legacy && kinds.has('audit'))
+    throw new InvalidChangeQueryError(
+      'Invalid change kinds. Numbered polling covers domain records only. Use audit_query or supply since without afterSequence for audit logs.',
+    );
+  // Timestamp walks hydrate current records. Only numbered continuations
+  // can rely on the immutable journal across revisions.
+  const scope = ['changes', cursorScope(p, spaceId, legacy ? headSequence : 0), date, [...kinds].sort(), legacy, generation];
+  const position = pagePosition(scope, opts.cursor);
+  if (!hasScope(p, 'queue_read') && !hasScope(p, 'queue_work')) kinds.delete('work_item');
+  const limit = pageSize(opts.limit, 50);
+  // A continuation freezes both upper bounds so neither concurrent writes
+  // nor this read's own audit can displace a row. A new numeric poll is live.
+  let high = headSequence;
+  let auditHigh: string | undefined;
+  let low = after;
+  if (position.watermark !== undefined) {
+    try {
+      [low, high, auditHigh] = JSON.parse(position.watermark);
+      if (!Number.isSafeInteger(low) || low < 0 || !Number.isSafeInteger(high) || high < 0 ||
+          high > headSequence || typeof auditHigh !== 'string') throw Error();
+    } catch { throw new Error('Invalid cursor'); }
+  }
+  return { generation, cutoff, kinds, position, limit, low, high, headSequence, auditHigh, legacy };
+}
+
+interface ChangeRecords {
+  source(id: string): SourceRecord | undefined;
+  entity(id: string): ChangesPage['entities'][number] | undefined;
+  claim(id: string): ChangesPage['claims'][number] | undefined;
+  auditEntries: ChangesPage['auditEntries'];
+}
 
 export function changesPage(
-  scope: unknown[], since: string, opts: ChangesOptions, records: Changes, readSources: boolean,
+  query: ReturnType<typeof changeQuery>, changes: Iterable<JournalEntry>, records: ChangeRecords, readSources: boolean,
 ): ChangesPage {
-  const cutoff = isoTime(since);
-  const kinds = new Set(opts.kinds ?? ['source', 'entity', 'claim', 'audit']);
-  const position = pagePosition(['changes', scope, since, [...kinds].sort()], opts.cursor);
-  const limit = pageSize(opts.limit, 50);
-  // Both stores issue monotonic ULIDs for audits. Freeze the upper bound
-  // before the first read logs itself, including on equal timestamp ties.
-  const high = position.watermark ?? records.auditEntries.reduce((id, a) => a.id > id ? a.id : id, '');
-  function recent<T extends { id: string }>(rows: T[], date: (row: T) => string, direction = -1) {
-    const selected: { row: T; time: number }[] = [];
-    for (const row of rows) {
-      const time = Date.parse(date(row));
-      if (time > cutoff) selected.push({ row, time });
-    }
-    selected.sort((a, b) => direction * (a.time - b.time || a.row.id.localeCompare(b.row.id)));
-    return selected.map(entry => entry.row);
+  const { cutoff, kinds, position, limit, legacy, low, high, headSequence } = query;
+  const auditHigh = query.auditHigh ?? records.auditEntries.reduce((id, a) => a.id > id ? a.id : id, '');
+  const order = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+  let rows: ChangeItem[] = [];
+  for (const { generationId, ...item } of changes) {
+    // Old unscoped graph and queue entries belong to the original generation.
+    const graph = generationId ?? changeGeneration(item.kind, item);
+    if (graph && graph !== query.generation) continue;
+    if (item.sequence > low && item.sequence <= high && kinds.has(item.kind) && Date.parse(item.changedAt) > cutoff)
+      rows.push(item);
   }
-  const sources = kinds.has('source') ? recent(records.sources, s => s.createdAt) : [];
-  const entities = kinds.has('entity') ? recent(records.entities, e => e.updatedAt) : [];
-  const claims = kinds.has('claim') ? recent(records.claims, c => c.updatedAt) : [];
-  const audit = kinds.has('audit') ? recent(records.auditEntries.filter(a => a.id <= high), a => a.ts, 1) : [];
-  const totalCounts = { sources: sources.length, entities: entities.length, claims: claims.length, auditEntries: audit.length };
-  const total = sources.length + entities.length + claims.length + audit.length;
-  const end = Math.min(total, position.offset + limit);
-  const page: Changes = { sources: [], entities: [], claims: [], auditEntries: [] };
-  // Round-robin the newest knowledge of each kind before chronological audits.
-  // Project only returned rows, never hydrate file pages for a summary.
-  let n = 0;
-  for (let i = 0; n < end && (sources[i] || entities[i] || claims[i]); i++) {
-    if (sources[i] && n++ >= position.offset) {
-      page.sources.push(sourceSummary(sources[i]!, readSources));
+  if (legacy) {
+    // Keep one change per record and round-robin the newest of each kind.
+    // Later indexing work must not crowd all the sources off the first page.
+    const latest = new Map<string, ChangeItem>();
+    for (const item of rows) {
+      const key = item.kind + ':' + item.id;
+      if ((latest.get(key)?.sequence ?? 0) < item.sequence) latest.set(key, item);
     }
-    if (n < end && entities[i] && n++ >= position.offset) page.entities.push(entities[i]!);
-    if (n < end && claims[i] && n++ >= position.offset) page.claims.push(claims[i]!);
+    const groups = new Map(CHANGE_KINDS.map(kind => [kind, [] as ChangeItem[]]));
+    for (const item of latest.values()) groups.get(item.kind)!.push(item);
+    for (const group of groups.values()) group.sort((a, b) =>
+      Date.parse(b.changedAt) - Date.parse(a.changedAt) || b.sequence - a.sequence || order(b.id, a.id));
+    rows = [];
+    for (let i = 0; rows.length < latest.size; i++) {
+      for (const group of groups.values()) {
+        const item = group[i];
+        if (item) rows.push(item);
+      }
+    }
+  } else {
+    rows.sort((a, b) => a.sequence - b.sequence || order(a.kind, b.kind) || order(a.id, b.id));
   }
-  if (n < end) page.auditEntries = audit.slice(Math.max(0, position.offset - n), end - n).map(sanitizeAuditEntry);
-  return { ...page, totalCounts, ...position.next(end, total, high) };
+  const audit = records.auditEntries.filter(a => a.id <= auditHigh && Date.parse(a.ts) > cutoff)
+    .sort((a, b) => order(a.ts, b.ts) || order(a.id, b.id));
+  const total = rows.length + audit.length;
+  let end = Math.min(total, position.offset + limit);
+  // Number-only clients must be able to advance even through a large commit.
+  // Timestamp clients retain their hard page limit and opaque continuation.
+  while (!legacy && end < rows.length && rows[end]!.sequence === rows[end - 1]!.sequence) end++;
+  const items = rows.slice(position.offset, end);
+  // A newest-first walk has no complete numeric prefix until its final record.
+  const nextSequence = end >= rows.length ? Math.max(low, high) : legacy ? low : rows[end]!.sequence - 1;
+  const counts = (kind: ChangeKind) => new Set(rows.filter(i => i.kind === kind).map(i => i.id)).size;
+  const totalCounts = { sources: counts('source'), entities: counts('entity'), claims: counts('claim'), auditEntries: audit.length };
+  // Hydrate only the current summaries selected on this page.
+  function selected<T extends { id: string }>(kind: ChangeKind, get: (id: string) => T | undefined) {
+    const ids = new Set(items.filter(i => i.kind === kind).map(i => i.id));
+    return Array.from(ids).flatMap(id => get(id) ?? []);
+  }
+  return {
+    headSequence, nextSequence, items, totalCounts,
+    sources: selected('source', records.source).map(row => sourceSummary(withoutTextHistory(row), readSources)),
+    entities: selected('entity', records.entity), claims: selected('claim', records.claim),
+    auditEntries: audit.slice(Math.max(0, position.offset - rows.length), Math.max(0, end - rows.length)).map(sanitizeAuditEntry),
+    ...position.next(end, total, JSON.stringify([low, high, auditHigh])),
+  };
 }

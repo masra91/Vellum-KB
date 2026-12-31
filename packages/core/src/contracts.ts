@@ -328,7 +328,44 @@ export interface WebSourceMetadata {
   capturedAt?: string;
 }
 
+export const ARTIFACT_KINDS = ['converted', 'compressed', 'transcoded', 'thumbnail'] as const;
+export type ArtifactKind = typeof ARTIFACT_KINDS[number];
+
+interface WorkerOutput {
+  workItemId: string;
+  agent: string;
+  producedBy: PrincipalId;
+  method: string;
+  createdAt: string;
+  version: number;
+}
+
+export interface SourceDescription extends WorkerOutput {
+  kind: 'description';
+  text: string;
+}
+
+export interface SourceArtifact extends WorkerOutput {
+  artifactId: string;
+  kind: ArtifactKind;
+  blobRef: string;
+  filename: string;
+  mimeType: string;
+  byteLength: number;
+  contentHash: string;
+}
+
+/** A transfer can prove possession of a lease without exposing the lease token. */
+export interface ArtifactGrant {
+  workItemId: string;
+  leaseHash: string;
+  sourceId: string;
+  artifactKind: ArtifactKind;
+  method: string;
+}
+
 export interface SourceRecord extends SourceTiming, WebSourceMetadata {
+  updatedSequence?: number;
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -358,6 +395,9 @@ export interface SourceRecord extends SourceTiming, WebSourceMetadata {
   extractionVersion?: number;
   /** Every text version, oldest first. Absent on files saved before versions were recorded, and in summaries. */
   textVersions?: SourceTextVersion[];
+  /** Discovery only. Never part of rawContent, OCR, or claim evidence. */
+  sourceDescriptions?: SourceDescription[];
+  artifacts?: SourceArtifact[];
   /** Current text-extraction lifecycle state for binary/file sources. */
   extractionStatus?: ExtractionStatus;
   /** How the derived text was obtained. */
@@ -377,6 +417,7 @@ export interface SourceRecord extends SourceTiming, WebSourceMetadata {
 }
 
 export interface EntityRecord extends DerivedRecord {
+  updatedSequence?: number;
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -415,6 +456,7 @@ export interface Supersession {
 }
 
 export interface ClaimRecord extends Supersession, DerivedRecord {
+  updatedSequence?: number;
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -436,6 +478,7 @@ export interface ClaimRecord extends Supersession, DerivedRecord {
 }
 
 export interface LinkRecord extends Supersession, DerivedRecord {
+  updatedSequence?: number;
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -476,6 +519,7 @@ export interface DirectiveAnchor {
 }
 
 export interface DirectiveRecord extends DirectiveAnchor {
+  updatedSequence?: number;
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -509,6 +553,7 @@ export type ReviewKind = StandaloneQuestionKind | 'entity_merge' | 'contradictio
 export interface ReviewRecord {
   /** Graph-specific worker decisions stay with the graph, free-text answers are shared. */
   generationId?: string;
+  updatedSequence?: number;
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -570,6 +615,10 @@ export interface CitationCheckResult {
 export type WorkItemType =
   | 'extract_source'
   | 'extract_text'
+  | 'describe_media'
+  | 'convert_document'
+  | 'compress_media'
+  | 'transcode_media'
   | 'resolve_entities'
   | 'verify_claims'
   | 'compose_summary'
@@ -599,6 +648,7 @@ export interface WorkItem {
   targetGenerationId?: string;
   instructionHash?: string;
   leasedInputs?: ExtractionRunMetadata['inputRefs'];
+  updatedSequence?: number;
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -821,6 +871,9 @@ export interface CommitWorkInput {
     reviews?: WorkCommitReviewInput[];
     followUpWork?: Array<Omit<EnqueueWorkInput, 'spaceId' | 'parentWorkItemId' | 'targetGenerationId'>>;
     extractedText?: WorkCommitExtractedTextInput;
+    description?: { sourceId: string; text: string; method: string };
+    /** IDs returned by successful uploads under this lease. */
+    artifacts?: string[];
     summary?: string;
   };
   agentMeta?: AgentClaimedMeta;
@@ -978,6 +1031,7 @@ export interface SearchHitItem extends WebSourceMetadata, DerivedRecord {
   id: string;
   title: string;
   snippet: string;
+  matchKind?: 'description';
   /** Raw FTS5 BM25, lower is better. The response order also accounts for evidence and time. */
   rank: number;
   score?: number;
@@ -1041,14 +1095,34 @@ export interface EntityLookup {
   }>;
 }
 
+export const CHANGE_KINDS = ['source', 'entity', 'claim', 'link', 'review', 'directive', 'work_item'] as const;
+export type ChangeKind = typeof CHANGE_KINDS[number];
+
+/** Immutable notification, never a job payload, source text or lease credential. */
+export interface ChangeItem {
+  sequence: number;
+  kind: ChangeKind;
+  id: string;
+  changedAt: string;
+  status?: string;
+  extractionStatus?: SourceRecord['extractionStatus'];
+  extractionVersion?: number;
+}
+
 export interface ChangesOptions {
-  kinds?: Array<'source' | 'entity' | 'claim' | 'audit'>;
+  afterSequence?: number;
+  since?: string;
+  kinds?: Array<ChangeKind | 'audit'>;
   limit?: number;
   cursor?: string;
   why?: string;
 }
 
 export interface ChangesPage {
+  items: ChangeItem[];
+  headSequence: number;
+  /** Last fully delivered sequence. Continue a split page with nextCursor. */
+  nextSequence: number;
   sources: SourceRecord[];
   entities: EntityRecord[];
   claims: ClaimRecord[];
@@ -1196,6 +1270,7 @@ export interface FileUploadStream {
 }
 
 export interface SourceFileStream extends Omit<SourceFileDownload, 'bytes'> {
+  artifact?: SourceArtifact;
   downloadStream: AsyncIterable<Uint8Array>;
 }
 
@@ -1325,7 +1400,9 @@ export interface SpaceStore {
   // Sources
   addSource(principal: PrincipalContext, input: AddSourceInput): Promise<AddSourceResult>;
   addFileSourceStream?(principal: PrincipalContext, input: FileUploadStream): Promise<AddFileSourceResult>;
-  getSourceFileStream?(principal: PrincipalContext, spaceId: SpaceId, sourceId: string, why?: string): Promise<SourceFileStream | null>;
+  checkArtifactUpload?(principal: PrincipalContext, spaceId: string, grant: ArtifactGrant, why: string): Promise<void>;
+  uploadArtifact?(principal: PrincipalContext, grant: ArtifactGrant, input: FileUploadStream): Promise<{ artifactId: string }>;
+  getSourceFileStream?(principal: PrincipalContext, spaceId: SpaceId, sourceId: string, why?: string, artifactId?: string): Promise<SourceFileStream | null>;
   addFileSource?(principal: PrincipalContext, input: AddFileSourceInput): Promise<AddFileSourceResult>;
   getSourceFile?(principal: PrincipalContext, spaceId: SpaceId, sourceId: string, why?: string): Promise<SourceFileDownload | null>;
   listSources(principal: PrincipalContext, spaceId: SpaceId): Promise<{ sources: SourceRecord[] }>;
@@ -1336,7 +1413,9 @@ export interface SpaceStore {
     sourceId: string,
     queryOrOffset: PassageOptions,
     why: string,
-  ): Promise<WebSourceMetadata & { sourceId: string; title: string; passage: string; matched: boolean } | null>;
+  ): Promise<WebSourceMetadata & Pick<SourceRecord, 'sourceDescriptions' | 'artifacts'> & {
+    sourceId: string; title: string; passage: string; matched: boolean;
+  } | null>;
 
   // Entities, Claims, Links, Search & Citations
   search(principal: PrincipalContext, spaceId: SpaceId, query: string, opts?: SearchOptions): Promise<SearchResponse>;
@@ -1352,7 +1431,7 @@ export interface SpaceStore {
   getGraph(principal: PrincipalContext, spaceId: SpaceId): Promise<GraphResponse>;
   /** Oldest first by creation time then ID, so a walk neither repeats nor skips records. */
   browseSpace(principal: PrincipalContext, spaceId: SpaceId, options: BrowseOptions): Promise<BrowsePage>;
-  listChanges(principal: PrincipalContext, spaceId: SpaceId, since: string, options?: string | ChangesOptions): Promise<ChangesPage>;
+  listChanges(principal: PrincipalContext, spaceId: SpaceId, since?: string | ChangesOptions, options?: string | ChangesOptions): Promise<ChangesPage>;
   checkCitations(principal: PrincipalContext, spaceId: SpaceId, citations: CitationRef[], why?: string): Promise<CitationCheckResult[]>;
 
   // Directives & Reviews

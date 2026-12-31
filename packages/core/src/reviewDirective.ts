@@ -19,11 +19,11 @@ export function resolveDirective({ op, principal, review, resolution, accepted }
     if (directive?.status !== 'pending_review') continue;
     const { resolvedAt } = resolution;
     if (!accepted) {
-      d.directives.set(id, { ...directive, status: 'rejected', resolvedBy: principal.principalId, resolvedAt });
+      d.saveDirective({ ...directive, status: 'rejected', resolvedBy: principal.principalId, resolvedAt });
       continue;
     }
     const result = acceptDirective(directive, d.claims.values(), directiveTargets(d), resolvedAt, principal.principalId);
-    d.directives.set(id, result.directive);
+    d.saveDirective(result.directive);
     for (const { id } of d.space.generations!) {
       d.withGeneration(id, () => {
         const changes = id === d.space.activeGenerationId ? result :

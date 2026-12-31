@@ -1,16 +1,17 @@
 import {
   activateGeneration, beginGeneration, compareGraphs, generationList, generationScope, readerSpace, requireBuilding,
-  activeEntities, activeEntity, visibleLink, ConnectionError, connectionReason, isGlobalAudit, normalizeSpacePermissions, principalForSpace, requireConnectionManager,
+  CHANGE_KINDS, activeEntities, activeEntity, visibleLink, ConnectionError, connectionReason, isGlobalAudit, normalizeSpacePermissions, principalForSpace, requireConnectionManager,
   newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError,
-  browsePage, changesPage, checkedWebMetadata, cursorScope, entityCandidates, evidenceContext, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming, sourceWebFields,
+  browsePage, changeOptions, changeQuery, changesPage, checkedWebMetadata, entityCandidates, evidenceContext, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming, sourceWebFields,
   citationResult, entityConnections, entityKnowledge, graphView, hasScope as can, isSuperseded, matchesClaim,
   deadLetterReason, leaseDeadline, memberHasScope, proposedDirective, retryDelayMs, uploadedSource, withoutLegacyLabels,
-  withoutTextHistory, withUploadedText,
+  descriptionMismatch, withUploadedText,
+  artifactLease, checkArtifactTarget, passageOutputs, pendingArtifact,
   directSourceAllowed, requireSourceApproval, runSourceApprovalBatch,
   questionList, describeFileUpload, downloadMimeType, streamFileUpload,
 } from '@vellum/core';
 import type {
-  SpaceStore,
+  ArtifactGrant, SourceArtifact, SpaceStore,
   CreateSpaceInput, StartRebuildInput, SwitchGenerationInput, CompareGenerationsInput,
   CreateConnectionInput,
   McpConnectionRecord,
@@ -180,6 +181,7 @@ export class AzureSpaceStore implements SpaceStore {
         indexHash: exists ? t.head.indexHash : undefined,
         pendingEntityMerge,
       };
+      if (exists) t.bump();
       setPendingReadings(t, unsettled);
       t.seen.operation = 'space.upsert';
       await t.finish('kb.changes.read', 'Configure space membership and defaults', { writeHead: true });
@@ -280,6 +282,7 @@ export class AzureSpaceStore implements SpaceStore {
     scope: ConnectionScope,
     kinds: readonly Kinds[number][],
     fn: (t: Tx, p: Principal) => Promise<T>,
+    consistency: 'snapshot' | 'journal' = 'snapshot',
   ): Promise<T> {
     // Callbacks must use this principal: it holds only the authority granted in this space.
     const p = principalForSpace(caller, spaceId);
@@ -297,8 +300,17 @@ export class AzureSpaceStore implements SpaceStore {
         if (
           !t.tx.actions.length &&
           (await findRow(t.db.table, t.pk, 'head!'))?.etag !== t.row('head', '')!.etag
-        )
-          throw Object.assign(new Error('Space changed'), { statusCode: 412 });
+        ) {
+          if (consistency === 'snapshot') throw Object.assign(new Error('Space changed'), { statusCode: 412 });
+          // Journal entries through the original head cannot change. Recheck
+          // membership without starving a reader under continuous writes.
+          const current = new Tx(this.db, p.tenantId, spaceId, p);
+          check(await current.open(), 'Access denied');
+          current.authorize(p, scope);
+          if (current.head.activeGenerationId !== t.head.activeGenerationId)
+            throw Object.assign(new Error('Generation changed'), { statusCode: 412 });
+          check(members(p, current.head)?.role === members(p, t.head)?.role, 'Access denied');
+        }
         t.seen.operation = action;
         const actual = action === 'kb.source.download_file' && t.outcome !== 'ok' ? 'auth.denied' : action;
         await t.finish(actual, reason, {
@@ -457,6 +469,50 @@ export class AzureSpaceStore implements SpaceStore {
       return { ...result, source: await t.withPages(result.source, text) };
     });
   }
+  private async artifactTarget(t: Tx, grant: ArtifactGrant) {
+    await t.loadPoint('work', grant.workItemId);
+    const item = leased(t, artifactLease(grant, t.get('work', grant.workItemId)));
+    const source = checkArtifactTarget(item, grant, await t.loadSource(grant.sourceId));
+    t.subjects.sourceId = source.id;
+    t.seen.artifactKind = grant.artifactKind;
+    return item;
+  }
+
+  checkArtifactUpload(p: Principal, spaceId: string, grant: ArtifactGrant, reason: string) {
+    return this.run(p, spaceId, 'kb.source.file_ref', reason, 'queue_work', [], async t => {
+      await this.artifactTarget(t, grant);
+    });
+  }
+
+  async uploadArtifact(p: Principal, grant: ArtifactGrant, input: FileUploadStream) {
+    grant = { ...grant };
+    const { spaceId } = input;
+    await this.checkArtifactUpload(p, spaceId, grant, 'Validate worker upload lease');
+    const { mimeType } = describeFileUpload(input.filename, input.mimeType);
+    const artifactId = id();
+    const path = new Tx(this.db, p.tenantId, spaceId, p).prefix +
+      'sources/' + segment(grant.sourceId) + '/derived/' + artifactId;
+    const blob = stageBlob(this.db.container, path, downloadMimeType(mimeType));
+    try {
+      const { file, metadata } = await streamFileUpload(input, blob);
+      let published = false;
+      return await this.run(p, spaceId, 'kb.source.upload_file', metadata.why, 'queue_work', [], async t => {
+        // A GC barrier may have won against the first transaction. Never relink a
+        // published orphan on retry: a fresh POST gets its own immutable path.
+        check(!published, 'Upload conflicted with another write. Retry the file upload.');
+        const item = await this.artifactTarget(t, grant);
+        const pending = pendingArtifact(grant, file, artifactId, path, t.pendingFiles(item.id), item, t.now);
+        t.put('work', item.id, item, { pendingFiles: JSON.stringify(pending) });
+        Object.assign(t.seen, { artifactId, sha256: file.sha256, byteLength: file.byteLength });
+        await blob.commit(file.sha256);
+        published = true;
+        return { artifactId };
+      });
+    } finally {
+      blob.abort();
+    }
+  }
+
   getSourceFile(
     p: Principal,
     s: string,
@@ -466,33 +522,39 @@ export class AzureSpaceStore implements SpaceStore {
     return this.readFile(p, s, i, reason, async (t, source) => ({ bytes: await t.original(source) }));
   }
   getSourceFileStream(
-    p: Principal, s: string, i: string, reason = 'Download source file',
+    p: Principal, s: string, i: string, reason = 'Download source file', artifactId?: string,
   ): Promise<SourceFileStream | null> {
-    return this.readFile(p, s, i, reason, async (t, source) => ({
-      downloadStream: verifiedBlob(t.db.container, t.originalPath(source), source.contentHash, source.byteLength),
-    }));
+    return this.readFile(p, s, i, reason, async (t, source, artifact) => {
+      const path = artifact ? t.sourcePath(source) + 'derived/' + segment(artifact.artifactId) : t.originalPath(source);
+      if (artifact) check(artifact.blobRef === path, 'Invalid artifact reference');
+      const { contentHash, byteLength } = artifact ?? source;
+      return { downloadStream: verifiedBlob(t.db.container, path, contentHash, byteLength) };
+    }, artifactId);
   }
   private readFile<T>(
-    p: Principal, s: string, i: string, reason: string, read: (t: Tx, source: SourceRecord) => Promise<T>,
+    p: Principal, s: string, i: string, reason: string, read: (t: Tx, source: SourceRecord, artifact?: SourceArtifact) => Promise<T>,
+    artifactId?: string,
   ) {
     return this.run(p, s, 'kb.source.download_file', reason, 'read_sources', [], async (t) => {
       const source = await t.loadSource(i);
-      if (!source || source.status === 'blocked' || source.status === 'deleted') {
+      const artifact = source?.artifacts?.find(a => a.artifactId === artifactId);
+      if ((artifactId !== undefined && !artifact) || !source || source.status === 'blocked' || source.status === 'deleted') {
         t.outcome = 'rejected';
         return null;
       }
       t.require('source', i);
-      const data = await read(t, source);
-      const filename = source.originalFilename ?? source.id + '.txt';
-      const mimeType = source.mimeType ?? 'text/plain';
+      const data = await read(t, source, artifact);
+      const { contentHash: sha256, byteLength } = artifact ?? source;
+      const filename = artifact?.filename ?? source.originalFilename ?? source.id + '.txt';
+      const mimeType = artifact?.mimeType ?? source.mimeType ?? 'text/plain';
       t.subjects.sourceId = i;
-      t.seen = { sha256: source.contentHash, byteLength: source.byteLength, mimeType };
+      t.seen = { sha256, byteLength, mimeType, artifactId };
       return {
-        source: await t.withPages(source),
-        ...data,
+        source: await t.sourceView(source),
+        ...data, ...(artifact && { artifact }),
         filename,
         mimeType,
-        sha256: source.contentHash,
+        sha256,
         contentDisposition: buildSafeContentDisposition(filename, mimeType),
       };
     });
@@ -507,7 +569,7 @@ export class AzureSpaceStore implements SpaceStore {
       const source = await t.readSource(i);
       if (!source) return null;
       const rawContent = await t.raw(source);
-      return { source: await t.withPages(source, rawContent), rawContent };
+      return { source: await t.sourceView(source, rawContent), rawContent };
     });
   }
   getSourcePassage(p: Principal, s: string, i: string, q: PassageOptions, reason: string) {
@@ -518,7 +580,8 @@ export class AzureSpaceStore implements SpaceStore {
       if (text === undefined) return null;
       const { start, length, ...passage } = sourcePassage(text, i, q);
       t.seen = { start, length, ...(q.textVersion !== undefined && { textVersion: q.textVersion }) };
-      return { sourceId: i, title: source.title, ...sourceWebFields(source), ...passage };
+      const outputs = passageOutputs(await t.withDescriptions(source));
+      return { sourceId: i, title: source.title, ...sourceWebFields(source), ...outputs, ...passage };
     });
   }
   search(p: Principal, s: string, q: string, o: SearchOptions = {}) {
@@ -623,16 +686,34 @@ export class AzureSpaceStore implements SpaceStore {
         return page;
       });
   }
-  listChanges(p: Principal, s: string, since: string, options: string | ChangesOptions = {}) {
-    const opts = typeof options === 'string' ? { why: options } : options;
+  listChanges(p: Principal, s: string, since?: string | ChangesOptions, options?: string | ChangesOptions) {
+    const opts = changeOptions(since, options);
     return this.run(p, s, 'kb.changes.read', opts.why ?? 'List changes', 'read', [], async (t, p) => {
-      const kinds = new Set(opts.kinds ?? [...knowledge, 'audit'] as const);
+      const query = changeQuery(p, s, opts, t.head.headSequence, t.head.activeGenerationId);
+      const { kinds, low } = query;
       if (!canAudit(t, p)) kinds.delete('audit');
-      await loadKnowledge(t, undefined, ...kinds);
-      return changesPage(cursorScope(p, s, t.head.headSequence), since, opts, {
-        sources: t.all('source').map(withoutTextHistory), entities: t.all('entity'), claims: t.all('claim'), auditEntries: t.all('audit'),
-      }, can(p, 'read_sources'));
-    });
+      if (kinds.has('audit')) await t.load('audit');
+      const requested = CHANGE_KINDS.filter(kind => kinds.has(kind)).map(kind => kind === 'work_item' ? 'work' as const : kind);
+      // Read current summaries and any pre-journal rows first. On replacement
+      // a legacy row's original notification is preserved in the journal.
+      if (low < t.head.headSequence) {
+        // Each kind costs two comparisons, in addition to the partition and
+        // sequence. Keep each Table filter under the 15-comparison ceiling.
+        // An initial poll must also load pre-journal rows stored at zero.
+        // A switch can publish a graph whose physical rows predate the poll.
+        const sinceSequence = low === 0 || (t.head.graphPublishedAt ?? 0) > low ? undefined : low;
+        await loadKnowledge(t, sinceSequence, ...requested.slice(0, 6));
+        if (requested.length > 6) await t.loadSince(sinceSequence, ...requested.slice(6));
+      }
+      const changes = await t.readChanges(low, requested);
+      const readSources = can(p, 'read_sources');
+      const page = changesPage(query, changes, {
+        source: id => t.get('source', id), entity: id => t.get('entity', id), claim: id => t.get('claim', id),
+        auditEntries: t.all('audit'),
+      }, readSources);
+      if (readSources) page.sources = await t.sourceViews(page.sources, true);
+      return page;
+    }, 'journal');
   }
   checkCitations(p: Principal, s: string, refs: CitationRef[], reason = 'Check citations') {
     return this.run(p, s, 'kb.citations.check', reason, 'read', [], async (t) => {
@@ -652,13 +733,20 @@ export class AzureSpaceStore implements SpaceStore {
         }
       } else if (first) await loadKnowledge(t, undefined, ...knowledge);
       const results = [];
+      const descriptions = new Map<string, SourceRecord>();
       for (const citation of refs) {
         const src = t.get('source', citation.sourceId);
         const accepted = src?.status === 'accepted' && citation.quote.trim();
         const claim = citation.claimId === undefined ? undefined : t.get('claim', citation.claimId);
-        results.push(citationResult(citation, !!src, accepted ? await t.citedText(src, citation, claim) : undefined,
+        const result = citationResult(citation, !!src, accepted ? await t.citedText(src, citation, claim) : undefined,
           citation.claimId === undefined ? undefined : t.visible('claim', citation.claimId),
-          citation.entityId === undefined ? undefined : t.visible('entity', citation.entityId)));
+          citation.entityId === undefined ? undefined : t.visible('entity', citation.entityId));
+        // A description can explain a mismatch, but never participates in validating a quote.
+        if (accepted && !result.quoteMatched) {
+          if (!descriptions.has(src.id)) descriptions.set(src.id, await t.withDescriptions(src));
+          result.reason = descriptionMismatch(descriptions.get(src.id), citation.quote) ?? result.reason;
+        }
+        results.push(result);
       }
       return results;
     });
@@ -820,13 +908,17 @@ export class AzureSpaceStore implements SpaceStore {
   }
 
   switchGeneration(p: Principal, { spaceId, generationId, why }: SwitchGenerationInput) {
-    return this.run(p, spaceId, 'generation.switch', why, generationScope(principalForSpace(p, spaceId)), [], async t => {
+    return this.run(p, spaceId, 'generation.switch', why, generationScope(principalForSpace(p, spaceId)),
+      ['entity', 'claim', 'link', 'review', 'work'], async t => {
       const head = activateGeneration(t.head, generationId);
       t.seen = { generationId, previousGenerationId: t.head.activeGenerationId };
       // Clearing both snapshot fields forces a full active-only delta on the first read,
       // even if the new graph predates the old snapshot. Maintenance can republish later.
       Object.assign(t.head, head, { indexHash: undefined, indexSequence: 0 });
       t.bump();
+      t.head.graphPublishedAt = t.head.headSequence;
+      t.selectGraph(generationId);
+      t.publishGraph();
       return { ...head, auditEntryId: t.auditId };
     });
   }
@@ -864,14 +956,15 @@ export class AzureSpaceStore implements SpaceStore {
         etag: id(),
         updatedAt: t.now,
       };
-      t.put('work', w.id, updated);
+      const pendingFiles = t.row('work', w.id)?.pendingFiles;
+      t.put('work', w.id, updated, pendingFiles ? { pendingFiles } : undefined);
       return updated;
     });
   }
   async commitWork(p: Principal, x: CommitWorkInput) {
     // Keep the hash, quoted text, staged bytes and committed source in sync
     // even if a caller reuses its request object while storage is in flight.
-    if (x.result.extractedText) x = structuredClone(x);
+    if (x.result.extractedText || x.result.artifacts || x.result.description) x = structuredClone(x);
     const reserve = this.budget(p, x.result.followUpWork?.length ?? 0);
     let tx!: Tx;
     const result = await this.run(p, x.spaceId, 'queue.commit', x.why, 'queue_work', ['work', 'directive', ...knowledge], async (t) => {
@@ -920,7 +1013,7 @@ export class AzureSpaceStore implements SpaceStore {
       check(w.status === 'dead_letter', 'Work is not dead-lettered');
       t.subjects.workItemId = i;
       return {
-        workItem: transition(t, { ...w, attempt: 0, availableAt: t.now, baseSequence: t.head.headSequence }, 'queued'),
+        workItem: transition(t, { ...w, attempt: 0, availableAt: t.now, baseSequence: t.bump() }, 'queued'),
         auditEntryId: t.auditId,
       };
     });

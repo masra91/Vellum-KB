@@ -80,7 +80,7 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
     const workItem: WorkItem = {
       ...w,
       status: 'leased',
-      baseSequence: tx.head.headSequence,
+      baseSequence: tx.bump(),
       attempt: w.attempt + 1,
       leaseToken: id(),
       leasedByConnection: tx.actor.connectionId,

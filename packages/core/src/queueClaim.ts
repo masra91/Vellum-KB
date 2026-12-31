@@ -50,7 +50,7 @@ export function claim(op: Operation, input: ClaimWorkInput): ClaimWorkResult | n
       const workItem: WorkItem = {
         ...transition(item, 'leased'),
         attempt: item.attempt + 1,
-        baseSequence: d.space.headSequence,
+        baseSequence: d.advance(),
         leaseToken: randomUUID(),
         leasedByConnection: op.principal.connectionId,
         leasedByPrincipal: op.principal.principalId,

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Serializer } from 'node:v8';
 import type {
-  AddDirectiveInput,
+  ArtifactGrant, AddDirectiveInput,
   AddDirectiveResult,
   AddFileSourceInput,
   AddFileSourceResult,
@@ -52,6 +52,8 @@ import { currentAuditOutcome, withoutLegacyLabels } from './legacyRecords.js';
 import { buildSafeContentDisposition, prepareFileUpload, FileChunks, streamFileUpload } from './fileSources.js';
 import { type AuditInput, auditFacts, canAccessSpace, now, Operation, Partition } from './partition.js';
 import { sanitizeAuditEntry, sanitizeWorkItem } from './workErrors.js';
+import { requireLease } from './queueShared.js';
+import { artifactLease, checkArtifactTarget, passageOutputs, pendingArtifact } from './workerOutputs.js';
 import * as queue from './queue.js';
 import { ReviewDecisionAccessError, resolveOpenReview, type ReviewHandlers } from './reviewResolve.js';
 import { leaseQuestion, planQuestion, questionList } from './questions.js';
@@ -62,7 +64,7 @@ import { resolveContradiction } from './reviewContradiction.js';
 import { resolveEntityMerge, undoEntityMerge } from './reviewEntityMerge.js';
 import { newUlid } from './ulid.js';
 import { browsePage } from './browse.js';
-import { changesPage, cursorScope, sourceSummary } from './pagination.js';
+import { changeOptions, changeQuery, changesPage, cursorScope, sourceSummary } from './pagination.js';
 import { activeEntities, activeEntity, entityCandidates, evidenceContext, sourcePassage, sourceTiming, sourceWebFields } from './recall.js';
 import { checkedWebMetadata } from './webSource.js';
 import { searchKnowledge, searchMetadata } from './search.js';
@@ -245,8 +247,13 @@ export class InMemorySpaceStore implements SpaceStore {
     const current = this.partitions.get(key);
     if (!current) this.partitions.set(key, new Partition(structuredClone(withoutLegacyLabels(space))));
     else {
-      if (space.headSequence < current.space.headSequence) throw new Error('Cannot regress headSequence');
-      current.space = { ...structuredClone(withoutLegacyLabels(space)), ...generationList(current.space) };
+      // Configuration can be reapplied from an older copy. As in Azure, the
+      // live partition owns the revision, including any intervening writes.
+      const config = structuredClone(withoutLegacyLabels(space));
+      current.transaction(() => {
+        current.space = { ...config, ...generationList(current.space), headSequence: current.space.headSequence };
+        current.advance();
+      });
     }
   }
 
@@ -275,6 +282,7 @@ export class InMemorySpaceStore implements SpaceStore {
     for (const [id, claim] of d.claims) d.claims.set(id, withoutLegacyLabels(claim));
     for (const [id, link] of d.links) d.links.set(id, withoutLegacyLabels(link));
     d.audit = d.audit.map(entry => ({ ...entry, outcome: currentAuditOutcome(entry.outcome) }));
+    d.seedChanges();
     d.index.setMeta('indexSequence', d.space.indexSequence);
     this.partitions.set(key, d);
   }
@@ -398,7 +406,6 @@ export class InMemorySpaceStore implements SpaceStore {
             createdAt: now(),
           };
           d.saveSource({ source, rawContent: i.content });
-          d.advance();
           const { workItemId } = scheduleSource(op, source, i.autoEnqueueExtract);
           op.subjects = { sourceId: id };
           op.seen = { status: source.status, contentHash: source.contentHash, byteLength: source.byteLength };
@@ -441,7 +448,6 @@ export class InMemorySpaceStore implements SpaceStore {
             const trustedDirectAdd = (p.spacePermissions !== undefined || p.trustedDirectAdd === true) &&
               directSourceAllowed(p, input.spaceId, this.connections.get(p.connectionId));
             const source = op.data.insertFile({ ...p, trustedDirectAdd }, input, upload);
-            op.data.advance();
             const { workItemId, workItemType } = scheduleSource(op, source, input.autoEnqueue);
             op.subjects = { sourceId: source.id, ...(workItemId && { workItemId }) };
             return { source, workItemId, workItemType, idempotentReplay: false, auditEntryId: op.auditId };
@@ -452,6 +458,40 @@ export class InMemorySpaceStore implements SpaceStore {
       },
       { write: true },
     );
+  }
+
+  private artifactTarget(op: Operation, grant: ArtifactGrant) {
+    const item = requireLease(op, artifactLease(grant, op.data.work.get(grant.workItemId)));
+    const source = checkArtifactTarget(item, grant, op.data.sources.get(grant.sourceId)?.source);
+    op.subjects.sourceId = source.id;
+    op.seen.artifactKind = grant.artifactKind;
+    return { item, source };
+  }
+
+  async checkArtifactUpload(p: PrincipalContext, spaceId: string, grant: ArtifactGrant, why: string) {
+    this.run(p, spaceId, 'kb.source.file_ref', why, op => {
+      this.artifactTarget(op, grant);
+    }, { scope: 'queue_work' });
+  }
+
+  async uploadArtifact(p: PrincipalContext, grant: ArtifactGrant, input: FileUploadStream) {
+    const { spaceId } = input;
+    grant = { ...grant };
+    await this.checkArtifactUpload(p, spaceId, grant, 'Validate worker upload lease');
+    const blocks = new FileChunks();
+    const { file, metadata } = await streamFileUpload(input, blocks);
+    return this.run(p, spaceId, 'kb.source.upload_file', metadata.why, op => {
+      const { item, source } = this.artifactTarget(op, grant);
+      const artifactId = newUlid();
+      const path = source.originalBlobRef!.slice(0, -'original'.length) + 'derived/' + artifactId;
+      op.data.pendingFiles.set(item.id, pendingArtifact(grant, file, artifactId, path,
+        op.data.pendingFiles.get(item.id) ?? [], item, now()));
+      op.data.artifactBytes.set(artifactId, blocks.finish());
+      // As on Azure, the pending upload changes only the leased work item.
+      op.data.saveWork({ ...item });
+      Object.assign(op.seen, { artifactId, sha256: file.sha256, byteLength: file.byteLength });
+      return { artifactId };
+    }, { write: true, scope: 'queue_work' });
   }
 
   async getSourceFile(
@@ -473,7 +513,7 @@ export class InMemorySpaceStore implements SpaceStore {
   }
 
   async getSourceFileStream(
-    p: PrincipalContext, spaceId: string, sourceId: string, why = 'Download immutable source file',
+    p: PrincipalContext, spaceId: string, sourceId: string, why = 'Download immutable source file', artifactId?: string,
   ): Promise<SourceFileStream | null> {
     // Keep original chunks outside run()'s structured clone. Only detached slices leave the store.
     let chunks: Buffer[] = [];
@@ -484,7 +524,9 @@ export class InMemorySpaceStore implements SpaceStore {
       why,
       (op) => {
         const source = op.data.sources.get(sourceId)?.source;
-        const original = op.data.originals.get(sourceId);
+        const artifact = source?.artifacts?.find(a => a.artifactId === artifactId);
+        const original = artifactId === undefined ? op.data.originals.get(sourceId)
+          : artifact && op.data.artifactBytes.get(artifactId);
         if (
           !source ||
           !original ||
@@ -496,11 +538,13 @@ export class InMemorySpaceStore implements SpaceStore {
           op.outcome = 'rejected';
           return null;
         }
-        const { mimeType, originalFilename: filename, contentHash: sha256, extractionStatus } = source;
-        op.seen = { sha256, mimeType, byteLength: source.byteLength, extractionStatus };
+        const { contentHash: sha256, byteLength } = artifact ?? source;
+        const mimeType = artifact?.mimeType ?? source.mimeType;
+        const filename = artifact?.filename ?? source.originalFilename;
+        op.seen = { sha256, mimeType, byteLength, extractionStatus: source.extractionStatus, artifactId };
         chunks = original;
         return {
-          source,
+          source, ...(artifact && { artifact }),
           filename,
           mimeType,
           sha256,
@@ -537,7 +581,7 @@ export class InMemorySpaceStore implements SpaceStore {
       if (text === undefined) return null;
       const { start, length, ...passage } = sourcePassage(text, sourceId, query);
       op.seen = { start, length, ...(query.textVersion !== undefined && { textVersion: query.textVersion }) };
-      return { sourceId, title: row.source.title, ...sourceWebFields(row.source), ...passage };
+      return { sourceId, title: row.source.title, ...sourceWebFields(row.source), ...passageOutputs(row.source), ...passage };
     }, { subjects: { sourceId } });
   }
 
@@ -674,17 +718,16 @@ export class InMemorySpaceStore implements SpaceStore {
     });
   }
 
-  async listChanges(p: PrincipalContext, spaceId: string, since: string, options: string | ChangesOptions = {}) {
-    const opts = typeof options === 'string' ? { why: options } : options;
+  async listChanges(p: PrincipalContext, spaceId: string, since?: string | ChangesOptions, options?: string | ChangesOptions) {
+    const opts = changeOptions(since, options);
     return this.run(p, spaceId, 'kb.changes.read', opts.why ?? 'Catch up on recent changes', (op) => {
-      const d = op.data;
-      const kinds = new Set(opts.kinds ?? ['source', 'entity', 'claim', 'audit']);
-      return changesPage(cursorScope(op.principal, spaceId, d.space.headSequence), since, opts, {
-        sources: kinds.has('source') ? Array.from(d.sources.values(), s => withoutTextHistory(s.source)) : [],
-        entities: kinds.has('entity') ? [...d.entities.values()] : [],
-        claims: kinds.has('claim') ? [...d.claims.values()] : [],
+      const { data: d, principal } = op;
+      const query = changeQuery(principal, spaceId, opts, d.space.headSequence, d.space.activeGenerationId);
+      const { kinds } = query;
+      return changesPage(query, d.changesAfter(query.low), {
+        source: id => d.sources.get(id)?.source, entity: id => d.entities.get(id), claim: id => d.claims.get(id),
         auditEntries: op.can('audit_read') && kinds.has('audit') ? d.audit : [],
-      }, hasScope(op.principal, 'read_sources'));
+      }, hasScope(principal, 'read_sources'));
     });
   }
 
@@ -699,7 +742,7 @@ export class InMemorySpaceStore implements SpaceStore {
             ? op.data.citedText(row.source, citation, claimId === undefined ? undefined : op.data.claims.get(claimId))
             : undefined,
           claimId === undefined ? undefined : op.data.claims.has(claimId),
-          entityId === undefined ? undefined : op.data.entities.has(entityId));
+          entityId === undefined ? undefined : op.data.entities.has(entityId), row?.source);
       });
     });
   }
@@ -718,7 +761,7 @@ export class InMemorySpaceStore implements SpaceStore {
           op.requireRecord(i.targetId);
           const id = newUlid();
           const directive = proposedDirective(d.key, p, i, id, now(), directiveTargets(d));
-          d.directives.set(id, directive);
+          d.saveDirective(directive);
           const reviewId = newUlid();
           d.saveReview({
             ...d.key,
@@ -736,7 +779,6 @@ export class InMemorySpaceStore implements SpaceStore {
             raisedByConnection: p.connectionId,
             createdAt: now(),
           });
-          d.advance();
           op.subjects = { directiveId: id, reviewId };
           return { directive, reviewId, idempotentReplay: false, auditEntryId: op.auditId };
         }),
@@ -768,8 +810,7 @@ export class InMemorySpaceStore implements SpaceStore {
       op.seen.status = result.status;
       if (result.status !== 'matches_found') {
         op.subjects.reviewId = result.review.id;
-        data.reviews.set(result.review.id, result.review);
-        data.advance();
+        data.saveReview(result.review);
       }
       return result;
     }, { write: true, scope: 'suggest' });
@@ -779,8 +820,7 @@ export class InMemorySpaceStore implements SpaceStore {
     return this.run(p, input.spaceId, 'review.claim', input.why, op => {
       const review = leaseQuestion(op.data.visibleReview(op.data.reviews.get(input.reviewId)), op.principal,
         new Date(Date.now()).toISOString(), input.leaseSeconds);
-      op.data.reviews.set(review.id, review);
-      op.data.advance();
+      op.data.saveReview(review);
       return { review, auditEntryId: op.auditId };
     }, { write: true, scope: 'review_answer', subjects: { reviewId: input.reviewId } });
   }
@@ -857,6 +897,7 @@ export class InMemorySpaceStore implements SpaceStore {
       op.seen = { generationId, previousGenerationId: d.space.activeGenerationId };
       d.space = { ...d.space, ...head };
       d.advance();
+      d.publishGraph();
       d.rebuildGraphIndex();
       return { ...head, auditEntryId: op.auditId };
     }, { write: true, scope: generationScope(principalForSpace(p, spaceId)) });
@@ -934,7 +975,7 @@ export class InMemorySpaceStore implements SpaceStore {
           ...queue.transition(prior, 'queued'),
           attempt: 0,
           availableAt: now(),
-          baseSequence: op.data.space.headSequence,
+          baseSequence: op.data.advance(),
         };
         op.data.saveWork(workItem);
         return { workItem, auditEntryId: op.auditId };

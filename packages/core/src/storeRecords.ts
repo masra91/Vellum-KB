@@ -7,7 +7,7 @@ import type {
 } from './contracts.js';
 import { activeEntities, activeEntity, entityCandidates } from './recall.js';
 import { RESTORE_CLAIM, spaceMemberAllowsScope } from './connections.js';
-import { payloadSha256, verifyQuoteInSource } from './validators.js';
+import { descriptionMismatch, payloadSha256, verifyQuoteInSource } from './validators.js';
 
 export function hasScope(p: PrincipalContext, scope: ConnectionScope) {
   return p.scopes.includes('admin') || p.scopes.includes(scope);
@@ -320,10 +320,10 @@ export function citedTextVersions(
 
 export function citationResult(
   citation: CitationRef, sourceExists: boolean, acceptedText: string | undefined,
-  claimExists: boolean | undefined, entityExists: boolean | undefined,
+  claimExists: boolean | undefined, entityExists: boolean | undefined, source?: SourceRecord,
 ): CitationCheckResult {
   const quoteMatched = sourceExists && acceptedText !== undefined && verifyQuoteInSource(acceptedText, citation.quote).matched;
-  const reason = !sourceExists ? 'Source unavailable' : !quoteMatched ? 'Quote mismatch'
+  const reason = !sourceExists ? 'Source unavailable' : !quoteMatched ? descriptionMismatch(source, citation.quote) ?? 'Quote mismatch'
     : claimExists === false ? 'Claim unavailable' : entityExists === false ? 'Entity unavailable' : undefined;
   return { citation, valid: !reason, sourceExists, quoteMatched, claimExists, entityExists, reason };
 }

@@ -63,8 +63,7 @@ export function resolveOpenReview(
     status: dismiss ? 'dismissed' : 'resolved',
   };
   if (answerSourceId) delete review.generationId;
-  d.reviews.set(review.id, review);
-  d.advance();
+  d.saveReview(review);
   if (i.answerText !== undefined && answerSourceId) {
     const source = answerSource(review, i.answerText, p, {
       id: answerSourceId,

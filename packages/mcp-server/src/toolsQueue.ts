@@ -20,6 +20,7 @@ const ReviewKindSchema = z.enum([
 const WorkItemTypeSchema = z.enum([
   'extract_source',
   'extract_text',
+  'describe_media', 'convert_document', 'compress_media', 'transcode_media',
   'resolve_entities',
   'verify_claims',
   'compose_summary',
@@ -29,7 +30,8 @@ const WorkItemTypeSchema = z.enum([
 
 const ClaimQuoteSchema = strict({
   sourceId: nonEmpty('Give the ID of the source being quoted.'),
-  quote: nonEmpty('Copy the supporting text verbatim from the source.'),
+  quote: nonEmpty('Copy the supporting text verbatim from the source. Never cite model descriptions.'),
+  textVersion: z.number().int().positive().optional().describe('Choose the numbered extraction that contains this quote.'),
   startOffset: optionalCount('Give the zero-based character offset where the quote starts.'),
   endOffset: optionalCount('Give the exclusive character offset where the quote ends.'),
 });
@@ -158,7 +160,7 @@ export const queueTools = [
 
   defineTool('queue_commit', ['queue_work'], WRITE, {
     title: 'Commit Work Item Results',
-    description: 'Atomically commit OCR text, entities, claims, links, reviews, and follow-up work. If a proposed entity has likely matches, resolve them and retry under the same lease.',
+    description: 'Atomically commit OCR text, model descriptions, file artifact IDs, entities, claims, links, reviews and follow-up work. If a proposed entity has likely matches, resolve them and retry under the same lease.',
     fields: {
       ...leaseFields(),
       idempotencyKey: idempotencyKey(),
@@ -166,6 +168,13 @@ export const queueTools = [
       expectedBaseSequence: optionalCount('Copy the claimed work item’s baseSequence, such as 42, so the commit conflicts if an entity it updates was written later.'),
       why: whySchema(),
       result: strict({
+        description: strict({
+          sourceId: nonBlank('Give the ID of the input file you described.'),
+          text: nonBlank('Describe the media in up to 4000 characters.').max(4000),
+          method: nonEmpty('Match payload.method exactly if specified, or name the description method.').max(100),
+        }).optional().describe('For describe_media, provide a searchable description that cannot be quoted as evidence.'),
+        artifacts: z.array(z.string().min(1)).min(1).max(8).optional()
+          .describe('List the artifact IDs returned by file uploads under this lease.'),
         extractedText: ExtractedTextSchema.optional().describe('Provide text extracted from the source file.'),
         entities: z.array(WorkCommitEntitySchema).optional().describe('List the entities identified in the source material.'),
         claims: z.array(WorkCommitClaimSchema).optional().describe('List the claims and their supporting quotes.'),

@@ -2,7 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
 import type { CallToolResult, Tool, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import {
-  CommitConflictError,
+  CommitConflictError, InvalidChangeQueryError,
   type AuditEntry,
   type ConnectionScope,
   type PrincipalContext,
@@ -60,13 +60,14 @@ type ToolArgs<Shape extends z.ZodRawShape> = z.output<ReturnType<typeof toolInpu
 
 export function toolFailure(err: unknown): CallToolResult {
   if (err instanceof CommitConflictError) return toolResult(commitConflictPayload(err), true);
-  return toolResult({ error: mcpErrorMessage(err), code: 'TOOL_ERROR' }, true);
+  return toolResult({ error: mcpErrorMessage(err), code: failureStatus(err).errorCode }, true);
 }
 
 interface ToolStatus { outcome: ToolOutcome; errorCode: string }
 
 // Classify without ever recording the message itself.
 function failureStatus(err: unknown): ToolStatus {
+  if (err instanceof InvalidChangeQueryError) return { outcome: 'error', errorCode: 'INVALID_INPUT' };
   if (err instanceof CommitConflictError) {
     return { outcome: 'conflict', errorCode: commitConflictPayload(err).code };
   }
@@ -136,10 +137,12 @@ export function defineTool<Shape extends z.ZodRawShape>(
   name: VellumMcpToolName,
   requiredScopes: readonly ConnectionScope[],
   annotations: ToolAnnotations,
-  { title, description, fields, run, subjects, queue }: {
+  { title, description, fields, run, subjects, queue, scopesForCall }: {
     title: string;
     description: string;
     fields: Shape;
+    /** Discovery lists all modes. Authorize only the mode selected by this call. */
+    scopesForCall?: (args: ToolArgs<Shape>) => readonly ConnectionScope[];
     run: (args: ToolArgs<Shape>, context: ToolContext) => Promise<unknown>;
     subjects?: (args: ToolArgs<Shape>) => AuditEntry['subjectIds'];
     queue?: QueueObserver<ToolArgs<Shape>>;
@@ -151,7 +154,7 @@ export function defineTool<Shape extends z.ZodRawShape>(
     server.registerTool(name, config, async (args) => observeTool(context, name, async (status) => {
       const input = args as ToolArgs<Shape>;
       const access = await enforceMcpAccess(context.store, context.principal, {
-        actionLabel, requiredScopes, spaceId: args.spaceId, subjectIds: subjects?.(input),
+        actionLabel, requiredScopes: scopesForCall?.(input) ?? requiredScopes, spaceId: args.spaceId, subjectIds: subjects?.(input),
       });
       if (!access.ok) {
         status.outcome = access.code.startsWith('FORBIDDEN') ? 'denied' : 'error';

@@ -1,19 +1,21 @@
 import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
-import type { EntityMergeHistory } from '@vellum/core';
+import type { ChangedRecord, EntityMergeHistory, PendingArtifact } from '@vellum/core';
 import type { PendingEntityMerge } from './entityMergeSettlement.js';
 import type { PendingReading } from './queueShared.js';
 import { createHash, randomUUID } from 'node:crypto';
+import { gzipSync, gunzipSync } from 'node:zlib';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { TableTransaction, type TableClient } from '@azure/data-tables';
 import {
-  generationList, initialGeneration, citedTextVersions, currentAuditOutcome, currentTextVersion, newUlid, pageAnchors, payloadSha256 as hashInput,
+  CHANGE_KINDS, changeGeneration, recordChange, generationList, initialGeneration, citedTextVersions, currentAuditOutcome, currentTextVersion, newUlid, pageAnchors, payloadSha256 as hashInput,
   sanitizeWorkItem, sourceSummary, textHistory, textVersionFile, verifyQuoteInSource, withoutLegacyLabels,
   withoutTextHistory,
 } from '@vellum/core';
 import type { ContainerClient } from '@azure/storage-blob';
 import type {
   AuditEntry,
+  ChangeItem,
   ClaimRecord,
   ConnectionScope,
   DirectiveRecord,
@@ -21,6 +23,7 @@ import type {
   LinkRecord,
   PrincipalContext,
   ReviewRecord,
+  SourceDescription,
   SourceRecord,
   SourceTextVersion,
   SpaceRecord,
@@ -185,6 +188,7 @@ type Records = {
   audit: AuditEntry;
   receipt: { hash: string; result: unknown };
   head: SpaceRecord & {
+    graphPublishedAt?: number;
     auditSequence?: number;
     indexHash?: string;
     pendingEntityMerge?: PendingEntityMerge;
@@ -192,6 +196,17 @@ type Records = {
   };
 };
 type Kind = keyof Records;
+type RecordKind = Exclude<Kind, 'head' | 'entityMerge' | 'receipt' | 'audit'>;
+
+// Earlier installations only stored the latest row sequence. Keep that
+// starting point when the first journaled edit replaces a legacy row.
+function legacyChange(batch: Map<string, ChangeItem>, kind: RecordKind, row: Stored) {
+  const value = decode<RecordKind>(row);
+  if (value.updatedSequence !== undefined) return;
+  const date = 'updatedAt' in value ? value.updatedAt : value.createdAt;
+  recordChange(batch, Math.max(1, row.sequence), date, kind === 'work' ? 'work_item' : kind, value);
+}
+type DescriptionFile = Omit<SourceDescription, 'text'> & { blobRef: string; sha256: string };
 export type Stored = {
   data: string;
   sequence: number;
@@ -199,6 +214,8 @@ export type Stored = {
   rowKey: string;
   textHash?: string;
   textStage?: string;
+  pendingFiles?: string;
+  descriptionFiles?: string;
 };
 export type Actor = { principalId: string; connectionId: string };
 export const system = { principalId: 'system', connectionId: 'maintenance' };
@@ -226,7 +243,7 @@ export async function findRow<T extends object = Stored>(table: TableClient, pk:
   }
 }
 export function publicSpace(h: Records['head']): SpaceRecord {
-  const { auditSequence, indexHash, pendingEntityMerge, pendingReadings, ...space } = h;
+  const { graphPublishedAt, auditSequence, indexHash, pendingEntityMerge, pendingReadings, ...space } = h;
   return space;
 }
 
@@ -234,6 +251,9 @@ export function publicSpace(h: Records['head']): SpaceRecord {
 // snapshot and append an audit without invalidating other readers' snapshots.
 export class Tx {
   readonly tx = new TableTransaction();
+  private readonly changes = new Map<string, ChangeItem>();
+  private readonly baseline = new Map<string, ChangeItem>();
+  private sequence?: number;
   readonly rows = new Map<string, Stored>();
   // Row replacement invalidates the cache by identity. Work and review rows
   // are edited in-place by transaction handlers and must be decoded afresh.
@@ -293,6 +313,20 @@ export class Tx {
     this.head = decode<'head'>(row);
     Object.assign(this.head, generationList(this.head));
     check(this.head.tenantId === this.tenantId && this.head.spaceId === this.spaceId, 'Invalid head partition');
+    // Pre-journal writes (e.g. enqueue on an empty space) could leave the
+    // head at zero. Reserve revision one before any reader or writer uses
+    // the head. The next conditional head write persists it without a
+    // separate migration transaction or rewriting the original records.
+    if (this.head.headSequence === 0) {
+      const kinds = CHANGE_KINDS.map(k => k === 'work_item' ? 'work' : k);
+      const filter = this.kindFilter(kinds);
+      for await (const record of this.db.table.listEntities<Stored>({ queryOptions: { filter, select: ['sequence'] } })) {
+        if (record.sequence === 0) {
+          this.head.headSequence = 1;
+          break;
+        }
+      }
+    }
     return true;
   }
   authorize(p: PrincipalContext, scope: ConnectionScope) {
@@ -328,13 +362,16 @@ export class Tx {
     )
       return source;
   }
+  private kindFilter(kinds: Kind[]) {
+    const ranges = kinds.map((k) => "(RowKey ge '" + k + "!' and RowKey lt '" + k + "~')").join(' or ');
+    return "PartitionKey eq '" + this.pk + "' and (" + ranges + ')';
+  }
   async loadSince(sequence: number | undefined, ...kinds: Kind[]) {
     if (sequence !== undefined && sequence === this.head.headSequence) return;
     const delta = sequence === undefined ? '' : ' and sequence gt ' + sequence;
     if (!kinds.length) return;
-    const ranges = kinds.map((k) => "(RowKey ge '" + k + "!' and RowKey lt '" + k + "~')").join(' or ');
     for await (const r of this.db.table.listEntities<Stored>({
-      queryOptions: { filter: "PartitionKey eq '" + this.pk + "' and (" + ranges + ')' + delta },
+      queryOptions: { filter: this.kindFilter(kinds) + delta },
     }))
       this.rows.set(r.rowKey, r);
   }
@@ -374,14 +411,80 @@ export class Tx {
   require(k: Kind, i: string) {
     check(this.visible(k, i), 'Missing ' + k);
   }
+  // Private to the current lease. Only a heartbeat carries these over to a new work row.
+  pendingFiles(workItemId: string): PendingArtifact[] {
+    return JSON.parse(this.row('work', workItemId)?.pendingFiles ?? '[]');
+  }
+  // Keep a compact, immutable journal on the existing append-only audit row.
+  // This consumes no extra EGT slot (a commit can already use all 100).
+  // It is separate from audit.data and never carries audit or payload fields.
+  private changeColumns() {
+    if (!this.changes.size) return;
+    const columns: Record<string, string | number> = { changeSequence: this.head.headSequence };
+    const batch = [...this.baseline.values(), ...this.changes.values()];
+    const data = gzipSync(JSON.stringify(batch)).toString('base64');
+    // Large projections can move more facts than fit in a single Table string.
+    for (let i = 0; i < data.length; i += 32000) columns['changes' + i / 32000] = data.slice(i, i + 32000);
+    return columns;
+  }
+
+  async readChanges(after: number, kinds: RecordKind[]) {
+    if (after >= this.head.headSequence || !kinds.length) return [];
+    const baseline = new Map<string, ChangeItem>();
+    for (const kind of kinds) {
+      for (const row of this.rows.values())
+        if (row.rowKey.startsWith(kind + '!') && this.inGraph(kind, row)) legacyChange(baseline, kind, row);
+    }
+    const changes: ChangeItem[] = [];
+    const filter = "PartitionKey eq '" + this.pk + "' and RowKey ge 'audit!' and RowKey lt 'audit~'" +
+      ' and changeSequence gt ' + after;
+    for await (const row of this.db.table.listEntities<Record<string, string>>({ queryOptions: { filter } })) {
+      let data = row.changes0!;
+      for (let i = 1; row['changes' + i]; i++) data += row['changes' + i];
+      const batch: ChangeItem[] = JSON.parse(gunzipSync(Buffer.from(data, 'base64')).toString());
+      for (const item of batch) {
+        // A concurrent first edit may have preserved a row we already read.
+        const key = item.kind + ':' + item.id;
+        if (baseline.get(key)?.sequence === item.sequence) baseline.delete(key);
+        changes.push(item);
+      }
+    }
+    return changes.concat([...baseline.values()]);
+  }
+
+  // Deferred projections change logically at commit, not during settlement.
+  change(kind: RecordKind, value: ChangedRecord) {
+    const name = kind === 'work' ? 'work_item' : kind;
+    const generation = changeGeneration(name, value);
+    if (generation && generation !== this.head.activeGenerationId) {
+      value.updatedSequence = this.bump();
+      return;
+    }
+    const old = this.row(kind, value.id);
+    if (old) legacyChange(this.baseline, kind, old);
+    recordChange(this.changes, this.bump(), this.now, name, value);
+  }
+
+  // Publish the newly visible rows without changing their physical ETags or commit baselines.
+  publishGraph() {
+    for (const kind of ['entity', 'claim', 'link', 'review', 'work'] as const) {
+      const name = kind === 'work' ? 'work_item' : kind;
+      for (const row of this.all(kind))
+        if (changeGeneration(name, row) === this.generationId)
+          recordChange(this.changes, this.bump(), this.now, name, row);
+    }
+  }
+
   put<K extends Kind>(
     k: K,
     i: string,
     value: Records[K],
-    text?: { textHash: string; textStage?: string },
+    extra?: { textHash?: string; textStage?: string; descriptionFiles?: string } | { pendingFiles: string },
   ) {
     const rowKey = this.storageKey(k, i),
       old = this.rows.get(rowKey);
+    if (k !== 'head' && k !== 'audit' && k !== 'receipt' && k !== 'entityMerge')
+      this.change(k, value as Records[RecordKind]);
     const data = JSON.stringify(value);
     check(data.length <= 32000, 'Table property exceeds 64 KiB. Reduce the item size.');
     const row = {
@@ -389,14 +492,55 @@ export class Tx {
       rowKey,
       data,
       sequence: this.head.headSequence,
-      // The hash and stage describe the current text. Other source updates keep them.
-      ...(text ?? (k === 'source' && old?.textHash ? { textHash: old.textHash, textStage: old.textStage } : undefined)),
+      ...(k === 'audit' && i === this.auditId && this.changeColumns()),
+      // Preserve OCR and description references independently across source replacements.
+      ...(k === 'source' && old?.textHash && { textHash: old.textHash, textStage: old.textStage }),
+      ...(k === 'source' && old?.descriptionFiles && { descriptionFiles: old.descriptionFiles }),
+      ...extra,
     };
     if (old) {
       check(k !== 'audit' && k !== 'receipt', 'Append-only row');
       this.tx.updateEntity(row, 'Replace', { etag: old.etag });
     } else this.tx.createEntity(row);
     this.rows.set(rowKey, { ...row, etag: old?.etag ?? '' });
+  }
+  descriptionFiles(s: SourceRecord): DescriptionFile[] {
+    const data = this.row('source', s.id)?.descriptionFiles;
+    if (!data) return [];
+    const files: DescriptionFile[] = JSON.parse(data);
+    const prefix = this.sourcePath(s) + 'descriptions/';
+    for (const file of files)
+      check(file.blobRef.startsWith(prefix) && /^[a-f0-9-]+\.txt$/.test(file.blobRef.slice(prefix.length)),
+        'Invalid description reference');
+    return files;
+  }
+  // The description manifest has its own Table property so history never
+  // consumes the source JSON budget for OCR versions and page anchors.
+  async putWorkerSource(s: SourceRecord, text?: { textHash: string; textStage: string }) {
+    const { sourceDescriptions, ...source } = s;
+    if (!sourceDescriptions?.length) return this.put('source', s.id, source, text);
+    const files = this.descriptionFiles(s);
+    // Only new descriptions (and any legacy inline history) are in the row.
+    // Each attempt uses a fresh path. A losing EGT leaves only GC candidates.
+    for (const { text: body, ...metadata } of sourceDescriptions) {
+      const blobRef = this.sourcePath(s) + 'descriptions/' + id() + '.txt';
+      await immutable(this.db.container, blobRef, Buffer.from(body), 'text/plain');
+      files.push({ ...metadata, version: files.length + 1, blobRef, sha256: digest(body) });
+    }
+    const descriptionFiles = JSON.stringify(files);
+    check(descriptionFiles.length <= 32000, 'Description metadata exceeds 64 KiB');
+    this.put('source', s.id, source, { ...text, descriptionFiles });
+  }
+  async withDescriptions(s: SourceRecord): Promise<SourceRecord> {
+    const files = this.descriptionFiles(s);
+    if (!files.length) return s;
+    const sourceDescriptions: SourceDescription[] = [];
+    for (const { blobRef, sha256, ...metadata } of files) {
+      const data = await this.db.container.getBlobClient(blobRef).downloadToBuffer();
+      check(digest(data) === sha256, 'Description integrity failure');
+      sourceDescriptions.push({ ...metadata, text: data.toString() });
+    }
+    return { ...s, sourceDescriptions };
   }
   async raw(s: SourceRecord, version = currentTextVersion(s) ?? 0) {
     this.require('source', s.id);
@@ -443,10 +587,13 @@ export class Tx {
       })),
     };
   }
+  async sourceView(s: StoredSource, raw?: string) {
+    return this.withDescriptions(s.pageRanges ? await this.withPages(s, raw) : s);
+  }
   async sourceViews(rows: StoredSource[], readSources: boolean) {
     if (!readSources) return rows.map(row => sourceSummary(withoutTextHistory(row)));
     const sources: SourceRecord[] = [];
-    for (const row of rows) sources.push(row.pageRanges ? await this.withPages(row) : row);
+    for (const row of rows) sources.push(await this.sourceView(row));
     return sources;
   }
   sourcePath(s: SourceRecord) {
@@ -511,8 +658,11 @@ export class Tx {
     return data;
   }
   bump() {
-    this.head.updatedAt = this.now;
-    return ++this.head.headSequence;
+    if (this.sequence === undefined) {
+      this.head.updatedAt = this.now;
+      this.sequence = ++this.head.headSequence;
+    }
+    return this.sequence;
   }
   async replay<T>(
     action: AuditEntry['action'],
