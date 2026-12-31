@@ -242,9 +242,11 @@ describe('lease transactions', () => {
     const leased = await store.listWorkItems(p, spaceId, 'leased');
     expect(leased).toMatchObject([{ id: b.id }]);
     expect(leased[0]!.leaseToken).toBeUndefined();
-    expect((await store.heartbeatWork(p, proof(b))).leaseToken).toBe(b.leaseToken);
+    expect(await store.heartbeatWork(p, proof(b))).toMatchObject({
+      leaseToken: b.leaseToken, updatedSequence: commitSequence + 1,
+    });
     await expect(store.commitWork(p, { ...second, expectedBaseSequence: commitSequence }))
-      .resolves.toMatchObject({ commitSequence: commitSequence + 1 });
+      .resolves.toMatchObject({ commitSequence: commitSequence + 2 });
   });
   it('accepts references to changed entities and treats matching names with distinct IDs as separate records', async () => {
     const seed = buildCommit(await enqueueAndLease());

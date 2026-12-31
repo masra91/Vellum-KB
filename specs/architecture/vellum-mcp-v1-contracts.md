@@ -83,7 +83,7 @@ Items identify changes to `source`, `entity`, `claim`, `link`, `review`, `direct
 
 Each call is audited as `kb.changes.read`. Audits never advance the head. Numbered polls reject `audit` in `kinds`, even alongside other kinds or when both `since` and `afterSequence` are supplied (HTTP 400, MCP `INVALID_INPUT`). Use `audit_query` or supply `since` without `afterSequence` to read audit history.
 
-Timestamp-only calls return the latest change per record, newest first, followed by authorized audits in chronological order. The default groups are sources, entities, claims and audits. Follow `nextCursor` with the same filters for a bounded walk. Each walk freezes the audit tail. If the space revision changes, restart the timestamp walk.
+Timestamp-only calls return the latest change per record. Pages interleave the record kinds, newest first within each kind, followed by authorized audits in chronological order. The default groups are sources, entities, claims and audits. Follow `nextCursor` with the same filters for a bounded walk. Each walk freezes the audit tail. If the space revision changes, restart the timestamp walk.
 
 ### Connecting with no prior knowledge
 

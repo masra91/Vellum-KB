@@ -129,13 +129,27 @@ export function changesPage(
     if (item.sequence > low && item.sequence <= high && kinds.has(item.kind) && Date.parse(item.changedAt) > cutoff)
       rows.push(item);
   }
-  rows.sort((a, b) => a.sequence - b.sequence || order(a.kind, b.kind) || order(a.id, b.id));
   if (legacy) {
-    // The original grouped view lists each current record once, even when
-    // extraction, a decision or another write updated it within the window.
-    const latest = new Map(rows.map(i => [i.kind + ':' + i.id, i]));
-    rows = [...latest.values()].sort((a, b) =>
+    // Keep one change per record and round-robin the newest of each kind.
+    // Later indexing work must not crowd all the sources off the first page.
+    const latest = new Map<string, ChangeItem>();
+    for (const item of rows) {
+      const key = item.kind + ':' + item.id;
+      if ((latest.get(key)?.sequence ?? 0) < item.sequence) latest.set(key, item);
+    }
+    const groups = new Map(CHANGE_KINDS.map(kind => [kind, [] as ChangeItem[]]));
+    for (const item of latest.values()) groups.get(item.kind)!.push(item);
+    for (const group of groups.values()) group.sort((a, b) =>
       Date.parse(b.changedAt) - Date.parse(a.changedAt) || b.sequence - a.sequence || order(b.id, a.id));
+    rows = [];
+    for (let i = 0; rows.length < latest.size; i++) {
+      for (const group of groups.values()) {
+        const item = group[i];
+        if (item) rows.push(item);
+      }
+    }
+  } else {
+    rows.sort((a, b) => a.sequence - b.sequence || order(a.kind, b.kind) || order(a.id, b.id));
   }
   const audit = records.auditEntries.filter(a => a.id <= auditHigh && Date.parse(a.ts) > cutoff)
     .sort((a, b) => order(a.ts, b.ts) || order(a.id, b.id));

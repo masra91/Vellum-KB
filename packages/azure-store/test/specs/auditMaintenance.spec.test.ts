@@ -289,7 +289,8 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../specs/behavior/
     });
     bind('all visible source, entity, claim and audit changes appear exactly once', w => {
       const ids = Object.fromEntries(groups.map(group => [group, w.pages.flatMap(p => p[group].map(row => row.id))]));
-      expect(ids.sources!.sort()).toEqual(w.records.map(row => row.id).sort());
+      expect(w.pages[0]!.items.map(i => i.kind)).toEqual(['source', 'entity']);
+      expect(ids.sources).toEqual(w.records.map(row => row.id).reverse());
       expect(ids.entities).toEqual([w.entityId]);
       expect(ids.claims).toEqual([w.claimId]);
       expect(ids.auditEntries).toEqual(expect.arrayContaining(w.referenceAudit.map(row => row.id)));

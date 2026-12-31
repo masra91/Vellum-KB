@@ -120,7 +120,7 @@ export const recallTools = [
 
   defineTool('kb_list_changes', ['read'], READ, {
     title: 'List Recent Space Changes',
-    description: 'Poll numbered changes oldest first. Pass nextSequence as afterSequence to resume. Numbered pages keep a whole transaction together, even above the limit. Timestamp-only pages return newest records first, then authorized audits. Continue with nextCursor.',
+    description: 'Poll numbered changes oldest first. Pass nextSequence as afterSequence to resume. Numbered pages keep a whole transaction together, even above the limit. Timestamp-only pages interleave kinds, newest first per kind, then authorized audits. Continue with nextCursor.',
     fields: {
       afterSequence: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional()
         .describe('Return changes strictly after this nonnegative space sequence. Start at zero, then use nextSequence.'),
