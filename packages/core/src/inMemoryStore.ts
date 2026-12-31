@@ -45,7 +45,7 @@ import type {
 import { newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError } from './spaceCreation.js';
 import {
   ConnectionError, connectionAudit, connectionReason, GLOBAL_AUDIT_SPACE, isGlobalAudit, newConnectionRecord,
-  ownsConnection, principalForSpace, requireConnectionManager, spaceMemberAllowsScope, updatedConnection,
+  ownsConnection, principalForSpace, requireConnectionManager, updatedConnection,
 } from './connections.js';
 import { currentAuditOutcome, withoutLegacyLabels } from './legacyRecords.js';
 import { buildSafeContentDisposition, prepareFileUpload } from './fileSources.js';
@@ -66,7 +66,7 @@ import { searchKnowledge, searchMetadata } from './search.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
 import {
   citationResult, entityConnections, entityKnowledge, graphView, hasScope, isSuperseded, matchesClaim, visibleLink,
-  proposedDirective, withoutTextHistory,
+  deadLetterReason, memberHasScope, proposedDirective, queueStats, withoutTextHistory,
 } from './storeRecords.js';
 import { assertText } from './validators.js';
 
@@ -405,14 +405,7 @@ export class InMemorySpaceStore implements SpaceStore {
     const key = partitionKey(p.tenantId, spaceId);
     const current = this.partitions.get(key);
     const role = current?.space.members.find((m) => m.principalId === p.principalId)?.role;
-    if (
-      !current ||
-      !canAccessSpace(p, current.space) ||
-      !hasScope(p, scope) ||
-      (write && role === 'reader') ||
-      (scope === 'queue_admin' && role !== 'owner') ||
-      ((scope === 'review_answer' || scope === 'review_decide') && !spaceMemberAllowsScope(role, scope))
-    ) {
+    if (!current || !canAccessSpace(p, current.space) || !memberHasScope(p, role, scope)) {
       const denial: AuditInput = {
         tenantId: p.tenantId,
         spaceId,
@@ -437,7 +430,7 @@ export class InMemorySpaceStore implements SpaceStore {
       if (action === 'queue.fail' && op.seen.deadLettered) {
         op.event(
           'queue.dead_letter',
-          op.seen.retryable ? 'Retry budget exhausted' : 'Worker reported a permanent failure',
+          deadLetterReason(op.seen.retryable === true),
           op.subjects,
           op.seen,
         );
@@ -743,7 +736,7 @@ export class InMemorySpaceStore implements SpaceStore {
         sources: kinds.has('source') ? Array.from(d.sources.values(), s => withoutTextHistory(s.source)) : [],
         entities: kinds.has('entity') ? [...d.entities.values()] : [],
         claims: kinds.has('claim') ? [...d.claims.values()] : [],
-        auditEntries: hasScope(op.principal, 'audit_read') && kinds.has('audit') ? d.audit : [],
+        auditEntries: op.can('audit_read') && kinds.has('audit') ? d.audit : [],
       }, hasScope(op.principal, 'read_sources'));
     });
   }
@@ -815,8 +808,6 @@ export class InMemorySpaceStore implements SpaceStore {
   async askQuestion(p: PrincipalContext, input: AskQuestionInput) {
     return this.run(p, input.spaceId, 'review.ask', input.why, op => {
       const { data, principal } = op;
-      const role = data.space.members.find(member => member.principalId === principal.principalId)?.role;
-      if (!spaceMemberAllowsScope(role, 'suggest')) throw new ReviewDecisionAccessError();
       const time = new Date(Date.now()).toISOString();
       const result = planQuestion(input, {
         reviews: [...data.reviews.values()], now: time, auditEntryId: op.auditId,
@@ -954,20 +945,16 @@ export class InMemorySpaceStore implements SpaceStore {
       const items: WorkItem[] = [];
       for (const item of op.data.work.values()) {
         if (status && item.status !== status) continue;
-        const work = sanitizeWorkItem(item);
-        if (work.leasedByPrincipal === p.principalId && work.leasedByConnection === p.connectionId) items.push(work);
-        else {
-          const { leaseToken, ...safe } = work;
-          items.push(safe);
-        }
+        const { leaseToken, ...safe } = sanitizeWorkItem(item);
+        items.push(safe);
       }
       return items;
-    }, { scope: principalForSpace(p, spaceId).scopes.includes('queue_work') ? 'queue_work' : 'queue_read' });
+    }, { scope: 'queue_read' });
   }
 
   async getQueueStats(p: PrincipalContext, spaceId: string) {
     return this.run(p, spaceId, 'kb.changes.read', 'Count tasks by queue state', (op) => op.stats(), {
-      scope: principalForSpace(p, spaceId).scopes.includes('queue_work') ? 'queue_work' : 'queue_read',
+      scope: 'queue_read',
     });
   }
 
@@ -1001,7 +988,7 @@ export class InMemorySpaceStore implements SpaceStore {
   async getOverview(p: PrincipalContext, spaceId: string) {
     return this.run(p, spaceId, 'kb.changes.read', 'Load space overview', (op) => {
       const d = op.data;
-      const audit = hasScope(op.principal, 'audit_read') ? d.audit : [];
+      const audit = op.can('audit_read') ? d.audit : [];
       return {
         space: d.space,
         counts: {
@@ -1012,7 +999,7 @@ export class InMemorySpaceStore implements SpaceStore {
           openReviews: [...d.reviews.values()].filter((r) => r.status === 'open').length,
           auditEntries: audit.length,
         },
-        queue: op.stats(),
+        queue: op.can('queue_read') ? op.stats() : queueStats(spaceId, []),
         recentAudit: audit.slice(-10).reverse().map(sanitizeAuditEntry),
       };
     });

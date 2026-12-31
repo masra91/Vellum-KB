@@ -18,5 +18,6 @@ export * from './search.js';
 export * from './storeRecords.js';
 export * from './entityMerge.js';
 export * from './reviewAnswer.js';
+export { contradictionReview, disputedClaim } from './reviewContradiction.js';
 export * from './questions.js';
 export * from './webSource.js';

@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
-import { citedTextVersions, currentTextVersion, queueStats, withUploadedText } from './storeRecords.js';
+import { citedTextVersions, currentTextVersion, memberHasScope, queueStats, withUploadedText } from './storeRecords.js';
 import type {
   AddFileSourceInput,
   SourceRecord,
   AuditAction,
   AuditEntry,
   ClaimRecord,
+  ConnectionScope,
   DirectiveRecord,
   EntityRecord,
   LinkRecord,
@@ -219,6 +220,11 @@ export class Operation {
     readonly data: Partition,
     readonly principal: PrincipalContext,
   ) {}
+
+  can(scope: ConnectionScope) {
+    const member = this.data.space.members.find(m => m.principalId === this.principal.principalId);
+    return memberHasScope(this.principal, member?.role, scope);
+  }
 
   requireRecord(id: string) {
     if (!this.data.has(id)) throw new Error('Missing reference');

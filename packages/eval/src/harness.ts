@@ -1,7 +1,7 @@
 import { randomBytes, createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
-  InMemorySpaceStore, type PrincipalContext, type SourceRecord, type CommitWorkInput,
+  InMemorySpaceStore, type PrincipalContext, type SourceRecord, type CommitWorkInput, type SpaceStore,
 } from '@vellum/core';
 import { createStaticBearerAuthResolver, startVellumServer } from '@vellum/mcp-server';
 import { measureIndex, memoryReport, peakMemory, type SeedJob } from './benchmark.js';
@@ -10,6 +10,11 @@ import { binary } from './files.js';
 import { generateCorpus, validateCorpus } from './generator.js';
 import { connectMcp, EVAL_TOOLS, SEED_TOOLS } from './mcpClient.js';
 import { MAIN, RESTRICTED, type EvalCorpus, type EvalDocument, type EvalQuestion, type Scale } from './types.js';
+
+// Supply a fresh, isolated store per run. File fixtures require upload support.
+// The harness owns its lifetime, including teardown after a failed seed.
+type EvalStore = SpaceStore & Required<Pick<SpaceStore, 'addFileSource'>> & { close?(): void | Promise<void> };
+type StoreFactory = () => EvalStore;
 
 const tenant = 'eval-tenant';
 const token = () => randomBytes(32).toString('hex');
@@ -38,7 +43,7 @@ function bind(q: EvalQuestion, lookup: (id: string) => string): EvalQuestion {
 }
 
 // Each session owns a fresh loopback listener and a disjoint credential set.
-async function openSession(store: InMemorySpaceStore, principal: PrincipalContext, tools: readonly string[],
+async function openSession(store: SpaceStore, principal: PrincipalContext, tools: readonly string[],
   forbidden: string[] = [], afterCall?: () => void, extra: Record<string, PrincipalContext> = {}) {
   const secret = token();
   const auth = createStaticBearerAuthResolver({ ...extra, [secret]: principal });
@@ -58,7 +63,7 @@ async function openSession(store: InMemorySpaceStore, principal: PrincipalContex
 
 // Privileged setup is write-only. No original documents, owner credentials or store handles
 // cross the evaluation boundary.
-async function seed(store: InMemorySpaceStore, corpus: EvalCorpus) {
+async function seed(store: EvalStore, corpus: EvalCorpus) {
   const start = performance.now();
   const createdAt = '2022-01-01T00:00:00.000Z';
   const owners = { main: owner(tenant, MAIN), sibling: owner(tenant, RESTRICTED), otherTenant: owner('eval-other', MAIN) };
@@ -179,10 +184,12 @@ async function seed(store: InMemorySpaceStore, corpus: EvalCorpus) {
   }
 }
 
-export async function startHarness(corpus: EvalCorpus, afterCall?: () => void) {
+export async function startHarness(
+  corpus: EvalCorpus, afterCall?: () => void, createStore: StoreFactory = () => new InMemorySpaceStore(),
+) {
   validateCorpus(corpus);
   const digest = createHash('sha256').update(JSON.stringify(corpus)).digest('hex');
-  const store = new InMemorySpaceStore();
+  const store = createStore();
   try {
     const fixture = await seed(store, corpus);
     const reader = token();
@@ -193,24 +200,24 @@ export async function startHarness(corpus: EvalCorpus, afterCall?: () => void) {
     return {
       ...fixture, digest, forbidden: [...forbidden], client: session.client, agentEndpoint: { url: session.url, token: reader },
       async close() {
-        try { await session.close(); } finally { store.close(); }
+        try { await session.close(); } finally { await store.close?.(); }
       },
     };
   } catch (error) {
-    store.close();
+    await store.close?.();
     throw error;
   }
 }
 
 // Keep baseline parsing and report serialization outside the measured lifecycle.
-export async function runBenchmark(scale: Scale, seed: number) {
+export async function runBenchmark(scale: Scale, seed: number, createStore?: StoreFactory) {
   const baseline = process.memoryUsage();
   const corpus = generateCorpus(scale, seed);
   const postGenerate = process.memoryUsage();
   const documents = corpus.documents.length;
   const samples: NodeJS.MemoryUsage[] = [];
   const sample = () => samples.push(process.memoryUsage());
-  const h = await startHarness(corpus, sample);
+  const h = await startHarness(corpus, sample, createStore);
   let rows;
   try {
     sample();

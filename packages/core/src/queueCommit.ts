@@ -1,10 +1,11 @@
 import {
   acceptedDirectives, committedClaim, committedEntity, earlierReading, EntityMatchConflictError,
-  heldClaimReview, inspectEntityCreations, isSuperseded, pinnedQuote, rejectEntityConflicts, rereadReviews,
+  heldClaimReview, inspectEntityCreations, pinnedQuote, rejectEntityConflicts, rereadReviews,
   rereadSources, restatedClaim, restatedLink, supersedeClaims, supersededClaim, supersedeLinks,
   validateCommitBaseline, violatedCorrection,
 } from './storeRecords.js';
 import { commitEntityIds, redirectCommitEntities, suppressEntityMerge, validateMergeReviews } from './entityMerge.js';
+import { contradictionReview } from './reviewContradiction.js';
 import { directiveTargets } from './reviewDirective.js';
 import type { CommitWorkInput, CommitWorkResult, WorkCommitReviewInput } from './contracts.js';
 import { now, Operation } from './partition.js';
@@ -115,19 +116,8 @@ export function commit(op: Operation, input: CommitWorkInput): CommitWorkResult 
     ...rereadReviews(earlierClaims.kept, earlierLinks.kept, reread, d.reviews.values()),
   ];
   for (const id of newClaimIds) {
-    const claim = d.claims.get(id)!;
-    if (!claim.contradictsClaimIds?.length || isSuperseded(claim)) continue;
-    reviews.push({
-      kind: 'contradiction',
-      question: 'How should these conflicting accounts be reconciled?',
-      detail: claim.statement,
-      subjectIds: [id, ...claim.contradictsClaimIds],
-      sourceIds: claim.derivedFrom,
-      options: [
-        { id: 'keep', label: 'Keep both accounts' },
-        { id: 'verify', label: 'Request verification' },
-      ],
-    });
+    const question = contradictionReview(d.claims.get(id)!);
+    if (question) reviews.push(question);
   }
   const raisedReviewIds = reviews.flatMap((review) => {
     review.subjectIds.forEach((ref) => op.requireRecord(ref));
