@@ -137,10 +137,12 @@ export function defineTool<Shape extends z.ZodRawShape>(
   name: VellumMcpToolName,
   requiredScopes: readonly ConnectionScope[],
   annotations: ToolAnnotations,
-  { title, description, fields, run, subjects, queue }: {
+  { title, description, fields, run, subjects, queue, scopesForCall }: {
     title: string;
     description: string;
     fields: Shape;
+    /** Discovery lists all modes. Authorize only the mode selected by this call. */
+    scopesForCall?: (args: ToolArgs<Shape>) => readonly ConnectionScope[];
     run: (args: ToolArgs<Shape>, context: ToolContext) => Promise<unknown>;
     subjects?: (args: ToolArgs<Shape>) => AuditEntry['subjectIds'];
     queue?: QueueObserver<ToolArgs<Shape>>;
@@ -152,7 +154,7 @@ export function defineTool<Shape extends z.ZodRawShape>(
     server.registerTool(name, config, async (args) => observeTool(context, name, async (status) => {
       const input = args as ToolArgs<Shape>;
       const access = await enforceMcpAccess(context.store, context.principal, {
-        actionLabel, requiredScopes, spaceId: args.spaceId, subjectIds: subjects?.(input),
+        actionLabel, requiredScopes: scopesForCall?.(input) ?? requiredScopes, spaceId: args.spaceId, subjectIds: subjects?.(input),
       });
       if (!access.ok) {
         status.outcome = access.code.startsWith('FORBIDDEN') ? 'denied' : 'error';

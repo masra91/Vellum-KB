@@ -1,6 +1,6 @@
 import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
-import type { ChangedRecord, EntityMergeHistory } from '@vellum/core';
+import type { ChangedRecord, EntityMergeHistory, PendingArtifact } from '@vellum/core';
 import type { PendingEntityMerge } from './entityMergeSettlement.js';
 import type { PendingReading } from './queueShared.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -23,6 +23,7 @@ import type {
   LinkRecord,
   PrincipalContext,
   ReviewRecord,
+  SourceDescription,
   SourceRecord,
   SourceTextVersion,
   SpaceRecord,
@@ -204,6 +205,7 @@ function legacyChange(batch: Map<string, ChangeItem>, kind: RecordKind, row: Sto
   const date = 'updatedAt' in value ? value.updatedAt : value.createdAt;
   recordChange(batch, Math.max(1, row.sequence), date, kind === 'work' ? 'work_item' : kind, value);
 }
+type DescriptionFile = Omit<SourceDescription, 'text'> & { blobRef: string; sha256: string };
 export type Stored = {
   data: string;
   sequence: number;
@@ -211,6 +213,8 @@ export type Stored = {
   rowKey: string;
   textHash?: string;
   textStage?: string;
+  pendingFiles?: string;
+  descriptionFiles?: string;
 };
 export type Actor = { principalId: string; connectionId: string };
 export const system = { principalId: 'system', connectionId: 'maintenance' };
@@ -380,6 +384,10 @@ export class Tx {
   require(k: Kind, i: string) {
     check(this.visible(k, i), 'Missing ' + k);
   }
+  // Private to the current lease. Only a heartbeat carries these over to a new work row.
+  pendingFiles(workItemId: string): PendingArtifact[] {
+    return JSON.parse(this.row('work', workItemId)?.pendingFiles ?? '[]');
+  }
   // Keep a compact, immutable journal on the existing append-only audit row.
   // This consumes no extra EGT slot (a commit can already use all 100).
   // It is separate from audit.data and never carries audit or payload fields.
@@ -428,7 +436,7 @@ export class Tx {
     k: K,
     i: string,
     value: Records[K],
-    text?: { textHash: string; textStage?: string },
+    extra?: { textHash?: string; textStage?: string; descriptionFiles?: string } | { pendingFiles: string },
   ) {
     const rowKey = key(k, i),
       old = this.rows.get(rowKey);
@@ -442,14 +450,54 @@ export class Tx {
       data,
       sequence: this.head.headSequence,
       ...(k === 'audit' && i === this.auditId && this.changeColumns()),
-      // The hash and stage describe the current text. Other source updates keep them.
-      ...(text ?? (k === 'source' && old?.textHash ? { textHash: old.textHash, textStage: old.textStage } : undefined)),
+      // Preserve OCR and description references independently across source replacements.
+      ...(k === 'source' && old?.textHash && { textHash: old.textHash, textStage: old.textStage }),
+      ...(k === 'source' && old?.descriptionFiles && { descriptionFiles: old.descriptionFiles }),
+      ...extra,
     };
     if (old) {
       check(k !== 'audit' && k !== 'receipt', 'Append-only row');
       this.tx.updateEntity(row, 'Replace', { etag: old.etag });
     } else this.tx.createEntity(row);
     this.rows.set(rowKey, { ...row, etag: old?.etag ?? '' });
+  }
+  descriptionFiles(s: SourceRecord): DescriptionFile[] {
+    const data = this.row('source', s.id)?.descriptionFiles;
+    if (!data) return [];
+    const files: DescriptionFile[] = JSON.parse(data);
+    const prefix = this.sourcePath(s) + 'descriptions/';
+    for (const file of files)
+      check(file.blobRef.startsWith(prefix) && /^[a-f0-9-]+\.txt$/.test(file.blobRef.slice(prefix.length)),
+        'Invalid description reference');
+    return files;
+  }
+  // The description manifest has its own Table property so history never
+  // consumes the source JSON budget for OCR versions and page anchors.
+  async putWorkerSource(s: SourceRecord, text?: { textHash: string; textStage: string }) {
+    const { sourceDescriptions, ...source } = s;
+    if (!sourceDescriptions?.length) return this.put('source', s.id, source, text);
+    const files = this.descriptionFiles(s);
+    // Only new descriptions (and any legacy inline history) are in the row.
+    // Each attempt uses a fresh path. A losing EGT leaves only GC candidates.
+    for (const { text: body, ...metadata } of sourceDescriptions) {
+      const blobRef = this.sourcePath(s) + 'descriptions/' + id() + '.txt';
+      await immutable(this.db.container, blobRef, Buffer.from(body), 'text/plain');
+      files.push({ ...metadata, version: files.length + 1, blobRef, sha256: digest(body) });
+    }
+    const descriptionFiles = JSON.stringify(files);
+    check(descriptionFiles.length <= 32000, 'Description metadata exceeds 64 KiB');
+    this.put('source', s.id, source, { ...text, descriptionFiles });
+  }
+  async withDescriptions(s: SourceRecord): Promise<SourceRecord> {
+    const files = this.descriptionFiles(s);
+    if (!files.length) return s;
+    const sourceDescriptions: SourceDescription[] = [];
+    for (const { blobRef, sha256, ...metadata } of files) {
+      const data = await this.db.container.getBlobClient(blobRef).downloadToBuffer();
+      check(digest(data) === sha256, 'Description integrity failure');
+      sourceDescriptions.push({ ...metadata, text: data.toString() });
+    }
+    return { ...s, sourceDescriptions };
   }
   async raw(s: SourceRecord, version = currentTextVersion(s) ?? 0) {
     this.require('source', s.id);
@@ -496,10 +544,13 @@ export class Tx {
       })),
     };
   }
+  async sourceView(s: StoredSource, raw?: string) {
+    return this.withDescriptions(s.pageRanges ? await this.withPages(s, raw) : s);
+  }
   async sourceViews(rows: StoredSource[], readSources: boolean) {
     if (!readSources) return rows.map(row => sourceSummary(withoutTextHistory(row)));
     const sources: SourceRecord[] = [];
-    for (const row of rows) sources.push(row.pageRanges ? await this.withPages(row) : row);
+    for (const row of rows) sources.push(await this.sourceView(row));
     return sources;
   }
   sourcePath(s: SourceRecord) {

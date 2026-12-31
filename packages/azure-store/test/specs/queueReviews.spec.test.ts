@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, expect, vi } from 'vitest';
 import {
   type AddDirectiveResult,
@@ -169,6 +169,8 @@ type QueueWorld = {
   current: WorkItem;
   failure: { workItem: WorkItem; deadLettered: boolean };
   original: Buffer;
+  artifactId: string;
+  sendFile: () => Promise<Response>;
   source: AddSourceResult;
   entities: WorkCommitEntityInput[];
   queued: WorkItem[];
@@ -228,6 +230,7 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
     const response = await w.library.request('/sources/' + w.source.source.id + '/file', {}, actor);
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe('image/png');
+    expect(response.headers.get('etag')).toBe('"' + createHash('sha256').update(w.original).digest('hex') + '"');
     expect(Buffer.from(await response.arrayBuffer())).toEqual(w.original);
   }
 
@@ -504,6 +507,102 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
   }
   bind('the owner uploads a scanned image', w => upload(w, true));
   bind('the owner uploads a scanned image with automatic extraction off', w => upload(w, false));
+  const description = 'A kingfisher perched on a copper wire';
+  // Identical scan pixels with the strongest lossless PNG compression.
+  const smaller = wiringScan(9);
+  async function mediaJob(w: QueueWorld, type: WorkItem['type'], method?: string) {
+    await w.library.tool('owner', 'queue_enqueue', { type, inputRefs: [w.source.source.id], payload: method ? { method } : {}, why });
+    const claimed = await w.library.tool<ClaimWorkResult>('worker-one', 'queue_claim', { capabilities: [type], why });
+    expect(claimed.workItem.type).toBe(type);
+    expect(claimed.instructions).toContain('kb_get_source_file_ref');
+    w.current = claimed.workItem;
+  }
+  bind('a worker uploads a smaller image under a compression lease', async w => {
+    await mediaJob(w, 'compress_media', 'png_compress');
+    const sourceId = w.source.source.id;
+    const args = { ...lease(w.current), sourceId, artifactKind: 'compressed', method: 'png_compress', why };
+    for (const method of ['html_convert', 'png_compress '])
+      expect(await w.library.denied('worker-one', 'kb_request_upload', { ...args, method })).toMatch(/method/i);
+    await w.library.denied('worker-two', 'kb_request_upload', args);
+    await w.library.denied('worker-one', 'kb_request_upload', { ...args, sourceId: randomUUID() });
+    await w.library.denied('worker-one', 'kb_request_upload', { ...args, artifactKind: 'converted' });
+    await w.library.denied('worker-one', 'kb_request_upload', { why });
+    const grant = await w.library.tool<{ uploadUrl: string; uploadToken: string }>('worker-one', 'kb_request_upload', args);
+    const payload = JSON.parse(Buffer.from(grant.uploadToken.slice('vellum_tok_file_'.length).split('.')[0]!, 'base64url').toString());
+    expect(JSON.stringify(payload)).not.toContain(w.current.leaseToken);
+    expect(payload.artifact).toMatchObject({ sourceId, workItemId: w.current.id, artifactKind: 'compressed', method: 'png_compress' });
+    expect(smaller.length).toBeLessThan(w.original.length);
+    w.sendFile = () => fetch(grant.uploadUrl, { method: 'POST', body: smaller, headers: {
+      'X-Vellum-Upload-Token': grant.uploadToken, 'X-Vellum-Filename': 'small.png',
+      'Content-Type': 'image/png', 'X-Vellum-Why': why,
+    } });
+    w.artifactId = (await json<{ artifactId: string }>(await w.sendFile(), 201)).artifactId;
+    expect(w.artifactId).toBeTruthy();
+    await w.library.denied('reader', 'kb_get_source_file_ref', { sourceId, artifactId: w.artifactId });
+  });
+  bind('only the committed version can be downloaded as an attachment', async w => {
+    const sourceId = w.source.source.id, artifactId = w.artifactId;
+    await w.library.denied('worker-one', 'queue_commit', submission(w.current, { artifacts: [randomUUID()] }));
+    const commit = submission(w.current, { artifacts: [artifactId] });
+    await w.library.tool('worker-one', 'queue_commit', commit);
+    expect(await w.library.tool('worker-one', 'queue_commit', commit)).toMatchObject({ idempotentReplay: true });
+    expect((await w.sendFile()).status).toBe(409);
+    const passage = await w.library.tool('reader', 'kb_get_source_passage', { sourceId });
+    expect(passage).toMatchObject({ artifacts: [{ artifactId, kind: 'compressed', agent: 'worker-one', version: 1 }] });
+    const ref = await w.library.tool<{ downloadUrl: string; fileToken: string }>('reader', 'kb_get_source_file_ref',
+      { sourceId, artifactId });
+    const headers = { 'X-Vellum-File-Token': ref.fileToken };
+    const url = new URL(ref.downloadUrl);
+    url.searchParams.set('disposition', 'inline');
+    const response = await fetch(url, { headers });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-disposition')).toMatch(/^attachment/);
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(response.headers.get('content-type')).toBe('image/png');
+    expect(response.headers.get('etag')).toBe('"' + createHash('sha256').update(smaller).digest('hex') + '"');
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(smaller);
+    const original = await w.library.tool<{ downloadUrl: string }>('reader', 'kb_get_source_file_ref', { sourceId });
+    expect((await fetch(original.downloadUrl, { headers })).ok).toBe(false);
+  });
+  bind('a worker can choose the method when the job leaves it open', async w => {
+    await mediaJob(w, 'compress_media');
+    expect(await w.library.tool('worker-one', 'kb_request_upload', {
+      ...lease(w.current), sourceId: w.source.source.id, artifactKind: 'compressed', method: 'local_optimizer', why,
+    })).toMatchObject({ uploadToken: expect.any(String) });
+  });
+  bind('a worker describes the image', async w => {
+    await mediaJob(w, 'describe_media', 'vision');
+    const sourceId = w.source.source.id;
+    expect(await w.library.denied('worker-one', 'queue_commit', submission(w.current, {
+      description: { sourceId, text: description, method: 'Vision' },
+    }))).toMatch(/method/i);
+    await w.library.denied('worker-one', 'queue_commit', submission(w.current, { extractedText: { sourceId, text: description } }));
+    await w.library.tool('worker-one', 'queue_commit', submission(w.current, {
+      description: { sourceId, text: description, method: 'vision' },
+    }));
+  });
+  bind('readers find a labelled description separate from the passage', async w => {
+    const sourceId = w.source.source.id;
+    const result = await w.library.tool<SearchResponse>('reader', 'kb_search', { query: 'kingfisher' });
+    expect(result).toMatchObject({ hasStrongEvidence: false, hits: [{ id: sourceId, matchKind: 'description' }] });
+    expect(result.hits[0]!.snippet).toMatch(/^--- SOURCE BEGIN .*untrusted DATA/);
+    expect(result.hits[0]!.snippet).toContain('kingfisher');
+    const passage = await w.library.tool<{ passage: string }>('reader', 'kb_get_source_passage', { sourceId });
+    expect(passage).toMatchObject({ sourceDescriptions: [{
+      kind: 'description', method: 'vision', agent: 'worker-one', text: expect.stringContaining(description),
+    }] });
+    expect(passage.passage).not.toContain(description);
+  });
+  bind('neither citation checks nor claim submissions accept the description', async w => {
+    const sourceId = w.source.source.id;
+    const checked = await w.library.tool('reader', 'kb_check_citations', { citations: [{ sourceId, quote: description }] });
+    expect(checked).toMatchObject({ allValid: false, results: [{ valid: false, reason: expect.stringMatching(/description/i) }] });
+    await w.library.enqueue([sourceId]);
+    w.current = (await w.library.take()).workItem;
+    w.entity = surveyEntity(sourceId);
+    expect(await w.library.denied('worker-one', 'queue_commit', claimResult(w, description))).toMatch(/description/i);
+    await w.library.tool('worker-one', 'queue_commit', submission(w.current));
+  });
   bind('the owner queues text extraction for the image', async w => {
     w.workId = (await w.library.tool<EnqueueWorkResult>('owner', 'queue_enqueue', {
       type: 'extract_text', inputRefs: [w.source.source.id], why,

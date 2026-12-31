@@ -82,10 +82,12 @@ export function* readFts(
 ): Generator<SearchCandidate> {
   const { expression, kinds, sourceIds, checkTerms = [], limit = -1 } = request;
   if (!kinds.length || (!expression && !sourceIds?.length)) return;
+  const indexedKinds = kinds.includes('source') ? [...kinds, 'description'] : kinds;
   const checks = `, rowid IN (SELECT rowid FROM ${table} WHERE ${table} MATCH ?)`.repeat(checkTerms.length);
   const data = metadata ? 'NULL' : table === 'docs' ? 'metadata' : `CASE kind
     WHEN 'entity' THEN (SELECT data FROM entities WHERE entities.id = fts_bodies.id)
     WHEN 'claim' THEN (SELECT data FROM claims WHERE claims.id = fts_bodies.id)
+    WHEN 'description' THEN (SELECT data FROM sources WHERE sources.id = fts_bodies.id)
     WHEN 'source' THEN (SELECT data FROM sources WHERE sources.id = fts_bodies.id) END`;
   // Superseded claims are dropped after reading. Drop them here too when a limit applies, or
   // copies left by repeated readings could crowd current claims out of the shortlist.
@@ -101,13 +103,13 @@ export function* readFts(
   const snippet = `substr(${excerpt},1,1600) AS snippet`;
   const sql = `SELECT kind,id,title,${data} AS data,substr(body,1,512) AS prefix,
     ${defer ? 'rowid' : snippet},${expression ? `bm25(${table},0,0,5,1)` : '0'} AS score
-    ${checks} FROM ${table} WHERE kind IN (${kinds.map(() => '?').join(',')})
+    ${checks} FROM ${table} WHERE kind IN (${indexedKinds.map(() => '?').join(',')})
     ${expression ? 'AND ' + table + ' MATCH ?' : ''}
     ${sourceIds ? 'AND id IN (SELECT value FROM json_each(?))' : ''}
     ${rowIds ? 'AND rowid IN (SELECT value FROM json_each(?))' : ''}
     ${current}
     ${request.limit === undefined ? '' : 'ORDER BY score, id, kind'} LIMIT ?`;
-  const rows = queryRows(db, sql, [...checkTerms.map(ftsLiteral), ...kinds, ...(expression ? [expression] : []),
+  const rows = queryRows(db, sql, [...checkTerms.map(ftsLiteral), ...indexedKinds, ...(expression ? [expression] : []),
     ...(sourceIds ? [JSON.stringify(sourceIds)] : []), ...(rowIds ? [JSON.stringify(rowIds)] : []), limit]);
   // A single FTS cursor can render a whole page. The unary + keeps SQLite
   // from re-running MATCH once per rowid. Still verify every document's key.
@@ -117,7 +119,7 @@ export function* readFts(
       WHERE ${table} MATCH ? AND +rowid IN (SELECT value FROM json_each(?))`;
     for (const [rowId, kind, id, raw] of queryRows(db, sql, [expression, JSON.stringify([...pending.keys()])])) {
       const hit = pending.get(Number(rowId));
-      if (!hit || hit.kind !== kind || hit.id !== id) throw new Error('Invalid excerpt identity');
+      if (!hit || (hit.matchKind ?? hit.kind) !== kind || hit.id !== id) throw new Error('Invalid excerpt identity');
       hit.snippet = formatSnippet(hit, String(raw));
       pending.delete(Number(rowId));
     }
@@ -125,13 +127,14 @@ export function* readFts(
   }
   for (const row of rows) {
     const [rawKind, rawId, title, data, prefix, excerpt, score] = row;
-    const id = String(rawId), kind = rawKind as Kind;
+    const description = rawKind === 'description';
+    const id = String(rawId), kind = description ? 'source' : rawKind as Kind;
     const meta: Metadata = metadata ? metadata(kind, id) :
       table === 'docs' ? JSON.parse(String(data)) : searchMetadata(JSON.parse(String(data)));
     const { entityKind, reviewState, effectiveAt } = meta;
     const sourceIds = kind === 'source' ? [id] : meta.sourceIds;
     const hit: SearchHitItem = {
-      kind, id, title: String(title), rank: Number(score), snippet: '', entityKind,
+      kind, id, ...(description && { matchKind: 'description' as const }), title: String(title), rank: Number(score), snippet: '', entityKind,
       reviewState, sourceIds, effectiveAt, superseded: !!meta.supersededBySourceId || reviewState === 'superseded',
       ...sourceWebFields(meta),
     };
@@ -146,6 +149,7 @@ export function* readFts(
 }
 
 function formatSnippet(hit: SearchHitItem, raw: string) {
+  if (hit.matchKind === 'description') return fenceUntrustedSource('Model description (discovery only)\n' + raw, hit.id);
   return hit.kind === 'entity' ? raw : fenceUntrustedSource(raw, hit.sourceIds?.[0] ?? hit.id);
 }
 
@@ -305,7 +309,8 @@ function scoreResults(results: Result[], terms: string[], sort: SearchOptions['s
 
 function confidence(top: Result | undefined, terms: string[], ambiguous: boolean) {
   const hit = top?.hit;
-  const reason = !hit ? 'No matching visible evidence' : hit.superseded ? 'Evidence has been superseded' :
+  const reason = !hit ? 'No matching visible evidence' :
+    hit.matchKind === 'description' ? 'Model descriptions cannot be cited as claim evidence' : hit.superseded ? 'Evidence has been superseded' :
     top.type === 'partial' ? 'Only some query terms matched' : ambiguous ? 'Multiple entities share this name' :
       hit.score! < 0.65 ? 'Weak lexical support' : undefined;
   const confidence = !hit ? 'none' : reason ? 'low' : hit.score! >= 0.8 ? 'high' : 'medium';
@@ -343,7 +348,9 @@ export function searchKnowledge(context: SearchContext | RoutedSearchContext, qu
       if (hit.kind === 'source' && context.superseded.has(hit.id)) hit.superseded = true;
       if (currentOnly && hit.superseded) continue;
       const key = keyOf(item);
-      if (results.has(key)) continue;
+      const prior = results.get(key);
+      // Prefer the real passage when both rows matched at the same search tier.
+      if (prior && !(prior.type === type && prior.hit.matchKind === 'description' && !hit.matchKind)) continue;
       const date = timestamp(hit);
       if (date < from || date > to) continue;
       const linked = hit.kind === 'source' && !!bridge?.links.has(hit.id);

@@ -64,6 +64,32 @@ Single source of truth for TypeScript interfaces: `packages/core/src/contracts.t
 - **Downloads.** Five-minute signed links stream the original as an attachment by default. Only verified raster formats and PDFs permit explicit inline preview. Active and unknown types use `application/octet-stream`, a sandbox and `nosniff`.
 - **Rejected.** Empty or oversized files, malformed media types, unsafe filenames, false file signatures, malformed base64 and a `byteLength` that contradicts the bytes.
 
+### Returning worker files and descriptions
+
+Use an accepted file source ID in `queue_enqueue.inputRefs`. A worker can select these jobs with `queue_claim.capabilities` and read the untrusted original with `kb_get_source_file_ref`.
+
+| Job | Result |
+|---|---|
+| `convert_document` | `converted` file |
+| `compress_media` | `compressed` file |
+| `transcode_media` | `transcoded` file |
+| `describe_media` | Searchable model description |
+
+When the job declares a non-empty string in `payload.method`, the upload or description method must match it exactly. Otherwise the worker chooses a non-blank method of up to 100 characters.
+
+**Files**
+
+1. The lease holder calls `kb_request_upload` with `workItemId`, `leaseToken`, `sourceId`, `artifactKind`, `method` (up to 100 characters, e.g. `jpeg_compress`) and `why`. Choose the file kind in the table or `thumbnail`. This mode requires `queue_work`. Ordinary source uploads still require `add_source`. Workers discover 18 tools, and the full catalog remains 25.
+2. POST to the returned `uploadUrl` at `/api/spaces/:spaceId/sources/:sourceId/artifacts` with `X-Vellum-Upload-Token`. Send raw bytes with `Content-Type`, `X-Vellum-Filename` and `X-Vellum-Why`, or multipart `file` and `why`. The usual streaming limits and file checks apply. The five-minute signature binds the worker, space, input, job, lease digest, kind and method. The store checks the active lease before and after streaming. A successful POST returns `{ artifactId }`.
+3. Send up to eight distinct IDs from this lease in `queue_commit.result.artifacts`. Only the winning commit exposes them. Heartbeats preserve pending files. A new lease cannot use an earlier upload. Cleanup preserves active uploads and all committed versions. Offsite backup and restore verify file hashes.
+4. Read `artifacts` in the source metadata or `kb_get_source_passage`. Each entry records `artifactId`, `kind`, `version` within its kind, `agent` (connection ID), `producedBy` (principal ID), `method`, `workItemId`, `createdAt`, `filename`, `mimeType`, `byteLength` and SHA-256 `contentHash`. To fetch a version, give `kb_get_source_file_ref` both `sourceId` and `artifactId`. GET the returned URL with `X-Vellum-File-Token`. Derived files always download as attachments with `nosniff` and the same MIME safeguards as originals. Omitting `artifactId` selects the immutable original.
+
+**Descriptions and evidence**
+
+For `describe_media`, submit `result.description` with `sourceId`, `method` and `text` (up to 4,000 characters). The store versions these in `sourceDescriptions` with `kind: "description"` and worker attribution. Azure stores each description in an immutable, hash-verified blob. Cleanup protects every referenced version and offsite backups include them. The passage response fences descriptions separately from the passage. Search indexes them separately, labels hits with `matchKind: "description"` and recommends abstention for a leading description match.
+
+A description leaves the original, extraction state and all text versions unchanged. Only `extract_text` supplies `extractedText`. Claims and citation checks use the actual source text or the requested extraction `textVersion`. Both reject a quote found only in a model description. A genuine quote remains valid even when the same words appear in a description.
+
 ### Browsing without search words
 
 `kb_browse` (read permission) takes `target` (`sources` or `entities`) and optional `kind`, `status`, `limit` (default 25, maximum 50), and `cursor`. It returns `{ target, items, totalCount, hasMore, nextCursor? }`.
