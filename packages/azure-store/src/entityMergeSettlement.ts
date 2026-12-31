@@ -35,6 +35,7 @@ export async function applyPendingEntityMerge(tx: Tx) {
   )];
   for (const { kind, record } of rows) {
     const stored = tx.row(kind, record.id)!;
+    record.updatedSequence = sequence;
     tx.rows.set(stored.rowKey, { ...stored, data: JSON.stringify(record), sequence });
   }
   return rows;

@@ -40,7 +40,8 @@ export function signInReference(record: McpConnectionRecord) {
 /** Identifies what the owner was shown, so an approval cannot apply to an agent that changed since. */
 export function connectionVersion(record: McpConnectionRecord) {
   const { status, updatedAt, name, spacePermissions } = record;
-  return digest(JSON.stringify([signInReference(record), status, updatedAt, name, Object.entries(spacePermissions).sort()]))
+  return digest(JSON.stringify([signInReference(record), status, updatedAt, name, Object.entries(spacePermissions).sort(),
+    Object.entries(record.trustedDirectAdd ?? {}).sort()]))
     .slice(0, 32);
 }
 

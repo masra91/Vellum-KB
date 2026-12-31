@@ -16,6 +16,7 @@ import type {
   PrincipalContext,
   QueueStats,
   ResolveReviewInput,
+  SourceApprovalBatchInput,
   ResolveReviewResult,
   ReviewRecord,
   SearchHitItem,
@@ -30,6 +31,7 @@ import type {
 import {
   ConnectionError, connectionReason, newConnectionRecord, updatedConnection,
 } from '../../../core/src/connections.js';
+import { repeatsSourceApproval, requireSourceApproval, runSourceApprovalBatch } from '../../../core/src/sourceApprovalBatch.js';
 import { answerExtraction, answerSource, repeatsAnswer, takesAnswer, validateResolution } from '../../../core/src/reviewAnswer.js';
 import { newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError } from '../../../core/src/spaceCreation.js';
 import { webSourceMetadata } from '../../../core/src/webSource.js';
@@ -666,10 +668,10 @@ function buildPersonalLabDataset(): SpaceDataset {
       'Connection codex-cli-studio submitted a speculative 900 kW rooftop solar + tidal micro-turbine note. Because trustedDirectAdd is off for exploratory agent notes, owner approval is required before promotion to accepted sources.',
       ['src-12', 'ent-cedar-slip'], ['src-12'],
       [
-        option('approve-source', 'Approve and index into study',
+        option('approve', 'Approve and index into study',
           'Promote src-12 to accepted status and retain hypothesis epistemic labels on extracted claims.',
-          'Marks src-12 accepted; enqueues verify_claims.'),
-        option('block-source', 'Hold out of baseline (block)',
+          'Marks src-12 accepted; queues extraction.'),
+        option('reject', 'Hold out of baseline (block)',
           'Keep raw text archived in audit history without promoting to the active knowledge graph.',
           'Marks src-12 blocked; preserves audit trail.'),
       ], { workItemId: 'wrk-109' }),
@@ -1681,6 +1683,14 @@ export function createSyntheticStore() {
       return list.map((r) => ({ ...r }));
     },
 
+    resolveSourceApprovalBatch(spaceId: string, input: SourceApprovalBatchInput) {
+      const ds = getDataset(spaceId);
+      return runSourceApprovalBatch(spaceId, input, ({ reviewId, optionId, note, why }) => {
+        requireSourceApproval(ds.reviews.find(r => r.id === reviewId));
+        return this.resolveReview(spaceId, reviewId, { optionId, note, why });
+      });
+    },
+
     resolveReview(
       spaceId: string,
       reviewId: string,
@@ -1691,11 +1701,11 @@ export function createSyntheticStore() {
       if (!target) throw new Error(`Review not found: ${reviewId}`);
       // Match the server: a decision is final and must be one that was offered.
       if (target.status !== 'open') {
-        if (!repeatsAnswer(target, payload)) throw new Error('Review unavailable or already resolved');
+        if (!repeatsAnswer(target, payload) && !repeatsSourceApproval(target, payload)) throw new Error('Review unavailable or already resolved');
         const auditEntryId = appendAudit(ds, {
           action: 'review.resolve',
           why: payload.why.trim(),
-          subjectIds: { reviewId: target.id, sourceId: target.answerSourceId },
+          subjectIds: { reviewId: target.id, sourceId: target.kind === 'source_approval' ? target.sourceIds[0] : target.answerSourceId },
           serverSeen: { reviewId: target.id, idempotentReplay: true },
         });
         return { review: { ...target }, auditEntryId, idempotentReplay: true };
@@ -1734,11 +1744,11 @@ export function createSyntheticStore() {
       if (target.kind === 'source_approval') {
         const src = ds.sources.find((s) => target.subjectIds.includes(s.id));
         if (src) {
-          src.status = payload.optionId === 'block-source' ? 'blocked' : 'accepted';
+          src.status = payload.optionId === 'reject' ? 'blocked' : 'accepted';
         }
         const wrk = ds.workItems.find((w) => w.id === target.workItemId);
         if (wrk && wrk.status === 'needs_review') {
-          wrk.status = payload.optionId === 'block-source' ? 'cancelled' : 'queued';
+          wrk.status = payload.optionId === 'reject' ? 'cancelled' : 'queued';
           wrk.updatedAt = now;
         }
       } else if ((target.kind === 'contradiction' && payload.optionId && !dismiss && payload.optionId !== 'keep-disputed') ||
@@ -1764,7 +1774,7 @@ export function createSyntheticStore() {
         action: 'review.resolve',
         why: payload.why.trim(),
         subjectIds: {
-          reviewId: target.id, sourceId: target.answerSourceId,
+          reviewId: target.id, sourceId: target.kind === 'source_approval' ? target.sourceIds[0] : target.answerSourceId,
           entityId: target.subjectIds.find((id) => id.startsWith('ent-')),
         },
         serverSeen: {

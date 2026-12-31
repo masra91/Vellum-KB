@@ -11,6 +11,7 @@ import type { Tx } from './storage.js';
 /** Change the routing of both entities atomically with the review, then rewrite facts as space permits. */
 function saveFacts(tx: Tx, snapshot: EntityMergeSnapshot, direction: EntityMergeDirection, snapshotHash: string) {
   const rows = [...movedMergeFacts(snapshot, direction, tx.now, id => tx.get('claim', id), id => tx.get('link', id))];
+  for (const { kind, record } of rows) tx.change(kind, record);
   // The review, its work item, the audit and the head might still need actions.
   const bytes = [...tx.tx.actions, ...rows].reduce((sum, row) => sum + rowBytes(row), 0);
   if (tx.tx.actions.length + rows.length + 4 <= 100 && bytes <= maxBatchBytes) {

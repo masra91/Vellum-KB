@@ -261,7 +261,10 @@ function agentRow(agent: McpConnectionRecord, spaceNames: ReadonlyMap<string, st
   const { connectionId, name, clientLabel: label, clientOrigin, spacePermissions, lastUsedAt, revokedAt, expiresAt } = agent;
   const status = agent.status === 'revoked' ? 'Revoked' : isConnectionActive(agent) ? 'Active' : 'Expired';
   const permissions = Object.entries(spacePermissions)
-    .map(([spaceId, permission]) => `${escapeHtml(spaceNames.get(spaceId) ?? spaceId)}: ${SPACE_PERMISSION_LABELS[canonicalSpacePermission(permission)]}`).join(', ');
+    .map(([spaceId, permission]) => {
+      const trust = agent.trustedDirectAdd?.[spaceId] === true ? ' (adds sources without review)' : '';
+      return `${escapeHtml(spaceNames.get(spaceId) ?? spaceId)}: ${SPACE_PERMISSION_LABELS[canonicalSpacePermission(permission)]}${trust}`;
+    }).join(', ');
   const ended = status === 'Revoked' && revokedAt ? ` · Revoked ${day(revokedAt)}`
     : status === 'Expired' && expiresAt ? ` · Expired ${day(expiresAt)}` : '';
   return `<label class="choice"><input type="radio" name="existingConnectionId" value="${escapeHtml(connectionId)}">` +

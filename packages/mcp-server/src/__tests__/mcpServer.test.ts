@@ -1086,6 +1086,22 @@ describe('@vellum/mcp-server live HTTP integration', () => {
       }
     });
 
+    it('checks origin, owner scope and batch shape before deciding sources', async () => {
+      const send = (body: object, token = OWNER_TOKEN, headers: Record<string, string> = {}) =>
+        fetch(rbac.url + '/api/spaces/space_write/reviews/batch-resolve', {
+          method: 'POST', body: JSON.stringify(body),
+          headers: { ...authHeaders(token), 'Content-Type': 'application/json', ...headers },
+        });
+      const input = { reviewIds: ['missing'], optionId: 'approve', why };
+      expect((await send(input, 'agent')).status).toBe(403);
+      expect((await send(input, OWNER_TOKEN, { Origin: 'https://other.example' })).status).toBe(403);
+      for (const invalid of [{ why: ' ' }, { reviewIds: [] }, { reviewIds: Array(101).fill('x') },
+        { optionId: 'dismiss' }, { answerText: 'unexpected' }]) {
+        expect((await send({ ...input, ...invalid })).status).toBe(400);
+      }
+      expect(await (await send(input)).json()).toEqual({ succeeded: [], failed: [{ reviewId: 'missing', error: 'Review not found' }] });
+    });
+
     it('serves connection management to the owner only and audits every refusal', async () => {
       const { connectionId } = await rbacStore.createConnection(ownerPrincipal, {
         kind: 'oauth', name: 'Claude', clientOrigin: 'https://claude.ai', clientLabel: 'Claude', spacePermissions: { space_read: 'read' },
@@ -1101,7 +1117,9 @@ describe('@vellum/mcp-server live HTTP integration', () => {
         for (const token of ['agent', 'forged', READER_TOKEN, PINNED_ADMIN_TOKEN]) {
           appendAudit.mockClear();
           expect((await send(token, '/api/connections', 'GET')).status).toBe(403);
-          expect((await send(token, path, 'PATCH', { spacePermissions: { space_none: 'admin' } })).status).toBe(403);
+          expect((await send(token, path, 'PATCH', {
+            spacePermissions: { space_none: 'companion' }, trustedDirectAdd: { space_none: true },
+          })).status).toBe(403);
           expect((await send(token, path + '/revoke', 'POST')).status).toBe(403);
           expect(appendAudit.mock.calls.map(([entry]) => [entry.action, entry.spaceId])).toEqual(Array(3).fill(['auth.denied', '_global']));
         }
@@ -1109,9 +1127,9 @@ describe('@vellum/mcp-server live HTTP integration', () => {
         expect(listed.connections).toEqual([expect.objectContaining({ connectionId, status: 'active', spacePermissions: { space_read: 'read' } })]);
 
         appendAudit.mockClear();
-        const patched = await send(OWNER_TOKEN, path, 'PATCH', { spacePermissions: { space_write: 'write' }, name: 'Helper' });
+        const patched = await send(OWNER_TOKEN, path, 'PATCH', { spacePermissions: { space_write: 'write' }, trustedDirectAdd: { space_write: true }, name: 'Helper' });
         expect([patched.status, await patched.json()]).toEqual([200, {
-          connection: expect.objectContaining({ name: 'Helper', spacePermissions: { space_write: 'worker+companion' } }),
+          connection: expect.objectContaining({ name: 'Helper', spacePermissions: { space_write: 'worker+companion' }, trustedDirectAdd: { space_write: true } }),
         }]);
         expect((await send(OWNER_TOKEN, path, 'PATCH', { spacePermissions: {} }, { Origin: 'https://other.example' })).status).toBe(403);
         expect((await send(OWNER_TOKEN, path, 'PATCH', { spacePermissions: {}, extra: 1 })).status).toBe(400);

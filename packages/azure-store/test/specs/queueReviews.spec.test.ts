@@ -73,6 +73,7 @@ async function library(storage: string) {
   person('collaborator', 'editor', ['read', 'suggest']);
   for (const name of ['companion-one', 'companion-two'])
     person(name, 'editor', ['read', 'suggest', 'review_answer']);
+  person('importer', 'editor', ['read', 'add_source', 'review_answer']);
   person('reader', 'reader', ['read', 'read_sources']);
   // Browser sessions and OAuth grants carry queue scopes wider than these roles.
   const session: PrincipalContext['scopes'] = [
@@ -245,7 +246,8 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
     const leases = await Promise.all(workers.map(actor => w.library.take(actor)));
     const items = leases.map(({ workItem }) => workItem);
     expect(items.map(item => item.id).sort()).toEqual(w.queued.map(item => item.id).sort());
-    expect(new Set(items.map(item => item.baseSequence)).size).toBe(1);
+    const revisions = items.map(item => item.baseSequence).sort((a, b) => a - b);
+    expect(revisions).toEqual([0, 1, 2, 3].map(offset => revisions[0]! + offset));
     const results = await Promise.all(items.map((item, i) => {
       const entity = w.entities.find(candidate => candidate.derivedFrom[0] === item.inputRefs[0])!;
       return w.library.tool<CommitWorkResult>(workers[i]!, 'queue_commit', submission(item, {
@@ -253,7 +255,7 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
       }));
     }));
     expect(results.map(result => result.commitSequence).sort((a, b) => a - b))
-      .toEqual([1, 2, 3, 4].map(offset => items[0]!.baseSequence + offset));
+      .toEqual([1, 2, 3, 4].map(offset => revisions[3]! + offset));
   });
   bind('all four updates are recorded and all four tasks are complete', async w => {
     const { items } = await w.library.queue();
@@ -282,7 +284,7 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
     w.first = (await w.library.take()).workItem;
     w.current = (await w.library.take('worker-two')).workItem;
     expect(w.current.id).not.toBe(w.first.id);
-    expect(w.current.baseSequence).toBe(w.first.baseSequence);
+    expect(w.current.baseSequence).toBe(w.first.baseSequence + 1);
   });
   bind('the first worker submits an update', async w => {
     const result = await w.library.tool<CommitWorkResult>('worker-one', 'queue_commit', entityUpdate(w, w.first, firstUpdate));
@@ -748,6 +750,8 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
 });
 
 type ReviewWorld = {
+  imports: ReviewRecord[];
+  batch: { succeeded: { reviewId: string }[]; failed: { reviewId: string; error: string }[] };
   library: Library;
   directive: AddDirectiveResult;
   target: string;
@@ -766,6 +770,50 @@ type ReviewWorld = {
 };
 
 bindFeature<ReviewWorld>(new URL('../../../../specs/behavior/07-directives-reviews-and-contradictions.feature', import.meta.url), bind => {
+  const batchPath = '/reviews/batch-resolve';
+  bind('an importer submits two notes for approval', async w => {
+    for (const title of ['First note', 'Second note']) {
+      const added = await w.library.tool<AddSourceResult>('importer', 'kb_add_source', { title, content: title, why });
+      expect(added.source.status).toBe('pending_review');
+    }
+    w.imports = (await w.library.reviews('open')).filter(r => r.kind === 'source_approval');
+    expect(w.imports).toHaveLength(2);
+  });
+  bind('a companion cannot decide the import and a blank reason is refused', async w => {
+    const input = { reviewIds: w.imports.map(r => r.id), optionId: 'approve', why };
+    expect((await w.library.request(batchPath, post(input), 'importer')).status).toBe(403);
+    expect((await w.library.request(batchPath, post({ ...input, why: '  ' }))).status).toBe(400);
+  });
+  bind('the owner approves the import alongside a missing review and the guidance', async w => {
+    const reviewIds = ['missing', w.imports[0]!.id, w.reviewId, w.imports[1]!.id];
+    w.batch = await json(await w.library.request(batchPath, post({ reviewIds, optionId: 'approve', why })));
+  });
+  bind('both notes enter processing and only the missing review and guidance are listed as failures', async w => {
+    expect(w.batch.failed).toMatchObject([
+      { reviewId: 'missing', error: 'Review not found' }, { reviewId: w.reviewId, error: 'Not a source approval' },
+    ]);
+    expect(w.batch.succeeded.map(r => r.reviewId)).toEqual(w.imports.map(r => r.id));
+    expect((await w.library.queue()).items.flatMap(i => i.inputRefs).sort()).toEqual(w.imports.flatMap(r => r.sourceIds).sort());
+  });
+  bind('the owner declines the import and repeats the decision', async w => {
+    const input = { reviewIds: w.imports.map(r => r.id), optionId: 'reject', why, note };
+    for (const repeat of [false, true]) {
+      const result = await json<ReviewWorld['batch']>(await w.library.request(batchPath, post(input)));
+      expect(result.failed).toEqual([]);
+      expect(result.succeeded).toMatchObject(input.reviewIds.map(reviewId => ({
+        reviewId, ...(repeat && { idempotentReplay: true }),
+      })));
+    }
+  });
+  bind('both notes stay blocked with the same reason and no work is queued', async w => {
+    const resolved = await w.library.reviews('resolved');
+    for (const { id, sourceIds } of w.imports) {
+      expect(resolved.find(r => r.id === id)?.resolution).toMatchObject({ optionId: 'reject', why, note });
+      const source = await json<{ source: SourceRecord }>(await w.library.request('/sources/' + sourceIds[0]));
+      expect(source.source.status).toBe('blocked');
+    }
+    expect((await w.library.queue()).items).toHaveLength(0);
+  });
   const proposal = (targetId: string) => ({ kind: 'guidance', targetId, summary: guidance, why });
   const decision = (optionId: string) => ({ optionId, note, why });
   function resolve(w: ReviewWorld, option: string, actor = 'owner', id = w.reviewId) {

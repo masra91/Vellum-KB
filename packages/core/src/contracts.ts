@@ -151,6 +151,8 @@ export interface McpConnectionRecord {
   clientLabel: string;
   /** Only granted spaces are listed. Every other space, including future ones, is `none`. */
   spacePermissions: Record<SpaceId, SpacePermission>;
+  /** Only explicitly trusted spaces are present. Absence means review is required. */
+  trustedDirectAdd?: Record<SpaceId, boolean>;
   /** Where each entry of `spacePermissions` came from. Records saved without it were granted by the owner. */
   permissionSources?: Record<SpaceId, PermissionGrantSource>;
   /**
@@ -191,6 +193,8 @@ export interface ReconnectConnectionInput {
 export interface UpdateConnectionGrantsInput {
   connectionId: string;
   name?: string;
+  /** Patch trust only for the supplied spaces. Removing write permission also removes trust. */
+  trustedDirectAdd?: Record<SpaceId, boolean>;
   /** Replaces the whole map. Omitted spaces become `none`. */
   spacePermissions: Record<SpaceId, SpacePermission>;
   why?: string;
@@ -261,6 +265,7 @@ export interface WebSourceMetadata {
 }
 
 export interface SourceRecord extends SourceTiming, WebSourceMetadata {
+  updatedSequence?: number;
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -309,6 +314,7 @@ export interface SourceRecord extends SourceTiming, WebSourceMetadata {
 }
 
 export interface EntityRecord {
+  updatedSequence?: number;
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -347,6 +353,7 @@ export interface Supersession {
 }
 
 export interface ClaimRecord extends Supersession {
+  updatedSequence?: number;
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -368,6 +375,7 @@ export interface ClaimRecord extends Supersession {
 }
 
 export interface LinkRecord extends Supersession {
+  updatedSequence?: number;
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -408,6 +416,7 @@ export interface DirectiveAnchor {
 }
 
 export interface DirectiveRecord extends DirectiveAnchor {
+  updatedSequence?: number;
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -439,6 +448,7 @@ export type ReviewKind = StandaloneQuestionKind | 'entity_merge' | 'contradictio
   'directive' | 'source_approval' | 'disambiguation' | 'restore_claim';
 
 export interface ReviewRecord {
+  updatedSequence?: number;
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -523,6 +533,7 @@ export interface WorkErrorRecord {
 }
 
 export interface WorkItem {
+  updatedSequence?: number;
   tenantId: TenantId;
   spaceId: SpaceId;
   id: string;
@@ -1000,14 +1011,34 @@ export interface EntityLookup {
   }>;
 }
 
+export const CHANGE_KINDS = ['source', 'entity', 'claim', 'link', 'review', 'directive', 'work_item'] as const;
+export type ChangeKind = typeof CHANGE_KINDS[number];
+
+/** Immutable notification, never a job payload, source text or lease credential. */
+export interface ChangeItem {
+  sequence: number;
+  kind: ChangeKind;
+  id: string;
+  changedAt: string;
+  status?: string;
+  extractionStatus?: SourceRecord['extractionStatus'];
+  extractionVersion?: number;
+}
+
 export interface ChangesOptions {
-  kinds?: Array<'source' | 'entity' | 'claim' | 'audit'>;
+  afterSequence?: number;
+  since?: string;
+  kinds?: Array<ChangeKind | 'audit'>;
   limit?: number;
   cursor?: string;
   why?: string;
 }
 
 export interface ChangesPage {
+  items: ChangeItem[];
+  headSequence: number;
+  /** Last fully delivered sequence. Continue a split page with nextCursor. */
+  nextSequence: number;
   sources: SourceRecord[];
   entities: EntityRecord[];
   claims: ClaimRecord[];
@@ -1142,6 +1173,22 @@ export interface AddFileSourceInput extends SourceTiming, WebSourceMetadata {
   autoEnqueue?: boolean;
 }
 
+export type FileSourceMetadata = Omit<AddFileSourceInput, 'bytes'>;
+
+/** Multipart fields may follow the file. Validate them after draining chunks, before publication. */
+export interface FileUploadStream {
+  spaceId: string;
+  filename: string;
+  mimeType: string;
+  maxBytes: number;
+  chunks: AsyncIterable<Uint8Array>;
+  metadata(): FileSourceMetadata;
+}
+
+export interface SourceFileStream extends Omit<SourceFileDownload, 'bytes'> {
+  downloadStream: AsyncIterable<Uint8Array>;
+}
+
 export interface AddFileSourceResult {
   source: SourceRecord;
   workItemId?: string;
@@ -1207,6 +1254,18 @@ export interface ClaimQuestionResult {
   auditEntryId: string;
 }
 
+export interface SourceApprovalBatchInput {
+  reviewIds: string[];
+  optionId: 'approve' | 'reject';
+  note?: string;
+  why: string;
+}
+
+export interface SourceApprovalBatchResult {
+  succeeded: { reviewId: string; auditEntryId: string; idempotentReplay?: true }[];
+  failed: { reviewId: string; error: string }[];
+}
+
 export interface ResolveReviewInput {
   spaceId: SpaceId;
   reviewId: string;
@@ -1255,6 +1314,8 @@ export interface SpaceStore {
 
   // Sources
   addSource(principal: PrincipalContext, input: AddSourceInput): Promise<AddSourceResult>;
+  addFileSourceStream?(principal: PrincipalContext, input: FileUploadStream): Promise<AddFileSourceResult>;
+  getSourceFileStream?(principal: PrincipalContext, spaceId: SpaceId, sourceId: string, why?: string): Promise<SourceFileStream | null>;
   addFileSource?(principal: PrincipalContext, input: AddFileSourceInput): Promise<AddFileSourceResult>;
   getSourceFile?(principal: PrincipalContext, spaceId: SpaceId, sourceId: string, why?: string): Promise<SourceFileDownload | null>;
   listSources(principal: PrincipalContext, spaceId: SpaceId): Promise<{ sources: SourceRecord[] }>;
@@ -1282,7 +1343,7 @@ export interface SpaceStore {
   getGraph(principal: PrincipalContext, spaceId: SpaceId): Promise<GraphResponse>;
   /** Oldest first by creation time then ID, so a walk neither repeats nor skips records. */
   browseSpace(principal: PrincipalContext, spaceId: SpaceId, options: BrowseOptions): Promise<BrowsePage>;
-  listChanges(principal: PrincipalContext, spaceId: SpaceId, since: string, options?: string | ChangesOptions): Promise<ChangesPage>;
+  listChanges(principal: PrincipalContext, spaceId: SpaceId, since?: string | ChangesOptions, options?: string | ChangesOptions): Promise<ChangesPage>;
   checkCitations(principal: PrincipalContext, spaceId: SpaceId, citations: CitationRef[], why?: string): Promise<CitationCheckResult[]>;
 
   // Directives & Reviews
@@ -1290,6 +1351,7 @@ export interface SpaceStore {
   listReviews(principal: PrincipalContext, spaceId: SpaceId, status?: ReviewRecord['status']): Promise<ReviewRecord[]>;
   askQuestion(principal: PrincipalContext, input: AskQuestionInput): Promise<AskQuestionResult>;
   claimQuestion(principal: PrincipalContext, input: ClaimQuestionInput): Promise<ClaimQuestionResult>;
+  resolveSourceApprovalBatch(principal: PrincipalContext, spaceId: SpaceId, input: SourceApprovalBatchInput): Promise<SourceApprovalBatchResult>;
   resolveReview(principal: PrincipalContext, input: ResolveReviewInput): Promise<ResolveReviewResult>;
   undoEntityMerge(principal: PrincipalContext, spaceId: string, input: UndoEntityMergeInput): Promise<ResolveReviewResult>;
 
