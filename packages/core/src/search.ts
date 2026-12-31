@@ -1,9 +1,9 @@
-import type { DatabaseSync, StatementSync } from 'node:sqlite';
+import type { DatabaseSync, SQLOutputValue, StatementSync } from 'node:sqlite';
 import type {
   ClaimRecord, EntityRecord, SearchHitItem, SearchOptions, SearchResponse, SourceRecord, SourceTiming,
 } from './contracts.js';
 import { pagePosition, pageSize } from './pagination.js';
-import { isoTime, significantTerms, words, sourceWebFields } from './recall.js';
+import { isoTime, significantTerms, unchanged, words, sourceWebFields } from './recall.js';
 import { isSuperseded } from './storeRecords.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
 
@@ -58,10 +58,15 @@ function* queryRows(db: DatabaseSync, sql: string, args: (string | number)[]) {
     cache = new Map();
     readers.set(db, cache);
   }
-  const statement = cache.get(sql) ?? db.prepare(sql);
-  cache.delete(sql);
+  let statement = cache.get(sql);
+  if (statement) cache.delete(sql);
+  else {
+    statement = db.prepare(sql);
+    statement.setReturnArrays(true);
+  }
   try {
-    yield* statement.iterate(...args);
+    // node:sqlite types only describe named rows, even in array mode.
+    yield* statement.iterate(...args) as unknown as Iterable<SQLOutputValue[]>;
   } finally {
     if (cache.size < 32) cache.set(sql, statement);
   }
@@ -77,8 +82,7 @@ export function* readFts(
 ): Generator<SearchCandidate> {
   const { expression, kinds, sourceIds, checkTerms = [], limit = -1 } = request;
   if (!kinds.length || (!expression && !sourceIds?.length)) return;
-  const checks = checkTerms.map((_, i) =>
-    `, rowid IN (SELECT rowid FROM ${table} WHERE ${table} MATCH ?) AS term${i}`).join('');
+  const checks = `, rowid IN (SELECT rowid FROM ${table} WHERE ${table} MATCH ?)`.repeat(checkTerms.length);
   const data = metadata ? 'NULL' : table === 'docs' ? 'metadata' : `CASE kind
     WHEN 'entity' THEN (SELECT data FROM entities WHERE entities.id = fts_bodies.id)
     WHEN 'claim' THEN (SELECT data FROM claims WHERE claims.id = fts_bodies.id)
@@ -93,7 +97,7 @@ export function* readFts(
             OR COALESCE(json_extract(data, '$.supersededByWorkItemId'), '') <> ''
             OR COALESCE(json_extract(data, '$.supersededByDirectiveId'), '') <> '')))`;
   const excerpt = expression ? `snippet(${table},3,'[',']',' … ',24)` : 'body';
-  const defer = request.deferSnippets && expression && kinds.includes('source') && !sourceIds && !checkTerms.length;
+  const defer = request.deferSnippets && expression && !sourceIds && !checkTerms.length;
   const snippet = `substr(${excerpt},1,1600) AS snippet`;
   const sql = `SELECT kind,id,title,${data} AS data,substr(body,1,512) AS prefix,
     ${defer ? 'rowid' : snippet},${expression ? `bm25(${table},0,0,5,1)` : '0'} AS score
@@ -103,7 +107,7 @@ export function* readFts(
     ${rowIds ? 'AND rowid IN (SELECT value FROM json_each(?))' : ''}
     ${current}
     ${request.limit === undefined ? '' : 'ORDER BY score, id, kind'} LIMIT ?`;
-  const rows = queryRows(db, sql, [...checkTerms.map(literal), ...kinds, ...(expression ? [expression] : []),
+  const rows = queryRows(db, sql, [...checkTerms.map(ftsLiteral), ...kinds, ...(expression ? [expression] : []),
     ...(sourceIds ? [JSON.stringify(sourceIds)] : []), ...(rowIds ? [JSON.stringify(rowIds)] : []), limit]);
   // A single FTS cursor can render a whole page. The unary + keeps SQLite
   // from re-running MATCH once per rowid. Still verify every document's key.
@@ -111,30 +115,32 @@ export function* readFts(
     const pending = new Map(page.map(({ rowId, hit }) => [rowId!, hit]));
     const sql = `SELECT rowid,kind,id,${snippet} FROM ${table}
       WHERE ${table} MATCH ? AND +rowid IN (SELECT value FROM json_each(?))`;
-    for (const row of queryRows(db, sql, [expression, JSON.stringify([...pending.keys()])])) {
-      const hit = pending.get(Number(row.rowid));
-      if (!hit || hit.kind !== row.kind || hit.id !== row.id) throw new Error('Invalid excerpt identity');
-      hit.snippet = formatSnippet(hit, String(row.snippet));
-      pending.delete(Number(row.rowid));
+    for (const [rowId, kind, id, raw] of queryRows(db, sql, [expression, JSON.stringify([...pending.keys()])])) {
+      const hit = pending.get(Number(rowId));
+      if (!hit || hit.kind !== kind || hit.id !== id) throw new Error('Invalid excerpt identity');
+      hit.snippet = formatSnippet(hit, String(raw));
+      pending.delete(Number(rowId));
     }
     if (pending.size) throw new Error('Missing search excerpt');
   }
   for (const row of rows) {
-    const id = String(row.id), kind = row.kind as Kind;
+    const [rawKind, rawId, title, data, prefix, excerpt, score] = row;
+    const id = String(rawId), kind = rawKind as Kind;
     const meta: Metadata = metadata ? metadata(kind, id) :
-      table === 'docs' ? JSON.parse(String(row.data)) : searchMetadata(JSON.parse(String(row.data)));
-    const { entityKind, reviewState, effectiveAt, url, capturedAt } = meta;
+      table === 'docs' ? JSON.parse(String(data)) : searchMetadata(JSON.parse(String(data)));
+    const { entityKind, reviewState, effectiveAt } = meta;
     const sourceIds = kind === 'source' ? [id] : meta.sourceIds;
     const hit: SearchHitItem = {
-      kind, id, title: String(row.title), rank: Number(row.score), snippet: '', entityKind,
+      kind, id, title: String(title), rank: Number(score), snippet: '', entityKind,
       reviewState, sourceIds, effectiveAt, superseded: !!meta.supersededBySourceId || reviewState === 'superseded',
-      ...sourceWebFields({ url, capturedAt }),
+      ...sourceWebFields(meta),
     };
-    if (!defer) hit.snippet = formatSnippet(hit, String(row.snippet));
+    if (!defer) hit.snippet = formatSnippet(hit, String(excerpt));
     yield {
-      hit, prefix: String(row.prefix), rowId: defer ? Number(row.rowid) : undefined, renderPage: defer ? renderPage : undefined,
+      hit, prefix: String(prefix), rowId: defer ? Number(excerpt) : undefined, renderPage: defer ? renderPage : undefined,
       replaces: !!meta.supersedesSourceId,
-      missing: checkTerms.filter((_, i) => !row['term' + i]),
+      // Coverage flags follow the seven fixed columns above.
+      missing: checkTerms.length ? checkTerms.filter((_, i) => !row[7 + i]) : [],
     };
   }
 }
@@ -143,8 +149,8 @@ function formatSnippet(hit: SearchHitItem, raw: string) {
   return hit.kind === 'entity' ? raw : fenceUntrustedSource(raw, hit.sourceIds?.[0] ?? hit.id);
 }
 
-const literal = (value: string) => '"' + value.replaceAll('"', '""') + '"';
-const and = (terms: string[]) => terms.map(literal).join(' AND ');
+export const ftsLiteral = (value: string) => '"' + value.replaceAll('"', '""') + '"';
+const and = (terms: string[]) => terms.map(ftsLiteral).join(' AND ');
 const phrase = (terms: string[]) => ' ' + terms.join(' ') + ' ';
 const genericAttribute = /^(?:number|no|id|code|date|time|name|value|status|type)$/;
 
@@ -158,26 +164,46 @@ export interface SearchContext {
 
 // Reuse only the spelling of an entity's labels. Membership, provenance
 // and two-letter abbreviations are evaluated for each query.
-function tokenizeLabels({ name, aliases, tags }: SearchEntity) {
+function labelTokens({ name, aliases, tags }: SearchEntity) {
   const canonical = words(name);
   const initials = canonical.map(t => t[0]).join('');
   const variants = [canonical, ...aliases.map(words)];
   if (canonical.length >= 3) variants.push(words(initials));
+  return { canonical, initials, variants, tagTokens: tags.map(words) };
+}
+
+// Snapshot routing is only a prefilter. Keep a token from every label,
+// two-letter codes and every canonical word (the partial-match fallback).
+export function routingTerms(entity: SearchEntity) {
+  const { canonical, initials, variants, tagTokens } = labelTokens(entity);
+  // variants[0] is the canonical name. Reuse its private token array.
+  if (canonical.length === 2) canonical.push(initials);
+  for (let i = 1; i < variants.length; i++) {
+    const first = variants[i]![0];
+    if (first) canonical.push(first);
+  }
+  for (const tokens of tagTokens) if (tokens.length) canonical.push(tokens[0]!);
+  return phrase(canonical);
+}
+
+function prepareLabels(entity: SearchEntity) {
+  const { name, aliases, tags } = entity;
+  const { canonical, initials, variants, tagTokens } = labelTokens(entity);
+  const shortCode = canonical.length === 2 ? initials : undefined;
+  const labels = [...variants, ...tagTokens].map(tokens => ({ width: tokens.length, text: phrase(tokens), code: false }));
+  if (shortCode) labels.splice(variants.length, 0, { width: 1, text: ' ' + shortCode + ' ', code: true });
   return {
-    name, aliases: aliases.slice(), tags: tags.slice(), canonical,
+    name, aliases: aliases.slice(), tags: tags.slice(), canonical, labels, shortCode,
     names: variants.map(tokens => tokens.join(' ')),
-    shortCode: canonical.length === 2 ? initials : undefined,
-    labels: [...variants, ...tags.map(words)].map(tokens => ({ width: tokens.length, text: phrase(tokens) })),
   };
 }
-const labelCache = new WeakMap<SearchEntity, ReturnType<typeof tokenizeLabels>>();
-const unchanged = (a: string[], b: string[]) => a.length === b.length && a.every((s, i) => s === b[i]);
+const labelCache = new WeakMap<SearchEntity, ReturnType<typeof prepareLabels>>();
 function entityLabels(entity: SearchEntity) {
   const prior = labelCache.get(entity);
   // Store rows are immutable, but direct SearchContext callers can edit arrays in place.
   if (prior && prior.name === entity.name && unchanged(prior.aliases, entity.aliases) && unchanged(prior.tags, entity.tags))
     return prior;
-  const parsed = tokenizeLabels(entity);
+  const parsed = prepareLabels(entity);
   labelCache.set(entity, parsed);
   return parsed;
 }
@@ -195,13 +221,9 @@ function expansion(terms: string[], entities: SearchEntity[], query: string) {
     let matched = false;
     // A tag can identify this entity, but generic tags are not synonyms
     // for the canonical name in unrelated documents.
-    let candidates = parsed.labels;
-    if (code) {
-      candidates = candidates.slice();
-      candidates.splice(parsed.names.length, 0, { width: 1, text: ' ' + code + ' ' });
-    }
-    for (const label of candidates) {
-      if (!label.width || label.width < width) continue;
+    for (const label of parsed.labels) {
+      if (label.code && !code) continue;
+      if (!label.width || label.width < width || label.width > terms.length) continue;
       const index = text.indexOf(label.text);
       if (index < 0) continue;
       if (label.width > width || (label.width === width && index < start)) {
@@ -222,8 +244,11 @@ function expansion(terms: string[], entities: SearchEntity[], query: string) {
     }
   }
   if (!width) return;
-  const first = words(text.slice(0, start)).length;
-  return { names, links, ambiguous: matches > 1, remaining: [...terms.slice(0, first), ...terms.slice(first + width)] };
+  let first = 0;
+  for (let offset = 0; offset < start; first++) offset += terms[first]!.length + 1;
+  const remaining = terms.slice();
+  remaining.splice(first, width);
+  return { names, links, ambiguous: matches > 1, remaining };
 }
 
 type Result = SearchCandidate & { type: Match; linked: boolean; date: number };
@@ -238,8 +263,8 @@ function scoreResults(results: Result[], terms: string[], sort: SearchOptions['s
   let exactSources = 0, sourceTitle = false;
   const signals = results.map(({ hit, prefix, replaces, type, date }) => {
     const title = words(hit.title), body = words(prefix);
-    const inTitle = phrase(title).includes(subject);
-    const inBody = phrase(body).includes(subject);
+    const inTitle = terms.length === 1 ? title.includes(terms[0]!) : phrase(title).includes(subject);
+    const inBody = terms.length === 1 ? body.includes(terms[0]!) : phrase(body).includes(subject);
     const update = hit.kind === 'source' && (replaces || (inTitle && revision.test(hit.title)) ||
       (inBody && revision.test(prefix)));
     if (hit.kind === 'source') {
@@ -248,7 +273,7 @@ function scoreResults(results: Result[], terms: string[], sort: SearchOptions['s
       newest = Math.max(date, newest);
       if (update && !hit.superseded && inBody) revisionTime = Math.max(date, revisionTime);
     }
-    return { inTitle, inBody, update, bodyMatch: !inBody && terms.some(t => body.includes(t)),
+    return { inTitle, inBody, update, bodyMatch: !inBody && terms.length > 1 && terms.some(t => body.includes(t)),
       repeats: title.length - new Set(title).size };
   });
   const competingTopics = exactSources > 1 && sourceTitle;
@@ -288,7 +313,11 @@ function confidence(top: Result | undefined, terms: string[], ambiguous: boolean
     missingQueryTerms: top?.missing ?? terms } as const;
 }
 
-export function searchKnowledge(context: SearchContext, query: string, opts: SearchOptions = {}):
+type RoutedSearchContext = Omit<SearchContext, 'visibleEntities'> & {
+  visibleEntities: (tokens: string[]) => SearchEntity[];
+};
+
+export function searchKnowledge(context: SearchContext | RoutedSearchContext, query: string, opts: SearchOptions = {}):
   Omit<SearchResponse, 'spaceId' | 'query' | 'indexSequence' | 'headSequence' | 'elapsedMs'> {
   const { kinds = ['entity', 'claim', 'source'], sortBy = 'relevance', since, until, currentOnly = false } = opts;
   const position = pagePosition([
@@ -304,49 +333,46 @@ export function searchKnowledge(context: SearchContext, query: string, opts: Sea
   const terms = significantTerms(tokens);
   const results = new Map<string, Result>();
   let matchedSource = false;
-  const bridge = expansion(tokens, context.visibleEntities, query);
-  function* eligible(request: FtsRequest) {
+  const entities = typeof context.visibleEntities === 'function' ? context.visibleEntities(tokens) : context.visibleEntities;
+  const bridge = expansion(tokens, entities, query);
+  function collect(request: FtsRequest, type: Match) {
     for (const item of context.read(request)) {
       const { hit } = item;
       // Replaced claims stay readable by ID, but are no longer findable knowledge.
       if (!context.visible(hit) || (hit.kind === 'claim' && hit.superseded)) continue;
-      if (since !== undefined || until !== undefined) {
-        const date = timestamp(hit);
-        if (date < from || date > to) continue;
-      }
       if (hit.kind === 'source' && context.superseded.has(hit.id)) hit.superseded = true;
       if (currentOnly && hit.superseded) continue;
-      yield item;
-    }
-  }
-  function collect(request: FtsRequest, type: Match) {
-    for (const item of eligible(request)) {
-      const { hit } = item, key = keyOf(item);
+      const key = keyOf(item);
       if (results.has(key)) continue;
+      const date = timestamp(hit);
+      if (date < from || date > to) continue;
       const linked = hit.kind === 'source' && !!bridge?.links.has(hit.id);
       if (type === 'partial' && !words(hit.title).includes(terms[0]!)) continue;
       if (hit.kind === 'source') matchedSource = true;
-      results.set(key, Object.assign(item, { type, linked, date: timestamp(hit) }));
+      results.set(key, Object.assign(item, { type, linked, date }));
     }
   }
   if (tokens.length) collect({ expression: and(tokens), kinds }, 'exact');
   if (bridge && kinds.some(k => k !== 'entity')) {
     const rest = and(bridge.remaining);
-    const names = [...bridge.names].map(literal).join(' OR ');
+    const names = [...bridge.names].map(ftsLiteral).join(' OR ');
     if (names) collect({ expression: ['(' + names + ')', rest].filter(Boolean).join(' AND '),
       kinds: kinds.filter(k => k !== 'entity') }, 'alias');
-    if (kinds.includes('source') && bridge.links.size) collect({ expression: rest, kinds: ['source'], sourceIds: [...bridge.links] }, 'alias');
+    if (kinds.includes('source') && bridge.links.size) {
+      const sourceIds = [...bridge.links].filter(id => !results.has('source:' + id));
+      if (sourceIds.length) collect({ expression: rest, kinds: ['source'], sourceIds }, 'alias');
+    }
   }
   // A narrow last resort: a named title anchor AND the final attribute.
   // Never relax a resolved name's constraints or issue an unbounded OR query.
   if (!bridge && kinds.includes('source') && terms.length >= 3 && terms.length <= 8 &&
       !matchedSource &&
-      (/^\s*\p{Lu}/u.test(query) || context.visibleEntities.some(e => entityLabels(e).canonical.includes(terms[0]!)))) {
+      (/^\s*\p{Lu}/u.test(query) || entities.some(e => entityLabels(e).canonical.includes(terms[0]!)))) {
     // A generic attribute head (e.g. “number”) is meaningless alone.
     // Retain the qualifier as well (e.g. “invoice number”).
     const tail = genericAttribute.test(terms.at(-1)!) ? 2 : 1;
     if (terms.length > tail + 1) collect({
-      expression: 'title : ' + literal(terms[0]!) + ' AND ' + and(terms.slice(-tail)), kinds: ['source'],
+      expression: 'title : ' + ftsLiteral(terms[0]!) + ' AND ' + and(terms.slice(-tail)), kinds: ['source'],
       checkTerms: terms.slice(1, -tail), limit: 64,
     }, 'partial');
   }
