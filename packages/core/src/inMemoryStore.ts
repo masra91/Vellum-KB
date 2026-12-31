@@ -26,6 +26,7 @@ import type {
   ListClaimsOptions,
   PrincipalContext,
   ResolveReviewInput,
+  SourceApprovalBatchInput,
   UndoEntityMergeInput,
   ReviewRecord,
   ChangesOptions,
@@ -45,7 +46,7 @@ import type {
 import { newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError } from './spaceCreation.js';
 import {
   ConnectionError, connectionAudit, connectionReason, GLOBAL_AUDIT_SPACE, isGlobalAudit, newConnectionRecord,
-  ownsConnection, principalForSpace, requireConnectionManager, spaceMemberAllowsScope, updatedConnection,
+  directSourceAllowed, ownsConnection, principalForSpace, requireConnectionManager, spaceMemberAllowsScope, updatedConnection,
 } from './connections.js';
 import { currentAuditOutcome, withoutLegacyLabels } from './legacyRecords.js';
 import { buildSafeContentDisposition, prepareFileUpload } from './fileSources.js';
@@ -54,6 +55,7 @@ import { sanitizeAuditEntry, sanitizeWorkItem } from './workErrors.js';
 import * as queue from './queue.js';
 import { ReviewDecisionAccessError, resolveOpenReview, type ReviewHandlers } from './reviewResolve.js';
 import { leaseQuestion, planQuestion, questionList } from './questions.js';
+import { requireSourceApproval, runSourceApprovalBatch } from './sourceApprovalBatch.js';
 import { resolveSourceApproval } from './reviewSourceApproval.js';
 import { directiveTargets, resolveDirective, resolveHeldClaim } from './reviewDirective.js';
 import { resolveContradiction } from './reviewContradiction.js';
@@ -473,7 +475,7 @@ export class InMemorySpaceStore implements SpaceStore {
           assertText(i.content, 'Source content');
           const d = op.data;
           const id = newUlid();
-          const accepted = p.trustedDirectAdd === true;
+          const accepted = directSourceAllowed(p, i.spaceId, this.connections.get(p.connectionId));
           const source: SourceRecord = {
             ...d.key,
             ...sourceTiming(i, ref => d.sources.get(ref)?.source),
@@ -521,7 +523,10 @@ export class InMemorySpaceStore implements SpaceStore {
           input.idempotencyKey,
           { ...metadata, sha256: file.sha256 },
           () => {
-            const source = op.data.insertFile(p, metadata, upload);
+            // A signed transfer without a permission map cannot gain trust after issuance.
+            const trustedDirectAdd = (p.spacePermissions !== undefined || p.trustedDirectAdd === true) &&
+              directSourceAllowed(p, input.spaceId, this.connections.get(p.connectionId));
+            const source = op.data.insertFile({ ...p, trustedDirectAdd }, metadata, upload);
             op.data.advance();
             const { workItemId, workItemType } = scheduleSource(op, source, input.autoEnqueue);
             op.subjects = { sourceId: source.id, ...(workItemId && { workItemId }) };
@@ -845,6 +850,15 @@ export class InMemorySpaceStore implements SpaceStore {
       op.data.advance();
       return { review, auditEntryId: op.auditId };
     }, { write: true, scope: 'review_answer', subjects: { reviewId: input.reviewId } });
+  }
+
+  async resolveSourceApprovalBatch(p: PrincipalContext, spaceId: string, input: SourceApprovalBatchInput) {
+    return runSourceApprovalBatch(spaceId, input, i => this.run(p, spaceId, 'review.resolve', i.why, op => {
+      const review = requireSourceApproval(op.data.reviews.get(i.reviewId));
+      if (review.status === 'open' && op.data.sources.get(review.sourceIds[0]!)?.source.status !== 'pending_review')
+        throw new Error('Source is not pending review');
+      return resolveOpenReview(op, op.principal, i, reviewHandlers);
+    }, { write: true, scope: 'review_decide', subjects: { reviewId: i.reviewId } }));
   }
 
   async resolveReview(p: PrincipalContext, i: ResolveReviewInput) {

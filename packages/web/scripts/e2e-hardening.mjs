@@ -570,13 +570,20 @@ async function connectionsJourney(page) {
   await expect(personal).toHaveValue('worker+companion');
   await expect(harbor).toHaveValue('read');
   await expect(personal.locator('option[value=admin]')).toHaveCount(0);
+  const trust = claude.getByRole('checkbox', { name: /Trust Claude to add sources directly/ });
+  await expect(trust).not.toBeChecked();
+  await trust.check();
+  await expect(trust).toBeChecked();
   await personal.selectOption('companion');
   await expect(page.locator('.toast')).toHaveText('Updated permissions for Claude.');
   await nav(page, 'Overview').click();
   await nav(page, 'Connect MCP').click();
   await expect(personal).toHaveValue('companion');
   await expect(harbor).toHaveValue('read');
-  console.log('PASS demo connections list, Copy ID and saved per-space permission changes');
+  await expect(trust).toBeChecked();
+  await trust.uncheck();
+  await expect(trust).not.toBeChecked();
+  console.log('PASS demo connections list, Copy ID and saved per-space permission and trust changes');
 
   await button(claude, 'Revoke').click();
   await expect(button(claude, 'Confirm revoke')).toBeFocused();

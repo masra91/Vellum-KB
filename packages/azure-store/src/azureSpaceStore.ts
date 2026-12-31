@@ -5,7 +5,7 @@ import {
   citationResult, entityConnections, entityKnowledge, graphView, hasScope as can, isSuperseded, matchesClaim,
   proposedDirective, uploadedSource, withoutLegacyLabels,
   withoutTextHistory, withUploadedText,
-  questionList,
+  directSourceAllowed, questionList, requireSourceApproval, runSourceApprovalBatch,
 } from '@vellum/core';
 import type {
   SpaceStore,
@@ -34,6 +34,7 @@ import type {
   AskQuestionInput,
   ClaimQuestionInput,
   ResolveReviewInput,
+  SourceApprovalBatchInput,
   UndoEntityMergeInput,
   EnqueueWorkInput,
   ClaimWorkInput,
@@ -241,7 +242,7 @@ export class AzureSpaceStore implements SpaceStore {
     const requested = Object.keys(normalizeSpacePermissions(permissions));
     await Promise.all(requested.map(async spaceId => {
       const tx = new Tx(this.db, p.tenantId, spaceId, p);
-      if (!(await tx.open()) || !members(p, tx.head)) throw new ConnectionError(400, 'Invalid space in permissions');
+      if (!(await tx.open()) || tx.head.ownerId !== p.principalId || !members(p, tx.head)) throw new ConnectionError(400, 'Invalid space in permissions');
     }));
   }
   async appendAudit(entry: Omit<AuditEntry, 'id' | 'ts' | 'sequence'> & { ts?: string }) {
@@ -351,7 +352,8 @@ export class AzureSpaceStore implements SpaceStore {
           origin: x.origin ?? 'direct',
           tags: x.tags,
           kind: x.kind ?? 'note',
-          status: p.trustedDirectAdd ? 'accepted' : 'pending_review',
+          status: directSourceAllowed(p, x.spaceId, await this.getConnection(p, p.connectionId), Date.parse(t.now))
+            ? 'accepted' : 'pending_review',
           authoredByAgent: x.authoredByAgent ?? p.authMethod === 'api_token',
           addedBy: p.principalId,
           connectionId: p.connectionId,
@@ -364,6 +366,7 @@ export class AzureSpaceStore implements SpaceStore {
         };
         t.bump();
         t.put('source', i, source);
+        t.seen.status = source.status;
         const workItemId = submitSource(t, source, x.why, x.autoEnqueueExtract)?.id;
         await reserve();
         await immutable(t.db.container, blobRef, Buffer.from(x.content));
@@ -392,7 +395,10 @@ export class AzureSpaceStore implements SpaceStore {
           text = extracted.text;
           for (const ref of [x.supersedesSourceId, x.supersededBySourceId])
             if (ref) await t.loadSource(ref);
-          const source = compactPages(withUploadedText(uploadedSource(p, x, file, extracted, {
+          // A signed transfer without a permission map cannot gain trust after issuance.
+          const trustedDirectAdd = (p.spacePermissions !== undefined || p.trustedDirectAdd === true) &&
+            directSourceAllowed(p, x.spaceId, await this.getConnection(p, p.connectionId), Date.parse(t.now));
+          const source = compactPages(withUploadedText(uploadedSource({ ...p, trustedDirectAdd }, x, file, extracted, {
             ...sourceTiming(x, ref => t.visibleSource(ref)),
             tenantId: t.tenantId, spaceId: t.spaceId, id: i, createdAt: t.now,
             title: x.title?.trim() || filename, authoredByAgent: x.authoredByAgent ?? p.authMethod === 'api_token',
@@ -660,6 +666,21 @@ export class AzureSpaceStore implements SpaceStore {
     const x = { ...input };
     return this.run(p, x.spaceId, 'review.claim', x.why, 'review_answer', ['review'], async t => claimQuestion(t, x));
   }
+  async resolveSourceApprovalBatch(p: Principal, spaceId: string, input: SourceApprovalBatchInput) {
+    return runSourceApprovalBatch(spaceId, input, i =>
+      this.run(p, spaceId, 'review.resolve', i.why, 'review_decide', [], async (t, scoped) => {
+        await t.loadPoint('review', i.reviewId);
+        const review = requireSourceApproval(t.get('review', i.reviewId));
+        if (review.status === 'open') {
+          // Pending sources cannot have queued extraction work. Only a linked review needs sibling rows.
+          const source = await t.loadSource(review.sourceIds[0]!);
+          check(source?.status === 'pending_review', 'Source is not pending review');
+          if (review.workItemId) await t.load('review', 'work');
+        }
+        return resolveOpenReview(t, scoped, i, reviewHandlers, this.budget(scoped));
+      }));
+  }
+
   async resolveReview(p: Principal, x: ResolveReviewInput) {
     const reserve = this.budget(p);
     const scope = can(principalForSpace(p, x.spaceId), 'review_answer') ? 'review_answer' : 'review_decide';
