@@ -29,6 +29,13 @@ function checkLabel(value: string, max: number) {
     throw new Error('Invalid worker output text or method');
 }
 
+function checkMethod(item: WorkItem, method: string) {
+  checkLabel(method, 100);
+  const declared = item.payload?.method;
+  if (typeof declared === 'string' && declared.length && method !== declared)
+    throw new Error('Invalid worker method. The method must match the work item payload.method exactly.');
+}
+
 function fileInput(item: WorkItem, id: string, source?: SourceRecord) {
   if (!source?.originalBlobRef || source.status !== 'accepted' || source.id !== id || !item.inputRefs.includes(id) ||
       source.spaceId !== item.spaceId || source.tenantId !== item.tenantId)
@@ -37,7 +44,7 @@ function fileInput(item: WorkItem, id: string, source?: SourceRecord) {
 }
 
 export function checkArtifactTarget(item: WorkItem, grant: ArtifactGrant, source?: SourceRecord) {
-  checkLabel(grant.method, 100);
+  checkMethod(item, grant.method);
   if (!fileJob(item.type) || (grant.artifactKind !== outputKinds[item.type] && grant.artifactKind !== 'thumbnail'))
     throw new Error('Invalid artifact kind for work item');
   return fileInput(item, grant.sourceId, source);
@@ -69,7 +76,7 @@ export function workerOutputs(
       throw new Error('Invalid description. Only describe_media can return a description, separate from extractedText.');
     const { sourceId, text, method } = description;
     checkLabel(text, 4000);
-    checkLabel(method, 100);
+    checkMethod(item, method);
     const source = fileInput(item, sourceId, lookup(sourceId));
     const history = source.sourceDescriptions ?? [];
     updated.set(sourceId, { ...source, sourceDescriptions: [...history, {
@@ -84,6 +91,7 @@ export function workerOutputs(
     for (const id of artifacts) {
       const uploaded = pending.find(a => a.artifactId === id && a.workItemId === item.id);
       if (!uploaded) throw new Error('Invalid artifact for this lease');
+      checkMethod(item, uploaded.method);
       const { sourceId, ...file } = uploaded;
       const source = fileInput(item, sourceId, updated.get(sourceId) ?? lookup(sourceId));
       const history = source.artifacts ?? [];

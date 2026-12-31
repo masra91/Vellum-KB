@@ -170,7 +170,7 @@ export const sourceTools = [
       leaseToken: leaseFields().leaseToken.optional(),
       sourceId: nonBlank('For a worker result, identify the original input file.').optional(),
       artifactKind: z.enum(ARTIFACT_KINDS).optional().describe('Select the derived file kind for this job.'),
-      method: nonBlank('Name the conversion or compression method, such as jpeg_compress.').max(100).optional(),
+      method: nonEmpty('Match payload.method exactly if specified, or name the file processing method.').max(100).optional(),
       kind: SourceKindSchema.optional().describe('Choose the category of the file you will upload.'),
       url: webUrl().optional(),
       capturedAt: capturedAt().optional(),

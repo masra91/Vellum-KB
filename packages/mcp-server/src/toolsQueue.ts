@@ -170,7 +170,7 @@ export const queueTools = [
         description: strict({
           sourceId: nonBlank('Give the ID of the input file you described.'),
           text: nonBlank('Describe the media in up to 4000 characters.').max(4000),
-          method: nonBlank('Name the model or method used for this description.').max(100),
+          method: nonEmpty('Match payload.method exactly if specified, or name the description method.').max(100),
         }).optional().describe('For describe_media, provide a searchable description that cannot be quoted as evidence.'),
         artifacts: z.array(z.string().min(1)).min(1).max(8).optional()
           .describe('List the artifact IDs returned by file uploads under this lease.'),

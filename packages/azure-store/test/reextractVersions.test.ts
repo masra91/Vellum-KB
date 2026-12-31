@@ -98,6 +98,65 @@ async function makeLegacy(f: Awaited<ReturnType<typeof fixture>>, id: string) {
 }
 
 describe.each(['memory', 'Azure'])('%s text versions', storage => {
+  test('eight full descriptions leave room for both OCR versions and remain discovery only', async () => {
+    const f = await fixture(storage);
+    const { store, spaceId } = f;
+    const { id: sourceId, originalBlobRef } = await f.upload();
+    const descriptions = Array.from({ length: 8 }, (_, i) => ('kingfisher' + i + ' ').padEnd(4000, 'x'));
+    const revisions: number[] = [];
+    for (const text of descriptions) {
+      await f.enqueue({ type: 'describe_media', inputRefs: [sourceId] });
+      const saved = await f.commit('describe_media', { description: { sourceId, text, method: 'vision' } });
+      revisions.push(saved.commitSequence);
+    }
+    const east = 'Panel on the east bank', west = 'Panel on the west bank';
+    revisions.push((await f.extract(sourceId, east)).commitSequence);
+    revisions.push((await f.reextract(sourceId, west)).commitSequence);
+    const changes = await store.listChanges(owner, spaceId, { kinds: ['source'], afterSequence: revisions[0]! - 1 });
+    expect(changes.items.map(item => item.sequence)).toEqual(revisions);
+    expect(changes.sources[0]?.sourceDescriptions?.map(d => d.text)).toEqual(descriptions);
+    const reader = { ...owner, scopes: ['read' as const] };
+    const redacted = await store.listChanges(reader, spaceId, { kinds: ['source'] });
+    expect(JSON.stringify(redacted)).not.toMatch(/sourceDescriptions|kingfisher|descriptionFiles/);
+
+    async function verify(reader: typeof store) {
+      const source = (await reader.getSource(owner, spaceId, sourceId))!;
+      expect(source.source.sourceDescriptions?.map(d => d.text)).toEqual(descriptions);
+      expect(source.source.sourceDescriptions?.map(d => d.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+      expect(source.rawContent).toBe(west);
+      const search = async (query: string) => (await reader.search(owner, spaceId, query, { kinds: ['source'] })).hits;
+      for (const query of ['kingfisher0', 'kingfisher7'])
+        expect(await search(query)).toMatchObject([{ id: sourceId, matchKind: 'description' }]);
+      expect((await search('west')).map(hit => hit.id)).toEqual([sourceId]);
+      expect(await reader.checkCitations(owner, spaceId, [
+        { sourceId, quote: 'kingfisher0' }, { sourceId, quote: east, textVersion: 1 }, { sourceId, quote: west },
+      ])).toMatchObject([{ valid: false, reason: expect.stringMatching(/description/i) }, { valid: true }, { valid: true }]);
+    }
+    await verify(store);
+    await f.enqueue({ type: 'verify_claims', inputRefs: [sourceId] });
+    const { workItem } = await f.claim('verify_claims');
+    await expect(store.commitWork(owner, f.submission(workItem, f.circuit(sourceId, 'kingfisher0'))))
+      .rejects.toThrow(/descriptions cannot be cited/i);
+    await store.commitWork(owner, f.submission(workItem, f.circuit(sourceId, west)));
+
+    if (store instanceof AzureSpaceStore) {
+      const prefix = originalBlobRef!.replace(/original$/, 'descriptions/');
+      const orphan = clients.container.getBlockBlobClient(prefix + randomUUID() + '.txt');
+      await orphan.upload('x', 1);
+      f.tick();
+      await gcOrphanBlobs(store, tenantId, spaceId, DAY);
+      expect(await orphan.exists()).toBe(false);
+      expect((await blobs()).filter(path => path.startsWith(prefix))).toHaveLength(8);
+      await rebuildSpaceIndex(store, tenantId, spaceId);
+      await verify(store);
+      await backupSpace(store, tenantId, spaceId, backup.container);
+      const restored = new AzureSpaceStore(recovery);
+      await restoreSpaceFromBackup(restored, backup.container, tenantId, spaceId);
+      expect(await blobs(recovery.container)).toEqual(await blobs());
+      await verify(restored);
+    }
+  }, 30000);
+
   test('only real quotes survive description updates, including a quote present in both', async () => {
     const f = await fixture(storage);
     const { id: sourceId } = await f.upload();
@@ -348,6 +407,26 @@ async function blobs(container = clients.container) {
   return (await Array.fromAsync(container.listBlobsFlat())).map(b => b.name).filter(name => name.includes('/sources/')).sort();
 }
 
+test('OCR migrates legacy inline descriptions even when the source property is nearly full', async () => {
+  const f = await fixture('Azure');
+  const { id } = await f.upload();
+  const partitionKey = tenantId + '__' + f.spaceId, rowKey = 'source!' + id;
+  const row = await clients.table.getEntity<StoredRow>(partitionKey, rowKey);
+  const sourceDescriptions = Array.from({ length: 7 }, (_, i) => ({
+    kind: 'description', text: 'heron'.padEnd(3860, 'x') + '"'.repeat(140),
+    method: 'vision'.padEnd(100, 'v'), createdAt: new Date().toISOString(), workItemId: randomUUID(),
+    agent: owner.connectionId, producedBy: owner.principalId, version: i + 1,
+  }));
+  const data = JSON.stringify({ ...JSON.parse(row.data), sourceDescriptions });
+  expect(data.length).toBeGreaterThan(31700);
+  expect(data.length).toBeLessThan(32000);
+  await clients.table.updateEntity({ partitionKey, rowKey, data }, 'Merge');
+  await f.extract(id, 'Panel on the east bank');
+  await f.reextract(id, 'Panel on the west bank');
+  expect((await f.source(id)).source.sourceDescriptions).toEqual(sourceDescriptions);
+  expect((await clients.table.getEntity<StoredRow>(partitionKey, rowKey)).data).not.toContain('heron');
+});
+
 test('nightly cleanup keeps the original and every version, and still collects orphans', async () => {
   const f = await fixture('Azure');
   const store = f.store as AzureSpaceStore;
@@ -485,7 +564,13 @@ describe.each(['memory', 'Azure'])('%s result files', storage => {
     for (const [type, kind] of [['convert_document', 'converted'], ['transcode_media', 'transcoded']] as const) {
       const job = await fileJob(f, id, type, kind);
       const { artifactId } = await job.upload(Buffer.from('xylophone'), { filename: 'out.bin', mimeType: 'application/octet-stream' });
-      await job.save(artifactId);
+      const saved = await job.save(artifactId);
+      const changes = await f.store.listChanges(owner, f.spaceId, { afterSequence: job.workItem.baseSequence });
+      expect(changes.items).toMatchObject([
+        { sequence: saved.commitSequence - 1, kind: 'work_item', id: job.workItem.id, status: 'leased' },
+        { sequence: saved.commitSequence, kind: 'source', id },
+        { sequence: saved.commitSequence, kind: 'work_item', id: job.workItem.id, status: 'done' },
+      ]);
     }
     const after = await f.source(id);
     expect(after.source.artifacts?.map(({ kind, version }) => [kind, version])).toEqual([['converted', 1], ['transcoded', 1]]);
@@ -532,14 +617,19 @@ test('cleanup, offsite backup and restore keep committed image versions, their d
   await gcOrphanBlobs(store, tenantId, spaceId, DAY);
   const prefix = source.blobRef.slice(0, -'original'.length);
   const paths = (await Array.fromAsync(clients.container.listBlobsFlat({ prefix }))).map(b => b.name);
-  expect(paths.sort()).toEqual([source.blobRef, ...ids.map(id => prefix + 'derived/' + id)].sort());
+  const descriptions = paths.filter(path => path.startsWith(prefix + 'descriptions/'));
+  expect(descriptions).toHaveLength(1);
+  expect(paths.sort()).toEqual([source.blobRef, ...descriptions, ...ids.map(id => prefix + 'derived/' + id)].sort());
   expect((await original.getProperties()).etag).toBe(etag);
   expect(await original.downloadToBuffer()).toEqual(image.bytes);
   expect(source.contentHash).toBe(hash(image.bytes));
   const report = await backupSpace(store, tenantId, spaceId, backup.container);
-  expect(report).toMatchObject({ offsite: true, filesCopied: 3, bytesCopied: image.bytes.length + 2 * compressed.length });
+  expect(report).toMatchObject({
+    offsite: true, filesCopied: 4,
+    bytesCopied: image.bytes.length + 2 * compressed.length + Buffer.byteLength('A heliotrope circuit'),
+  });
   const restored = new AzureSpaceStore(recovery);
-  expect(await restoreSpaceFromBackup(restored, backup.container, tenantId, spaceId)).toMatchObject({ filesRestored: 3 });
+  expect(await restoreSpaceFromBackup(restored, backup.container, tenantId, spaceId)).toMatchObject({ filesRestored: 4 });
   expect(hash((await restored.getSourceFile(owner, spaceId, sourceId))!.bytes)).toBe(source.contentHash);
   for (const id of ids) {
     const file = await restored.getSourceFileStream(owner, spaceId, sourceId, why, id);

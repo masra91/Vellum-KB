@@ -85,7 +85,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
       const offset = startOffset ?? (endOffset === undefined ? raw?.indexOf(quote) ?? -1 : endOffset - quote.length);
       if (raw === undefined || typeof quote !== 'string' || !quote.trim() || !Number.isSafeInteger(offset) ||
           offset < 0 || !raw.startsWith(quote, offset) || (endOffset !== undefined && endOffset !== offset + quote.length))
-        throw new Error(descriptionMismatch(cited, quote, input.result.description) ??
+        throw new Error(descriptionMismatch(await tx.withDescriptions(cited), quote, input.result.description) ??
           (raw === undefined ? 'Invalid source text version' : 'Quote does not match source'));
     }
     c.contradictsClaimIds?.forEach((i) => tx.require('claim', i));
@@ -115,7 +115,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   const questions = rereadReviews(
     earlierClaims.kept, earlierLinks.kept, reread, reread.length ? tx.all('review') : []);
   const commitSequence = tx.bump();
-  for (const [sourceId, record] of outputs) tx.put('source', sourceId, record);
+  for (const record of outputs.values()) await tx.putWorkerSource(record);
   const base = { tenantId, spaceId, createdAt: now, reviewState: 'unreviewed' as const };
   const ids = entityWrites.map(({ entity, id: i, prior }) => {
     tx.put('entity', i, committedEntity(entity, prior, { tenantId, spaceId, id: i, updatedAt: now }));
@@ -203,7 +203,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   const bytes = Buffer.from(JSON.stringify(input.result));
   const resultArtifactRef = tx.prefix + 'artifacts/' + w.id + '-' + w.attempt + '.json';
   const staged = tx.prefix + 'staging/' + id();
-  if (updated && extractedText) saveExtraction(tx, updated, extractedText, staged, commitSequence, input.why);
+  if (updated && extractedText) await saveExtraction(tx, updated, extractedText, staged, commitSequence, input.why);
   await immutable(tx.db.container, staged, bytes);
   const completed = {
     ...w,

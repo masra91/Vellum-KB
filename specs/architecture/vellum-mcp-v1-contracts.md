@@ -75,6 +75,8 @@ Use an accepted file source ID in `queue_enqueue.inputRefs`. A worker can select
 | `transcode_media` | `transcoded` file |
 | `describe_media` | Searchable model description |
 
+When the job declares a non-empty string in `payload.method`, the upload or description method must match it exactly. Otherwise the worker chooses a non-blank method of up to 100 characters.
+
 **Files**
 
 1. The lease holder calls `kb_request_upload` with `workItemId`, `leaseToken`, `sourceId`, `artifactKind`, `method` (up to 100 characters, e.g. `jpeg_compress`) and `why`. Choose the file kind in the table or `thumbnail`. This mode requires `queue_work`. Ordinary source uploads still require `add_source`. Workers discover 18 tools, and the full catalog remains 25.
@@ -84,7 +86,7 @@ Use an accepted file source ID in `queue_enqueue.inputRefs`. A worker can select
 
 **Descriptions and evidence**
 
-For `describe_media`, submit `result.description` with `sourceId`, `method` and `text` (up to 4,000 characters). The store versions these in `sourceDescriptions` with `kind: "description"` and worker attribution. The passage response fences descriptions separately from the passage. Search indexes them separately, labels hits with `matchKind: "description"` and recommends abstention for a leading description match.
+For `describe_media`, submit `result.description` with `sourceId`, `method` and `text` (up to 4,000 characters). The store versions these in `sourceDescriptions` with `kind: "description"` and worker attribution. Azure stores each description in an immutable, hash-verified blob. Cleanup protects every referenced version and offsite backups include them. The passage response fences descriptions separately from the passage. Search indexes them separately, labels hits with `matchKind: "description"` and recommends abstention for a leading description match.
 
 A description leaves the original, extraction state and all text versions unchanged. Only `extract_text` supplies `extractedText`. Claims and citation checks use the actual source text or the requested extraction `textVersion`. Both reject a quote found only in a model description. A genuine quote remains valid even when the same words appear in a description.
 

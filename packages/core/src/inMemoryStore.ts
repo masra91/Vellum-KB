@@ -484,6 +484,8 @@ export class InMemorySpaceStore implements SpaceStore {
       op.data.pendingFiles.set(item.id, pendingArtifact(grant, file, artifactId, path,
         op.data.pendingFiles.get(item.id) ?? [], item, now()));
       op.data.artifactBytes.set(artifactId, blocks.finish());
+      // As on Azure, the pending upload changes only the leased work item.
+      op.data.saveWork({ ...item });
       Object.assign(op.seen, { artifactId, sha256: file.sha256, byteLength: file.byteLength });
       return { artifactId };
     }, { write: true, scope: 'queue_work' });

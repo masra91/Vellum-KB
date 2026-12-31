@@ -48,7 +48,7 @@ async function populate(db: DatabaseSync, tx: Tx, since: number, delta?: Routes)
       if (delta) delta.superseded.add(s.supersedesSourceId);
       else route!.run('source', s.id, JSON.stringify({ supersedesSourceId: s.supersedesSourceId }), null);
     }
-    const descriptions = descriptionBody(s);
+    const descriptions = descriptionBody(await tx.withDescriptions(s));
     if (descriptions) add.run('description', s.id, s.title, descriptions, JSON.stringify(searchMetadata(s)));
     if (!s.originalBlobRef || s.textBlobRef)
       add.run('source', s.id, s.title, await tx.indexContent(s), JSON.stringify(searchMetadata(s)));

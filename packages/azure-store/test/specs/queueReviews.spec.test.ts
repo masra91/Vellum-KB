@@ -510,17 +510,19 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
   const description = 'A kingfisher perched on a copper wire';
   // Identical scan pixels with the strongest lossless PNG compression.
   const smaller = wiringScan(9);
-  async function mediaJob(w: QueueWorld, type: WorkItem['type']) {
-    await w.library.tool('owner', 'queue_enqueue', { type, inputRefs: [w.source.source.id], why });
+  async function mediaJob(w: QueueWorld, type: WorkItem['type'], method?: string) {
+    await w.library.tool('owner', 'queue_enqueue', { type, inputRefs: [w.source.source.id], payload: method ? { method } : {}, why });
     const claimed = await w.library.tool<ClaimWorkResult>('worker-one', 'queue_claim', { capabilities: [type], why });
     expect(claimed.workItem.type).toBe(type);
     expect(claimed.instructions).toContain('kb_get_source_file_ref');
     w.current = claimed.workItem;
   }
   bind('a worker uploads a smaller image under a compression lease', async w => {
-    await mediaJob(w, 'compress_media');
+    await mediaJob(w, 'compress_media', 'png_compress');
     const sourceId = w.source.source.id;
     const args = { ...lease(w.current), sourceId, artifactKind: 'compressed', method: 'png_compress', why };
+    for (const method of ['html_convert', 'png_compress '])
+      expect(await w.library.denied('worker-one', 'kb_request_upload', { ...args, method })).toMatch(/method/i);
     await w.library.denied('worker-two', 'kb_request_upload', args);
     await w.library.denied('worker-one', 'kb_request_upload', { ...args, sourceId: randomUUID() });
     await w.library.denied('worker-one', 'kb_request_upload', { ...args, artifactKind: 'converted' });
@@ -562,9 +564,18 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
     const original = await w.library.tool<{ downloadUrl: string }>('reader', 'kb_get_source_file_ref', { sourceId });
     expect((await fetch(original.downloadUrl, { headers })).ok).toBe(false);
   });
+  bind('a worker can choose the method when the job leaves it open', async w => {
+    await mediaJob(w, 'compress_media');
+    expect(await w.library.tool('worker-one', 'kb_request_upload', {
+      ...lease(w.current), sourceId: w.source.source.id, artifactKind: 'compressed', method: 'local_optimizer', why,
+    })).toMatchObject({ uploadToken: expect.any(String) });
+  });
   bind('a worker describes the image', async w => {
-    await mediaJob(w, 'describe_media');
+    await mediaJob(w, 'describe_media', 'vision');
     const sourceId = w.source.source.id;
+    expect(await w.library.denied('worker-one', 'queue_commit', submission(w.current, {
+      description: { sourceId, text: description, method: 'Vision' },
+    }))).toMatch(/method/i);
     await w.library.denied('worker-one', 'queue_commit', submission(w.current, { extractedText: { sourceId, text: description } }));
     await w.library.tool('worker-one', 'queue_commit', submission(w.current, {
       description: { sourceId, text: description, method: 'vision' },

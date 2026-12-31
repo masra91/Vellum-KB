@@ -262,6 +262,7 @@ Feature: Work queue and OCR lifecycle
     And a worker uploads a smaller image under a compression lease
     Then only the committed version can be downloaded as an attachment
     And the original download still matches the upload
+    And a worker can choose the method when the job leaves it open
 
     Examples:
       | storage |

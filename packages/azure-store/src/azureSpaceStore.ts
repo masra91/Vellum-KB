@@ -4,7 +4,7 @@ import {
   browsePage, changeOptions, changeQuery, changesPage, checkedWebMetadata, entityCandidates, evidenceContext, fenceUntrustedSource, sanitizeWorkError, sourcePassage, sourceTiming, sourceWebFields,
   citationResult, entityConnections, entityKnowledge, graphView, hasScope as can, isSuperseded, matchesClaim,
   deadLetterReason, leaseDeadline, memberHasScope, proposedDirective, retryDelayMs, uploadedSource, withoutLegacyLabels,
-  withoutTextHistory, withUploadedText,
+  descriptionMismatch, withUploadedText,
   artifactLease, checkArtifactTarget, passageOutputs, pendingArtifact,
   directSourceAllowed, requireSourceApproval, runSourceApprovalBatch,
   questionList, describeFileUpload, downloadMimeType, streamFileUpload,
@@ -544,7 +544,7 @@ export class AzureSpaceStore implements SpaceStore {
       t.subjects.sourceId = i;
       t.seen = { sha256, byteLength, mimeType, artifactId };
       return {
-        source: await t.withPages(source),
+        source: await t.sourceView(source),
         ...data, ...(artifact && { artifact }),
         filename,
         mimeType,
@@ -563,7 +563,7 @@ export class AzureSpaceStore implements SpaceStore {
       const source = await t.readSource(i);
       if (!source) return null;
       const rawContent = await t.raw(source);
-      return { source: await t.withPages(source, rawContent), rawContent };
+      return { source: await t.sourceView(source, rawContent), rawContent };
     });
   }
   getSourcePassage(p: Principal, s: string, i: string, q: PassageOptions, reason: string) {
@@ -574,7 +574,8 @@ export class AzureSpaceStore implements SpaceStore {
       if (text === undefined) return null;
       const { start, length, ...passage } = sourcePassage(text, i, q);
       t.seen = { start, length, ...(q.textVersion !== undefined && { textVersion: q.textVersion }) };
-      return { sourceId: i, title: source.title, ...sourceWebFields(source), ...passageOutputs(source), ...passage };
+      const outputs = passageOutputs(await t.withDescriptions(source));
+      return { sourceId: i, title: source.title, ...sourceWebFields(source), ...outputs, ...passage };
     });
   }
   search(p: Principal, s: string, q: string, o: SearchOptions = {}) {
@@ -698,10 +699,13 @@ export class AzureSpaceStore implements SpaceStore {
         if (requested.length > 6) await t.loadSince(sinceSequence, ...requested.slice(6));
       }
       const changes = await t.readChanges(low, requested);
-      return changesPage(query, changes, {
+      const readSources = can(p, 'read_sources');
+      const page = changesPage(query, changes, {
         source: id => t.get('source', id), entity: id => t.get('entity', id), claim: id => t.get('claim', id),
         auditEntries: t.all('audit'),
-      }, can(p, 'read_sources'));
+      }, readSources);
+      if (readSources) page.sources = await t.sourceViews(page.sources, true);
+      return page;
     }, 'journal');
   }
   checkCitations(p: Principal, s: string, refs: CitationRef[], reason = 'Check citations') {
@@ -722,13 +726,20 @@ export class AzureSpaceStore implements SpaceStore {
         }
       } else if (first) await loadKnowledge(t, undefined, ...knowledge);
       const results = [];
+      const descriptions = new Map<string, SourceRecord>();
       for (const citation of refs) {
         const src = t.get('source', citation.sourceId);
         const accepted = src?.status === 'accepted' && citation.quote.trim();
         const claim = citation.claimId === undefined ? undefined : t.get('claim', citation.claimId);
-        results.push(citationResult(citation, !!src, accepted ? await t.citedText(src, citation, claim) : undefined,
+        const result = citationResult(citation, !!src, accepted ? await t.citedText(src, citation, claim) : undefined,
           citation.claimId === undefined ? undefined : t.visible('claim', citation.claimId),
-          citation.entityId === undefined ? undefined : t.visible('entity', citation.entityId), src));
+          citation.entityId === undefined ? undefined : t.visible('entity', citation.entityId));
+        // A description can explain a mismatch, but never participates in validating a quote.
+        if (accepted && !result.quoteMatched) {
+          if (!descriptions.has(src.id)) descriptions.set(src.id, await t.withDescriptions(src));
+          result.reason = descriptionMismatch(descriptions.get(src.id), citation.quote) ?? result.reason;
+        }
+        results.push(result);
       }
       return results;
     });

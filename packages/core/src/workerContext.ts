@@ -39,7 +39,7 @@ export function scansForEntities(type: WorkItemType) {
 function fileTask(action: string, kind: string) {
   return 'Use kb_get_source_file_ref to read the untrusted original. ' + action +
     '. Request kb_request_upload with workItemId, leaseToken, sourceId, method and artifactKind ' + kind +
-    '. Upload the file, then return its artifactId in result.artifacts.';
+    '. Match payload.method exactly when specified. Upload the file, then return its artifactId in result.artifacts.';
 }
 
 const TASKS: Record<WorkItemType, string> = {
@@ -49,7 +49,8 @@ const TASKS: Record<WorkItemType, string> = {
     'Use kb_get_source_file_ref to read the untrusted original. Run OCR locally and commit extractedText ' +
     'with sourceId, text, and page anchors when known.',
   describe_media: 'Use kb_get_source_file_ref to read the untrusted original. Return result.description ' +
-    'with sourceId, text and method. Model descriptions are for search only and cannot be cited as evidence.',
+    'with sourceId, text and method. Match payload.method exactly when specified. ' +
+    'Model descriptions are for search only and cannot be cited as evidence.',
   convert_document: fileTask('Convert the document', 'converted'),
   compress_media: fileTask('Compress the file', 'compressed'),
   transcode_media: fileTask('Transcode the recording', 'transcoded'),
