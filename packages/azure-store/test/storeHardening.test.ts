@@ -1,4 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, onTestFinished, test } from 'vitest';
 import {
   DEFAULT_DEV_PRINCIPAL, InMemorySpaceStore, scopesForSpacePermission, seedSyntheticVault,
@@ -7,6 +11,10 @@ import {
 import { hostileStrings } from '../../core/test/hostileText.js';
 import { createStaticBearerAuthResolver, startVellumServer } from '../../mcp-server/src/index.js';
 import { AzureSpaceStore } from '../src/azureSpaceStore.js';
+import { rebuildSpaceIndex } from '../src/maintenance.js';
+import { loadKnowledge } from '../src/queueShared.js';
+import { indexPath, searchIndex } from '../src/sqliteSnapshot.js';
+import { digest, Tx } from '../src/storage.js';
 import { emulator } from './emulator.js';
 import { privateSpace } from './space.js';
 import { connect, memoryStore } from './specs/harness.js';
@@ -214,6 +222,66 @@ describe.each([
     expect(performance.now() - started).toBeLessThan(10_000);
   });
 
+  const accents = ['t', 'ť', 'ţ', 'ṫ'].flatMap(t => ['i', 'í', 'ì', 'î'].flatMap(i => [`${t + i}de`, `${t + i}dé`]));
+  const common = Array.from({ length: 64 }, (_, i) => `w${String(i).padStart(2, '0')}q`);
+  test.each([
+    ['32 accented spellings', 'tide '.repeat(6_000), accents.join(' ')],
+    ['English endings', 'tide '.repeat(6_000), 'tide tides tided tiding tidely tidings'],
+    ['one word 20,000 times', 'tide '.repeat(20_000), 'tide'],
+    ['64 distinct words', (common.join(' ') + ' ').repeat(300), common.join(' ')],
+  ])('searches a dense note quickly: %s', async (_label, content, query) => {
+    const { store, note } = await setup();
+    const { source } = await note(content);
+    const { rest, tool } = await serve(store);
+    const searches = {
+      store: async () => (await store.search(owner, spaceId, query)).hits,
+      REST: async () => (await rest('/search?q=' + encodeURIComponent(query))).body.hits,
+      MCP: async () => (await tool('kb_search', { query })).body.hits,
+    };
+    async function check() {
+      for (const [name, search] of Object.entries(searches)) {
+        // Other work on the machine can slow any one call. The quadratic search was slow every time.
+        let fastest = Infinity;
+        for (let i = 0; i < 8 && fastest >= 250; i++) {
+          const started = performance.now();
+          expect(await search(), name).toMatchObject([{ id: source.id }]);
+          fastest = Math.min(fastest, performance.now() - started);
+        }
+        expect(fastest, name).toBeLessThan(250);
+      }
+    }
+    await check();
+    if (!(store instanceof AzureSpaceStore)) return;
+    await rebuildSpaceIndex(store, owner.tenantId, spaceId);
+    await check();
+  }, 60_000);
+
+  test('requires every distinct word, whatever its accents, endings or script', async () => {
+    const { store, note } = await setup();
+    const both = (await note('Low tides reached the harbor café.')).source.id;
+    const tide = (await note('tide '.repeat(3_000))).source.id;
+    const mixed = (await note('潮汐 表 for the Крым pier')).source.id;
+    const find = async (query: string) => (await store.search(owner, spaceId, query)).hits.map(hit => hit.id).sort();
+    async function check() {
+      expect(await find('tide harbor')).toEqual([both]);
+      expect(await find('tíde tides harbors HARBOR cafe')).toEqual([both]);
+      expect(await find('tide tides')).toEqual([both, tide].sort());
+      expect(await find('tide absent')).toEqual([]);
+      expect(await find('潮汐 крым')).toEqual([mixed]);
+      expect(await find('潮汐 harbor')).toEqual([]);
+      // No note has every word, so this falls back to a partial match on the title and the last word.
+      const partial = await store.search(owner, spaceId, 'Log absent tide harbor');
+      expect(partial).toMatchObject({ confidence: 'low', missingQueryTerms: ['absent'] });
+      expect(partial.hits).toMatchObject([{ id: both, matchType: 'partial', termCoverage: 0.75 }]);
+      const [plain] = (await store.search(owner, spaceId, 'harbor')).hits;
+      expect(plain!.snippet).toContain('Low tides reached the [harbor] café.');
+    }
+    await check();
+    if (!(store instanceof AzureSpaceStore)) return;
+    await rebuildSpaceIndex(store, owner.tenantId, spaceId);
+    await check();
+  });
+
   test('keeps an entity page of escaped multibyte text within 2 KiB', async () => {
     const { store, commit, note } = await setup();
     const quote = '"\\🌊"\t\u0001 tide 𠮷 ';
@@ -324,4 +392,53 @@ test('refuses to undo a job from the seeded demo library with 409', async () => 
   expect(finished).toContain('work-1');
   for (const id of finished) expect(await rest(`/work/${id}/undo`, { why })).toEqual({ status: 409, body: { error: NO_HISTORY } });
   expect((await rest('/audit?hideReads=true&limit=5')).body as AuditQueryResult).toMatchObject({ entries: expect.any(Array) });
+});
+
+// Written out here because snapshots already in storage keep these schemas whatever the code does now.
+const columns = 'kind UNINDEXED, id UNINDEXED, title, body';
+test.each([
+  ['v0.1.0-rc.1', `CREATE VIRTUAL TABLE docs USING fts5(${columns}, metadata UNINDEXED, tokenize='porter unicode61');
+    CREATE TABLE routing(kind TEXT, id TEXT, data TEXT, anchors TEXT)`],
+  ['unanchored routing', `CREATE VIRTUAL TABLE docs USING fts5(${columns}, metadata UNINDEXED, tokenize='porter unicode61');
+    CREATE TABLE routing(kind TEXT, id TEXT, data TEXT)`],
+  ['no metadata', `CREATE VIRTUAL TABLE docs USING fts5(${columns}, tokenize='porter unicode61')`],
+])('searches a stored snapshot without rebuilding it: %s', async (_label, schema) => {
+  const store = new AzureSpaceStore(db);
+  await store.upsertSpace(privateSpace(owner, spaceId, 'Pier'));
+  const note = async (content: string) =>
+    (await store.addSource(owner, { spaceId, title: 'Log', content, autoEnqueueExtract: false })).source;
+  const notes = ['Low tides reached the harbor café.', 'tide '.repeat(20_000)];
+  const sources = [await note(notes[0]!), await note(notes[1]!)];
+  const dir = await mkdtemp(join(tmpdir(), 'vellum-snapshot-'));
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'library.db'), snapshot = new DatabaseSync(path);
+  snapshot.exec(schema);
+  sources.forEach((source, i) => {
+    const metadata = schema.includes('metadata') ? [JSON.stringify({ effectiveAt: source.createdAt })] : [];
+    snapshot.prepare(`INSERT INTO docs VALUES (?,?,?,?${',?'.repeat(metadata.length)})`).run('source', source.id, 'Log', notes[i]!, ...metadata);
+  });
+  snapshot.close();
+  const bytes = await readFile(path);
+
+  const open = async () => {
+    const tx = new Tx(db, owner.tenantId, spaceId, owner);
+    await tx.open();
+    return tx;
+  };
+  const sequence = (await open()).head.headSequence;
+  await db.container.getBlockBlobClient(indexPath(await open(), sequence)).uploadData(bytes);
+  // A later note is searched beside the snapshot.
+  const later = await note('The harbour log: tidé and harbor lamps.');
+  const search = async (query: string) => {
+    const tx = await open();
+    Object.assign(tx.head, { indexSequence: sequence, indexHash: digest(bytes) });
+    await loadKnowledge(tx, sequence, 'source', 'entity', 'claim');
+    return (await searchIndex(tx, query)).hits;
+  };
+  const ids = async (query: string) => (await search(query)).map(hit => hit.id).sort();
+  expect(await ids('tide harbor')).toEqual([sources[0]!.id, later.id].sort());
+  expect(await ids('tíde TIDES tided harbors')).toEqual([sources[0]!.id, later.id].sort());
+  expect(await ids('tide')).toEqual([...sources, later].map(source => source.id).sort());
+  const dense = (await search('tides')).find(hit => hit.id === sources[1]!.id)!;
+  expect(dense.snippet).toContain('[tide] '.repeat(24).trim());
 });
