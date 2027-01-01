@@ -11,14 +11,10 @@ export interface SearchBodiesOptions {
   limit?: number;
 }
 
-/** Treat all input as literal AND terms, including quotes, MATCH operators and column names. */
+/** Treat all input as literal AND terms, including quotes, MATCH operators and column names. Repeats add only cost. */
 export function sanitizeFtsQuery(raw: string): string {
-  return raw
-    .replaceAll('\0', ' ')
-    .split(/\s+/)
-    .filter((word) => /[\p{L}\p{N}\p{Co}]/u.test(word))
-    .map(ftsLiteral)
-    .join(' ');
+  const terms = raw.replaceAll('\0', ' ').split(/\s+/).filter((word) => /[\p{L}\p{N}\p{Co}]/u.test(word));
+  return [...new Set(terms)].map(ftsLiteral).join(' ');
 }
 
 // Both the live index and immutable snapshots must tokenize identical text.

@@ -1,5 +1,5 @@
 import {
-  agentExtractionPayload, EXTRACTION_WHY, MAX_EXTRACTION_BYTES, currentTextVersion, filePageCount, newUlid, pageAnchors, textVersionFile,
+  agentExtractionPayload, EXTRACTION_WHY, MAX_EXTRACTION_BYTES, currentTextVersion, filePageCount, newUlid, pageAnchors, textVersionFile, truncateText,
 } from '@vellum/core';
 import type {
   CommitWorkInput, EnqueueWorkInput, SourceRecord, WorkCommitExtractedTextInput, WorkItem,
@@ -110,7 +110,7 @@ export async function extraction(tx: Tx, w: WorkItem, result: WorkCommitExtracte
       extractionMethod: method,
       pages: pages?.map(({ page, text, section }) => ({ page, text, section })),
       pageCount,
-      preview: text.slice(0, 400),
+      preview: truncateText(text, 400),
       textBlobRef,
       extractionVersion: version,
       textVersions: [...history, {

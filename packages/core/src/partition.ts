@@ -24,7 +24,7 @@ import { uploadedSource, type prepareFileUpload } from './fileSources.js';
 import { type ChangedRecord, changeGeneration, recordChange } from './pagination.js';
 import { sourceTiming } from './recall.js';
 import { SqliteFtsIndex } from './ftsIndex.js';
-import { sanitizeAuditEntry } from './workErrors.js';
+import { sanitizeAuditEntry, truncateText } from './workErrors.js';
 import { newUlid } from './ulid.js';
 import { assertText, matchesReceipt, receiptHash, verifyQuoteInSource, type SourceContent } from './validators.js';
 
@@ -298,7 +298,7 @@ export class Partition {
       ...sourceTiming(input, ref => this.sources.get(ref)?.source),
       ...this.key, id, createdAt, title: input.title ?? file.filename,
       authoredByAgent: input.authoredByAgent ?? principal.authMethod === 'api_token',
-      blobRef: prefix + '/original', textBlobRef: prefix + '/text.txt', preview: extracted.text.slice(0, 240),
+      blobRef: prefix + '/original', textBlobRef: prefix + '/text.txt', preview: truncateText(extracted.text, 240),
     }), extracted.text, textSha256(extracted.text));
     this.originals.set(id, chunks);
     this.saveSource({ source, rawContent: extracted.text });

@@ -2,7 +2,7 @@ import {
   addSourceReason, textSourceTitle, requestUploadReason, uploadArtifactReason, uploadFileReason, whyOr,
   principalForSpace, checkedWebMetadata, sourcePassage, sourceTiming, sourceWebFields, hasScope as can,
   uploadedSource, withUploadedText, artifactLease, checkArtifactTarget, passageOutputs, pendingArtifact,
-  directSourceAllowed, describeFileUpload, downloadMimeType, streamFileUpload,
+  directSourceAllowed, describeFileUpload, downloadMimeType, streamFileUpload, truncateText,
 } from '@vellum/core';
 import type {
   ArtifactGrant, SourceArtifact, PassageOptions, PrincipalContext as Principal, SourceRecord,
@@ -65,7 +65,7 @@ export function addSource(ops: AzureOperations, p: Principal, x: AddSourceInput)
         contentHash: digest(x.content),
         byteLength,
         blobRef,
-        preview: x.content.slice(0, 400),
+        preview: truncateText(x.content, 400),
         createdAt: t.now,
         idempotencyKey: x.idempotencyKey,
       };
@@ -144,7 +144,7 @@ function saveFile(
           tenantId: t.tenantId, spaceId: t.spaceId, id: i, createdAt: t.now,
           title: x.title?.trim() || filename, authoredByAgent: x.authoredByAgent ?? p.authMethod === 'api_token',
           blobRef: base + 'original', textBlobRef: extracted.status === 'ready' ? base + 'text.txt' : undefined,
-          preview: text.slice(0, 400),
+          preview: truncateText(text, 400),
         }), text, textHash), text);
         t.bump();
         t.put('source', i, source, source.textBlobRef ? { textHash } : undefined);

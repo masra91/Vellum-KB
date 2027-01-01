@@ -29,8 +29,8 @@ function withoutMarkdown(line: string) {
 export function deriveSourceTitle(content: string): string {
   for (const [line] of content.matchAll(/[^\r\n\u2028\u2029]+/gu)) {
     const title = clipTitle(withoutMarkdown(line));
-    // Rules such as "---" and invisible characters leave nothing readable.
-    if (/[^\s\p{Cc}\p{Cf}]/u.test(title)) return title;
+    // Rules such as "---" and invisible characters, including fillers and the blank Braille cell, leave nothing readable.
+    if (/[^\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/u.test(title)) return title;
   }
   return UNTITLED_NOTE;
 }

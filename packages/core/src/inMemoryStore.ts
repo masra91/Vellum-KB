@@ -9,7 +9,7 @@ import type {
   SwitchGenerationInput, McpConnectionRecord, SpaceRecord, SpaceStore, UpdateConnectionGrantsInput,
   WorkItem, WorkItemStatus,
 } from './contracts.js';
-import { auditEntryContains, isReadAction } from './auditContext.js';
+import { auditMatcher, auditPageSize } from './auditContext.js';
 import { generationList, readerSpace } from './generations.js';
 import { newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError } from './spaceCreation.js';
 import {
@@ -366,27 +366,15 @@ export class InMemorySpaceStore implements SpaceStore {
 
   async queryAudit(p: PrincipalContext, f: AuditQueryFilter) {
     return this.#ops.run(p, f.spaceId, 'audit.query', 'Inspect the space audit trail', (op) => {
-      const cursor = f.cursor ? Number(f.cursor) : Infinity;
-      const since = f.since ? Date.parse(f.since) : -Infinity;
-      const until = f.until ? Date.parse(f.until) : Infinity;
-      const entries = op.data.audit.filter(
-        (a) =>
-          (!f.action || a.action === f.action) &&
-          (!f.hideReads || !isReadAction(a.action)) &&
-          (!f.connectionId || a.connectionId === f.connectionId) &&
-          (!f.principalId || a.principalId === f.principalId) &&
-          (!f.subjectId || Object.values(a.subjectIds).includes(f.subjectId)) &&
-          (!f.since || Date.parse(a.ts) >= since) &&
-          (!f.until || Date.parse(a.ts) <= until) &&
-          (!f.text || auditEntryContains(sanitizeAuditEntry(a), f.text)),
-      );
-      const remaining = entries.filter((a) => a.sequence < cursor).reverse();
-      const page = remaining.slice(0, Math.max(1, f.limit ?? 100));
+      const entries = op.data.audit.filter(auditMatcher(f));
+      const end = f.cursor ? entries.findIndex(a => String(a.sequence) === f.cursor) : entries.length;
+      if (end < 0) throw new Error('Invalid cursor');
+      const start = Math.max(0, end - auditPageSize(f.limit));
       op.seen.totalMatched = entries.length;
       return {
-        entries: page.map(sanitizeAuditEntry),
+        entries: entries.slice(start, end).reverse().map(sanitizeAuditEntry),
         totalMatched: entries.length,
-        nextCursor: remaining.length > page.length ? String(page.at(-1)!.sequence) : undefined,
+        nextCursor: start > 0 ? String(entries[start]!.sequence) : undefined,
       };
     });
   }

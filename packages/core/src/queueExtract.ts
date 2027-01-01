@@ -4,6 +4,7 @@ import type { ClaimQuote, CommitWorkInput, EnqueueWorkInput, SourceRecord, WorkI
 import { now, Operation, type Partition, textSha256 } from './partition.js';
 import { currentTextVersion, filePageCount, pageAnchors, textHistory, textVersionFile } from './storeRecords.js';
 import { descriptionMismatch, validateCommitResult } from './validators.js';
+import { truncateText } from './workErrors.js';
 
 export function extractionWork(source: SourceRecord) {
   const common = { spaceId: source.spaceId, inputRefs: [source.id] };
@@ -117,7 +118,7 @@ export function saveExtraction(
       extractionMethod: method,
       pages,
       pageCount,
-      preview: text.slice(0, 240),
+      preview: truncateText(text, 240),
       textBlobRef: blobRef,
       extractionVersion: version,
       textVersions: [...history, {

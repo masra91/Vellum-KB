@@ -3,9 +3,9 @@ import type {
   ClaimQuestionResult, ClaimWorkInput, ClaimWorkResult, CommitWorkInput, CommitWorkResult, EnqueueWorkInput,
   FailWorkInput, FileSourceMetadata, HeartbeatWorkInput, McpConnectionRecord, RequeueWorkResult, ResolveReviewInput,
   ResolveReviewResult,
-  ReviewRecord, SourceRecord, WorkItem,
+  AuditEntry, AuditQueryFilter, ReviewRecord, SourceRecord, WorkItem,
 } from './contracts.js';
-import { sanitizeWorkError } from './workErrors.js';
+import { sanitizeAuditEntry, sanitizeWorkError } from './workErrors.js';
 
 // The viewer's demo store shares this module, so keep it free of Node built-ins.
 
@@ -62,12 +62,6 @@ export function clipLine(text: string, max = AUTO_WHY_CHARS) {
   return line.slice(0, max - 1).replace(/\p{Surrogate}/gu, '').trimEnd() + '…';
 }
 
-/** Case-insensitive search over a whole audit entry. Automatic text often contains quotation marks, which JSON escapes. */
-export function auditEntryContains(entry: object, text: string) {
-  const row = JSON.stringify(entry).toLowerCase();
-  return [text, JSON.stringify(text).slice(1, -1)].some(form => row.includes(form.toLowerCase()));
-}
-
 /** Actions that only look something up. Everything else records a change, a request for one or a refusal. */
 const READ_ACTIONS: ReadonlySet<AuditAction> = new Set<AuditAction>([
   'kb.search', 'kb.evidence', 'kb.entity.read', 'kb.connections.read', 'kb.source.read_passage', 'kb.changes.read',
@@ -76,6 +70,35 @@ const READ_ACTIONS: ReadonlySet<AuditAction> = new Set<AuditAction>([
 
 export function isReadAction(action: AuditAction) {
   return READ_ACTIONS.has(action);
+}
+
+/** The largest page of audit entries a store returns. */
+export const MAX_AUDIT_PAGE = 500;
+
+export function auditPageSize(limit = 100) {
+  return Math.max(1, Math.min(MAX_AUDIT_PAGE, limit));
+}
+
+/** Both stores apply the same filter. Anything that depends only on the filter is prepared once per query. */
+export function auditMatcher(f: AuditQueryFilter): (entry: AuditEntry) => boolean {
+  const since = f.since ? Date.parse(f.since) : undefined;
+  const until = f.until ? Date.parse(f.until) : undefined;
+  // Text matching ignores case and covers the whole entry. Automatic text often contains quotation marks,
+  // which JSON escapes.
+  const forms = f.text ? [...new Set([f.text, JSON.stringify(f.text).slice(1, -1)])].map(form => form.toLowerCase()) : [];
+  function containsText(entry: AuditEntry) {
+    const row = JSON.stringify(sanitizeAuditEntry(entry)).toLowerCase();
+    return forms.some(form => row.includes(form));
+  }
+  return a =>
+    (!f.action || a.action === f.action) &&
+    (!f.hideReads || !isReadAction(a.action)) &&
+    (!f.principalId || a.principalId === f.principalId) &&
+    (!f.connectionId || a.connectionId === f.connectionId) &&
+    (!f.subjectId || Object.values(a.subjectIds).includes(f.subjectId)) &&
+    (since === undefined || Date.parse(a.ts) >= since) &&
+    (until === undefined || Date.parse(a.ts) <= until) &&
+    (!forms.length || containsText(a));
 }
 
 /** Used for jobs the library queues by itself, whatever led to them. */
@@ -177,7 +200,7 @@ export function savedTextWhy({ why, workItemId }: Pick<CommitWorkInput, 'why' | 
 
 export function failWorkReason({ why, error }: Pick<FailWorkInput, 'why' | 'error'>) {
   // Redact the whole error before shortening it. A clipped credential might no longer be recognized.
-  return { why, auto: () => sanitizeWorkError(error) || 'Worker reported failure' };
+  return { why, auto: () => clipLine(sanitizeWorkError(error)) || 'Worker reported failure' };
 }
 
 export function retryWorkReason(why: string | undefined, workItemId: string) {
