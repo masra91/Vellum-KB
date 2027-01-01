@@ -16,10 +16,14 @@ export function isNoAnswer(err: unknown): boolean {
 export class ApiHttpError extends Error {
   readonly status: number;
 
-  constructor(status: number, message: string) {
+  /** The parsed JSON body, when a refusal explains itself with more than a message. */
+  readonly body?: unknown;
+
+  constructor(status: number, message: string, body?: unknown) {
     super(message);
     this.name = 'ApiHttpError';
     this.status = status;
+    this.body = body;
   }
 }
 
@@ -49,16 +53,18 @@ export function combineSignals(timeoutMs: number, externalSignal?: AbortSignal):
 export function parseResponse<T>(res: Response, contentType: string, text: string): T {
   if (!res.ok) {
     let serverMessage = `HTTP ${res.status}`;
+    let body: unknown;
     if (contentType.includes('application/json') && text) {
       try {
         const parsed = JSON.parse(text) as { error?: string; message?: string };
+        body = parsed;
         const detail = parsed.error || parsed.message;
         if (detail) serverMessage = `HTTP ${res.status}: ${detail}`;
       } catch {
         // keep default status message
       }
     }
-    throw new ApiHttpError(res.status, serverMessage);
+    throw new ApiHttpError(res.status, serverMessage, body);
   }
 
   if (!contentType.includes('application/json')) {

@@ -5,8 +5,14 @@ import type {
 } from '@vellum/core';
 import { isReadAction } from '../../../core/src/auditContext.js';
 import { composeEntityPage } from '../../../core/src/entityPage.js';
+import { activeEntities, activeEntity } from '../../../core/src/recall.js';
 import { claimCounts } from '../lib/records';
 import { type SpaceDataset } from './demoSeed';
+
+// Like the server, listings leave out merged entities, collapsed links and withdrawn facts.
+const liveClaims = (ds: SpaceDataset) => ds.claims.filter((c) => !c.undoneAt);
+const liveLinks = (ds: SpaceDataset) => ds.links.filter((l) => !l.undoneAt && !l.collapsedByEntityMerge);
+const findEntity = (ds: SpaceDataset, id: string) => activeEntity((key) => ds.entities.find((e) => e.id === key), id);
 
 function computeQueueStats(ds: SpaceDataset): QueueStats {
   const counts = { queued: 0, leased: 0, done: 0, needsReview: 0, deadLetter: 0, cancelled: 0 };
@@ -21,10 +27,10 @@ function computeQueueStats(ds: SpaceDataset): QueueStats {
 }
 
 function entityDetails(ds: SpaceDataset, entityId: string) {
-  const entity = ds.entities.find((e) => e.id === entityId);
+  const entity = findEntity(ds, entityId);
   if (!entity) return null;
-  const claims = ds.claims.filter((c) => c.subjectEntityId === entityId);
-  const links = ds.links.filter((l) => l.fromEntityId === entityId || l.toEntityId === entityId);
+  const claims = liveClaims(ds).filter((c) => c.subjectEntityId === entity.id);
+  const links = liveLinks(ds).filter((l) => l.fromEntityId === entity.id || l.toEntityId === entity.id);
   return { entity, claims, links };
 }
 
@@ -37,9 +43,9 @@ export function createQueries(getDataset: (spaceId: string) => SpaceDataset) {
         space: { ...ds.space },
         counts: {
           sources: ds.sources.length,
-          entities: ds.entities.length,
-          claims: ds.claims.length,
-          links: ds.links.length,
+          entities: activeEntities(ds.entities).length,
+          claims: liveClaims(ds).length,
+          links: liveLinks(ds).length,
           openReviews,
           auditEntries: ds.audit.length,
         },
@@ -50,10 +56,10 @@ export function createQueries(getDataset: (spaceId: string) => SpaceDataset) {
 
     getGraph(spaceId: string): GraphResponse {
       const ds = getDataset(spaceId);
-      const claimCountByEntity = claimCounts(ds.claims);
+      const claimCountByEntity = claimCounts(liveClaims(ds));
       return {
         spaceId: ds.space.spaceId,
-        nodes: ds.entities.map((e) => ({
+        nodes: activeEntities(ds.entities).map((e) => ({
           id: e.id,
           kind: e.kind,
           name: e.name,
@@ -63,7 +69,7 @@ export function createQueries(getDataset: (spaceId: string) => SpaceDataset) {
           claimCount: claimCountByEntity.get(e.id) ?? 0,
           sourceCount: e.derivedFrom.length,
         })),
-        edges: ds.links.map((l) => ({
+        edges: liveLinks(ds).map((l) => ({
           id: l.id,
           from: l.fromEntityId,
           to: l.toEntityId,
@@ -99,7 +105,7 @@ export function createQueries(getDataset: (spaceId: string) => SpaceDataset) {
       // concatenate the raw source bodies, which can be much larger than previews.
       const hits: SearchHitItem[] = [];
       if (wants('entity')) {
-        for (const e of ds.entities) {
+        for (const e of activeEntities(ds.entities)) {
           const score = q ? scoreText(`${e.name} ${e.aliases.join(' ')} ${e.summary} ${e.tags.join(' ')} ${e.kind}`) : 1;
           if (!score) continue;
           hits.push({
@@ -110,7 +116,7 @@ export function createQueries(getDataset: (spaceId: string) => SpaceDataset) {
         }
       }
       if (wants('claim')) {
-        for (const c of ds.claims) {
+        for (const c of liveClaims(ds)) {
           const rank = q ? scoreText(`${c.statement} ${c.quotes.map((qt) => qt.quote).join(' ')} ${c.status} ${c.reviewState}`) : 1;
           if (!rank) continue;
           hits.push({
@@ -163,7 +169,7 @@ export function createQueries(getDataset: (spaceId: string) => SpaceDataset) {
 
     listEntities(spaceId: string): { entities: EntityRecord[] } {
       const ds = getDataset(spaceId);
-      return { entities: [...ds.entities] };
+      return { entities: activeEntities(ds.entities) };
     },
 
     getEntityPage(spaceId: string, entityId: string, maxBytes?: number): EntityPageResult {
@@ -171,18 +177,18 @@ export function createQueries(getDataset: (spaceId: string) => SpaceDataset) {
       const details = entityDetails(ds, entityId);
       if (!details) return { status: 'not_found' };
       const { entity, claims, links } = details;
-      const subjects = new Set([entityId, ...claims.map(c => c.id), ...links.map(l => l.id)]);
+      const subjects = new Set([entity.id, ...claims.map(c => c.id), ...links.map(l => l.id)]);
       const related = ds.reviews.filter(r => r.subjectIds.some(id => subjects.has(id)));
       const directives = related.flatMap(r => {
         if (r.kind !== 'directive' || r.status !== 'resolved' || !r.resolution ||
             !['ratify', 'accept-both'].includes(r.resolution.optionId ?? '')) return [];
         const selected = r.options.find(option => option.id === r.resolution?.optionId);
-        return [{ id: r.id, targetId: entityId, kind: 'guidance' as const,
+        return [{ id: r.id, targetId: entity.id, kind: 'guidance' as const,
           summary: selected?.description ?? r.detail, resolvedAt: r.resolution.resolvedAt }];
       });
       return composeEntityPage(entity, {
         ownerId: ds.space.ownerId, source: id => ds.sources.find(s => s.id === id),
-        entity: id => ds.entities.find(e => e.id === id), directives,
+        entity: id => findEntity(ds, id), directives,
         claims: claims.filter(c => c.reviewState !== 'superseded' && !c.supersededAt && !c.supersededByDirectiveId),
         links: links.filter(l => l.reviewState !== 'superseded' && !l.supersededAt && !l.collapsedByEntityMerge),
         reviews: related.filter(r => r.status === 'open'),
@@ -198,7 +204,7 @@ export function createQueries(getDataset: (spaceId: string) => SpaceDataset) {
       opts?: { entityId?: string; reviewState?: ClaimRecord['reviewState'] },
     ): { claims: ClaimRecord[] } {
       const ds = getDataset(spaceId);
-      const claims = ds.claims.filter((c) =>
+      const claims = liveClaims(ds).filter((c) =>
         (!opts?.entityId || c.subjectEntityId === opts.entityId) &&
         (!opts?.reviewState || c.reviewState === opts.reviewState));
       return { claims };

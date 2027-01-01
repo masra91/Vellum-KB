@@ -735,3 +735,12 @@ a.web-source__link:hover { color: var(--viridian-ink); }
 .web-record > .web-source { padding: 0 6px; }
 .source-details > .is-wide { grid-column: 1 / -1; }
 .source-details dd { min-width: 0; overflow-wrap: anywhere; }
+
+/* Short controls and labels wrap between words. A word is split only if it cannot fit on a line
+   of its own; long addresses, IDs and prose elsewhere may still break anywhere. */
+.btn, .pill, .segmented__btn, .filter-chip, .field__label, .disclosure > summary, [role='tab'], th {
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+.provider-btn { flex-wrap: wrap; }
+.provider-btn__left, .provider-btn .pill { overflow-wrap: break-word; }
