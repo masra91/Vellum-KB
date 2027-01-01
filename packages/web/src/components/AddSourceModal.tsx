@@ -54,12 +54,14 @@ export const AddSourceModal = React.memo(function AddSourceModal({
   const [origin, setOrigin] = useState('');
   const [content, setContent] = useState('');
   const [file, setFile] = useState<File | null>(null);
+  const [details, setDetails] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const panelRef = useRef<HTMLFormElement>(null);
-  const titleInputRef = useRef<HTMLInputElement>(null);
+  const contentRef = useRef<HTMLTextAreaElement>(null);
+  const initialFocusRef = useRef<HTMLElement>(null);
   const browseRef = useRef<HTMLButtonElement>(null);
   const pickerRef = useRef<HTMLInputElement>(null);
   const alertRef = useRef<HTMLDivElement>(null);
@@ -70,7 +72,9 @@ export const AddSourceModal = React.memo(function AddSourceModal({
     return () => { mountedRef.current = false; };
   }, []);
 
-  useFocusTrap(open, panelRef, titleInputRef);
+  // One stable ref: the trap restarts, and moves focus, whenever it is given a different one.
+  useEffect(() => { initialFocusRef.current = upload ? browseRef.current : contentRef.current; });
+  useFocusTrap(open, panelRef, initialFocusRef);
 
   useEscape(open && !submitting, onClose);
   useEffect(() => {
@@ -93,17 +97,19 @@ export const AddSourceModal = React.memo(function AddSourceModal({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (submitting || issue) return;
-    if (upload ? !file : !title.trim() || !content.trim()) {
-      setError(upload ? 'Choose a file.' : 'Enter a title and source text.');
+    if (upload ? !file : !content.trim()) {
+      setError(upload ? 'Choose a file.' : 'Write or paste some text.');
       return;
     }
     if (url.trim() && !safeWebUrl(url)) {
+      setDetails(true);
       setError('Enter a web address that starts with http:// or https://, without spaces or credentials.');
       return;
     }
     // The picker reports local wall-clock time. Store it as an unambiguous ISO instant.
     const captured = capturedAt ? new Date(capturedAt) : undefined;
     if (captured && Number.isNaN(captured.getTime())) {
+      setDetails(true);
       setError('Enter a valid capture date and time.');
       return;
     }
@@ -115,7 +121,7 @@ export const AddSourceModal = React.memo(function AddSourceModal({
         ? await vellumClient.uploadFileSource({ spaceId, file, title, why: why.trim() || undefined, autoEnqueue, ...web })
         : await vellumClient.addSource({
             spaceId,
-            title: title.trim(),
+            title: title.trim() || undefined,
             kind,
             origin: origin.trim() || undefined,
             ...web,
@@ -131,6 +137,8 @@ export const AddSourceModal = React.memo(function AddSourceModal({
       } else {
         setNoteDraft(emptyDraft);
         setOrigin('');
+        setKind('note');
+        setDetails(false);
         setContent('');
       }
       onSuccess(savedMessage(result));
@@ -144,6 +152,33 @@ export const AddSourceModal = React.memo(function AddSourceModal({
       if (mountedRef.current) setSubmitting(false);
     }
   }
+
+  const extraFields = (
+    <>
+      <div className="source-fields">
+        <div className="field">
+          <label htmlFor="src-url" className="field__label">URL (optional)</label>
+          <input id="src-url" className="input" inputMode="url" autoComplete="off" value={url}
+            onChange={(e) => updateDraft({ url: e.target.value })} placeholder="https://…" />
+        </div>
+        <div className="field">
+          <label htmlFor="src-captured" className="field__label">Captured at (optional)</label>
+          <input id="src-captured" className="input" type="datetime-local" value={capturedAt}
+            onInvalid={() => setDetails(true)}
+            onChange={(e) => updateDraft({ capturedAt: e.target.value })} />
+        </div>
+      </div>
+      <div className="field">
+        <label htmlFor="src-why" className="field__label">Reason (optional)</label>
+        <input id="src-why" className="input" value={why} onChange={(e) => updateDraft({ why: e.target.value })}
+          maxLength={MAX_WHY_CHARS} placeholder="Anything worth noting in the activity history" />
+      </div>
+      <label className="source-enqueue">
+        <input type="checkbox" checked={autoEnqueue} onChange={(e) => updateDraft({ autoEnqueue: e.target.checked })} />
+        {upload ? 'Extract text automatically' : 'Extract facts automatically'}
+      </label>
+    </>
+  );
 
   return (
     <div
@@ -237,67 +272,47 @@ export const AddSourceModal = React.memo(function AddSourceModal({
                 <div ref={alertRef} className="notice-banner notice-banner--ember" role="alert">{issue || error}</div>
               )}
 
-              <div className="source-fields">
-                <div className="field">
-                  <label htmlFor="src-title" className="field__label">{upload ? 'Title (optional)' : 'Title'}</label>
-                  <input ref={titleInputRef} id="src-title" className="input" value={title}
-                    onChange={(e) => updateDraft({ title: e.target.value })}
-                    placeholder={upload ? file?.name || 'Use the filename' : 'e.g. Project meeting notes'}
-                    required={!upload} />
-                </div>
-
-                {!upload && (
-                  <div className="field">
-                    <label htmlFor="src-kind" className="field__label">Source kind</label>
-                    <select id="src-kind" className="select" value={kind} onChange={(e) => setKind(e.target.value as SourceKind)}>
-                      <option value="note">Note</option>
-                      <option value="document">Document</option>
-                      <option value="meeting">Meeting minutes</option>
-                      <option value="article">Article</option>
-                      <option value="clip">Web clip</option>
-                    </select>
-                  </div>
-                )}
-              </div>
-
               {!upload && (
-                <>
-                  <div className="field">
-                    <label htmlFor="src-origin" className="field__label">Original address or file path (optional)</label>
-                    <input id="src-origin" className="input" value={origin} onChange={(e) => setOrigin(e.target.value)}
-                      placeholder="notes/meeting.md or https://…" />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="src-content" className="field__label">Source text</label>
-                    <textarea id="src-content" className="textarea" rows={5} value={content}
-                      onChange={(e) => setContent(e.target.value)}
-                      placeholder="Paste the original text…" required />
-                  </div>
-                </>
+                <div className="field">
+                  <label htmlFor="src-content" className="field__label">Source text</label>
+                  <textarea ref={contentRef} id="src-content" className="textarea" rows={6} value={content}
+                    onChange={(e) => setContent(e.target.value)}
+                    placeholder="Write or paste your note…" required />
+                </div>
               )}
 
-              <div className="source-fields">
-                <div className="field">
-                  <label htmlFor="src-url" className="field__label">URL (optional)</label>
-                  <input id="src-url" className="input" inputMode="url" autoComplete="off" value={url}
-                    onChange={(e) => updateDraft({ url: e.target.value })} placeholder="https://…" />
-                </div>
-                <div className="field">
-                  <label htmlFor="src-captured" className="field__label">Captured at (optional)</label>
-                  <input id="src-captured" className="input" type="datetime-local" value={capturedAt}
-                    onChange={(e) => updateDraft({ capturedAt: e.target.value })} />
-                </div>
+              <div className="field">
+                <label htmlFor="src-title" className="field__label">Title (optional)</label>
+                <input id="src-title" className="input" value={title} maxLength={500}
+                  onChange={(e) => updateDraft({ title: e.target.value })}
+                  placeholder={upload ? file?.name || 'Use the filename' : 'Optional — defaults to first line'} />
               </div>
 
-              <div className="field">
-                <label htmlFor="src-why" className="field__label">Reason (optional)</label>
-                <input id="src-why" className="input" value={why} onChange={(e) => updateDraft({ why: e.target.value })}
-                  maxLength={MAX_WHY_CHARS} placeholder="Anything worth noting in the activity history" />
-              </div>
-              <label className="source-enqueue">
-                <input type="checkbox" checked={autoEnqueue} onChange={(e) => updateDraft({ autoEnqueue: e.target.checked })} />
-                {upload ? 'Extract text automatically' : 'Extract facts automatically'}
-              </label>
+              {upload ? extraFields : (
+                <details className="disclosure" open={details} onToggle={(e) => setDetails(e.currentTarget.open)}>
+                  <summary>More details</summary>
+                  <div className="disclosure__body">
+                    <div className="source-fields">
+                      <div className="field">
+                        <label htmlFor="src-origin" className="field__label">Original address or file path (optional)</label>
+                        <input id="src-origin" className="input" value={origin} onChange={(e) => setOrigin(e.target.value)}
+                          placeholder="notes/meeting.md or https://…" />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="src-kind" className="field__label">Source kind</label>
+                        <select id="src-kind" className="select" value={kind} onChange={(e) => setKind(e.target.value as SourceKind)}>
+                          <option value="note">Note</option>
+                          <option value="document">Document</option>
+                          <option value="meeting">Meeting minutes</option>
+                          <option value="article">Article</option>
+                          <option value="clip">Web clip</option>
+                        </select>
+                      </div>
+                    </div>
+                    {extraFields}
+                  </div>
+                </details>
+              )}
             </fieldset>
           </div>
         </div>

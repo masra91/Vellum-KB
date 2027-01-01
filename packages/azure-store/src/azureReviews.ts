@@ -1,6 +1,6 @@
 import {
   askQuestionReason, claimQuestionReason, decisionReason, directiveReason, undoMergeReason,
-  principalForSpace, hasScope as can, proposedDirective, requireSourceApproval, runSourceApprovalBatch,
+  principalForSpace, hasScope as can, proposedDirective, requireDirectiveTarget, requireSourceApproval, runSourceApprovalBatch,
   questionList,
 } from '@vellum/core';
 import type {
@@ -31,6 +31,7 @@ export function addDirective(ops: AzureOperations, p: Principal, x: AddDirective
   return ops.run(p, x.spaceId, 'kb.directive.add', directiveReason(x), 'suggest', knowledge, async (t) =>
     t.replay('kb.directive.add', x.idempotencyKey, x, async () => {
       const { targetId, summary } = x;
+      requireDirectiveTarget(targetId);
       if (!t.visible('entity', targetId) && !t.visible('claim', targetId) && !t.visible('source', targetId))
         await loadKnowledge(t, undefined, 'link');
       t.require(

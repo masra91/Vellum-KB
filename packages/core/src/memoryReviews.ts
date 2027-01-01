@@ -15,7 +15,7 @@ import { directiveTargets, resolveDirective, resolveHeldClaim } from './reviewDi
 import { resolveContradiction } from './reviewContradiction.js';
 import { resolveEntityMerge, undoEntityMerge as applyMergeUndo } from './reviewEntityMerge.js';
 import { newUlid } from './ulid.js';
-import { hasScope, proposedDirective } from './storeRecords.js';
+import { hasScope, proposedDirective, requireDirectiveTarget } from './storeRecords.js';
 import { assertText } from './validators.js';
 import type { MemoryOperations } from './memoryOperations.js';
 
@@ -40,6 +40,7 @@ export async function addDirective(
       op.once('kb.directive.add', i.idempotencyKey, i, () => {
         const d = op.data;
         assertText(i.summary, 'Directive summary');
+        requireDirectiveTarget(i.targetId);
         op.requireRecord(i.targetId);
         const id = newUlid();
         const directive = proposedDirective(d.key, p, i, id, now(), directiveTargets(d));

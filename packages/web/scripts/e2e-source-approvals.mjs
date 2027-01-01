@@ -31,7 +31,7 @@ try {
   const all = panel.getByLabel('Select all pending sources');
   const one = panel.getByLabel('Select source draft-review');
   const approve = panel.getByRole('button', { name: /Approve selected/ });
-  const reason = panel.getByLabel(/Shared reason/);
+  const reason = panel.getByLabel(/Shared note/);
   await one.check();
   await expect(approve).toHaveText('Approve selected (1)');
   await one.uncheck();
@@ -40,14 +40,20 @@ try {
   await expect(approve).toHaveText('Approve selected (50)');
   await all.check();
   await expect(approve).toHaveText('Approve selected (51)');
+  await expect(reason).toBeHidden();
+  await panel.getByText('Add a note to the selected sources').click();
   await reason.fill('  ');
   await expect(approve).toBeEnabled();
   const why = 'Compared the notes with the survey log';
   await reason.fill(why);
-  await group.locator('summary').first().click();
   for (const width of [1440, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
     await assertViewerLayout(page, 'source approvals ' + width, true);
+    const rows = group.locator('.source-import__item');
+    await expect(rows.getByRole('button', { name: /^(Approve|Decline) Survey note / })).toHaveCount(100);
+    if (width > 800) continue;
+    for (const control of [...await rows.first().getByRole('button').all(), approve, panel.locator('summary')])
+      assert.ok((await control.boundingBox()).height >= 44, 'Tap target below 44px at ' + width);
   }
   // Another owner session decides the older draft while the list is open.
   await store.resolveReview(owner, { spaceId, reviewId: 'draft-review', optionId: 'reject', why: 'Stale draft' });
@@ -79,8 +85,20 @@ try {
   const { entries: latest } = await store.queryAudit(owner, { spaceId, action: 'review.resolve', limit: 1 });
   assert.equal(latest[0].why, 'Approved source: Late arrival');
   assert.equal(latest[0].subjectIds.sourceId, source.id);
+  // Each row can be decided directly, without a checkbox.
+  for (const [verb, status] of [['Approve', 'accepted'], ['Decline', 'blocked']]) {
+    const title = verb + ' me';
+    const { source } = await store.addSource(agent, { spaceId, title, content: title });
+    await page.reload();
+    const reply = page.waitForResponse(r => r.url().endsWith('/reviews/batch-resolve'));
+    await panel.getByRole('button', { name: verb + ' ' + title, exact: true }).click();
+    assert.equal((await reply).request().postDataJSON().reviewIds.length, 1);
+    await expect(page.locator('.toast')).toContainText(verb + 'd “' + title + '”.');
+    await expect(panel).toHaveCount(0);
+    assert.equal((await store.getSource(owner, spaceId, source.id)).source.status, status);
+  }
   assert.deepEqual(errors, []);
-  console.log('PASS 50 approvals, 1 stale decision, 50 individual audits, one approval without a reason, reduced motion at 1440/390/320, zero console/page/CSP errors or popups');
+  console.log('PASS 50 approvals, 1 stale decision, 50 individual audits, one approval without a reason, one-click row decisions, reduced motion at 1440/390/320, zero console/page/CSP errors or popups');
 } finally {
   await browser.close();
   await server.close();

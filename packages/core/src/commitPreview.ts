@@ -1,5 +1,5 @@
 import type {
-  ClaimQuote, ClaimRecord, CommitPreview, CommitWorkInput, DirectiveRecord, EntityRecord, LinkRecord,
+  ClaimQuote, ClaimRecord, CommitPreview, CommitPreviewInput, CommitWorkInput, DirectiveRecord, EntityRecord, LinkRecord,
   ReviewRecord, SourceRecord, SpaceRecord, WorkItem,
 } from './contracts.js';
 import { suppliedWhy } from './auditContext.js';
@@ -33,8 +33,12 @@ interface PreviewContext {
   azure?: { links: LinkRecord[]; reviews: ReviewRecord[]; segment(id: string): string };
 }
 
+export function isCommitPreview(input: CommitWorkInput | CommitPreviewInput): input is CommitPreviewInput {
+  return !!input.dryRun;
+}
+
 /** Validate independent fields against one authorized snapshot. Never allocate a receipt or a queue item. */
-export function previewCommit(input: CommitWorkInput, ctx: PreviewContext): CommitPreview {
+export function previewCommit(input: CommitPreviewInput, ctx: PreviewContext): CommitPreview {
   const { result, workItemId, idempotencyKey } = input;
   const { azure, work, claims, source } = ctx;
   const head = ctx.space.headSequence;
@@ -67,7 +71,7 @@ export function previewCommit(input: CommitWorkInput, ctx: PreviewContext): Comm
       else problem('workItemId', 'INVALID_RUN', message, 'Claim work in an active or building generation.');
     }
   }
-  if (!idempotencyKey?.trim() || (azure && idempotencyKey.length > 512) || ctx.usedKey)
+  if (idempotencyKey !== undefined && (!idempotencyKey.trim() || (azure && idempotencyKey.length > 512) || ctx.usedKey))
     problem('idempotencyKey', 'INVALID_KEY', 'Invalid or previously used key', 'Supply a fresh nonblank key of at most 512 characters.');
   const baseline = input.expectedBaseSequence ?? item?.baseSequence ?? head;
   check('expectedBaseSequence', 'INVALID_BASE', 'Read the current sequence and use a revision no later than ' + head + '.',

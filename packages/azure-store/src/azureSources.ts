@@ -1,5 +1,5 @@
 import {
-  addSourceReason, requestUploadReason, uploadArtifactReason, uploadFileReason, whyOr,
+  addSourceReason, textSourceTitle, requestUploadReason, uploadArtifactReason, uploadFileReason, whyOr,
   principalForSpace, checkedWebMetadata, sourcePassage, sourceTiming, sourceWebFields, hasScope as can,
   uploadedSource, withUploadedText, artifactLease, checkArtifactTarget, passageOutputs, pendingArtifact,
   directSourceAllowed, describeFileUpload, downloadMimeType, streamFileUpload,
@@ -53,7 +53,7 @@ export function addSource(ops: AzureOperations, p: Principal, x: AddSourceInput)
         tenantId: p.tenantId,
         spaceId: x.spaceId,
         id: i,
-        title: x.title,
+        title: textSourceTitle(x),
         origin: x.origin ?? 'direct',
         tags: x.tags,
         kind: x.kind ?? 'note',

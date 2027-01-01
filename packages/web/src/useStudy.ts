@@ -20,7 +20,7 @@ async function readSpace(spaceId: string, signal: AbortSignal) {
       vellumClient.listClaims(spaceId, { signal }),
       vellumClient.listReviews(spaceId, undefined, signal),
       vellumClient.getQueue(spaceId, undefined, signal),
-      vellumClient.queryAudit({ spaceId, limit: AUDIT_PAGE_LIMIT }, signal),
+      vellumClient.queryAudit({ spaceId, hideReads: true, limit: AUDIT_PAGE_LIMIT }, signal),
     ]);
   const openReviews: ReviewRecord[] = [];
   const resolvedReviews: ReviewRecord[] = [];

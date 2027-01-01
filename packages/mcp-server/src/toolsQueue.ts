@@ -163,9 +163,10 @@ export const queueTools = [
     description: 'Atomically commit OCR text, model descriptions, file artifact IDs, entities, claims, links, reviews and follow-up work. If a proposed entity has likely matches, resolve them and retry under the same lease.',
     fields: {
       ...leaseFields(),
-      idempotencyKey: idempotencyKey(),
+      idempotencyKey: idempotencyKey().optional()
+        .describe('Use a key such as commit-notes-001 and reuse it only when retrying the same commit. Required unless dryRun is true.'),
       model: nonBlank('Name the model used for extraction. Required on rebuild jobs with targetGenerationId.').optional(),
-      dryRun: z.boolean().optional().describe('Check every field without saving, consuming the key or releasing the lease. Returns problems and fixes.'),
+      dryRun: z.boolean().optional().describe('Check every field without saving, consuming the key or releasing the lease. Returns problems and fixes. No idempotencyKey is needed.'),
       expectedBaseSequence: optionalCount('Copy the claimed work item’s baseSequence, such as 42, so the commit conflicts if an entity it updates was written later.'),
       why: whySchema(),
       result: strict({
@@ -186,7 +187,11 @@ export const queueTools = [
       }).describe('Provide the work outputs to save together.'),
       agentMeta: AgentClaimedMetaSchema.optional().describe('Report how the agent produced the result.'),
     },
-    run: (args, { store, principal }) => store.commitWork(principal, args),
+    run: ({ dryRun, idempotencyKey, ...args }, { store, principal }) => {
+      if (dryRun) return store.commitWork(principal, { ...args, idempotencyKey, dryRun });
+      if (idempotencyKey === undefined) throw new Error('Invalid input: idempotencyKey is required unless dryRun is true');
+      return store.commitWork(principal, { ...args, idempotencyKey });
+    },
     queue: {
       operation: 'commit',
       measure: (data: CommitWorkResult | CommitPreview, telemetry) => {
@@ -242,7 +247,7 @@ export const queueTools = [
 
   defineTool('queue_requeue_dead_letter', ['queue_admin'], WRITE, {
     title: 'Requeue Failed Work Item',
-    description: 'Requeue a dead-lettered work item for retry (requires queue_admin scope).',
+    description: 'Requeue a dead-lettered work item for retry (requires queue_admin scope). If it is already queued, returns it unchanged with alreadyOpen.',
     fields: { workItemId: workItemId(), why: whySchema() },
     run: async (args, { store, principal }) => {
       const requeued = await store.requeueDeadLetter(principal, args.spaceId, args.workItemId, args.why);

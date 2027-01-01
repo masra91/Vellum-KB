@@ -881,6 +881,13 @@ export interface CommitPreview {
   violatedCorrections: { field: string; directiveId: string }[];
 }
 
+export interface RequeueWorkResult {
+  workItem: WorkItem;
+  /** The job was already queued, so nothing changed. */
+  alreadyOpen?: true;
+  auditEntryId: string;
+}
+
 export interface UndoWorkCommitInput {
   workItemId: string;
   why: string;
@@ -924,6 +931,9 @@ export interface CommitWorkInput {
   };
   agentMeta?: AgentClaimedMeta;
 }
+
+/** A preview saves nothing, so it needs no key. A key given here is checked as a real commit would. */
+export type CommitPreviewInput = Omit<CommitWorkInput, 'dryRun' | 'idempotencyKey'> & { dryRun: true; idempotencyKey?: string };
 
 export interface CommitWorkResult {
   workItemId: string;
@@ -1039,6 +1049,8 @@ export interface AuditQueryFilter {
   since?: string;
   until?: string;
   text?: string;
+  /** Leave out entries that only record looking something up. */
+  hideReads?: boolean;
   limit?: number;
   cursor?: string;
 }
@@ -1313,7 +1325,8 @@ export interface ViewerOverviewResponse {
 
 export interface AddSourceInput extends SourceTiming, WebSourceMetadata {
   spaceId: SpaceId;
-  title: string;
+  /** Defaults to the first readable line of the content. */
+  title?: string;
   content: string;
   origin?: string;
   kind?: SourceKind;
@@ -1399,6 +1412,7 @@ export interface AddDirectiveResult {
 
 export interface AskQuestionInput {
   spaceId: SpaceId;
+  /** Defaults to clarification for a new question. */
   kind?: StandaloneQuestionKind;
   question?: string;
   detail?: string;
@@ -1546,10 +1560,10 @@ export interface SpaceStore {
   claimWork(principal: PrincipalContext, input: ClaimWorkInput): Promise<ClaimWorkResult | null>;
   heartbeatWork(principal: PrincipalContext, input: HeartbeatWorkInput): Promise<WorkItem>;
   undoWorkCommit(principal: PrincipalContext, spaceId: SpaceId, input: UndoWorkCommitInput): Promise<UndoWorkCommitResult>;
-  commitWork(principal: PrincipalContext, input: CommitWorkInput & { dryRun: true }): Promise<CommitPreview>;
+  commitWork(principal: PrincipalContext, input: CommitPreviewInput): Promise<CommitPreview>;
   commitWork(principal: PrincipalContext, input: CommitWorkInput): Promise<CommitWorkResult>;
   failWork(principal: PrincipalContext, input: FailWorkInput): Promise<{ workItem: WorkItem; deadLettered: boolean; auditEntryId: string }>;
-  requeueDeadLetter(principal: PrincipalContext, spaceId: SpaceId, workItemId: string, why?: string): Promise<{ workItem: WorkItem; auditEntryId: string }>;
+  requeueDeadLetter(principal: PrincipalContext, spaceId: SpaceId, workItemId: string, why?: string): Promise<RequeueWorkResult>;
   listWorkItems(principal: PrincipalContext, spaceId: SpaceId, status?: WorkItemStatus): Promise<WorkItem[]>;
   getQueueStats(principal: PrincipalContext, spaceId: SpaceId): Promise<QueueStats>;
 

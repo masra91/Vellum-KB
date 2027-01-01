@@ -1,6 +1,6 @@
 import { Serializer } from 'node:v8';
 import type {
-  ClaimWorkInput, CommitWorkInput, UndoWorkCommitInput, EnqueueWorkInput, EnqueueWorkResult, FailWorkInput, HeartbeatWorkInput,
+  ClaimWorkInput, CommitPreviewInput, CommitWorkInput, RequeueWorkResult, UndoWorkCommitInput, EnqueueWorkInput, EnqueueWorkResult, FailWorkInput, HeartbeatWorkInput,
   PrincipalContext, SpaceStore, WorkItem, WorkItemStatus,
 } from './contracts.js';
 import {
@@ -10,7 +10,7 @@ import { jobGeneration, generationScope, requireBuilding } from './generations.j
 import { principalForSpace } from './connections.js';
 import { now } from './partition.js';
 import { sanitizeWorkItem } from './workErrors.js';
-import { previewCommit } from './commitPreview.js';
+import { isCommitPreview, previewCommit } from './commitPreview.js';
 import { requireLease } from './queueShared.js';
 import { validateVersionedResult } from './queueExtract.js';
 import * as queue from './queue.js';
@@ -74,21 +74,21 @@ export async function undoWorkCommit(
     { write: true, subjects: { workItemId } });
 }
 
-export async function commitWork(ops: MemoryOperations, p: PrincipalContext, input: CommitWorkInput) {
+export async function commitWork(ops: MemoryOperations, p: PrincipalContext, input: CommitWorkInput | CommitPreviewInput) {
   const i = structuredClone(input);
   return ops.run(p, i.spaceId, 'queue.commit', commitReason(i), op => {
-    if (i.dryRun) {
+    if (isCommitPreview(i)) {
       op.skipAudit = true;
       const d = op.data;
       const file = i.result.extractedText && d.sources.get(i.result.extractedText.sourceId);
-      const key = JSON.stringify([p.principalId, p.connectionId, 'queue.commit', i.idempotencyKey]);
       const item = d.work.get(i.workItemId);
       return d.withGeneration(item ? jobGeneration(item) : d.generationId, () => previewCommit(i, {
         space: d.space, work: d.work, claims: d.claims, entities: d.entities, directives: sharedDirectives(d),
         source: id => d.sources.get(id)?.source, text: q => d.textAt(q.sourceId, q.textVersion),
         sequence: id => d.entitySequence(id), hasRecord: id => d.has(id), lease: () => requireLease(op, i),
         pendingFiles: d.pendingFiles.get(i.workItemId) ?? [],
-        usedKey: d.receipts.has(key), checkChild: assertPrivatePayload,
+        usedKey: i.idempotencyKey !== undefined &&
+          d.receipts.has(JSON.stringify([p.principalId, p.connectionId, 'queue.commit', i.idempotencyKey])), checkChild: assertPrivatePayload,
         nextVersion: file && d.nextVersion(file.source),
         extraction: () => {
           validateVersionedResult(d, { extractedText: i.result.extractedText }, 0);
@@ -112,13 +112,17 @@ export async function failWork(ops: MemoryOperations, p: PrincipalContext, i: Fa
 export async function requeueDeadLetter(
   ops: MemoryOperations, p: PrincipalContext, spaceId: string, workItemId: string, why?: string,
 ): ReturnType<SpaceStore['requeueDeadLetter']> {
-  return ops.run(
+  return ops.run<RequeueWorkResult>(
     p,
     spaceId,
     'queue.requeue',
     retryWorkReason(why, workItemId),
     (op) => {
       const prior = op.data.work.get(workItemId);
+      if (prior?.status === 'queued') {
+        op.outcome = 'idempotent_replay';
+        return { workItem: prior, alreadyOpen: true, auditEntryId: op.auditId };
+      }
       if (!prior || prior.status !== 'dead_letter')
         throw new Error('Dead letter unavailable');
       const workItem = {

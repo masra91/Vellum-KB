@@ -102,7 +102,7 @@ export const webUrl = () => z.string()
   })
   .describe('Give the http or https address the content came from, such as https://example.com/page. Required when you add an article or clip.');
 export const capturedAt = () => timestamp('Give the time you captured the content in ISO-8601 format, such as 2026-01-15T09:30:00Z. Required when you add an article or clip.');
-export const sourceTitle = () => nonBlank('Give the source a title of up to 500 characters.').max(500);
+export const sourceTitle = (description = 'Give the source a title of up to 500 characters.') => nonBlank(description).max(500);
 export const idempotencyKey = () => nonBlank('Use a key such as import-notes-001 and reuse it only when retrying the same request.');
 
 export const NonBlankStringSchema = z.string().trim().min(1);
@@ -110,7 +110,7 @@ export const SearchKindSchema = z.enum(['entity', 'claim', 'source']);
 export const ChangeKindSchema = z.enum([...CHANGE_KINDS, 'audit']);
 export const SourceTitleSchema = sourceTitle();
 export const sourceFields = {
-  title: sourceTitle(),
+  title: sourceTitle('Give the source a title of up to 500 characters. Text defaults to its first line and a file to its filename.').optional(),
   content: z.string().min(1).describe('Provide the full text to save as an immutable source.'),
   origin: z.string().optional().describe('Say where the source came from, such as its original URL.'),
   kind: SourceKindSchema.optional().describe('Choose the category that best describes the source.'),

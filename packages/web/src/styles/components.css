@@ -566,6 +566,20 @@ mark.search-hl {
   }
 }
 
+/* Optional fields that stay out of the way until asked for */
+.disclosure > summary {
+  width: fit-content;
+  padding: 6px 0;
+  cursor: pointer;
+  color: var(--slate-ink);
+  font-size: 0.82rem;
+  font-weight: 500;
+  line-height: 1.5;
+}
+.disclosure[open] > summary { margin-bottom: 4px; }
+.disclosure .btn { align-self: flex-start; }
+.disclosure__body { display: grid; gap: 15px; grid-template-columns: minmax(0, 1fr); }
+
 /* Source intake and original-file reader */
 .source-modal { align-items: safe center; padding-block: 16px; }
 .source-modal .segmented, .drawer-panel .segmented { align-self: flex-start; max-width: 100%; }

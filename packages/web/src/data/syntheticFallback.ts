@@ -2,15 +2,16 @@ import type {
   AddFileSourceResult, AddSourceInput, AddSourceResult, AuditEntry, ConnectionScope,
   McpConnectionRecord, UpdateConnectionGrantsInput, PrincipalContext, ResolveReviewInput,
   SourceApprovalBatchInput, ResolveReviewResult, SourceRecord, SpaceRecord, CreateSpaceInput,
-  WorkItem,
+  RequeueWorkResult,
 } from '@vellum/core';
 import {
   addSourceReason, auditWhy, decisionReason, retryWorkReason, suppliedWhy, uploadFileReason,
 } from '../../../core/src/auditContext.js';
 import { ConnectionError, connectionReason, newConnectionRecord, updatedConnection } from '../../../core/src/connections.js';
 import { repeatsSourceApproval, requireSourceApproval, runSourceApprovalBatch } from '../../../core/src/sourceApprovalBatch.js';
-import { answerExtraction, answerSource, repeatsAnswer, takesAnswer, validateResolution } from '../../../core/src/reviewAnswer.js';
+import { answerExtraction, answerSource, isActiveEntityMerge, repeatsAnswer, takesAnswer, validateResolution } from '../../../core/src/reviewAnswer.js';
 import { newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError } from '../../../core/src/spaceCreation.js';
+import { textSourceTitle } from '../../../core/src/sourceTitle.js';
 import { webSourceMetadata } from '../../../core/src/webSource.js';
 import { fileMime, fileProblem, isRasterImage, type UploadFileInput } from '../lib/sourceFiles';
 import { demoFiles, extractDemoText } from './demoFiles';
@@ -388,7 +389,7 @@ export function createSyntheticStore() {
         tenantId: TENANT,
         spaceId: ds.space.spaceId,
         id: sourceId,
-        title: input.title.trim(),
+        title: textSourceTitle(input).trim(),
         kind: input.kind ?? 'note',
         origin: input.origin?.trim() || `manual://${sourceId}`,
         ...webSourceMetadata(input),
@@ -407,7 +408,7 @@ export function createSyntheticStore() {
 
       const auditEntryId = appendAudit(ds, {
         action: 'kb.source.add',
-        why: auditWhy(addSourceReason({ ...input, title: source.title }), undefined),
+        why: auditWhy(addSourceReason(input), { source }),
         subjectIds: { sourceId, workItemId },
         serverSeen: {
           sourceId,
@@ -436,6 +437,18 @@ export function createSyntheticStore() {
       const why = suppliedWhy(payload.why);
       const target = ds.reviews.find((r) => r.id === reviewId);
       if (!target) throw new Error(`Review not found: ${reviewId}`);
+      if (payload.optionId === 'undo' && target.kind === 'entity_merge') {
+        const idempotentReplay = Boolean(target.mergeUndoneAt);
+        if (!idempotentReplay && !isActiveEntityMerge(target)) throw new Error('Invalid undo: only an approved entity merge can be undone');
+        target.mergeUndoneAt ??= new Date().toISOString();
+        const auditEntryId = appendAudit(ds, {
+          action: 'review.resolve',
+          why: auditWhy(decisionReason(payload), { review: target }),
+          subjectIds: { reviewId: target.id },
+          serverSeen: { reviewId: target.id, optionId: 'undo', ...(idempotentReplay && { idempotentReplay }) },
+        });
+        return { review: { ...target }, auditEntryId, ...(idempotentReplay && { idempotentReplay }) };
+      }
       // Match the server: a decision is final and must be one that was offered.
       if (target.status !== 'open') {
         if (!repeatsAnswer(target, payload) && !repeatsSourceApproval(target, payload)) throw new Error('Review unavailable or already resolved');
@@ -526,11 +539,21 @@ export function createSyntheticStore() {
       return { review: { ...target }, auditEntryId };
     },
 
-    requeueWorkItem(spaceId: string, workItemId: string, why?: string): { workItem: WorkItem; auditEntryId: string } {
+    requeueWorkItem(spaceId: string, workItemId: string, why?: string): RequeueWorkResult {
       suppliedWhy(why);
       const ds = getDataset(spaceId);
       const item = ds.workItems.find((w) => w.id === workItemId);
       if (!item) throw new Error(`Work item not found: ${workItemId}`);
+      if (item.status === 'queued') {
+        const auditEntryId = appendAudit(ds, {
+          action: 'queue.requeue',
+          why: auditWhy(retryWorkReason(why, item.id), { alreadyOpen: true }),
+          subjectIds: { workItemId: item.id },
+          serverSeen: { workItemId: item.id, idempotentReplay: true },
+        });
+        return { workItem: { ...item }, alreadyOpen: true, auditEntryId };
+      }
+      if (item.status !== 'dead_letter') throw new Error('Dead letter unavailable');
       const now = new Date().toISOString();
       item.status = 'queued';
       item.attempt = 0;
@@ -545,7 +568,7 @@ export function createSyntheticStore() {
 
       const auditEntryId = appendAudit(ds, {
         action: 'queue.requeue',
-        why: auditWhy(retryWorkReason(why, item.id), undefined),
+        why: auditWhy(retryWorkReason(why, item.id), {}),
         subjectIds: { workItemId: item.id },
         serverSeen: {
           workItemId: item.id,

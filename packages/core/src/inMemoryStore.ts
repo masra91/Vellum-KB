@@ -2,14 +2,14 @@ import type {
   ArtifactGrant, AddDirectiveInput, AddDirectiveResult, AddFileSourceInput, AddFileSourceResult,
   SourceFileDownload, FileUploadStream, SourceFileStream, AddSourceInput, AddSourceResult, AskQuestionInput,
   AuditEntry, AuditQueryFilter, BrowseOptions, EntityPageOptions, CitationRef, ClaimQuestionInput,
-  ClaimWorkInput, CommitWorkInput, CommitPreview, CommitWorkResult, UndoWorkCommitInput, EnqueueWorkInput,
+  ClaimWorkInput, CommitWorkInput, CommitPreview, CommitPreviewInput, CommitWorkResult, UndoWorkCommitInput, EnqueueWorkInput,
   FailWorkInput, HeartbeatWorkInput, ListClaimsOptions, PrincipalContext, ResolveReviewInput,
   SourceApprovalBatchInput, UndoEntityMergeInput, ReviewRecord, ChangesOptions, PassageOptions,
   SearchOptions, CreateConnectionInput, CreateSpaceInput, CompareGenerationsInput, StartRebuildInput,
   SwitchGenerationInput, McpConnectionRecord, SpaceRecord, SpaceStore, UpdateConnectionGrantsInput,
   WorkItem, WorkItemStatus,
 } from './contracts.js';
-import { auditEntryContains } from './auditContext.js';
+import { auditEntryContains, isReadAction } from './auditContext.js';
 import { generationList, readerSpace } from './generations.js';
 import { newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError } from './spaceCreation.js';
 import {
@@ -340,9 +340,9 @@ export class InMemorySpaceStore implements SpaceStore {
     return work.undoWorkCommit(this.#ops, p, spaceId, input);
   }
 
-  commitWork(p: PrincipalContext, input: CommitWorkInput & { dryRun: true }): Promise<CommitPreview>;
+  commitWork(p: PrincipalContext, input: CommitPreviewInput): Promise<CommitPreview>;
   commitWork(p: PrincipalContext, input: CommitWorkInput): Promise<CommitWorkResult>;
-  commitWork(p: PrincipalContext, input: CommitWorkInput) {
+  commitWork(p: PrincipalContext, input: CommitWorkInput | CommitPreviewInput) {
     return work.commitWork(this.#ops, p, input);
   }
 
@@ -372,6 +372,7 @@ export class InMemorySpaceStore implements SpaceStore {
       const entries = op.data.audit.filter(
         (a) =>
           (!f.action || a.action === f.action) &&
+          (!f.hideReads || !isReadAction(a.action)) &&
           (!f.connectionId || a.connectionId === f.connectionId) &&
           (!f.principalId || a.principalId === f.principalId) &&
           (!f.subjectId || Object.values(a.subjectIds).includes(f.subjectId)) &&

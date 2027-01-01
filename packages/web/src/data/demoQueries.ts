@@ -3,6 +3,7 @@ import type {
   GraphResponse, LinkRecord, QueueStats, ReviewRecord, SearchHitItem, SearchResponse,
   SourceRecord, ViewerOverviewResponse, WorkItem, WorkItemStatus,
 } from '@vellum/core';
+import { isReadAction } from '../../../core/src/auditContext.js';
 import { composeEntityPage } from '../../../core/src/entityPage.js';
 import { claimCounts } from '../lib/records';
 import { type SpaceDataset } from './demoSeed';
@@ -227,6 +228,7 @@ export function createQueries(getDataset: (spaceId: string) => SpaceDataset) {
       const checkTime = !Number.isNaN(since) || !Number.isNaN(until);
       function matches(entry: AuditEntry) {
         if (filter.action && entry.action !== filter.action) return false;
+        if (filter.hideReads && isReadAction(entry.action)) return false;
         if (filter.connectionId && entry.connectionId !== filter.connectionId) return false;
         if (checkTime) {
           const time = Date.parse(entry.ts);
@@ -239,7 +241,7 @@ export function createQueries(getDataset: (spaceId: string) => SpaceDataset) {
           entry.action.toLowerCase().includes(text) || entry.connectionId.toLowerCase().includes(text) ||
           JSON.stringify(entry.serverSeen).toLowerCase().includes(text);
       }
-      const list = filter.action || filter.connectionId || checkTime || subject || text
+      const list = filter.action || filter.hideReads || filter.connectionId || checkTime || subject || text
         ? ds.audit.filter(matches) : ds.audit;
       const totalMatched = list.length;
       const offset = filter.cursor ? Math.max(0, Number.parseInt(filter.cursor, 10) || 0) : 0;

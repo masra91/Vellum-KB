@@ -15,6 +15,7 @@ import { sourceSummary } from './pagination.js';
 import { sourcePassage, sourceTiming, sourceWebFields } from './recall.js';
 import { checkedWebMetadata } from './webSource.js';
 import { hasScope, withoutTextHistory } from './storeRecords.js';
+import { textSourceTitle } from './sourceTitle.js';
 import { assertText } from './validators.js';
 import type { MemoryOperations } from './memoryOperations.js';
 
@@ -50,14 +51,13 @@ export async function addSource(
   ops: MemoryOperations, p: PrincipalContext, input: AddSourceInput,
 ): Promise<AddSourceResult> {
   const i = structuredClone(input);
-  return ops.run(
+  return ops.run<AddSourceResult>(
     p,
     i.spaceId,
     'kb.source.add',
     addSourceReason(i),
     (op) =>
       op.once('kb.source.add', i.idempotencyKey, i, () => {
-        assertText(i.title, 'Source title');
         assertText(i.content, 'Source content');
         const d = op.data;
         const id = newUlid();
@@ -67,7 +67,7 @@ export async function addSource(
           ...sourceTiming(i, ref => d.sources.get(ref)?.source),
           ...checkedWebMetadata(p, i.kind ?? 'note', i),
           id,
-          title: i.title,
+          title: textSourceTitle(i),
           kind: i.kind ?? 'note',
           origin: i.origin ?? 'manual',
           tags: i.tags,

@@ -3,18 +3,10 @@ import type {
   WorkCommitReviewInput,
 } from './contracts.js';
 import { activeEntity, normalizeEntityName } from './recall.js';
+import { approvesEntityMerge } from './reviewAnswer.js';
 
 type EntityLookup = (id: string) => EntityRecord | undefined;
 type Proposal = Pick<WorkCommitReviewInput, 'kind' | 'subjectIds' | 'sourceIds'>;
-
-export function approvesEntityMerge(optionId?: string) {
-  return optionId === 'approve' || optionId === 'accept' || optionId === 'merge';
-}
-
-/** Whether this review's approval may still redirect one entity to another. */
-export function isActiveEntityMerge({ kind, status, resolution, mergeUndoneAt }: ReviewRecord) {
-  return kind === 'entity_merge' && status === 'resolved' && approvesEntityMerge(resolution?.optionId) && !mergeUndoneAt;
-}
 
 export function repeatsEntityMerge(review: ReviewRecord, input: ResolveReviewInput) {
   return review.kind === 'entity_merge' && approvesEntityMerge(input.optionId) &&
