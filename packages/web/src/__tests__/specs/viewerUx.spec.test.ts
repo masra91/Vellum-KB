@@ -8,6 +8,7 @@ import { afterEach, expect, vi } from 'vitest';
 import { bindFeature } from '../../../../../specs/behavior/gherkin';
 import { ServerUnreachableError, VellumApiClient } from '../../api/client';
 import { App } from '../../App';
+import { AddSourceModal } from '../../components/AddSourceModal';
 import { ConnectView, type McpClientId } from '../../views/ConnectView';
 import { QueueView } from '../../views/QueueView';
 import { ReviewsView } from '../../views/ReviewsView';
@@ -239,6 +240,32 @@ bindFeature<World>(
       expect(added!.source.byteLength).toBe(bytes(w.expected[0]!));
       expect(bytes(w.expected[0]!)).toBeGreaterThan(w.expected[0]!.length);
     });
+    bind('the owner opens the form for a new note', (w) => {
+      w.shown = [renderToStaticMarkup(createElement(AddSourceModal,
+        { open: true, spaceId: 'personal-lab', spaceName: 'Personal Lab', onClose() {}, onSuccess() {}, onError() {} }))];
+    });
+    bind('only the note text is required', (w) => {
+      expect(w.shown[0]!.match(/<(?:input|textarea|select)[^>]* required=""/g)).toEqual([
+        expect.stringContaining('id="src-content"'),
+      ]);
+      const [quick, details] = w.shown[0]!.split('<details');
+      expect(quick).toContain('Optional — defaults to first line');
+      expect(details).toMatch(/^ class="disclosure"><summary>More details/);
+      for (const id of ['src-kind', 'src-url', 'src-captured', 'src-why']) {
+        expect(quick).not.toContain(id);
+        expect(details).toContain(id);
+      }
+    });
+    bind('the owner saves a note without a title', async (w) => {
+      const { source } = await w.client.addSource({ spaceId: 'personal-lab', content: '\n## Call the harbor office\nAsk about berth 4.' });
+      w.sourceId = source.id;
+    });
+    bind('the library lists the note under its first line', async (w) => {
+      const { sources } = await w.client.listSources('personal-lab');
+      expect(sources.find((s) => s.id === w.sourceId)?.title).toBe('Call the harbor office');
+      const audit = await w.client.queryAudit({ spaceId: 'personal-lab', hideReads: true });
+      expect(audit.entries[0]!.why).toBe('Added note: Call the harbor office');
+    });
     bind('the owner decides a waiting review with a reason', async (w) => {
       const [review] = await w.client.listReviews('personal-lab', 'open');
       w.reviewId = review!.id;
@@ -269,8 +296,9 @@ bindFeature<World>(
       const openList = await w.client.listReviews('personal-lab', 'open');
       const html = renderToStaticMarkup(createElement(ReviewsView,
         { spaceId: 'personal-lab', openList, resolvedList: [], onSuccess() {}, onError() {}, onOpenSource() {} }));
-      expect(html).toContain('aria-pressed="false"');
-      expect(html).not.toContain('aria-pressed="true"');
+      const choices = openList.filter((r) => r.kind !== 'source_approval').flatMap((r) => r.options);
+      expect(html.match(/<button type="button" class="review-option /g)).toHaveLength(choices.length);
+      expect(html).not.toMatch(/aria-pressed="true"|checked=""/);
     });
     bind('the owner decides a waiting review without a reason', async (w) => {
       const review = (await w.client.listReviews('personal-lab', 'open')).find((r) => r.kind === 'directive')!;

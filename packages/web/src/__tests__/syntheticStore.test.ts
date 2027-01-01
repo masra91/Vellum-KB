@@ -205,6 +205,15 @@ describe('Synthetic Study Store & Mutations', () => {
     expect(res.workItem.attempt).toBe(0);
     expect(store.getQueue('personal-lab').stats.deadLetter).toBe(beforeDlq - 1);
     expect(store.queryAudit({ spaceId: 'personal-lab' }).entries[0]?.action).toBe('queue.requeue');
+
+    // A second click finds the job already queued and changes nothing.
+    const again = store.requeueWorkItem('personal-lab', 'wrk-106');
+    expect(again).toMatchObject({ alreadyOpen: true, workItem: res.workItem });
+    expect(store.getQueue('personal-lab').stats.deadLetter).toBe(beforeDlq - 1);
+    for (const status of ['done', 'leased'] as const) {
+      const [item] = store.getQueue('personal-lab', status).items;
+      expect(() => store.requeueWorkItem('personal-lab', item!.id)).toThrow('Dead letter unavailable');
+    }
   });
 
   it('shares settled coordinates within one graph and keeps compact and refreshed layouts separate', () => {

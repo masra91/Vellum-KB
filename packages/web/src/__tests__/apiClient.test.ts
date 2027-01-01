@@ -348,6 +348,7 @@ describe('VellumApiClient live-mode integrity, auth, and error propagation', () 
       subjectId: 'rev-01',
       since: '2026-12-01T00:00:00.000Z',
       until: '2026-12-31T23:59:59.999Z',
+      hideReads: true,
       limit: 50,
       cursor: '25',
     });
@@ -361,6 +362,7 @@ describe('VellumApiClient live-mode integrity, auth, and error propagation', () 
     expect(auditUrl).toContain('since=2026-12-01T00%3A00%3A00.000Z');
     expect(auditUrl).toContain('until=2026-12-31T23%3A59%3A59.999Z');
     expect(auditUrl).toContain('cursor=25');
+    expect(auditUrl).toContain('hideReads=true');
 
     // Verify addSource strips spaceId from strict JSON body
     await client.addSource({

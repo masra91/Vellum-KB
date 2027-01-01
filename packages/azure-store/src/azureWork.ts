@@ -1,11 +1,11 @@
 import {
   claimWorkReason, commitReason, enqueueReason, failWorkReason, heartbeatReason, retryWorkReason, whyOr,
   generationScope, requireBuilding, principalForSpace, sanitizeWorkError, hasScope as can, deadLetterReason,
-  leaseDeadline, retryDelayMs,
+  leaseDeadline, retryDelayMs, isCommitPreview,
 } from '@vellum/core';
 import type {
   PrincipalContext as Principal, EnqueueWorkInput, ClaimWorkInput, HeartbeatWorkInput, CommitWorkInput,
-  UndoWorkCommitInput, FailWorkInput, WorkItemStatus,
+  CommitPreviewInput, RequeueWorkResult, UndoWorkCommitInput, FailWorkInput, WorkItemStatus,
 } from '@vellum/core/contracts';
 import { check, id, Tx } from './storage.js';
 import { claim, commit, leased, loadWorkInputs, makeWork, publish, stats, transition } from './queue.js';
@@ -72,8 +72,8 @@ export async function undoWorkCommit(
   return result;
 }
 
-export async function commitWork(ops: AzureOperations, p: Principal, x: CommitWorkInput) {
-  if (x.dryRun) {
+export async function commitWork(ops: AzureOperations, p: Principal, x: CommitWorkInput | CommitPreviewInput) {
+  if (isCommitPreview(x)) {
     const request = structuredClone(x);
     return ops.run(p, request.spaceId, 'queue.commit', whyOr(request.why, 'Checked a commit without saving it'), 'queue_work',
       ['work', 'directive', 'link', 'review', ...knowledge], t => preview(t, request));
@@ -124,12 +124,16 @@ export function failWork(ops: AzureOperations, p: Principal, x: FailWorkInput) {
 }
 
 export function requeueDeadLetter(ops: AzureOperations, p: Principal, s: string, i: string, reason?: string) {
-  return ops.run(p, s, 'queue.requeue', retryWorkReason(reason, i), 'queue_admin', [], async (t) => {
+  return ops.run<RequeueWorkResult>(p, s, 'queue.requeue', retryWorkReason(reason, i), 'queue_admin', [], async (t) => {
     await t.loadPoint('work', i);
     t.require('work', i);
     const w = t.get('work', i)!;
-    check(w.status === 'dead_letter', 'Work is not dead-lettered');
     t.subjects.workItemId = i;
+    if (w.status === 'queued') {
+      t.outcome = 'idempotent_replay';
+      return { workItem: w, alreadyOpen: true, auditEntryId: t.auditId };
+    }
+    check(w.status === 'dead_letter', 'Dead letter unavailable');
     return {
       workItem: transition(t, { ...w, attempt: 0, availableAt: t.now, baseSequence: t.bump() }, 'queued'),
       auditEntryId: t.auditId,

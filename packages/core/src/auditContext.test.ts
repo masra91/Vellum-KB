@@ -26,7 +26,7 @@ describe('audit context', () => {
     const clipped = clipLine('🌊'.repeat(150));
     expect(clipped.length).toBeLessThanOrEqual(200);
     expect(clipped).toMatch(/^(🌊)+…$/u);
-    expect(auditWhy(addSourceReason({ title: 'x'.repeat(5000) }), undefined)).toHaveLength(200);
+    expect(auditWhy(addSourceReason({}), { source: { title: 'x'.repeat(5000) } })).toHaveLength(200);
   });
 
   it('names an upload by its title, else its file name', () => {

@@ -1,8 +1,9 @@
 import type { ResolveReviewResult, UndoEntityMergeInput } from './contracts.js';
 import {
-  approvesEntityMerge, undoableEntityMerge, captureEntityMerge, mergeEvidence, mergePair, mergedEntities,
+  undoableEntityMerge, captureEntityMerge, mergeEvidence, mergePair, mergedEntities,
   movedMergeFacts, splitEntities, type EntityMergeDirection, type EntityMergeSnapshot,
 } from './entityMerge.js';
+import { approvesEntityMerge } from './reviewAnswer.js';
 import { now, type Operation, type Partition } from './partition.js';
 import type { ReviewDecision } from './reviewResolve.js';
 

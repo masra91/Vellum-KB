@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { QUESTION_CLAIM_SECONDS, QUESTION_DETAIL_MAX_CHARS, QUESTION_MAX_CHARS, QUESTION_MAX_REFS,
+import { DIRECTIVE_TARGET_REQUIRED, QUESTION_CLAIM_SECONDS, QUESTION_DETAIL_MAX_CHARS, QUESTION_MAX_CHARS, QUESTION_MAX_REFS,
   QUESTION_REF_MAX_CHARS, STANDALONE_QUESTION_KINDS } from '@vellum/core';
 import { ReviewStatusSchema, idempotencyKey, nonBlank, reviewFields, whySchema } from './validation.js';
 import { PayloadSchema, READ, WRITE, defineTool } from './toolShared.js';
@@ -20,7 +20,8 @@ export const reviewTools = [
     description: 'Propose a correction, disambiguation, consolidation, contradiction, or guidance directive for review.',
     fields: {
       kind: DirectiveKindSchema.describe('Choose the category of the proposed change.'),
-      targetId: nonBlank('Give the ID of the record this directive concerns.'),
+      targetId: z.string({ required_error: DIRECTIVE_TARGET_REQUIRED }).trim().min(1, DIRECTIVE_TARGET_REQUIRED)
+        .describe('Give the ID of the source, entity, claim, or link this directive concerns.'),
       summary: nonBlank('Summarize the proposed change for the reviewer.'),
       payload: PayloadSchema.default({}).describe('Supply structured details supporting the proposed directive.'),
       idempotencyKey: idempotencyKey().optional(),
@@ -45,15 +46,15 @@ export const reviewTools = [
       'returns their records without saving a duplicate. Use the existing answer, attach context to an open question, ' +
       'or confirm that a separate question is needed. Dismissed questions also require new source evidence.',
     fields: {
-      kind: z.enum(STANDALONE_QUESTION_KINDS).optional()
-        .describe('Choose clarification, missing_permission, missing_info, or explore_suggestion. Required for a new question.'),
+      kind: z.enum(STANDALONE_QUESTION_KINDS).default('clarification')
+        .describe('Choose clarification, missing_permission, missing_info, or explore_suggestion. Defaults to clarification.'),
       question: nonBlank('Write the question for the owner. Required for a new question.').max(QUESTION_MAX_CHARS).optional(),
       detail: z.string().max(QUESTION_DETAIL_MAX_CHARS).optional().describe('Provide context to help the owner answer.'),
       subjectIds: questionRefs('List the IDs of library records this question concerns.'),
       sourceIds: questionRefs('List the source IDs the owner should consult.'),
       newSourceIds: questionRefs('List newly available source IDs. To reopen after dismissal, include at least one source absent from the dismissed question.'),
       waitingWorkItemIds: questionRefs('List queued job IDs to hold until this question is decided. Each job will receive the decision.'),
-      confirmNew: z.boolean().optional().describe('Set true after reviewing matches if a separate question is needed. You can explain the difference in why.'),
+      confirmNew: z.boolean().optional().describe('Set true after reviewing matches if a separate question is needed.'),
       addDetailToReviewId: nonBlank('Give the ID of an existing open question to append detail, sources, or waiting jobs to.').optional(),
       why: whySchema(),
     },

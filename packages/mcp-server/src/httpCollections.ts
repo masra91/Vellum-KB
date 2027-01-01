@@ -106,6 +106,7 @@ export const readRoutes = new Map<string, ReadRoute>([
     run: (store, principal, spaceId, params) => queryAudit(store, principal, {
       spaceId,
       action: enumParam(params.get('action'), AuditActionSchema.options, 'audit action'),
+      hideReads: enumParam(params.get('hideReads'), ['true', 'false'], 'hideReads') === 'true',
       limit: intParam(params, 'limit', 500),
       ...dateRange(params),
       principalId: params.get('principalId') || undefined,

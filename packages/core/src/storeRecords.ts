@@ -65,6 +65,13 @@ export function entityConnections(entityId: string, visible: Iterable<LinkRecord
   return { incoming, outgoing };
 }
 
+export const DIRECTIVE_TARGET_REQUIRED = 'Target a source, entity, claim, or link.';
+
+/** Without a target the lookup would only report a missing reference, which says nothing about the fix. */
+export function requireDirectiveTarget(targetId: string | undefined) {
+  if (typeof targetId !== 'string' || !targetId.trim()) throw new Error(DIRECTIVE_TARGET_REQUIRED);
+}
+
 export function proposedDirective(
   { tenantId, spaceId }: Pick<SpaceRecord, 'tenantId' | 'spaceId'>,
   { principalId, connectionId }: PrincipalContext,

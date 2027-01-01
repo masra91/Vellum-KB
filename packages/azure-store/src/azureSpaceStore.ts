@@ -1,5 +1,5 @@
 import {
-  generationList, readerSpace, activeEntities, visibleLink, ConnectionError, requiredWhy, auditEntryContains,
+  generationList, readerSpace, activeEntities, visibleLink, ConnectionError, requiredWhy, auditEntryContains, isReadAction,
   isGlobalAudit, normalizeSpacePermissions, principalForSpace, requireConnectionManager, newSpaceRecord,
   SPACE_CREATED_REASON, SpaceCreationError, hasScope as can, isSuperseded, withoutLegacyLabels,
 } from '@vellum/core';
@@ -11,7 +11,7 @@ import type {
   AddFileSourceInput, AddFileSourceResult, SourceFileDownload, FileUploadStream, SourceFileStream,
   AddDirectiveInput, AskQuestionInput, ClaimQuestionInput, ResolveReviewInput, SourceApprovalBatchInput,
   UndoEntityMergeInput, EnqueueWorkInput, ClaimWorkInput, HeartbeatWorkInput, ListClaimsOptions,
-  CommitWorkInput, CommitPreview, CommitWorkResult, UndoWorkCommitInput, FailWorkInput, WorkItemStatus,
+  CommitWorkInput, CommitPreview, CommitPreviewInput, CommitWorkResult, UndoWorkCommitInput, FailWorkInput, WorkItemStatus,
 } from '@vellum/core/contracts';
 import { check, members, retry, segment, status, system, Tx, type Storage } from './storage.js';
 import { connectionStore } from './auth/connectionStore.js';
@@ -329,9 +329,9 @@ export class AzureSpaceStore implements SpaceStore {
     return work.undoWorkCommit(this.#ops, p, spaceId, input);
   }
 
-  commitWork(p: Principal, x: CommitWorkInput & { dryRun: true }): Promise<CommitPreview>;
+  commitWork(p: Principal, x: CommitPreviewInput): Promise<CommitPreview>;
   commitWork(p: Principal, x: CommitWorkInput): Promise<CommitWorkResult>;
-  commitWork(p: Principal, x: CommitWorkInput) {
+  commitWork(p: Principal, x: CommitWorkInput | CommitPreviewInput) {
     return work.commitWork(this.#ops, p, x);
   }
 
@@ -363,6 +363,7 @@ export class AzureSpaceStore implements SpaceStore {
         const all = auditRows(t).filter(
           (a) =>
             (!f.action || a.action === f.action) &&
+            (!f.hideReads || !isReadAction(a.action)) &&
             (!f.principalId || a.principalId === f.principalId) &&
             (!f.connectionId || a.connectionId === f.connectionId) &&
             (!f.subjectId || Object.values(a.subjectIds).includes(f.subjectId)) &&

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { AddSourceInput, AddSourceResult, PrincipalContext, SourceRecord } from '@vellum/core';
+import { textSourceTitle } from '../../../core/src/sourceTitle.js';
 import { InMemorySpaceStore } from '../../../core/src/inMemoryStore.js';
 import type { Partition } from '../../../core/src/partition.js';
 
@@ -56,7 +57,7 @@ export class StubSpaceStore extends InMemorySpaceStore {
       tenantId: principal.tenantId,
       spaceId: input.spaceId,
       id,
-      title: input.title,
+      title: textSourceTitle(input),
       kind: input.kind ?? 'note',
       origin: input.origin ?? 'mcp',
       status: principal.trustedDirectAdd ? 'accepted' : 'pending_review',

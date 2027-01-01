@@ -6,6 +6,8 @@ import type { AuditAction, AuditEntry, AuditQueryFilter, AuditQueryResult } from
 import { errorMessage, isAbortError } from '../lib/errors';
 import { vellumClient } from '../api/client';
 import { formatRelativeTime, formatShortDate } from '../lib/format';
+import { isReadAction } from '../../../core/src/auditContext.js';
+import { TabList } from '../components/TabList';
 import { AuditOutcomePill } from '../components/Pills';
 
 const KNOWN_AUDIT_ACTIONS: readonly AuditAction[] = [
@@ -27,6 +29,8 @@ const KNOWN_AUDIT_ACTIONS: readonly AuditAction[] = [
   'kb.source.file_ref',
   'kb.source.extract_text',
   'kb.directive.add',
+  'review.ask',
+  'review.claim',
   'review.resolve',
   'queue.enqueue',
   'queue.claim',
@@ -35,7 +39,12 @@ const KNOWN_AUDIT_ACTIONS: readonly AuditAction[] = [
   'queue.fail',
   'queue.dead_letter',
   'queue.requeue',
+  'queue.undo_commit',
   'audit.query',
+  'generation.start',
+  'generation.switch',
+  'generation.list',
+  'generation.compare',
   'index.rebuild',
   'auth.denied',
 ];
@@ -76,6 +85,9 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
 
   const [result, setResult] = useState(initialResult);
   const { entries, totalMatched, nextCursor } = result;
+  const [readsShown, setReadsShown] = useState(false);
+  // Picking a read action asks for those entries, whatever the tab said before.
+  const showReads = readsShown || (action !== 'all' && isReadAction(action));
   const [loading, setLoading] = useState<'query' | 'more' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [expandedIds, setExpandedIds] = useState(() => firstExpanded(initialResult));
@@ -83,11 +95,19 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
   const knownConnectionsRef = useRef(new Set<string>());
   const moreRequest = useRef<AbortController | null>(null);
 
+  const hasActiveFilters = action !== 'all' || connection !== 'all' || [text, subjectId, since, until].some((v) => v.trim());
+
   // Sync with fresh space bundle when spaceId or initialResult changes
+  const matchesBundle = useRef(true);
+  matchesBundle.current = !hasActiveFilters && !showReads;
   useEffect(() => {
     for (const e of initialResult.entries) {
       knownConnectionsRef.current.add(e.connectionId);
     }
+    // The bundle holds unfiltered changes. The effect below refreshes any other selection.
+    if (!matchesBundle.current) return;
+    moreRequest.current?.abort();
+    setLoading(null);
     setResult(initialResult);
     setError(null);
     setExpandedIds(firstExpanded(initialResult));
@@ -105,6 +125,7 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
 
   const filter = useMemo<AuditQueryFilter>(() => ({
     spaceId,
+    hideReads: !showReads || undefined,
     action: action === 'all' ? undefined : action,
     connectionId: connection === 'all' ? undefined : connection,
     text: text.trim() || undefined,
@@ -112,9 +133,7 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
     since: toIsoBoundary(since),
     until: toIsoBoundary(until, true),
     limit: AUDIT_PAGE_LIMIT,
-  }), [spaceId, action, connection, text, subjectId, since, until]);
-
-  const hasActiveFilters = action !== 'all' || connection !== 'all' || [text, subjectId, since, until].some((v) => v.trim());
+  }), [spaceId, showReads, action, connection, text, subjectId, since, until]);
 
   const query = useCallback(async (signal: AbortSignal, cursor?: string) => {
     setError(null);
@@ -146,11 +165,14 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
     }
   }, [filter]);
 
-  // The space bundle already contains the initial page. Only query when a filter changes.
-  const previousFilter = useRef(filter);
+  // The space bundle already contains the initial page. Only query when a filter changes,
+  // or when a new bundle arrives while another selection is on screen.
+  const previous = useRef({ filter, initialResult });
   useEffect(() => {
-    if (filter === previousFilter.current) return;
-    previousFilter.current = filter;
+    const unchanged = filter === previous.current.filter &&
+      (initialResult === previous.current.initialResult || matchesBundle.current);
+    previous.current = { filter, initialResult };
+    if (unchanged) return;
     moreRequest.current?.abort();
     setLoading('query');
     const controller = new AbortController();
@@ -159,7 +181,7 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [filter, query]);
+  }, [filter, initialResult, query]);
 
   useEffect(() => () => moreRequest.current?.abort(), []);
 
@@ -187,6 +209,13 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
         subtitle="See why actions happened, what Vellum verified, and what agents reported."
       >
         <div className="page-header__actions">
+          <TabList label="Activity shown" value={showReads} tabs={[
+            { value: false, label: 'Changes' },
+            { value: true, label: 'Show reads' },
+          ]} onChange={(reads) => {
+            setReadsShown(reads);
+            if (!reads && action !== 'all' && isReadAction(action)) change('action', 'all');
+          }} />
           <span className="pill pill--mono pill--viridian" data-testid="audit-matched-count">
             {entries.length < totalMatched
               ? `${entries.length} of ${totalMatched} matched`
@@ -247,7 +276,9 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
 
       {entries.length === 0 ? (
         <EmptyState title="No matching audit entries">
-          Clear filters or try a wider date range.
+          {hasActiveFilters
+            ? 'Clear filters or try a wider date range.'
+            : 'Edits, approvals and answers appear here. Choose Show reads to include lookups.'}
         </EmptyState>
       ) : (
         <div className="audit-list stack">{rows}</div>

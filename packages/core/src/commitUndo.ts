@@ -3,7 +3,8 @@ import type {
   UndoWorkCommitResult, WorkItem,
 } from './contracts.js';
 import { jobGeneration, type GenerationGraph } from './generations.js';
-import { isActiveEntityMerge, type EntityMergeHistory, type FactRow } from './entityMerge.js';
+import type { EntityMergeHistory, FactRow } from './entityMerge.js';
+import { isActiveEntityMerge } from './reviewAnswer.js';
 import { acceptedDirectives, isSuperseded, releaseLease, targetsEntity, violatedCorrection, type DirectiveTargets } from './storeRecords.js';
 import { newUlid } from './ulid.js';
 

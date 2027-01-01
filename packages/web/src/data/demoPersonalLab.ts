@@ -423,7 +423,7 @@ export function buildPersonalLabDataset(): SpaceDataset {
       'Procurement Memo (src-10) mentions "2.4 MW liquid-cooled MCS umbilical assembly" and "Cascadia MCS-2400" as the berth coupler hardware. Automated entity resolution scored 0.91 cosine similarity with "Cascadia Shore Charger".',
       ['ent-cascadia-charger'], ['src-01', 'src-10'],
       [
-        option('merge-alias', 'Merge as alias of Cascadia Shore Charger',
+        option('merge', 'Merge as alias of Cascadia Shore Charger',
           'Consolidate claims and procurement quotes under ent-cascadia-charger while retaining MCS-2400 as an alias.',
           'Adds alias + consolidates 2 procurement claims.'),
         option('keep-separate', 'Keep MCS Umbilical as distinct subsystem',

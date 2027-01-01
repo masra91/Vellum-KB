@@ -93,7 +93,7 @@ export function leaseInstructions(item: WorkItem, source: (id: string) => Source
   return instructions;
 }
 
-export function extractionRun(space: SpaceRecord, item: WorkItem, input: CommitWorkInput): ExtractionRunMetadata {
+export function extractionRun(space: SpaceRecord, item: WorkItem, input: Pick<CommitWorkInput, 'model' | 'agentMeta'>): ExtractionRunMetadata {
   if (!runnable(space, item)) throw new Error('Conflict: job belongs to an archived generation');
   const model = input.model === undefined ? input.agentMeta?.model : input.model;
   if (item.targetGenerationId && model === undefined) throw new InvalidModelError('A model is required for rebuild work');

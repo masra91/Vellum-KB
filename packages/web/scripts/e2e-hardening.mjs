@@ -105,11 +105,8 @@ async function reviewJourney(page) {
   const review = page.locator('.review-card').filter({ hasText: 'merge-lantern' });
   await expect(review).toBeVisible();
   await expect(page.locator('.review-card [aria-pressed="true"]')).toHaveCount(0);
-  const choice = button(review, /Keep separate records/);
-  await choice.click();
-  await expect(choice).toHaveAttribute('aria-pressed', 'true');
-  const save = button(review, /Record decision/);
-  const result = await submit(page, save, personal + '/reviews/merge-lantern/resolve', 200);
+  await expect(review.locator('textarea')).toBeHidden();
+  const result = await submit(page, button(review, /Keep separate records/), personal + '/reviews/merge-lantern/resolve', 200);
   assert.equal(result.review.resolution.optionId, 'separate');
   assert.equal(result.review.resolution.why, undefined);
   await expect(reviewBadge(page)).toHaveText(String(count - 1));
@@ -118,7 +115,16 @@ async function reviewJourney(page) {
   await expect(review).toBeVisible();
   const { label } = result.review.options.find((option) => option.id === 'separate');
   await checkAudit(page, 'review.resolve', clipLine(`Chose "${clipLine(label, 80)}": ${result.review.question}`));
-  console.log('PASS decision without a reason or a preselected option, badge decrement and exact review.resolve audit');
+  // Lookups stay out of the way until asked for.
+  await button(page, 'Clear filters').click();
+  const tab = (name) => page.getByRole('tab', { name, exact: true });
+  await expect(tab('Changes')).toHaveAttribute('aria-selected', 'true');
+  await page.getByLabel('Filter by audit action').selectOption('kb.search');
+  await expect(tab('Show reads')).toHaveAttribute('aria-selected', 'true');
+  await tab('Changes').click();
+  await expect(page.getByLabel('Filter by audit action')).toHaveValue('all');
+  await expect(page.locator('.audit-row').filter({ hasText: result.review.question })).not.toHaveCount(0);
+  console.log('PASS one-click decision without a reason or a preselected option, badge decrement and exact review.resolve audit');
 }
 
 async function sourceJourney(page, url) {
@@ -133,6 +139,8 @@ async function sourceJourney(page, url) {
     'src-content': 'Reference gauge reading on the morning watch.\nCompare on Friday.',
     'src-why': why,
   };
+  await expect(modal.locator('#src-origin')).toBeHidden();
+  await modal.getByText('More details').click();
   for (const [id, value] of Object.entries(fields)) await modal.locator('#' + id).fill(value);
   await modal.getByLabel('Source kind').selectOption('document');
   const save = button(modal, 'Save source');
@@ -156,7 +164,16 @@ async function sourceJourney(page, url) {
   await expect(modal).toBeHidden();
   await expect(page.locator('.source-card').filter({ hasText: title })).toHaveCount(1);
   await checkAudit(page, 'kb.source.add', why);
-  console.log('PASS injected 403 preserves draft, retry returns 201, Sources and kb.source.add agree');
+  // A quick note is paste and save: no title, no further fields.
+  await nav(page, 'Sources').click();
+  await button(page.locator('.topbar'), 'Add Source').click();
+  await expect(modal.locator('#src-content')).toBeFocused();
+  await expect(modal.locator('#src-kind')).toBeHidden();
+  await page.keyboard.insertText('## Call the harbor office\nAsk about berth 4.');
+  const quick = await submit(page, save, sourcePath, 201, undefined);
+  assert.equal(quick.source.title, 'Call the harbor office');
+  await expect(page.locator('.source-card').filter({ hasText: 'Call the harbor office' })).toHaveCount(1);
+  console.log('PASS untitled quick note, injected 403 preserves draft, retry returns 201, Sources and kb.source.add agree');
 }
 
 async function queueJourney(page) {
@@ -192,7 +209,7 @@ async function isolationJourney(page) {
   const query = page.locator('.palette-input');
   const hits = page.locator('.palette-item');
   const add = button(page.locator('.topbar'), 'Add Source');
-  const title = page.getByLabel('Title', { exact: true });
+  const title = page.getByLabel('Title (optional)', { exact: true });
   const study = page.getByLabel('Search study', { exact: true });
   const switchSpace = async (name) => {
     await page.getByLabel('Active Space', { exact: true }).selectOption({ label: name });
@@ -366,7 +383,7 @@ async function responsiveJourney(page, url) {
           await check('palette');
           await page.keyboard.press('Escape');
           await button(page.locator('.topbar'), 'Add Source').click();
-          await expect(page.locator('#src-title')).toBeFocused();
+          await expect(page.locator('#src-content')).toBeFocused();
           await check('add-source');
           await page.keyboard.press('Escape');
         } else if (view === 'graph') {

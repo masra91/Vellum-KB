@@ -12,6 +12,16 @@ export function takesAnswer(kind: ReviewRecord['kind']) {
   return reviewResolutionScope(kind) === 'review_answer';
 }
 
+// The viewer needs these to offer undo, so they live in a module it can load.
+export function approvesEntityMerge(optionId?: string) {
+  return optionId === 'approve' || optionId === 'accept' || optionId === 'merge';
+}
+
+/** Whether this review's approval may still redirect one entity to another. */
+export function isActiveEntityMerge({ kind, status, resolution, mergeUndoneAt }: ReviewRecord) {
+  return kind === 'entity_merge' && status === 'resolved' && approvesEntityMerge(resolution?.optionId) && !mergeUndoneAt;
+}
+
 type Resolution = Pick<ResolveReviewInput, 'optionId' | 'answerText'>;
 
 export function validateResolution(review: ReviewRecord, { optionId, answerText }: Resolution) {

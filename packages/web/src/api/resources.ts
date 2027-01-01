@@ -1,7 +1,7 @@
 import type {
   AddFileSourceResult, AddSourceInput, AddSourceResult, AuditQueryFilter, AuditQueryResult,
   ClaimRecord, EntityPageResult, EntityRecord, GraphResponse, LinkRecord, McpConnectionRecord,
-  UpdateConnectionGrantsInput, QueueStats, ResolveReviewInput, SourceApprovalBatchInput,
+  UpdateConnectionGrantsInput, QueueStats, RequeueWorkResult, ResolveReviewInput, SourceApprovalBatchInput,
   SourceApprovalBatchResult, ResolveReviewResult, ReviewRecord, SearchResponse, SourceRecord,
   SpaceRecord, CreateSpaceInput, ViewerOverviewResponse, WorkItem, WorkItemStatus,
 } from '@vellum/core';
@@ -210,7 +210,7 @@ export class VellumApiClient extends ViewerSession {
     spaceId: string,
     workItemId: string,
     why?: string,
-  ): Promise<{ workItem: WorkItem; auditEntryId: string }> {
+  ): Promise<RequeueWorkResult> {
     if (this.mode === 'live') {
       return this.post(spaceUrl(spaceId, `queue/${encodeURIComponent(workItemId)}/requeue`), { why });
     }
@@ -227,6 +227,7 @@ export class VellumApiClient extends ViewerSession {
         subjectId: filter.subjectId?.trim() || undefined,
         since: filter.since || undefined,
         until: filter.until || undefined,
+        hideReads: filter.hideReads ? 'true' : undefined,
         limit: filter.limit || undefined,
         cursor: filter.cursor || undefined,
       };

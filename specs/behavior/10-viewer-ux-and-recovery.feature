@@ -61,6 +61,13 @@ Feature: Human viewer experience and recovery
     Then every sample text source reports its size in bytes
     And only that space finds the new note in search
 
+  Scenario: A quick note needs no title
+    Given the owner is exploring the demo
+    When the owner opens the form for a new note
+    Then only the note text is required
+    When the owner saves a note without a title
+    Then the library lists the note under its first line
+
   Scenario: A demo review decision is recorded once
     Given the owner is exploring the demo
     When the owner decides a waiting review with a reason

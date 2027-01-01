@@ -30,7 +30,7 @@ export async function fileJourney(page, liveUploadUrl) {
 
   async function fileTab() {
     await add.click();
-    await expect(titleField).toBeFocused();
+    await expect(dialog.locator('#src-content')).toBeFocused();
     await tab('Text Note').focus();
     await page.keyboard.press('ArrowRight');
     await expect(tab('Upload File')).toBeFocused();

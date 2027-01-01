@@ -5,7 +5,8 @@ import { EmptyState, ErrorBanner } from '../components/Feedback';
 import { TabList } from '../components/TabList';
 import type { ReviewRecord } from '@vellum/core';
 import { MAX_WHY_CHARS } from '../../../core/src/auditContext.js';
-import { MAX_ANSWER_CHARS, takesAnswer } from '../../../core/src/reviewAnswer.js';
+import { STANDALONE_QUESTION_KINDS } from '../../../core/src/contracts.js';
+import { isActiveEntityMerge, MAX_ANSWER_CHARS, takesAnswer } from '../../../core/src/reviewAnswer.js';
 import { errorMessage } from '../lib/errors';
 import { vellumClient } from '../api/client';
 import { formatRelativeTime, formatShortDate } from '../lib/format';
@@ -13,9 +14,7 @@ import { SourceButtons } from '../components/ClaimQuotes';
 import { ReviewKindPill } from '../components/Pills';
 
 interface ReviewDraft {
-  optionId?: string;
   answer?: string;
-  why?: string;
   note?: string;
   error?: string;
 }
@@ -46,43 +45,64 @@ export const ReviewsView = React.memo(function ReviewsView({
     setDrafts((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } }));
   }
 
-  async function handleResolve({ id, kind }: ReviewRecord, optionId: string) {
-    const draft = drafts[id];
-    const dismissal = optionId === 'dismiss';
-    const why = draft?.why?.trim() || undefined;
-    // Sent exactly as typed. The server saves it word for word.
-    const answerText = !dismissal && takesAnswer(kind) && draft?.answer?.trim() ? draft.answer : undefined;
-    if (!optionId && !answerText) {
-      update(id, { error: takesAnswer(kind) ? 'Please write an answer, choose an option, or do both.' : 'Please choose an option.' });
-      return;
-    }
-
+  async function send(
+    { id }: ReviewRecord, payload: { optionId?: string; answerText?: string; note?: string; why?: string },
+    done: string, failed: string,
+  ) {
     setBusyId(id);
     update(id, { error: '' });
     try {
-      const res = await vellumClient.resolveReview(spaceId, id, {
-        optionId: optionId || undefined, answerText, note: draft?.note?.trim() || undefined, why,
-      });
-      update(id, { answer: '', why: '', note: '' });
-      onSuccess(`${dismissal ? 'Question dismissed' : 'Decision recorded'}. Audit entry ${res.auditEntryId}.`);
+      const res = await vellumClient.resolveReview(spaceId, id, payload);
+      update(id, { answer: '', note: '' });
+      onSuccess(`${done}. Audit entry ${res.auditEntryId}.`);
     } catch (err) {
       const msg = errorMessage(err, 'Could not save the decision. Try again.');
-      // Preserve user draft reason & note on error
+      // The draft stays, so the owner can try again.
       update(id, { error: msg });
-      onError(`Unable to record review decision: ${msg}`);
+      onError(`${failed}: ${msg}`);
     } finally {
       setBusyId(null);
     }
   }
 
+  function decide(rev: ReviewRecord, optionId?: string, answerText?: string) {
+    const note = drafts[rev.id]?.note?.trim() || undefined;
+    // One note serves as the reason in the activity history and as guidance for agents reading the decision.
+    return send(rev, { optionId, answerText, note, why: note },
+      optionId === 'dismiss' ? 'Question dismissed' : optionId ? 'Decision recorded' : 'Answer saved',
+      'Unable to record review decision');
+  }
+
+  // Answers are sent exactly as typed. The server saves them word for word.
+  function sendAnswer(rev: ReviewRecord, text = '') {
+    if (text.trim()) return decide(rev, undefined, text);
+    update(rev.id, { error: 'Write an answer first.' });
+  }
+
+  // The note becomes the answer itself, so it is not repeated as a reason.
+  function answerWithNote(rev: ReviewRecord) {
+    const text = drafts[rev.id]?.note;
+    if (text?.trim()) return send(rev, { answerText: text }, 'Answer saved', 'Unable to record review decision');
+    update(rev.id, { error: 'Write a note first.' });
+  }
+
+  function undoMerge(rev: ReviewRecord) {
+    return send(rev, { optionId: 'undo' }, 'Merge undone', 'Unable to undo the merge');
+  }
+
   function renderReview(rev: ReviewRecord) {
     const draft = drafts[rev.id];
-    const question = takesAnswer(rev.kind);
-    // Nothing is chosen for the owner, so one click on "Record decision" can never approve by accident.
-    const chosenOption = draft?.optionId ?? '';
+    const answerable = takesAnswer(rev.kind);
+    const options = rev.options.filter(opt => !answerable || opt.id !== 'dismiss');
+    // Questions are answered in words. Everything else is settled by one of its offered choices.
+    const question = answerable &&
+      (!options.length || STANDALONE_QUESTION_KINDS.some(kind => kind === rev.kind));
+    const typed = draft?.answer?.trim() ? draft.answer : undefined;
+    const busy = busyId === rev.id;
     return (
       <article
         key={rev.id}
+        aria-busy={busy}
         className={`vellum-card review-card stack ${rev.status === 'open' ? 'vellum-card--ember' : ''}`}
       >
         <div className="split-row wrap">
@@ -120,70 +140,65 @@ export const ReviewsView = React.memo(function ReviewsView({
 
         {rev.status === 'open' ? (
           <>
-            <div className="review-options" role="group" aria-label={`Decision options for ${rev.id}`}>
-              {rev.options.filter(opt => !question || opt.id !== 'dismiss').map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  className="review-option stack"
-                  aria-pressed={chosenOption === opt.id}
-                  onClick={() => update(rev.id, { optionId: question && chosenOption === opt.id ? '' : opt.id })}
-                >
-                  <span className="review-option__label">{opt.label}</span>
-                  {opt.description && (
-                    <span className="review-option__desc">{opt.description}</span>
-                  )}
-                  {opt.effect && <span className="review-option__effect">{opt.effect}</span>}
-                </button>
-              ))}
-            </div>
-
             {question && (
               <div className="field">
-                <label htmlFor={`answer-${rev.id}`} className="field__label">
-                  Your answer, in your own words
-                </label>
-                <textarea id={`answer-${rev.id}`} className="textarea" style={{ minHeight: 84 }}
+                <label htmlFor={`answer-${rev.id}`} className="field__label">Your answer</label>
+                <textarea id={`answer-${rev.id}`} className="textarea" rows={3}
                   aria-describedby={`answer-hint-${rev.id}`} maxLength={MAX_ANSWER_CHARS}
                   value={draft?.answer ?? ''}
-                  onChange={(e) => update(rev.id, { answer: e.target.value })}
-                  placeholder="Write an answer, choose an option above, or do both…" />
+                  onChange={(e) => update(rev.id, { answer: e.target.value })} />
                 <p id={`answer-hint-${rev.id}`} className="muted-note">
                   Saved word for word as a source you can search and cite.
                 </p>
               </div>
             )}
 
-            <div className="review-decision-box paired-grid">
-              {(['why', 'note'] as const).map((key) => (
-                <div key={key} className="field">
-                  <label htmlFor={`${key}-${rev.id}`} className="field__label">
-                    {key === 'why' ? 'Reason (optional)' : 'Follow-up note (optional)'}
-                  </label>
-                  <textarea id={`${key}-${rev.id}`} maxLength={MAX_WHY_CHARS} className="textarea"
-                    style={{ minHeight: 62 }} value={draft?.[key] ?? ''}
-                    onChange={(e) => update(rev.id, { [key]: e.target.value })}
-                    placeholder={key === 'why'
-                      ? 'Anything your choice does not already say…'
-                      : 'Nuance or next step…'} />
-                </div>
-              ))}
-            </div>
+            {/* Each choice is sent when clicked. Nothing is ever chosen for the owner. */}
+            {options.length > 0 && (
+              <div className="review-options" role="group" aria-label={`Decision options for ${rev.id}`}>
+                {options.map((opt) => (
+                  <button key={opt.id} type="button" className="review-option stack" disabled={busyId !== null}
+                    onClick={() => void decide(rev, opt.id, question ? typed : undefined)}>
+                    <span className="review-option__label">{opt.label}</span>
+                    {opt.description && (
+                      <span className="review-option__desc">{opt.description}</span>
+                    )}
+                    {opt.effect && <span className="review-option__effect">{opt.effect}</span>}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <details className="disclosure">
+              <summary>Add a note</summary>
+              <div className="field">
+                <label htmlFor={`note-${rev.id}`} className="field__label">Note (optional)</label>
+                <textarea id={`note-${rev.id}`} maxLength={MAX_WHY_CHARS} className="textarea" rows={2}
+                  value={draft?.note ?? ''} onChange={(e) => update(rev.id, { note: e.target.value })}
+                  placeholder="A reason or next step to save with your decision…" />
+                {answerable && !question && (
+                  <button type="button" className="btn btn--sm" disabled={busyId !== null}
+                    onClick={() => void answerWithNote(rev)}>
+                    None of these fit. Send this note as my answer
+                  </button>
+                )}
+              </div>
+            </details>
 
             {draft?.error && <ErrorBanner>{draft.error}</ErrorBanner>}
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-              {question && <button type="button" className="btn" disabled={busyId !== null}
-                onClick={() => void handleResolve(rev, 'dismiss')}>Dismiss</button>}
-              <button
-                type="button"
-                className="btn btn--ember"
-                disabled={busyId !== null}
-                onClick={() => void handleResolve(rev, chosenOption)}
-              >
-                {busyId === rev.id ? 'Recording decision…' : 'Record decision'}
-              </button>
-            </div>
+            {answerable && (
+              <div className="review-card__actions">
+                <button type="button" className="btn" disabled={busyId !== null}
+                  onClick={() => void decide(rev, 'dismiss')}>Dismiss</button>
+                {question && (
+                  <button type="button" className="btn btn--ember" disabled={busyId !== null}
+                    onClick={() => void sendAnswer(rev, draft?.answer)}>
+                    {busy ? 'Sending…' : 'Send answer'}
+                  </button>
+                )}
+              </div>
+            )}
           </>
         ) : (
           rev.resolution && (
@@ -223,11 +238,23 @@ export const ReviewsView = React.memo(function ReviewsView({
                   <strong>Why:</strong> {rev.resolution.why}
                 </p>
               )}
-              {rev.resolution.note && (
+              {rev.resolution.note && rev.resolution.note !== rev.resolution.why && (
                 <p className="muted-note">
                   Note: {rev.resolution.note}
                 </p>
               )}
+              {rev.mergeUndoneAt && (
+                <p className="muted-note">Merge undone · {formatShortDate(rev.mergeUndoneAt)}</p>
+              )}
+              {isActiveEntityMerge(rev) && (
+                <div>
+                  <button type="button" className="btn btn--sm" disabled={busyId !== null}
+                    onClick={() => void undoMerge(rev)}>
+                    {busy ? 'Undoing merge…' : 'Undo merge'}
+                  </button>
+                </div>
+              )}
+              {draft?.error && <ErrorBanner>{draft.error}</ErrorBanner>}
             </div>
           )
         )}
@@ -251,7 +278,7 @@ export const ReviewsView = React.memo(function ReviewsView({
       {tab === 'open' && (
         <SourceApprovals spaceId={spaceId} reviews={openList.filter(r => r.kind === 'source_approval' && r.status === 'open')}
           disabled={busyId !== null} onBusy={busy => setBusyId(busy ? 'batch' : null)}
-          onSuccess={onSuccess} onOpenSource={onOpenSource} renderReview={renderReview} />
+          onSuccess={onSuccess} onOpenSource={onOpenSource} />
       )}
       {shown.length === 0 ? (
         <EmptyState title={tab === 'open' ? 'No pending reviews' : 'No resolved reviews yet'}>

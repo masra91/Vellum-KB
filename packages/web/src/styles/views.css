@@ -495,15 +495,13 @@ button.vellum-card, .palette-item { width: 100%; }
 .source-import { border-top: var(--hairline); padding-top: 14px; }
 .source-import h3 { font-size: 0.95rem; }
 .source-import__item { padding: 8px 12px; background: var(--parchment); border-radius: 10px; }
-.source-import__item summary { cursor: pointer; color: var(--slate-ink); font-size: 0.8rem; padding: 6px 0; }
+.source-import__actions, .review-card__actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.source-import__actions { padding: 8px 0 4px; }
+.review-card__actions { justify-content: flex-end; }
 .source-check, .connection-trust { display: flex; gap: 8px; align-items: center; min-height: 36px; font-size: 0.87rem; cursor: pointer; }
 .source-check input, .connection-trust input { flex: none; width: 17px; height: 17px; accent-color: var(--slate); }
 .connection-trust { grid-column: 1 / -1; }
 .source-approvals, .review-card { overflow-wrap: anywhere; }
-@media (max-width: 480px) {
-  .source-import__item .review-card { padding: 10px; }
-  .source-approvals .review-options { grid-template-columns: minmax(0, 1fr); }
-}
 .review-card { padding: 20px 22px; gap: 14px; }
 .review-card__question { font-size: 1.24rem; }
 
@@ -526,9 +524,9 @@ button.vellum-card, .palette-item { width: 100%; }
   border: 1.5px solid var(--hair);
   background: var(--vellum);
 }
-.review-option:hover { border-color: var(--slate); }
+.review-option:disabled { opacity: 0.48; cursor: not-allowed; }
 
-.hop-btn:hover, .review-option[aria-pressed='true'] {
+.hop-btn:hover, .review-option:hover:not(:disabled) {
   background: var(--tint-slate);
   border-color: var(--slate);
 }
@@ -546,13 +544,6 @@ button.vellum-card, .palette-item { width: 100%; }
   font-size: 0.7rem;
   color: var(--viridian-ink);
   margin-top: 2px;
-}
-
-.review-decision-box {
-  padding: 14px;
-  border-radius: 11px;
-  background: var(--parchment);
-  border: var(--hairline);
 }
 
 /* ---- Work Queue Monitor ---- */
@@ -727,7 +718,7 @@ button.vellum-card, .palette-item { width: 100%; }
 @media (max-width: 800px) {
   .btn, .filter-chip, .segmented__btn, .connect-tabs .segmented__btn, .nav-item, .search-trigger,
   .account-btn, .sidebar__brand-btn, .space-picker__select, .select, .input, .graph-search-input,
-  .quote-card__source-btn, .source-check, .connection-trust, .source-import__item summary,
+  .quote-card__source-btn, .source-check, .connection-trust, .disclosure > summary,
   .graph-toolbar .filter-chip, .review-option, .palette-input, .hop-btn, .source-enqueue { min-height: 44px; }
   .filter-chip { min-width: 44px; justify-content: center; }
   .icon-btn, .mobile-menu-btn, .theme-btn, .graph-controls__btn, .topbar__right .btn { min-width: 44px; min-height: 44px; }

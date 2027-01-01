@@ -67,9 +67,9 @@ Review decisions and supersession retain the original extraction attribution. Ex
 
 ### Preview and undo a queue commit
 
-A worker can send the usual `queue_commit` arguments with `dryRun: true`, including the live lease and idempotency key. It needs no `why` and records no successful commit in the audit log. The response contains `{ dryRun: true, valid, problems, violatedCorrections }`. Each problem includes a zero-based field path such as `result.claims[0].quotes[0].quote`, a code, a message, a suggested fix and optional details. A quote can name a specific `textVersion`. A correction hold lists the claim path and directive ID in `violatedCorrections` because a real commit would save the claim as superseded and request owner review. Azure reserves four transaction rows, leaving at most 96 outputs, or 94 with OCR.
+A worker can send the usual `queue_commit` arguments with `dryRun: true`, including the live lease. `idempotencyKey` is optional when `dryRun` is true, and a key supplied there is checked without being consumed. A real commit always requires one. A preview needs no `why` and records no successful commit in the audit log. The response contains `{ dryRun: true, valid, problems, violatedCorrections }`. Each problem includes a zero-based field path such as `result.claims[0].quotes[0].quote`, a code, a message, a suggested fix and optional details. A quote can name a specific `textVersion`. A correction hold lists the claim path and directive ID in `violatedCorrections` because a real commit would save the claim as superseded and request owner review. Azure reserves four transaction rows, leaving at most 96 outputs, or 94 with OCR.
 
-Rebuild previews require the model and validate references against the job’s generation. The preview leaves knowledge, jobs, lease, quota, audit and key unchanged. Correct the payload and omit `dryRun` to submit with the same token and key. Preview does not extend a lease or reserve a revision. The real commit checks them again.
+Rebuild previews require the model and validate references against the job’s generation. The preview leaves knowledge, jobs, lease, quota, audit and key unchanged. Correct the payload and omit `dryRun` to submit with the same token and an idempotency key. Preview does not extend a lease or reserve a revision. The real commit checks them again.
 
 A space owner with `queue_admin` or `admin` can call `queue_undo_commit` with `spaceId`, `workItemId` and a nonblank `why`. The equivalent REST request is `POST /api/spaces/:spaceId/work/:workItemId/undo` with JSON `{ "why": "Incorrect reading" }`. Cookie sessions require Origin and CSRF proof. Success returns `{ undone: true, workItemId, auditEntryId, idempotentReplay }`. Retries return the original audit ID. The undo cancels unfinished jobs spawned by this commit, dismisses its open reviews, withdraws its new records, restores updated entities and prior file text, and reactivates the facts it replaced. Reused records and jobs remain intact. A commit made before undo history was recorded cannot be safely reversed.
 
@@ -93,9 +93,17 @@ Undo restores records in the job’s generation. A successful undo publishes aff
 - Declining preserves both records. A subsequent proposal for the same pair requires a source that the earlier declines did not already record.
 
 
+### Questions, directives and retries
+
+- `kb_ask_question` treats an omitted `kind` as `clarification`. The other kinds are `missing_permission`, `missing_info` and `explore_suggestion`.
+- `kb_add_directive` needs a `targetId`. Without one it answers `Target a source, entity, claim, or link.`
+- `queue_requeue_dead_letter` and the REST requeue route are idempotent. A job that is already `queued` is returned unchanged with `alreadyOpen: true`. A missing, `leased`, `needs_review`, `done` or `cancelled` job is refused.
+- `GET /api/spaces/:spaceId/audit` accepts `hideReads=true` to leave out entries that only record a lookup. Totals and cursors count the remaining entries. The Viewer's audit log opens this way.
+
 ### Adding a source (`kb_add_source`)
 
-- **One tool for text and files.** Send `content` (with `title`), or a file as `contentBase64`, `mimeType` and `originalFilename`. Both or neither is rejected.
+- **One tool for text and files.** Send `content`, or a file as `contentBase64`, `mimeType` and `originalFilename`. Both or neither is rejected.
+- **Optional title.** An explicit nonblank `title` always wins. Without one, a file takes its filename and text takes its first readable line: leading `#`, `-`, `*` and whitespace are dropped, and the line is clipped to 80 characters without splitting an emoji. Text with no readable line is titled `Untitled note`. `POST /api/spaces/:spaceId/sources` follows the same rule.
 - **Shared metadata.** `title`, `kind`, `origin`, `tags`, `authoredByAgent`, `effectiveAt`, `effectiveUntil`, `supersedesSourceId`, `supersededBySourceId`, `autoEnqueueExtract`, `idempotencyKey`, `why` and `spaceId` mean the same for both. `effectiveUntil` and `tags` are stored and returned. Search ranking does not use them.
 - **Result.** `{ source, workItemId?, workItemType?, idempotentReplay, auditEntryId }`.
 - **Files over 512 KiB.** The result is instead `{ uploadRequired: true, uploadUrl, method, uploadToken, expiresAt, maxBytes, allowedMimeTypes, inlineLimitBytes, headers, contentType, fileField, filename, mimeType, fields, instructions }`. Nothing is stored until the caller POSTs `headers`, `fields` and the file to `uploadUrl`. It is the same signed grant that `kb_request_upload` issues. Request bodies to `/mcp` are capped at 2 MiB by default, so send `byteLength` in place of `contentBase64` for large files.

@@ -1,8 +1,9 @@
 import type {
-  AddDirectiveInput, AddSourceInput, ArtifactGrant, AskQuestionInput, AskQuestionResult, ClaimQuestionInput,
+  AddDirectiveInput, AddSourceInput, ArtifactGrant, AuditAction, AskQuestionInput, AskQuestionResult, ClaimQuestionInput,
   ClaimQuestionResult, ClaimWorkInput, ClaimWorkResult, CommitWorkInput, CommitWorkResult, EnqueueWorkInput,
-  FailWorkInput, FileSourceMetadata, HeartbeatWorkInput, McpConnectionRecord, ResolveReviewInput, ResolveReviewResult,
-  ReviewRecord, WorkItem,
+  FailWorkInput, FileSourceMetadata, HeartbeatWorkInput, McpConnectionRecord, RequeueWorkResult, ResolveReviewInput,
+  ResolveReviewResult,
+  ReviewRecord, SourceRecord, WorkItem,
 } from './contracts.js';
 import { sanitizeWorkError } from './workErrors.js';
 
@@ -67,6 +68,16 @@ export function auditEntryContains(entry: object, text: string) {
   return [text, JSON.stringify(text).slice(1, -1)].some(form => row.includes(form.toLowerCase()));
 }
 
+/** Actions that only look something up. Everything else records a change, a request for one or a refusal. */
+const READ_ACTIONS: ReadonlySet<AuditAction> = new Set<AuditAction>([
+  'kb.search', 'kb.evidence', 'kb.entity.read', 'kb.connections.read', 'kb.source.read_passage', 'kb.changes.read',
+  'kb.citations.check', 'kb.source.download_file', 'audit.query', 'generation.list', 'generation.compare',
+]);
+
+export function isReadAction(action: AuditAction) {
+  return READ_ACTIONS.has(action);
+}
+
 /** Used for jobs the library queues by itself, whatever led to them. */
 export const EXTRACTION_WHY = {
   extract_text: 'Extract readable text from the original file',
@@ -75,8 +86,8 @@ export const EXTRACTION_WHY = {
 
 // Sources
 
-export function addSourceReason({ why, kind = 'note', title }: Pick<AddSourceInput, 'why' | 'kind' | 'title'>) {
-  return { why, auto: () => `Added ${kind}: ${title}` };
+export function addSourceReason({ why, kind = 'note' }: Pick<AddSourceInput, 'why' | 'kind'>) {
+  return { why, auto: ({ source }: { source: Pick<SourceRecord, 'title'> }) => `Added ${kind}: ${source.title}` };
 }
 
 export function uploadFileReason({ why, title, filename }: Pick<FileSourceMetadata, 'why' | 'title' | 'filename'>) {
@@ -170,7 +181,8 @@ export function failWorkReason({ why, error }: Pick<FailWorkInput, 'why' | 'erro
 }
 
 export function retryWorkReason(why: string | undefined, workItemId: string) {
-  return { why, auto: () => `Retried job ${workItemId}` };
+  return { why, auto: ({ alreadyOpen }: Pick<RequeueWorkResult, 'alreadyOpen'>) =>
+    alreadyOpen ? `Job already queued: ${workItemId}` : `Retried job ${workItemId}` };
 }
 
 // Connections

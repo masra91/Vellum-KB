@@ -83,7 +83,7 @@ interface QuestionState {
 
 /** Compute the result from one transaction snapshot. The caller persists created or updated reviews. */
 export function planQuestion(input: AskQuestionInput, state: QuestionState): AskQuestionResult {
-  const { addDetailToReviewId, confirmNew, kind } = input;
+  const { addDetailToReviewId, confirmNew, kind = 'clarification' } = input;
   const question = validateText(input.question, QUESTION_MAX_CHARS, 'question');
   const detail = validateText(input.detail, QUESTION_DETAIL_MAX_CHARS, 'detail');
   const subjectIds = validateRefs(input.subjectIds);
@@ -98,8 +98,8 @@ export function planQuestion(input: AskQuestionInput, state: QuestionState): Ask
     if (!existing) throw new Error('Review not found');
     if (existing.status !== 'open' || !takesAnswer(existing.kind)) throw new Error('Invalid detail target: choose an open question');
   } else {
-    if (!question || !kind || !STANDALONE_QUESTION_KINDS.includes(kind))
-      throw new Error('Invalid question request: question and standalone question kind are required');
+    if (!question || !STANDALONE_QUESTION_KINDS.includes(kind))
+      throw new Error('Invalid question request: a question and a standalone question kind are required');
     const matches = questionMatches({ question, subjectIds, sourceIds }, state.reviews);
     const blocked = matches.some(({ review, exact }) =>
       !confirmNew || (review.status === 'open' && exact) ||
@@ -132,7 +132,7 @@ export function planQuestion(input: AskQuestionInput, state: QuestionState): Ask
     } };
   }
   return { status: 'created', auditEntryId, review: {
-    ...state.stamp(), kind: kind!, question: question!, status: 'open', detail: detail ?? '',
+    ...state.stamp(), kind, question: question!, status: 'open', detail: detail ?? '',
     subjectIds, sourceIds, waitingWorkItemIds, options: [],
   } };
 }

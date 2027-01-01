@@ -68,9 +68,8 @@ async function uploadGrant(
   };
 }
 
-const { title, content, ...metadataFields } = sourceFields;
+const { content, ...metadataFields } = sourceFields;
 const addFields = {
-  title: title.optional().describe('Give the source a title of up to 500 characters. Required for text; a file defaults to its filename.'),
   content: content.optional().describe('For text, provide the full text to save. Do not combine it with a file.'),
   contentBase64: nonEmpty('For a file, encode its bytes as standard base64, such as SGVsbG8= for Hello.').optional(),
   mimeType: nonBlank('Give the original media type, such as video/mp4. Use application/octet-stream for an unknown binary file.').optional(),
@@ -152,10 +151,8 @@ export const sourceTools = [
         return addFile(args, context);
       }
       if (isFile) throw new Error('Invalid input: send content or a file, not both');
-      const { title } = input;
-      if (title === undefined) throw new Error('Invalid input: title is required for text');
       requireAgentProvenance(context.principal, input.kind ?? 'note', input);
-      const added = await context.store.addSource(context.principal, { ...input, title, content });
+      const added = await context.store.addSource(context.principal, { ...input, content });
       return { ...added, ...(added.workItemId && { workItemType: 'extract_source' as const }) };
     },
   }),

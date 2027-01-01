@@ -1,5 +1,6 @@
 export * from './contracts.js';
 export * from './auditContext.js';
+export * from './sourceTitle.js';
 export * from './legacyRecords.js';
 export * from './spaceCreation.js';
 export * from './connections.js';

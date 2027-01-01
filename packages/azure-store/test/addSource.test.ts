@@ -216,7 +216,7 @@ describe.each([
     ['neither text nor a file', {}],
     ['a file without a filename', { contentBase64: 'eA==', mimeType: 'text/plain' }],
     ['a file without a MIME type', { contentBase64: 'eA==', originalFilename: 'a.txt' }],
-    ['text without a title', { title: undefined, content: 'x' }],
+    ['a blank title', { title: ' ', content: 'x' }],
     ['an inverted effective range', { content: 'x', effectiveAt: '2026-02-01', effectiveUntil: '2026-01-01' }],
     ['the retired autoEnqueue name', { content: 'x', autoEnqueue: true }],
   ])('rejects %s and stores nothing', async (_label, payload) => {
