@@ -266,6 +266,32 @@ describe.each([
     await check();
   }, 60_000);
 
+  test.each([['one 1 MB note', 1, 500_000], ['25 notes of 200 KB', 25, 100_000]])(
+    'searches quickly when an entity has many long aliases that almost match: %s', async (_label, count, repeats) => {
+      const { store, commit, note } = await setup();
+      const aliases = ['foo', ...Array.from({ length: 62 }, (_, i) => 'a '.repeat(95) + 'q' + i)];
+      const { source: origin } = await note('A list of names.');
+      await commit({ entities: [{ id: 'zed', name: 'zed', kind: 'thing', aliases, derivedFrom: [origin.id] }] });
+      for (let i = 0; i < count; i++) await note('foo ' + 'a '.repeat(repeats));
+      async function check() {
+        let fastest = Infinity;
+        for (let i = 0; i < 5 && fastest >= 2_000; i++) {
+          const started = performance.now();
+          const { hits } = await store.search(owner, spaceId, 'zed');
+          fastest = Math.min(fastest, performance.now() - started);
+          const notes = hits.filter(hit => hit.kind === 'source' && hit.id !== origin.id);
+          expect(notes.length).toBeGreaterThanOrEqual(Math.min(count, 23));
+          for (const { snippet } of notes) expect(snippet).toContain('[foo] a a a');
+        }
+        // Comparing every alias at every word took at least 3.5 seconds, and over 12 for 25 notes.
+        expect(fastest).toBeLessThan(2_000);
+      }
+      await check();
+      if (!(store instanceof AzureSpaceStore)) return;
+      await rebuildSpaceIndex(store, owner.tenantId, spaceId);
+      await check();
+    }, 120_000);
+
   test('searches a dense note quickly for every letter SQLite folds its own way', async () => {
     const { store, note } = await setup();
     const letters = [...'µſςϐϑϕϖϰϱϵẛ'];

@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { seeded } from '../test/hostileText.js';
-import { denseExcerpt, distinctFtsTerms, ftsTokens, tokenSpans } from './ftsExcerpt.js';
+import { denseExcerpt, distinctFtsTerms, ftsTokens, phraseMatcher, tokenSpans } from './ftsExcerpt.js';
 import { readFts, sanitizeFtsQuery } from './index.js';
 
 const literal = (words: string[]) => words.map(word => `"${word}"`).join(' AND ');
@@ -109,6 +109,125 @@ it.each([
     fastest = Math.min(fastest, performance.now() - started);
   }
   expect(fastest).toBeLessThan(250);
+});
+
+const anyOf = (phrases: string[]) => phrases.map(phrase => `"${phrase}"`).join(' OR ');
+const nested = (count: number, word = 'a') => Array.from({ length: count }, (_, i) => `${word} `.repeat(i + 1).trim());
+/** The best of a few runs, because other work on the machine can slow any one of them. */
+function fastest(run: () => void, enough: number) {
+  let best = Infinity;
+  for (let i = 0; i < 8 && best >= enough; i++) {
+    const started = performance.now();
+    run();
+    best = Math.min(best, performance.now() - started);
+  }
+  return best;
+}
+
+describe('phraseMatcher', () => {
+  const phrase = (...tokens: number[]) => ({ tokens, titleOnly: false });
+  /** Try every phrase at every token. */
+  function naive(phrases: ReturnType<typeof phrase>[], text: number[]) {
+    const at: number[] = [], found: number[] = [];
+    text.forEach((_, i) => phrases.forEach(({ tokens }, p) => {
+      if (!tokens.length || tokens.some((token, n) => text[i + n] !== token)) return;
+      at.push(i);
+      found.push(p);
+    }));
+    return { at, phrase: found };
+  }
+
+  it.each([
+    ['a long phrase that ends after a later short one', [phrase(2), phrase(1, 2, 3)], [1, 2, 3, 1, 2, 3]],
+    ['nested phrases, longest first', [phrase(1, 1, 1), phrase(1, 1), phrase(1)], [1, 1, 1, 1]],
+    ['the same phrase twice', [phrase(1, 2), phrase(1, 2)], [1, 2, 1, 2]],
+    ['a phrase that ends inside a longer one', [phrase(1, 2, 3, 4), phrase(2, 3), phrase(3)], [1, 2, 3, 1, 2, 3, 4]],
+    ['a gap inside a phrase', [phrase(1, 2)], [1, 0, 2, 1, 2]],
+    ['a word that only another field needs', [phrase(1, 1, 2)], [3, 1, 4, 1, 4, 2, 1, 1, 2]],
+    ['no phrases', [], [1, 2]],
+    ['no text', [phrase(1)], []],
+  ])('finds what trying every phrase everywhere finds, in the same order: %s', (_label, phrases, text) => {
+    expect(phraseMatcher(phrases)(Uint32Array.from(text))).toEqual(naive(phrases, text));
+  });
+
+  it('agrees with trying every phrase everywhere on random overlapping phrases', () => {
+    const random = seeded(42_017), below = (n: number) => Math.floor(random() * n);
+    let matches = 0;
+    for (let round = 0; round < 5_000; round++) {
+      const letters = 1 + below(4);
+      const phrases = Array.from({ length: 1 + below(12) }, () =>
+        phrase(...Array.from({ length: below(8) }, () => 1 + below(letters))));
+      // Gaps, and numbers above any phrase's.
+      const text = Array.from({ length: below(60) }, () => below(letters + 2));
+      const expected = naive(phrases, text);
+      expect(phraseMatcher(phrases)(Uint32Array.from(text))).toEqual(expected);
+      matches += expected.at.length;
+    }
+    expect(matches).toBeGreaterThan(30_000);
+  });
+
+  it('stops at a million matches of nested phrases, still in order', () => {
+    const phrases = nested(64).map(words => phrase(...words.split(' ').map(() => 1)));
+    const { at, phrase: found } = phraseMatcher(phrases)(new Uint32Array(500_000).fill(1));
+    expect(at).toHaveLength(1_000_000);
+    expect(found).toHaveLength(1_000_000);
+    expect(at.findIndex((start, i) => i > 0 && (start < at[i - 1]! || (start === at[i - 1] && found[i]! <= found[i - 1]!)))).toBe(-1);
+  });
+});
+
+it('marks overlapping phrases of different lengths as SQLite does', () => {
+  const db = index(), random = seeded(7), below = (n: number) => Math.floor(random() * n);
+  const words = (count: number) => Array.from({ length: count }, () => 'abc'[below(3)]).join(' ');
+  let compared = 0;
+  for (let round = 0; round < 150; round++) {
+    const body = words(2_000), expression = anyOf(Array.from({ length: 2 + below(6) }, () => words(1 + below(6))));
+    db.put('Log', body);
+    const expected = db.native(expression);
+    const excerpt = expected === undefined ? null : denseExcerpt('Log', body, expression);
+    if (excerpt === null) continue;
+    compared++;
+    expect(excerpt, expression).toBe(expected);
+  }
+  expect(compared).toBeGreaterThan(50);
+});
+
+it('looks for a title phrase in the title only', () => {
+  const db = index(), body = 'tide low harbor '.repeat(2_000);
+  for (const title of ['Log', 'low harbor']) {
+    db.put(title, body);
+    // The body has every title phrase too, and must not mark it.
+    for (const expression of ['title : "low harbor" OR "tide"', '"tide" OR title : "low"']) {
+      const excerpt = denseExcerpt(title, body, expression);
+      expect(excerpt, expression).toBe(db.native(expression));
+      expect(excerpt, expression).toContain('[tide] low harbor [tide]');
+    }
+  }
+});
+
+describe('phrases that almost match', () => {
+  // An entity can give a search 64 names of 200 characters.
+  const near = Array.from({ length: 62 }, (_, i) => 'a '.repeat(95) + 'q' + i);
+  const expression = anyOf(['foo', ...near]);
+
+  it.each([
+    ['their last words appear nowhere', 'foo ' + 'a '.repeat(500_000)],
+    ['their last words appear elsewhere', 'foo ' + 'a '.repeat(500_000) + near.map((_, i) => 'q' + i).join(' b ')],
+  ])('cost one pass over 500,000 tokens: %s', (_label, body) => {
+    // SQLite finds the one match cheaply.
+    expect(fastest(() => expect(denseExcerpt('Log', body, expression)).toBeNull(), 250)).toBeLessThan(250);
+  });
+
+  it('cost one pass over each of 25 notes', () => {
+    const body = 'foo ' + 'a '.repeat(100_000);
+    const run = () => { for (let i = 0; i < 25; i++) expect(denseExcerpt('Log', body, expression)).toBeNull(); };
+    expect(fastest(run, 500)).toBeLessThan(500);
+  });
+
+  it('cost no more when 64 nested phrases match everywhere', () => {
+    const body = 'a '.repeat(500_000);
+    const run = () => expect(denseExcerpt('Log', body, anyOf(nested(64)))).toBe(`[${'a '.repeat(24).trim()}] … `);
+    expect(fastest(run, 1_000)).toBeLessThan(1_000);
+  });
 });
 
 const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => String.fromCodePoint(from + i));

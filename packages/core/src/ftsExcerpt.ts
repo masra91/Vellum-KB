@@ -21,6 +21,7 @@ function openTokenizer() {
     terms: read('SELECT doc, term FROM tokens ORDER BY doc, offset'),
     counts: read('SELECT doc, count(*) FROM tokens GROUP BY doc'),
     places: read('SELECT doc, offset FROM tokens WHERE term = ?'),
+    present: read('SELECT 1 FROM tokens WHERE term = ? LIMIT 1'),
   };
 }
 
@@ -54,8 +55,13 @@ export function ftsTokens(texts: readonly string[]): string[][] {
 export function distinctFtsTerms(terms: Iterable<string>): string[] {
   const exact = [...new Set(terms)];
   if (exact.length < 2) return exact;
-  const keys = ftsTokens(exact).map(tokens => tokens.join(' '));
-  return exact.filter((_, i) => keys.indexOf(keys[i]!) === i);
+  const seen = new Set<string>();
+  return ftsTokens(exact).flatMap((tokens, i) => {
+    const key = tokens.join(' ');
+    if (seen.has(key)) return [];
+    seen.add(key);
+    return exact[i]!;
+  });
 }
 
 // What unicode61 does with a character: a letter starts or continues a token, a mark only continues one and
@@ -103,7 +109,93 @@ export function tokenSpans(text: string) {
   return { starts, ends };
 }
 
+// Hostile text can hold any number of overlapping phrases. Look no further than this many.
+const MAX_MATCHES = 1_000_000;
+
 interface Phrase { tokens: number[]; titleOnly: boolean }
+/** Matches in order of where they start, then of their phrase. */
+interface Matches { at: number[]; phrase: number[] }
+
+/**
+ * An Aho-Corasick automaton: one pass finds every phrase, in time that does not depend on how many phrases there
+ * are or how nearly the text matches them. Token numbers start at 1; a 0 in the text matches nothing.
+ */
+export function phraseMatcher(phrases: readonly Phrase[]) {
+  const width = 1 + phrases.reduce((most, { tokens }) => tokens.reduce((a, b) => Math.max(a, b), most), 0);
+  // State 0 is the root. Each other state stands for the tokens that lead to it. Its fallback is the longest
+  // proper suffix of them that is also a state, and ending[state] lists the phrases they spell.
+  const edges = new Map<number, number>(), fallback = [0], ending: number[][] = [[]];
+  // The nearest state, from this one along its fallbacks, that ends a phrase; and the next one after it.
+  const nearest = [0], next = [0];
+  const step = (state: number, token: number) => {
+    for (;;) {
+      const to = edges.get(state * width + token);
+      if (to !== undefined) return to;
+      if (!state) return 0;
+      state = fallback[state]!;
+    }
+  };
+  // Add one token of every phrase at a time, because a state's fallback is always a shorter one.
+  const states = phrases.map(() => 0);
+  const longest = phrases.reduce((most, { tokens }) => Math.max(most, tokens.length), 0);
+  for (let depth = 0; depth < longest; depth++) {
+    const added = fallback.length;
+    phrases.forEach(({ tokens }, p) => {
+      if (depth >= tokens.length) return;
+      const from = states[p]!, edge = from * width + tokens[depth]!;
+      let state = edges.get(edge);
+      if (state === undefined) {
+        state = fallback.length;
+        fallback.push(from ? step(fallback[from]!, tokens[depth]!) : 0);
+        ending.push([]);
+        edges.set(edge, state);
+      }
+      states[p] = state;
+      if (depth === tokens.length - 1) ending[state]!.push(p);
+    });
+    for (let state = added; state < fallback.length; state++) {
+      next.push(nearest[fallback[state]!]!);
+      nearest.push(ending[state]!.length ? state : next[state]!);
+    }
+  }
+
+  return (text: Uint32Array): Matches => {
+    const at: number[] = [], phrase: number[] = [];
+    let state = 0, sorted = true;
+    for (let i = 0; i < text.length && at.length < MAX_MATCHES; i++) {
+      // A number no phrase here uses, such as a word only the title needs, would collide with another edge.
+      if (!text[i] || text[i]! >= width) {
+        state = 0;
+        continue;
+      }
+      state = step(state, text[i]!);
+      for (let end = nearest[state]!; end; end = next[end]!) for (const p of ending[end]!) {
+        if (at.length === MAX_MATCHES) break;
+        const start = i + 1 - phrases[p]!.tokens.length, last = at.length - 1;
+        if (last >= 0 && (start < at[last]! || (start === at[last] && p < phrase[last]!))) sorted = false;
+        at.push(start);
+        phrase.push(p);
+      }
+    }
+    // Matches are found in order of where they end. Two stable counting sorts keep this linear.
+    return sorted ? { at, phrase } : sortBy(sortBy({ at, phrase }, 'phrase', phrases.length), 'at', text.length);
+  };
+}
+
+function sortBy({ at, phrase }: Matches, key: keyof Matches, size: number): Matches {
+  const keys = key === 'at' ? at : phrase;
+  const places = new Uint32Array(size + 1);
+  for (const k of keys) places[k + 1]!++;
+  for (let k = 0; k < size; k++) places[k + 1]! += places[k]!;
+  const sorted = { at: new Array<number>(at.length).fill(0), phrase: new Array<number>(at.length).fill(0) };
+  keys.forEach((k, i) => {
+    const place = places[k]!++;
+    sorted.at[place] = at[i]!;
+    sorted.phrase[place] = phrase[i]!;
+  });
+  return sorted;
+}
+
 function parsePhrases(expression: string) {
   const literals = [...expression.matchAll(/(title : )?"((?:[^"]|"")*)"/g)];
   const ids = new Map<string, number>();
@@ -116,40 +208,33 @@ function parsePhrases(expression: string) {
     });
     phrases.push({ tokens, titleOnly: !!literals[i]![1] });
   });
-  return { expression, ids, phrases };
+  // Title phrases keep their numbers in the body's matcher but have no tokens there, so they never match.
+  const inTitle = phraseMatcher(phrases);
+  const inBody = phrases.some(p => p.titleOnly)
+    ? phraseMatcher(phrases.map(p => p.titleOnly ? { ...p, tokens: [] } : p)) : inTitle;
+  return { expression, ids, phrases, matchers: [inTitle, inBody] };
 }
 type Query = ReturnType<typeof parsePhrases>;
 let lastQuery: Query | undefined;
 
-// Hostile text can hold any number of overlapping phrases. Look no further than this many.
-const MAX_MATCHES = 1_000_000;
-
 /** Where each phrase starts in the title and in the body, as token numbers. SQLite finds the words itself. */
-function findMatches(title: string, body: string, { ids, phrases }: Query) {
-  return tokenize([title, body], ({ places }) => {
+function findMatches(title: string, body: string, { ids, phrases, matchers }: Query) {
+  return tokenize([title, body], ({ places, present }) => {
+    // A phrase with a word that appears nowhere cannot match, so do not read where its other words are.
+    const found = new Set<number>();
+    for (const [term, id] of ids) if (present.get(term)) found.add(id);
+    const wanted = new Set(phrases.filter(p => p.tokens.every(t => found.has(t))).flatMap(p => p.tokens));
     // Two tokens need a separator between them.
     const fields = [title, body].map(text => new Uint32Array((text.length + 1) / 2));
-    for (const [term, id] of ids)
-      for (const [doc, offset] of places.iterate(term) as unknown as Iterable<[number, number]>) fields[doc - 1]![offset] = id;
-    return fields.map((tokens, field) => {
-      const at: number[] = [], phrase: number[] = [];
-      for (let i = 0; i < tokens.length && at.length < MAX_MATCHES; i++) {
-        if (!tokens[i]) continue;
-        for (let p = 0; p < phrases.length; p++) {
-          const { tokens: wanted, titleOnly } = phrases[p]!;
-          if (titleOnly && field) continue;
-          let n = 0;
-          while (n < wanted.length && tokens[i + n] === wanted[n]) n++;
-          if (n < wanted.length) continue;
-          at.push(i);
-          phrase.push(p);
-        }
+    const lengths = [0, 0];
+    for (const [term, id] of ids) if (wanted.has(id))
+      for (const [doc, offset] of places.iterate(term) as unknown as Iterable<[number, number]>) {
+        fields[doc - 1]![offset] = id;
+        if (offset >= lengths[doc - 1]!) lengths[doc - 1] = offset + 1;
       }
-      return { at, phrase };
-    });
+    return fields.map((tokens, field) => matchers[field]!(tokens.subarray(0, lengths[field])));
   });
 }
-interface Matches { at: number[]; phrase: number[] }
 
 /** Token numbers that begin a sentence, by snippet()'s rule: whitespace after a full stop or colon. */
 function sentenceStarts(text: string, starts: number[]) {
