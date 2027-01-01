@@ -201,8 +201,10 @@
 .account-btn[aria-current='page'] { background: var(--tint-slate); border-color: var(--slate); }
 
 .account-avatar {
-  width: 26px;
-  height: 26px;
+  /* About 26px at the default text size, and grows with the initials. */
+  width: 2.27em;
+  height: 2.27em;
+  white-space: nowrap;
   border-radius: 50%;
   background: var(--deep);
   color: #fbf7ec;

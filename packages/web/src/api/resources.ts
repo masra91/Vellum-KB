@@ -3,9 +3,10 @@ import type {
   ClaimRecord, EntityPageResult, EntityRecord, GraphResponse, LinkRecord, McpConnectionRecord,
   UpdateConnectionGrantsInput, QueueStats, RequeueWorkResult, ResolveReviewInput, SourceApprovalBatchInput,
   SourceApprovalBatchResult, ResolveReviewResult, ReviewRecord, SearchResponse, SourceRecord,
-  SpaceRecord, CreateSpaceInput, ViewerOverviewResponse, WorkItem, WorkItemStatus,
+  SpaceRecord, CreateSpaceInput, ViewerOverviewResponse, WorkItem, WorkItemStatus, UndoWorkCommitResult,
 } from '@vellum/core';
 import { fileMime, fileProblem, type UploadFileInput } from '../lib/sourceFiles';
+import { ApiHttpError } from './http';
 import { ViewerSession } from './session';
 
 type Query = Record<string, string | number | undefined>;
@@ -215,6 +216,21 @@ export class VellumApiClient extends ViewerSession {
       return this.post(spaceUrl(spaceId, `queue/${encodeURIComponent(workItemId)}/requeue`), { why });
     }
     return this.synthetic.requeueWorkItem(spaceId, workItemId, why);
+  }
+
+  /** A refusal because later work depends on the commit is a result (`undone: false`), not an error. */
+  async undoWorkCommit(spaceId: string, workItemId: string, why: string): Promise<UndoWorkCommitResult> {
+    if (this.mode !== 'live') return this.synthetic.undoWorkCommit(spaceId, workItemId, why);
+    try {
+      const path = spaceUrl(spaceId, `work/${encodeURIComponent(workItemId)}/undo`);
+      return await this.writeVerified<UndoWorkCommitResult>(path, { why });
+    } catch (err) {
+      if (err instanceof ApiHttpError && err.status === 409) {
+        const body = err.body as Partial<UndoWorkCommitResult> | undefined;
+        if (body?.undone === false) return body as UndoWorkCommitResult;
+      }
+      throw err;
+    }
   }
 
   async queryAudit(filter: AuditQueryFilter, signal?: AbortSignal): Promise<AuditQueryResult> {

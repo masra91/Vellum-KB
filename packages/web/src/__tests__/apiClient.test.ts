@@ -693,3 +693,33 @@ it('posts space creation with the browser session CSRF token and surfaces confli
   fetchImpl.mockResolvedValueOnce(jsonResponse({ error: 'Space already exists' }, 409));
   await expect(client.createSpace({ name: space.name })).rejects.toMatchObject({ status: 409 });
 });
+
+it('undoes a commit with CSRF proof, and returns a dependency refusal as a result', async () => {
+  const refusal = {
+    workItemId: 'job/a', undone: false, code: 'DEPENDENT_WORK', dependentWorkItemIds: ['job-b'],
+    dependentEntityIds: [], dependentClaimIds: [], dependentLinkIds: [], dependentReviewIds: [], dependentDirectiveIds: [],
+  };
+  const success = { workItemId: 'job/a', undone: true, idempotentReplay: false, auditEntryId: 'aud-9' };
+  const path = '/api/spaces/personal-lab/work/job%2Fa/undo';
+  let answer = () => jsonResponse(success);
+  const fetchImpl = vi.fn(async (url: RequestInfo | URL, _init?: RequestInit) => {
+    if (url === '/health') return jsonResponse({ ok: true });
+    if (url === '/auth/providers') return jsonResponse({ enabledProviders: [] });
+    if (url === '/auth/csrf') return jsonResponse({ csrfToken: 'proof' });
+    if (url === path) return answer();
+    return jsonResponse({ principal: { ...LIVE_PRINCIPAL, authMethod: 'microsoft' } });
+  });
+  const client = new VellumApiClient({ fetchImpl });
+  await client.initSession();
+  const undo = () => client.undoWorkCommit('personal-lab', 'job/a', 'Bad import');
+  await expect(undo()).resolves.toEqual(success);
+  expect(fetchImpl).toHaveBeenCalledWith(path, expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ why: 'Bad import' }),
+    headers: expect.objectContaining({ 'X-CSRF-Token': 'proof' }),
+  }));
+  answer = () => jsonResponse(refusal, 409);
+  await expect(undo()).resolves.toEqual(refusal);
+  // Any other conflict is still an error.
+  answer = () => jsonResponse({ error: 'Space changed' }, 409);
+  await expect(undo()).rejects.toMatchObject({ status: 409, message: 'HTTP 409: Space changed' });
+});

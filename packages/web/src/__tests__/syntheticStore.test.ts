@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { getAuthLoginUrl, VellumApiClient } from '../api/client';
 import { createSyntheticStore } from '../data/syntheticFallback';
@@ -41,7 +42,7 @@ describe('Synthetic Study Store & Mutations', () => {
     expect(overview.counts.entities).toBeGreaterThanOrEqual(16);
     expect(overview.counts.claims).toBeGreaterThanOrEqual(28);
     expect(overview.counts.links).toBeGreaterThanOrEqual(22);
-    expect(overview.counts.openReviews).toBe(4);
+    expect(overview.counts.openReviews).toBe(5);
     expect(overview.counts.auditEntries).toBeGreaterThanOrEqual(25);
 
     const queue = store.getQueue('personal-lab');
@@ -108,6 +109,57 @@ describe('Synthetic Study Store & Mutations', () => {
 
     const segs = splitHighlight('Cascadia Shore Charger rated at 2.4 MW', 'Cascadia 2.4');
     expect(segs.filter((s) => s.match).map((s) => s.text)).toEqual(['Cascadia', '2.4']);
+  });
+
+  it('merges the duplicate demo entity on approval and restores it on undo', () => {
+    const store = createSyntheticStore();
+    const space = 'personal-lab';
+    const ids = () => store.listEntities(space).entities.map(e => e.id);
+    const charger = () => store.getEntity(space, 'ent-cascadia-charger')!;
+    const count = () => store.getOverview(space).counts.entities;
+    const before = { count: count(), ids: ids(), aliases: charger().entity.aliases, claims: charger().claims.length };
+    expect(before.ids).toContain('ent-mcs-2400');
+
+    store.resolveReview(space, 'rev-02', { optionId: 'merge' });
+    expect(count()).toBe(before.count - 1);
+    expect(ids()).not.toContain('ent-mcs-2400');
+    expect(store.getGraph(space).nodes).toHaveLength(before.count - 1);
+    expect(charger().entity.aliases).toContain('Cascadia MCS-2400');
+    expect(charger().claims.map(c => c.id)).toEqual(expect.arrayContaining(['clm-23', 'clm-24']));
+    // An old link to the retired entity leads to the survivor.
+    expect(store.getEntity(space, 'ent-mcs-2400')!.entity.id).toBe('ent-cascadia-charger');
+
+    store.resolveReview(space, 'rev-02', { optionId: 'undo' });
+    expect(count()).toBe(before.count);
+    expect([...ids()].sort()).toEqual([...before.ids].sort());
+    expect(charger().entity.aliases).toEqual(before.aliases);
+    expect(charger().claims).toHaveLength(before.claims);
+    expect(store.getEntity(space, 'ent-mcs-2400')!.claims.map(c => c.id)).toEqual(['clm-23', 'clm-24']);
+  });
+
+  it('undoes a demo commit once, and refuses one that later work relies on', () => {
+    const store = createSyntheticStore();
+    const space = 'personal-lab';
+    const claims = () => store.listClaims(space).claims.map(c => c.id);
+    const job = (id: string) => store.getQueue(space).items.find(w => w.id === id)!;
+    const before = store.getOverview(space).counts;
+
+    expect(() => store.undoWorkCommit(space, 'wrk-102', '  ')).toThrow(/reason/);
+    const blocked = store.undoWorkCommit(space, 'wrk-101', 'Wrong charter revision.');
+    expect(blocked).toMatchObject({
+      undone: false, code: 'DEPENDENT_WORK', dependentWorkItemIds: ['wrk-103'], dependentReviewIds: ['rev-01'],
+    });
+    expect(job('wrk-101').status).toBe('done');
+    expect(store.getOverview(space).counts).toEqual(before);
+
+    const undone = store.undoWorkCommit(space, 'wrk-102', 'Superseded RFC draft.');
+    expect(undone).toMatchObject({ undone: true, idempotentReplay: false });
+    expect(claims()).not.toContain('clm-11');
+    expect(job('wrk-102').status).toBe('cancelled');
+    expect(store.queryAudit({ spaceId: space }).entries[0]).toMatchObject({
+      action: 'queue.undo_commit', why: 'Superseded RFC draft.',
+    });
+    expect(store.undoWorkCommit(space, 'wrk-102', 'Again.')).toMatchObject({ undone: true, idempotentReplay: true });
   });
 
   it('resolves reviews, updates counts & claims, and appends an immutable audit entry with why', () => {
@@ -321,4 +373,11 @@ it('creates an isolated empty demo space and rejects a duplicate slug', async ()
   await expect(client.createSpace({ name: 'Different name', spaceId: created.spaceId }))
     .rejects.toMatchObject({ status: 409, message: 'Space already exists' });
   expect(store.getOverview(created.spaceId).space.name).toBe('Fresh Space');
+});
+
+it('sizes the root font from the browser setting, never in pixels', () => {
+  const css = readFileSync(new URL('../styles/tokens.css', import.meta.url), 'utf8');
+  const rootRules = [...css.matchAll(/(?:^|\n)\s*(?:html|html, body|:root)\s*\{([^}]*)\}/g)].map(m => m[1]).join('\n');
+  expect(rootRules).toMatch(/font-size:\s*87\.5%/);
+  expect(rootRules).not.toMatch(/font(?:-size)?:[^;]*\dpx/);
 });

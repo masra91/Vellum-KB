@@ -2,19 +2,23 @@ import type {
   AddFileSourceResult, AddSourceInput, AddSourceResult, AuditEntry, ConnectionScope,
   McpConnectionRecord, UpdateConnectionGrantsInput, PrincipalContext, ResolveReviewInput,
   SourceApprovalBatchInput, ResolveReviewResult, SourceRecord, SpaceRecord, CreateSpaceInput,
-  RequeueWorkResult,
+  RequeueWorkResult, UndoWorkCommitResult,
 } from '@vellum/core';
 import {
-  addSourceReason, auditWhy, decisionReason, retryWorkReason, suppliedWhy, uploadFileReason,
+  addSourceReason, auditWhy, decisionReason, requiredWhy, retryWorkReason, suppliedWhy, uploadFileReason,
 } from '../../../core/src/auditContext.js';
 import { ConnectionError, connectionReason, newConnectionRecord, updatedConnection } from '../../../core/src/connections.js';
 import { repeatsSourceApproval, requireSourceApproval, runSourceApprovalBatch } from '../../../core/src/sourceApprovalBatch.js';
-import { answerExtraction, answerSource, isActiveEntityMerge, repeatsAnswer, takesAnswer, validateResolution } from '../../../core/src/reviewAnswer.js';
+import {
+  answerExtraction, answerSource, approvesEntityMerge, isActiveEntityMerge, repeatsAnswer, takesAnswer, validateResolution,
+} from '../../../core/src/reviewAnswer.js';
 import { newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError } from '../../../core/src/spaceCreation.js';
 import { textSourceTitle } from '../../../core/src/sourceTitle.js';
 import { webSourceMetadata } from '../../../core/src/webSource.js';
 import { fileMime, fileProblem, isRasterImage, type UploadFileInput } from '../lib/sourceFiles';
 import { demoFiles, extractDemoText } from './demoFiles';
+import { createDemoMerges } from './demoMerge';
+import { planDemoUndo } from './demoUndo';
 import {
   type SpaceDataset, TENANT, OWNER, makeIso, utf8Length, WEB, MACBOOK, STUDIO, RESEARCH,
 } from './demoSeed';
@@ -82,6 +86,7 @@ export function createSyntheticStore() {
   }
 
   let idCounter = 500;
+  const merges = createDemoMerges();
 
   const session: SessionInfo = {
     authenticated: true,
@@ -440,7 +445,11 @@ export function createSyntheticStore() {
       if (payload.optionId === 'undo' && target.kind === 'entity_merge') {
         const idempotentReplay = Boolean(target.mergeUndoneAt);
         if (!idempotentReplay && !isActiveEntityMerge(target)) throw new Error('Invalid undo: only an approved entity merge can be undone');
-        target.mergeUndoneAt ??= new Date().toISOString();
+        if (!idempotentReplay) {
+          const at = new Date().toISOString();
+          merges.undo(ds, target.id, at);
+          target.mergeUndoneAt = at;
+        }
         const auditEntryId = appendAudit(ds, {
           action: 'review.resolve',
           why: auditWhy(decisionReason(payload), { review: target }),
@@ -466,6 +475,7 @@ export function createSyntheticStore() {
         throw new Error('Unknown review option');
       validateResolution(target, payload);
       const now = new Date().toISOString();
+      if (target.kind === 'entity_merge' && approvesEntityMerge(payload.optionId)) merges.merge(ds, target, now);
       target.status = dismiss ? 'dismissed' : 'resolved';
       delete target.claimedByPrincipalId;
       delete target.claimedByConnectionId;
@@ -537,6 +547,18 @@ export function createSyntheticStore() {
       });
 
       return { review: { ...target }, auditEntryId };
+    },
+
+    undoWorkCommit(spaceId: string, workItemId: string, why: string): UndoWorkCommitResult {
+      const reason = requiredWhy(why);
+      const ds = getDataset(spaceId);
+      const { result, apply } = planDemoUndo(ds, workItemId);
+      if (!apply) return result;
+      const auditEntryId = appendAudit(ds, {
+        action: 'queue.undo_commit', why: reason, subjectIds: { workItemId }, serverSeen: { workItemId },
+      });
+      apply(new Date().toISOString(), auditEntryId);
+      return { workItemId, undone: true, idempotentReplay: false, auditEntryId };
     },
 
     requeueWorkItem(spaceId: string, workItemId: string, why?: string): RequeueWorkResult {

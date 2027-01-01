@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { PageHeader } from '../components/PageHeader';
 import { EmptyState, ErrorBanner } from '../components/Feedback';
-import type { QueueStats, WorkItem, WorkItemStatus } from '@vellum/core';
+import type { CommitDependencies, QueueStats, WorkItem, WorkItemStatus } from '@vellum/core';
+import { MAX_WHY_CHARS } from '../../../core/src/auditContext.js';
 import { errorMessage } from '../lib/errors';
 import { vellumClient } from '../api/client';
 import { formatCountdown, formatRelativeTime } from '../lib/format';
@@ -39,6 +40,38 @@ const STATUS_CARDS: Array<{ key: WorkItemStatus; label: string; statField: keyof
   { key: 'dead_letter', label: 'Failed', statField: 'deadLetter', tone: 'oxide' },
 ];
 
+const DEPENDENCIES: Array<[keyof CommitDependencies, string]> = [
+  ['dependentWorkItemIds', 'Later jobs'],
+  ['dependentReviewIds', 'Reviews and merges'],
+  ['dependentClaimIds', 'Claims'],
+  ['dependentLinkIds', 'Connections'],
+  ['dependentEntityIds', 'Entities changed again since'],
+  ['dependentDirectiveIds', 'Corrections and guidance'],
+];
+
+interface UndoDraft {
+  why?: string;
+  error?: string;
+  blocked?: CommitDependencies;
+}
+
+function UndoBlocked({ blocked }: { blocked: CommitDependencies }) {
+  return (
+    <div className="notice-banner notice-banner--ember undo-blocked" role="alert">
+      <div className="stack" style={{ gap: 6 }}>
+        <strong>This commit cannot be undone yet. Nothing was changed.</strong>
+        <span>Later work relies on what it saved:</span>
+        <ul>
+          {DEPENDENCIES.filter(([key]) => blocked[key]?.length).map(([key, label]) => (
+            <li key={key}>{label}: <span className="font-mono">{blocked[key].join(', ')}</span></li>
+          ))}
+        </ul>
+        <span>Undo the later jobs or merges first, or settle the listed items in Reviews, then try again.</span>
+      </div>
+    </div>
+  );
+}
+
 export const QueueView = React.memo(function QueueView({
   spaceId,
   stats,
@@ -50,6 +83,36 @@ export const QueueView = React.memo(function QueueView({
   const [expandedErrors, setExpandedErrors] = useState<Record<string, boolean>>({});
   const [retryError, setRetryError] = useState<{ id: string; message: string } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [undoDrafts, setUndoDrafts] = useState<Record<string, UndoDraft>>({});
+  const [undoneJob, setUndoneJob] = useState<string | null>(null);
+
+  function updateUndo(id: string, patch: UndoDraft) {
+    setUndoDrafts((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } }));
+  }
+
+  async function undo(workItemId: string) {
+    const why = undoDrafts[workItemId]?.why?.trim();
+    if (!why) return updateUndo(workItemId, { error: 'Enter a reason first.' });
+    setBusyId(workItemId);
+    setUndoneJob(null);
+    updateUndo(workItemId, { error: '', blocked: undefined });
+    try {
+      const res = await vellumClient.undoWorkCommit(spaceId, workItemId, why);
+      if (res.undone) {
+        updateUndo(workItemId, { why: '' });
+        setUndoneJob(workItemId);
+        onSuccess(`Undid the commit from job ${workItemId}. Audit entry ${res.auditEntryId}.`);
+      } else {
+        updateUndo(workItemId, { blocked: res });
+      }
+    } catch (err) {
+      const message = errorMessage(err, 'Could not undo the commit. Try again.');
+      updateUndo(workItemId, { error: message });
+      onError(`Could not undo the commit: ${message}`);
+    } finally {
+      setBusyId(null);
+    }
+  }
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   // Gentle 5s tick for lease expiry countdowns
@@ -92,6 +155,12 @@ export const QueueView = React.memo(function QueueView({
         )}
       </PageHeader>
 
+      {undoneJob && (
+        <div className="notice-banner" role="status" style={{ marginBottom: 16 }}>
+          The commit from job {undoneJob} was undone. The job is now canceled.
+        </div>
+      )}
+
       {/* Status KPI Cards */}
       <section className="queue-kpi-grid" aria-label="Queue status counts">
         {STATUS_CARDS.map((card) => {
@@ -117,6 +186,7 @@ export const QueueView = React.memo(function QueueView({
         )}
         {filtered.map((item) => {
           const showErr = Boolean(expandedErrors[item.id]);
+          const draft = undoDrafts[item.id];
 
           return (
             <article key={item.id} className="vellum-card queue-row stack">
@@ -180,6 +250,25 @@ export const QueueView = React.memo(function QueueView({
               </div>
 
               {retryError?.id === item.id && <ErrorBanner>{retryError.message}</ErrorBanner>}
+
+              {item.status === 'done' && item.commitSequence !== undefined && (
+                <details className="disclosure">
+                  <summary>Undo commit</summary>
+                  <form className="stack" noValidate onSubmit={(e) => { e.preventDefault(); void undo(item.id); }}>
+                    <div className="field">
+                      <label htmlFor={`undo-why-${item.id}`} className="field__label">Reason (required)</label>
+                      <input id={`undo-why-${item.id}`} className="input" required maxLength={MAX_WHY_CHARS}
+                        value={draft?.why ?? ''} onChange={(e) => updateUndo(item.id, { why: e.target.value })} />
+                      <p className="field__help">Withdraws the facts this job saved. The reason goes in the audit log.</p>
+                    </div>
+                    {draft?.blocked && <UndoBlocked blocked={draft.blocked} />}
+                    {draft?.error && <ErrorBanner>{draft.error}</ErrorBanner>}
+                    <button type="submit" className="btn btn--sm" disabled={busyId !== null}>
+                      {busyId === item.id ? 'Undoing…' : 'Undo commit'}
+                    </button>
+                  </form>
+                </details>
+              )}
 
               {showErr && item.errors.length > 0 && (
                 <div className="error-history stack">

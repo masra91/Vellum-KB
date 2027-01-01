@@ -558,6 +558,8 @@ button.vellum-card, .palette-item { width: 100%; }
   background: var(--parchment);
 }
 .error-history { padding: 12px 14px; gap: 8px; }
+.undo-blocked ul { margin: 0; padding-left: 18px; }
+.undo-blocked li span { overflow-wrap: anywhere; }
 
 .error-entry {
   padding: 9px 11px;
@@ -727,4 +729,17 @@ button.vellum-card, .palette-item { width: 100%; }
   .palette-results { max-height: min(410px, 55dvh); }
   /* Keyboard hints mean nothing to a touch screen. */
   .palette-footer > span { display: none; }
+}
+
+/* Large text on narrow screens: wrap whole labels onto new lines before splitting a word. */
+.kpi-card__sub { overflow-wrap: break-word; }
+.audit-preview-row > div { flex-wrap: wrap; min-width: 0; }
+.audit-verify-box__head { flex-wrap: wrap; overflow-wrap: break-word; }
+@media (max-width: 480px) {
+  .kpi-grid, .queue-kpi-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 9.5rem), 1fr)); }
+  /* Role above its tools. The two column headings would only stack as stray lines. */
+  .connect-tools thead { display: none; }
+  .connect-tools tr, .connect-tools th, .connect-tools td { display: block; }
+  .connect-tools th:first-child, .connect-tools th { width: auto; }
+  .connect-tools td { border-top: 0; padding-top: 0; }
 }
