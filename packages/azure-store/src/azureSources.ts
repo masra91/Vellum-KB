@@ -1,4 +1,5 @@
 import {
+  addSourceReason, requestUploadReason, uploadArtifactReason, uploadFileReason, whyOr,
   principalForSpace, checkedWebMetadata, sourcePassage, sourceTiming, sourceWebFields, hasScope as can,
   uploadedSource, withUploadedText, artifactLease, checkArtifactTarget, passageOutputs, pendingArtifact,
   directSourceAllowed, describeFileUpload, downloadMimeType, streamFileUpload,
@@ -14,7 +15,7 @@ import { leased, review } from './queue.js';
 import { enqueueExtraction } from './queueExtract.js';
 import type { AzureOperations } from './azureOperations.js';
 
-function submitSource(t: Tx, source: SourceRecord, why: string, autoEnqueue?: boolean) {
+function submitSource(t: Tx, source: SourceRecord, autoEnqueue?: boolean) {
   t.subjects.sourceId = source.id;
   if (source.status === 'pending_review') {
     t.subjects.reviewId = review(
@@ -33,12 +34,12 @@ function submitSource(t: Tx, source: SourceRecord, why: string, autoEnqueue?: bo
       undefined,
       autoEnqueue,
     );
-  } else if (autoEnqueue !== false) return enqueueExtraction(t, source, why);
+  } else if (autoEnqueue !== false) return enqueueExtraction(t, source);
 }
 
 export function addSource(ops: AzureOperations, p: Principal, x: AddSourceInput) {
   const reserve = ops.budget(p);
-  return ops.run(p, x.spaceId, 'kb.source.add', x.why, 'add_source', [], async (t) =>
+  return ops.run(p, x.spaceId, 'kb.source.add', addSourceReason(x), 'add_source', [], async (t) =>
     t.replay('kb.source.add', x.idempotencyKey, x, async () => {
       const byteLength = Buffer.byteLength(x.content);
       check(x.content.trim() && byteLength <= 8 * 1024 * 1024, 'Invalid source length');
@@ -71,7 +72,7 @@ export function addSource(ops: AzureOperations, p: Principal, x: AddSourceInput)
       t.bump();
       t.put('source', i, source);
       t.seen.status = source.status;
-      const workItemId = submitSource(t, source, x.why, x.autoEnqueueExtract)?.id;
+      const workItemId = submitSource(t, source, x.autoEnqueueExtract)?.id;
       await reserve();
       await immutable(t.db.container, blobRef, Buffer.from(x.content));
       return { source, workItemId, auditEntryId: t.auditId, idempotentReplay: false };
@@ -121,7 +122,7 @@ function saveFile(
 ) {
   const { filename, mimeType, sha256, byteLength } = file;
   const reserve = ops.budget(p);
-  return ops.run(p, x.spaceId, 'kb.source.upload_file', x.why, 'add_source', [], async (t) => {
+  return ops.run(p, x.spaceId, 'kb.source.upload_file', uploadFileReason(x), 'add_source', [], async (t) => {
     t.seen = { sha256, byteLength, mimeType };
     let text: string | undefined;
     const result = await t.replay<AddFileSourceResult>(
@@ -147,7 +148,7 @@ function saveFile(
         }), text, textHash), text);
         t.bump();
         t.put('source', i, source, source.textBlobRef ? { textHash } : undefined);
-        const item = submitSource(t, source, x.why, x.autoEnqueue);
+        const item = submitSource(t, source, x.autoEnqueue);
         await reserve();
         await publishOriginal(source.blobRef);
         if (source.textBlobRef)
@@ -180,9 +181,9 @@ async function artifactTarget(t: Tx, grant: ArtifactGrant) {
 }
 
 export function checkArtifactUpload(
-  ops: AzureOperations, p: Principal, spaceId: string, grant: ArtifactGrant, reason: string,
+  ops: AzureOperations, p: Principal, spaceId: string, grant: ArtifactGrant, reason?: string,
 ) {
-  return ops.run(p, spaceId, 'kb.source.file_ref', reason, 'queue_work', [], async t => {
+  return ops.run(p, spaceId, 'kb.source.file_ref', requestUploadReason(reason, grant), 'queue_work', [], async t => {
     await artifactTarget(t, grant);
   });
 }
@@ -199,7 +200,7 @@ export async function uploadArtifact(ops: AzureOperations, p: Principal, grant: 
   try {
     const { file, metadata } = await streamFileUpload(input, blob);
     let published = false;
-    return await ops.run(p, spaceId, 'kb.source.upload_file', metadata.why, 'queue_work', [], async t => {
+    return await ops.run(p, spaceId, 'kb.source.upload_file', uploadArtifactReason(metadata.why, grant), 'queue_work', [], async t => {
       // A GC barrier may have won against the first transaction. Never relink a
       // published orphan on retry: a fresh POST gets its own immutable path.
       check(!published, 'Upload conflicted with another write. Retry the file upload.');
@@ -278,9 +279,9 @@ export function getSource(ops: AzureOperations, p: Principal, s: string, i: stri
 }
 
 export function getSourcePassage(
-  ops: AzureOperations, p: Principal, s: string, i: string, q: PassageOptions, reason: string,
+  ops: AzureOperations, p: Principal, s: string, i: string, q: PassageOptions, reason?: string,
 ) {
-  return ops.run(p, s, 'kb.source.read_passage', reason, 'read_sources', [], async t => {
+  return ops.run(p, s, 'kb.source.read_passage', whyOr(reason, 'Read source passage'), 'read_sources', [], async t => {
     const source = await t.readSource(i);
     if (!source) return null;
     const text = await t.citedText(source, { ...q, sourceId: i });

@@ -26,7 +26,7 @@ import { sourceTiming } from './recall.js';
 import { SqliteFtsIndex } from './ftsIndex.js';
 import { sanitizeAuditEntry } from './workErrors.js';
 import { newUlid } from './ulid.js';
-import { assertText, payloadSha256, verifyQuoteInSource, type SourceContent } from './validators.js';
+import { assertText, matchesReceipt, receiptHash, verifyQuoteInSource, type SourceContent } from './validators.js';
 
 export type AuditInput = Omit<AuditEntry, 'id' | 'sequence' | 'ts'> & { ts?: string };
 export const now = () => new Date().toISOString();
@@ -383,16 +383,16 @@ export class Operation {
   once<T extends { idempotentReplay: boolean }>(
     action: AuditAction,
     key: string | undefined,
-    payload: unknown,
+    payload: object,
     apply: () => T,
   ): T {
     if (key === undefined) return apply();
     assertText(key, 'Idempotency key');
     const token = JSON.stringify([this.principal.principalId, this.principal.connectionId, action, key]);
-    const hash = payloadSha256(payload);
+    const hash = receiptHash(payload);
     const prior = this.data.receipts.get(token);
     if (prior) {
-      if (prior.hash !== hash) throw new Error('Idempotency key conflict: different payload hash');
+      if (!matchesReceipt(prior.hash, payload)) throw new Error('Idempotency key conflict: different payload hash');
       Object.values(prior.subjectIds).forEach((id) => this.requireRecord(id));
       this.subjects = prior.subjectIds;
       this.outcome = 'idempotent_replay';

@@ -4,6 +4,9 @@ import type {
   SourceApprovalBatchInput, ResolveReviewResult, SourceRecord, SpaceRecord, CreateSpaceInput,
   WorkItem,
 } from '@vellum/core';
+import {
+  addSourceReason, auditWhy, decisionReason, retryWorkReason, suppliedWhy, uploadFileReason,
+} from '../../../core/src/auditContext.js';
 import { ConnectionError, connectionReason, newConnectionRecord, updatedConnection } from '../../../core/src/connections.js';
 import { repeatsSourceApproval, requireSourceApproval, runSourceApprovalBatch } from '../../../core/src/sourceApprovalBatch.js';
 import { answerExtraction, answerSource, repeatsAnswer, takesAnswer, validateResolution } from '../../../core/src/reviewAnswer.js';
@@ -279,7 +282,7 @@ export function createSyntheticStore() {
     const workItemId = recordSource(ds, source, text, workItemType);
     const auditEntryId = appendAudit(ds, {
       action: 'kb.source.upload_file',
-      why: input.why.trim(),
+      why: auditWhy(uploadFileReason({ ...input, filename: input.file.name }), undefined),
       subjectIds: { sourceId: id, workItemId },
       serverSeen: {
         mimeType, sha256: hash, byteSize: bytes.length,
@@ -317,7 +320,7 @@ export function createSyntheticStore() {
 
     updateConnectionGrants(connectionId: string, input: Omit<UpdateConnectionGrantsInput, 'connectionId'>): McpConnectionRecord {
       const previous = getConnection(connectionId);
-      connectionReason(input.why, 'Change connection permissions');
+      connectionReason(input.why);
       const record = updatedConnection(previous, { ...input, connectionId }, new Date().toISOString());
       for (const spaceId of Object.keys(record.spacePermissions)) {
         if (!datasets.has(spaceId)) throw new ConnectionError(400, 'Invalid space in permissions');
@@ -328,7 +331,7 @@ export function createSyntheticStore() {
 
     revokeConnection(connectionId: string, why?: string): McpConnectionRecord {
       const previous = getConnection(connectionId);
-      connectionReason(why, 'Revoke connection');
+      connectionReason(why);
       if (previous.status === 'revoked') return structuredClone(previous);
       const at = new Date().toISOString();
       const record = { ...previous, status: 'revoked' as const, updatedAt: at, revokedAt: at };
@@ -354,7 +357,7 @@ export function createSyntheticStore() {
     async uploadFileSource(input: UploadFileInput): Promise<AddFileSourceResult> {
       const issue = fileProblem(input.file);
       if (issue) throw new Error(issue);
-      if (!input.why.trim()) throw new Error('An audit rationale is required.');
+      suppliedWhy(input.why);
       const bytes = new Uint8Array(await input.file.arrayBuffer());
       const digest = await crypto.subtle.digest('SHA-256', bytes);
       const hash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -377,6 +380,7 @@ export function createSyntheticStore() {
     },
 
     addSource(input: AddSourceInput): AddSourceResult {
+      suppliedWhy(input.why);
       const ds = getDataset(input.spaceId);
       const sourceId = `src-${++idCounter}`;
       const now = new Date().toISOString();
@@ -403,7 +407,7 @@ export function createSyntheticStore() {
 
       const auditEntryId = appendAudit(ds, {
         action: 'kb.source.add',
-        why: input.why.trim() || `Added source "${source.title}" from Human Viewer.`,
+        why: auditWhy(addSourceReason({ ...input, title: source.title }), undefined),
         subjectIds: { sourceId, workItemId },
         serverSeen: {
           sourceId,
@@ -429,6 +433,7 @@ export function createSyntheticStore() {
       payload: Omit<ResolveReviewInput, 'spaceId' | 'reviewId'>,
     ): ResolveReviewResult {
       const ds = getDataset(spaceId);
+      const why = suppliedWhy(payload.why);
       const target = ds.reviews.find((r) => r.id === reviewId);
       if (!target) throw new Error(`Review not found: ${reviewId}`);
       // Match the server: a decision is final and must be one that was offered.
@@ -436,7 +441,7 @@ export function createSyntheticStore() {
         if (!repeatsAnswer(target, payload) && !repeatsSourceApproval(target, payload)) throw new Error('Review unavailable or already resolved');
         const auditEntryId = appendAudit(ds, {
           action: 'review.resolve',
-          why: payload.why.trim(),
+          why: auditWhy(decisionReason(payload), { review: target }),
           subjectIds: { reviewId: target.id, sourceId: target.kind === 'source_approval' ? target.sourceIds[0] : target.answerSourceId },
           serverSeen: { reviewId: target.id, idempotentReplay: true },
         });
@@ -455,7 +460,7 @@ export function createSyntheticStore() {
       target.resolution = {
         optionId: payload.optionId,
         note: payload.note?.trim() || undefined,
-        why: payload.why.trim(),
+        ...(why && { why }),
         resolvedBy: OWNER,
         resolvedAt: now,
       };
@@ -504,7 +509,7 @@ export function createSyntheticStore() {
 
       const auditEntryId = appendAudit(ds, {
         action: 'review.resolve',
-        why: payload.why.trim(),
+        why: auditWhy(decisionReason(payload), { review: target }),
         subjectIds: {
           reviewId: target.id, sourceId: target.kind === 'source_approval' ? target.sourceIds[0] : target.answerSourceId,
           entityId: target.subjectIds.find((id) => id.startsWith('ent-')),
@@ -521,7 +526,8 @@ export function createSyntheticStore() {
       return { review: { ...target }, auditEntryId };
     },
 
-    requeueWorkItem(spaceId: string, workItemId: string, why: string): { workItem: WorkItem; auditEntryId: string } {
+    requeueWorkItem(spaceId: string, workItemId: string, why?: string): { workItem: WorkItem; auditEntryId: string } {
+      suppliedWhy(why);
       const ds = getDataset(spaceId);
       const item = ds.workItems.find((w) => w.id === workItemId);
       if (!item) throw new Error(`Work item not found: ${workItemId}`);
@@ -539,7 +545,7 @@ export function createSyntheticStore() {
 
       const auditEntryId = appendAudit(ds, {
         action: 'queue.requeue',
-        why: why.trim(),
+        why: auditWhy(retryWorkReason(why, item.id), undefined),
         subjectIds: { workItemId: item.id },
         serverSeen: {
           workItemId: item.id,

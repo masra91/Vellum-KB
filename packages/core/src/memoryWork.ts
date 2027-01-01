@@ -1,8 +1,11 @@
 import { Serializer } from 'node:v8';
 import type {
-  ClaimWorkInput, CommitWorkInput, UndoWorkCommitInput, EnqueueWorkInput, FailWorkInput, HeartbeatWorkInput,
+  ClaimWorkInput, CommitWorkInput, UndoWorkCommitInput, EnqueueWorkInput, EnqueueWorkResult, FailWorkInput, HeartbeatWorkInput,
   PrincipalContext, SpaceStore, WorkItem, WorkItemStatus,
 } from './contracts.js';
+import {
+  claimWorkReason, commitReason, enqueueReason, failWorkReason, heartbeatReason, retryWorkReason,
+} from './auditContext.js';
 import { jobGeneration, generationScope, requireBuilding } from './generations.js';
 import { principalForSpace } from './connections.js';
 import { now } from './partition.js';
@@ -30,11 +33,11 @@ export async function enqueueWork(
   const scoped = principalForSpace(p, i.spaceId);
   const scope = i.targetGenerationId !== undefined ? generationScope(scoped) :
     hasScope(scoped, 'queue_work') ? 'queue_work' : 'queue_admin';
-  return ops.run(
+  return ops.run<EnqueueWorkResult>(
     p,
     i.spaceId,
     'queue.enqueue',
-    i.why,
+    enqueueReason(i),
     (op) => {
       assertPrivatePayload(i);
       return op.once('queue.enqueue', i.idempotencyKey, i, () => {
@@ -50,7 +53,7 @@ export async function enqueueWork(
 }
 
 export async function claimWork(ops: MemoryOperations, p: PrincipalContext, i: ClaimWorkInput) {
-  return ops.run(p, i.spaceId, 'queue.claim', i.why ?? 'Lease the next available task', (op) => queue.claim(op, i), {
+  return ops.run(p, i.spaceId, 'queue.claim', claimWorkReason(i), (op) => queue.claim(op, i), {
     write: true,
   });
 }
@@ -58,7 +61,7 @@ export async function claimWork(ops: MemoryOperations, p: PrincipalContext, i: C
 export async function heartbeatWork(
   ops: MemoryOperations, p: PrincipalContext, i: HeartbeatWorkInput,
 ): Promise<WorkItem> {
-  return ops.run(p, i.spaceId, 'queue.heartbeat', i.why ?? 'Renew active lease', (op) => queue.heartbeat(op, i), {
+  return ops.run(p, i.spaceId, 'queue.heartbeat', heartbeatReason(i), (op) => queue.heartbeat(op, i), {
     write: true,
     subjects: { workItemId: i.workItemId },
   });
@@ -73,7 +76,7 @@ export async function undoWorkCommit(
 
 export async function commitWork(ops: MemoryOperations, p: PrincipalContext, input: CommitWorkInput) {
   const i = structuredClone(input);
-  return ops.run(p, i.spaceId, 'queue.commit', i.why, op => {
+  return ops.run(p, i.spaceId, 'queue.commit', commitReason(i), op => {
     if (i.dryRun) {
       op.skipAudit = true;
       const d = op.data;
@@ -100,20 +103,20 @@ export async function commitWork(ops: MemoryOperations, p: PrincipalContext, inp
 }
 
 export async function failWork(ops: MemoryOperations, p: PrincipalContext, i: FailWorkInput) {
-  return ops.run(p, i.spaceId, 'queue.fail', i.why ?? 'Record worker failure', (op) => queue.fail(op, i), {
+  return ops.run(p, i.spaceId, 'queue.fail', failWorkReason(i), (op) => queue.fail(op, i), {
     write: true,
     subjects: { workItemId: i.workItemId },
   });
 }
 
 export async function requeueDeadLetter(
-  ops: MemoryOperations, p: PrincipalContext, spaceId: string, workItemId: string, why: string,
+  ops: MemoryOperations, p: PrincipalContext, spaceId: string, workItemId: string, why?: string,
 ): ReturnType<SpaceStore['requeueDeadLetter']> {
   return ops.run(
     p,
     spaceId,
     'queue.requeue',
-    why,
+    retryWorkReason(why, workItemId),
     (op) => {
       const prior = op.data.work.get(workItemId);
       if (!prior || prior.status !== 'dead_letter')

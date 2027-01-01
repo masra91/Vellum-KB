@@ -124,7 +124,7 @@ export class VellumApiClient extends ViewerSession {
     const mime = fileMime(file);
     body.append('file', mime === file.type ? file : new File([file], file.name, { type: mime }));
     body.append('title', title?.trim() || file.name);
-    body.append('why', why.trim());
+    if (why?.trim()) body.append('why', why.trim());
     if (url) body.append('url', url);
     if (capturedAt) body.append('capturedAt', capturedAt);
     body.append('autoEnqueue', String(autoEnqueue));
@@ -209,7 +209,7 @@ export class VellumApiClient extends ViewerSession {
   async requeueWorkItem(
     spaceId: string,
     workItemId: string,
-    why: string,
+    why?: string,
   ): Promise<{ workItem: WorkItem; auditEntryId: string }> {
     if (this.mode === 'live') {
       return this.post(spaceUrl(spaceId, `queue/${encodeURIComponent(workItemId)}/requeue`), { why });

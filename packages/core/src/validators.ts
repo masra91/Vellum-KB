@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { ClaimQuote, CommitWorkInput, SourceRecord } from './contracts.js';
+import { suppliedWhy } from './auditContext.js';
 import { MAX_EXTRACTION_BYTES } from './fileSources.js';
 
 export interface SourceContent {
@@ -145,7 +146,18 @@ export function validateCommitResult(
       throw new Error('A review requires distinct options');
     }
   }
-  for (const work of result.followUpWork ?? []) assertText(work.why, 'Follow-up why');
+  for (const work of result.followUpWork ?? []) suppliedWhy(work.why);
+}
+
+/** A reason is audit context, not content, so changing or omitting it on a retry is no conflict. */
+export function receiptHash(input: object): string {
+  const { why: _, ...content } = input as { why?: unknown };
+  return payloadSha256(content);
+}
+
+/** Receipts written by v0.1.0-rc.1 and earlier also hashed the reason. */
+export function matchesReceipt(hash: string, input: object): boolean {
+  return hash === receiptHash(input) || hash === payloadSha256(input);
 }
 
 /** Stable JSON object ordering at every depth, retaining the order of arrays. */

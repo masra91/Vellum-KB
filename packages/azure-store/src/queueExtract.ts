@@ -1,5 +1,5 @@
 import {
-  agentExtractionPayload, MAX_EXTRACTION_BYTES, currentTextVersion, filePageCount, newUlid, pageAnchors, textVersionFile,
+  agentExtractionPayload, EXTRACTION_WHY, MAX_EXTRACTION_BYTES, currentTextVersion, filePageCount, newUlid, pageAnchors, textVersionFile,
 } from '@vellum/core';
 import type {
   CommitWorkInput, EnqueueWorkInput, SourceRecord, WorkCommitExtractedTextInput, WorkItem,
@@ -7,11 +7,11 @@ import type {
 import { check, compactPages, digest, Tx } from './storage.js';
 import { makeWork } from './queueEnqueue.js';
 
-export function enqueueExtraction(t: Tx, source: SourceRecord, why: string) {
+export function enqueueExtraction(t: Tx, source: SourceRecord) {
   const payload = agentExtractionPayload(source);
   const type = payload ? 'extract_text' : 'extract_source';
   // Adding a source needs no work rows: nothing can reference its new ID yet.
-  const { item } = makeWork(t, { type, spaceId: t.spaceId, inputRefs: [source.id], payload, why });
+  const { item } = makeWork(t, { type, spaceId: t.spaceId, inputRefs: [source.id], payload, why: EXTRACTION_WHY[type] });
   t.subjects.workItemId = item.id;
   return { id: item.id, type } as const;
 }

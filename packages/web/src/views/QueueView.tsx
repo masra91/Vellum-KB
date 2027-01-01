@@ -48,9 +48,7 @@ export const QueueView = React.memo(function QueueView({
 }: QueueViewProps) {
   const [statusFilter, setStatusFilter] = useState<WorkItemStatus | 'all'>('all');
   const [expandedErrors, setExpandedErrors] = useState<Record<string, boolean>>({});
-  const [requeueTarget, setRequeueTarget] = useState<string | null>(null);
-  const [requeueWhy, setRequeueWhy] = useState('');
-  const [requeueError, setRequeueError] = useState<string | null>(null);
+  const [retryError, setRetryError] = useState<{ id: string; message: string } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -65,29 +63,16 @@ export const QueueView = React.memo(function QueueView({
     [statusFilter, items],
   );
 
-  function resetRequeue(target: string | null = null) {
-    setRequeueTarget(target);
-    setRequeueWhy('');
-    setRequeueError(null);
-  }
-
-  async function submitRequeue(workItemId: string) {
-    const why = requeueWhy.trim();
-    if (!why) {
-      setRequeueError('Enter a reason to retry this job.');
-      return;
-    }
+  async function retry(workItemId: string) {
     setBusyId(workItemId);
-    setRequeueError(null);
+    setRetryError(null);
     try {
-      const res = await vellumClient.requeueWorkItem(spaceId, workItemId, why);
-      resetRequeue();
+      const res = await vellumClient.requeueWorkItem(spaceId, workItemId);
       onSuccess(`Job ${workItemId} queued. Audit entry ${res.auditEntryId}.`);
     } catch (err) {
-      const msg = errorMessage(err, 'Could not queue the job. Try again.');
-      // Preserve requeueTarget & requeueWhy draft on failure
-      setRequeueError(msg);
-      onError(`Could not retry job: ${msg}`);
+      const message = errorMessage(err, 'Could not queue the job. Try again.');
+      setRetryError({ id: workItemId, message });
+      onError(`Could not retry job: ${message}`);
     } finally {
       setBusyId(null);
     }
@@ -132,7 +117,6 @@ export const QueueView = React.memo(function QueueView({
         )}
         {filtered.map((item) => {
           const showErr = Boolean(expandedErrors[item.id]);
-          const isRequeuing = requeueTarget === item.id;
 
           return (
             <article key={item.id} className="vellum-card queue-row stack">
@@ -166,10 +150,11 @@ export const QueueView = React.memo(function QueueView({
                     <button
                       type="button"
                       className="btn btn--viridian btn--sm"
-                      onClick={() => resetRequeue(isRequeuing ? null : item.id)}
+                      disabled={busyId !== null}
+                      onClick={() => void retry(item.id)}
                     >
                       <IconRefresh size={13} />
-                      Retry job
+                      {busyId === item.id ? 'Retrying…' : 'Retry job'}
                     </button>
                   )}
                 </div>
@@ -194,46 +179,7 @@ export const QueueView = React.memo(function QueueView({
                 )}
               </div>
 
-              {isRequeuing && (
-                <div
-                  className="vellum-card vellum-card--recessed stack"
-                  style={{ padding: '12px 14px' }}
-                >
-                  <div className="field">
-                    <label htmlFor={`rq-${item.id}`} className="field__label">
-                      Reason for retrying {item.id} (required)
-                    </label>
-                    <input
-                      id={`rq-${item.id}`}
-                      className="input"
-                      required
-                      value={requeueWhy}
-                      onChange={(e) => setRequeueWhy(e.target.value)}
-                      placeholder="Describe what changed before retrying…"
-                    />
-                  </div>
-                  {requeueError && (
-                    <ErrorBanner>{requeueError}</ErrorBanner>
-                  )}
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                    <button
-                      type="button"
-                      className="btn btn--sm"
-                      onClick={() => resetRequeue()}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn--primary btn--sm"
-                      disabled={!requeueWhy.trim() || busyId === item.id}
-                      onClick={() => void submitRequeue(item.id)}
-                    >
-                      {busyId === item.id ? 'Queueing…' : 'Confirm retry'}
-                    </button>
-                  </div>
-                </div>
-              )}
+              {retryError?.id === item.id && <ErrorBanner>{retryError.message}</ErrorBanner>}
 
               {showErr && item.errors.length > 0 && (
                 <div className="error-history stack">

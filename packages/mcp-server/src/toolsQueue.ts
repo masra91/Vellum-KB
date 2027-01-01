@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { STANDALONE_QUESTION_KINDS, type CommitPreview, type CommitWorkResult, type QueueStats } from '@vellum/core';
-import { WorkItemStatusSchema, idempotencyKey, nonBlank, whySchema } from './validation.js';
+import { MAX_WHY_CHARS, STANDALONE_QUESTION_KINDS, type CommitPreview, type CommitWorkResult, type QueueStats } from '@vellum/core';
+import { WorkItemStatusSchema, idempotencyKey, nonBlank, requiredWhySchema, whySchema } from './validation.js';
 import { queueStatus, redactSensitiveText, sanitizeWorkItem, withSafeWorkItem } from './responses.js';
 import {
   HEARTBEAT, PayloadSchema, READ, WRITE, defineTool, leaseFields, maxAttempts, nonEmpty, optionalCount,
@@ -212,7 +212,7 @@ export const queueTools = [
     },
     run: async (args, { store, principal }) => {
       const safeError = redactSensitiveText(args.error) || 'Worker reported failure';
-      const why = redactSensitiveText(args.why) || 'Worker reported failure';
+      const why = args.why && (redactSensitiveText(args.why, MAX_WHY_CHARS) || undefined);
       const failed = await store.failWork(principal, { ...args, why, error: safeError });
       return withSafeWorkItem(failed);
     },
@@ -257,7 +257,7 @@ export const queueTools = [
     description: 'Undo a committed job and restore the previous facts, or list the dependent records that prevent undo. Requires queue_admin.',
     fields: {
       workItemId: nonBlank('Give the ID of the committed work item whose results should be undone.'),
-      why: whySchema(),
+      why: requiredWhySchema(),
     },
     run: ({ spaceId, workItemId, why }, { store, principal }) => store.undoWorkCommit(principal, spaceId, { workItemId, why }),
     subjects: workSubject,

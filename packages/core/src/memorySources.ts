@@ -4,6 +4,7 @@ import type {
   FileSourceMetadata, SourceFileStream, AddSourceInput, AddSourceResult, PrincipalContext, PassageOptions,
   SourceRecord,
 } from './contracts.js';
+import { addSourceReason, requestUploadReason, uploadArtifactReason, uploadFileReason, whyOr } from './auditContext.js';
 import { buildSafeContentDisposition, prepareFileUpload, FileChunks, streamFileUpload } from './fileSources.js';
 import { now, Operation } from './partition.js';
 import { requireLease } from './queueShared.js';
@@ -53,7 +54,7 @@ export async function addSource(
     p,
     i.spaceId,
     'kb.source.add',
-    i.why,
+    addSourceReason(i),
     (op) =>
       op.once('kb.source.add', i.idempotencyKey, i, () => {
         assertText(i.title, 'Source title');
@@ -114,7 +115,7 @@ function saveFile(
     p,
     input.spaceId,
     'kb.source.upload_file',
-    input.why,
+    uploadFileReason(input),
     (op) => {
       if (input.title !== undefined) assertText(input.title, 'Source title');
       const upload = prepare();
@@ -149,9 +150,9 @@ function artifactTarget(op: Operation, grant: ArtifactGrant) {
 }
 
 export async function checkArtifactUpload(
-  ops: MemoryOperations, p: PrincipalContext, spaceId: string, grant: ArtifactGrant, why: string,
+  ops: MemoryOperations, p: PrincipalContext, spaceId: string, grant: ArtifactGrant, why?: string,
 ) {
-  ops.run(p, spaceId, 'kb.source.file_ref', why, op => {
+  ops.run(p, spaceId, 'kb.source.file_ref', requestUploadReason(why, grant), op => {
     artifactTarget(op, grant);
   }, { scope: 'queue_work' });
 }
@@ -164,7 +165,7 @@ export async function uploadArtifact(
   await ops.store.checkArtifactUpload(p, spaceId, grant, 'Validate worker upload lease');
   const blocks = new FileChunks();
   const { file, metadata } = await streamFileUpload(input, blocks);
-  return ops.run(p, spaceId, 'kb.source.upload_file', metadata.why, op => {
+  return ops.run(p, spaceId, 'kb.source.upload_file', uploadArtifactReason(metadata.why, grant), op => {
     const { item, source } = artifactTarget(op, grant);
     const artifactId = newUlid();
     const path = source.originalBlobRef!.slice(0, -'original'.length) + 'derived/' + artifactId;
@@ -256,9 +257,9 @@ export async function getSource(ops: MemoryOperations, p: PrincipalContext, spac
 
 export async function getSourcePassage(
   ops: MemoryOperations, p: PrincipalContext, spaceId: string, sourceId: string, query: PassageOptions,
-  why: string,
+  why?: string,
 ) {
-  return ops.run(p, spaceId, 'kb.source.read_passage', why, op => {
+  return ops.run(p, spaceId, 'kb.source.read_passage', whyOr(why, 'Read source passage'), op => {
     const row = op.data.sources.get(sourceId);
     if (!row) return null;
     const text = op.data.citedText(row.source, { ...query, sourceId });

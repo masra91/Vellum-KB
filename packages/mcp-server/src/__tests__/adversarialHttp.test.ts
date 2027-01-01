@@ -226,7 +226,7 @@ it('rejects reserved keys on all Viewer writes and impossible dates on both audi
     for (const key of ['__proto__', 'constructor', 'prototype', 'unexpected']) {
       expect((await lab.request('alpha', base + path, { ...body, [key]: {} })).status).toBe(400);
     }
-    expect((await lab.request('alpha', base + path, { ...body, why: '\t' })).status).toBe(400);
+    expect((await lab.request('alpha', base + path, { ...body, why: 'x'.repeat(2049) })).status).toBe(400);
   }
   for (const bound of ['since', 'until']) {
     expect((await lab.request('alpha', base + '/audit?' + bound + '=2025-02-29')).status).toBe(400);

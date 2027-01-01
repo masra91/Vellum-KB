@@ -1,3 +1,4 @@
+import { EXTRACTION_WHY } from './auditContext.js';
 import { agentExtractionPayload } from './fileSources.js';
 import type { ClaimQuote, CommitWorkInput, EnqueueWorkInput, SourceRecord, WorkItem } from './contracts.js';
 import { now, Operation, type Partition, textSha256 } from './partition.js';
@@ -12,11 +13,11 @@ export function extractionWork(source: SourceRecord) {
       ...common,
       type: 'extract_text' as const,
       idempotencyKey: 'extract_text:' + source.id + ':' + source.contentHash,
-      why: 'Extract readable text from the original file',
+      why: EXTRACTION_WHY.extract_text,
       payload,
     };
   }
-  return { ...common, type: 'extract_source' as const, why: 'Extract claims from the newly accepted source' };
+  return { ...common, type: 'extract_source' as const, why: EXTRACTION_WHY.extract_source };
 }
 
 /** Facts from earlier text need another look. Name the version so an open job for an older one is not reused. */

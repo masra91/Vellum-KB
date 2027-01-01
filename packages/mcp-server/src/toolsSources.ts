@@ -1,5 +1,5 @@
 import {
-  ALLOWED_FILE_MIMES, ARTIFACT_KINDS, artifactLeaseHash, type ArtifactGrant,
+  auditWhy, requestUploadReason, ALLOWED_FILE_MIMES, ARTIFACT_KINDS, artifactLeaseHash, type ArtifactGrant,
   MAX_MCP_INLINE_FILE_BYTES,
   describeFileUpload,
   isAgentPrincipal,
@@ -40,7 +40,7 @@ function fileRefAudit({ tenantId, principalId, connectionId }: PrincipalContext,
 
 /** One upload grant, whether it was requested up front or offered for an oversized inline file. */
 async function uploadGrant(
-  { store, transfers, spaceUrl, maxBytes }: ToolContext, principal: PrincipalContext, spaceId: string, why: string,
+  { store, transfers, spaceUrl, maxBytes }: ToolContext, principal: PrincipalContext, spaceId: string, why: string | undefined,
   source?: UploadSource, artifact?: ArtifactGrant,
 ) {
   if (!artifact && !store.addFileSourceStream) throw new Error('File uploads not supported by this store');
@@ -53,7 +53,7 @@ async function uploadGrant(
   }
   const { token: uploadToken, expiresAt } = transfers.issue(p, target, source, artifact);
   if (!artifact) await store.appendAudit({
-    ...fileRefAudit(p, spaceId, why),
+    ...fileRefAudit(p, spaceId, auditWhy(requestUploadReason(why), undefined)),
     subjectIds: {},
     outcome: 'ok',
     serverSeen: { kind: target.kind, maxBytes, expiresAt },
@@ -111,7 +111,7 @@ async function addFile(args: AddArgs, context: ToolContext) {
     else requireWebMetadata(kind, web);
     file = { ...described, bytes: inline ? bytes : undefined, source: { kind: input.kind, ...web } };
   } catch (error) {
-    await rejectedUpload(store, p, args.spaceId, 'mcp', args.why);
+    await rejectedUpload(store, p, args.spaceId, 'mcp');
     throw error;
   }
   if (file.bytes)
@@ -164,7 +164,7 @@ export const sourceTools = [
     title: 'Request File Upload',
     description:
       'For a new source or a leased result. Workers supply workItemId, leaseToken, sourceId, artifactKind and method. ' +
-      'POST raw bytes or multipart file and why to uploadUrl with X-Vellum-Upload-Token. For raw bytes send Content-Type, X-Vellum-Filename and X-Vellum-Why. For an article or clip, pass kind, url and capturedAt here.',
+      'POST raw bytes or a multipart file to uploadUrl with X-Vellum-Upload-Token. For raw bytes send Content-Type, X-Vellum-Filename. Add why or X-Vellum-Why only if you have a reason to record. For an article or clip, pass kind, url and capturedAt here.',
     fields: {
       workItemId: leaseFields().workItemId.optional(),
       leaseToken: leaseFields().leaseToken.optional(),

@@ -52,7 +52,7 @@ describe('file transport boundaries', () => {
     expect((await send(oversized())).status).toBe(413);
     const rejected = await lab.store.queryAudit(principals.alpha, { spaceId, action: 'kb.source.upload_file' });
     expect(rejected.entries).toHaveLength(2);
-    expect(rejected.entries.every((event) => event.outcome === 'rejected' && event.why === why)).toBe(true);
+    expect(rejected.entries.every((event) => event.outcome === 'rejected' && event.why === 'Rejected kb.source.upload_file')).toBe(true);
     expect((await lab.store.listSources(principals.alpha, spaceId)).sources).toHaveLength(0);
   });
 
@@ -85,7 +85,7 @@ describe('file transport boundaries', () => {
     const invalid: Record<string, string>[] = [
       { 'X-Vellum-Filename': '../in.txt' },
       { 'X-Vellum-Filename': 'a\\b.txt' },
-      { 'X-Vellum-Why': '' },
+      { 'X-Vellum-Why': 'x'.repeat(2049) },
       { 'Content-Type': 'application/pdf' },
       { 'Content-Type': 'image/png' },
     ];
@@ -95,6 +95,18 @@ describe('file transport boundaries', () => {
       expect(result.status).toBe(unsupported.includes(extra['Content-Type'] ?? '') ? 415 : 400);
     }
     expect((await lab.store.listSources(principals.alpha, spaceId)).sources).toHaveLength(0);
+  });
+
+  it('names the metadata field that failed', async ({ lab }) => {
+    const url = await localListener(lab);
+    for (const [field, value] of [['tags', 'not json'], ['effectiveAt', 'yesterday'], ['why', 'x'.repeat(2049)]] as const) {
+      const body = new FormData();
+      body.set(field, value);
+      body.set('file', new Blob(['text'], { type: 'text/plain' }), 'part.txt');
+      const response = await fetch(url + upload, { method: 'POST', body });
+      expect(response.status).toBe(400);
+      expect(((await response.json()) as { error: string }).error).toContain(field);
+    }
   });
 
   it('handles multipart fields, delimiters and binary data split across single-byte chunks', async () => {

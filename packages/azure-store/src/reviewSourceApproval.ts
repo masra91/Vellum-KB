@@ -2,7 +2,7 @@ import type { ReviewRecord } from '@vellum/core/contracts';
 import { enqueueExtraction } from './queueExtract.js';
 import type { ReviewDecision } from './reviewResolve.js';
 
-export function resolveSourceApproval({ tx: t, input: { optionId, why }, review: r, subjectId: i }: ReviewDecision) {
+export function resolveSourceApproval({ tx: t, input: { optionId }, review: r, subjectId: i }: ReviewDecision) {
   t.require('source', i);
   t.put('source', i, {
     ...t.get('source', i)!,
@@ -12,5 +12,5 @@ export function resolveSourceApproval({ tx: t, input: { optionId, why }, review:
     optionId === 'approve' &&
     (r as ReviewRecord & { autoEnqueueExtract?: boolean }).autoEnqueueExtract !== false
   )
-    enqueueExtraction(t, t.get('source', i)!, why);
+    enqueueExtraction(t, t.get('source', i)!);
 }

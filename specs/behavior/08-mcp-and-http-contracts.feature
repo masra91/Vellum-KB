@@ -8,13 +8,14 @@ Feature: MCP and HTTP contracts
     When the agent requests the MCP tool catalog
     Then exactly the 27 advertised library capabilities are available
 
-  Scenario Outline: Only changes ask an agent for a reason on the <backend> library store
+  Scenario Outline: Agents only have to explain an undo on the <backend> library store
     Given an agent can use every capability on the <backend> library store
     When the agent requests the MCP tool catalog
-    Then no read capability accepts a reason and every write capability requires one
+    Then reads leave a reason out of their schemas and only undoing a commit requires one
     And every read succeeds without a reason and is recorded in the audit trail
-    And every read that is given a reason is refused
-    And every write without a reason is refused before it reaches the library
+    And a reason volunteered on a read is ignored
+    And every other write accepts an optional reason and records what happened without one
+    And undoing a commit without a reason is refused before it reaches the library
 
     Examples:
       | backend   |

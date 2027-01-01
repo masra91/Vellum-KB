@@ -14,7 +14,7 @@ Status: **Locked Design (2026-12-25, `req_my3uckwon9ww`)**
    - Allowlisted MIME types + **magic-byte signature verification** (rejecting MIME spoofing, e.g. executable/script disguised as `image/png` or `application/pdf`, and rejecting disallowed executable/archive types).
    - Filename sanitization & path-traversal rejection (`..`, slashes, null bytes, control chars).
    - Safe download response headers: `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, and `Content-Disposition: attachment; filename="..."` for untrusted/active types (`text/html`, `image/svg+xml`, `application/octet-stream`, etc.) — `inline` allowed ONLY for safe raster images (`image/png`, `image/jpeg`, `image/webp`, `image/gif`) and `application/pdf` when explicitly previewed.
-   - Mandatory append-only audit trail (`kb.source.upload_file`, `kb.source.download_file`, `kb.source.file_ref`, `kb.source.extract_text`, `auth.denied`) with `why` and authoritative `serverSeen`.
+   - Mandatory append-only audit trail (`kb.source.upload_file`, `kb.source.download_file`, `kb.source.file_ref`, `kb.source.extract_text`, `auth.denied`) with `why` (the caller's own, or a description the server writes) and authoritative `serverSeen`.
 
 ## 2. Additive Contract Extensions (`packages/core/src/contracts.ts`)
 
@@ -40,7 +40,7 @@ All existing 19 MCP tools and existing text-only `SourceRecord` fields remain 10
 
 To avoid shipping giant base64 blobs inside MCP JSON-RPC frames:
 - **HTTP Streaming Upload:** `POST /api/spaces/:spaceId/files`
-  - Accepts `multipart/form-data` OR raw binary body with metadata headers (`X-Vellum-Filename`, `X-Vellum-Why`, `Content-Type`, and optional `X-Vellum-*` forms of the `kb_add_source` metadata such as `X-Vellum-Title` and `X-Vellum-Effective-At`).
+  - Accepts `multipart/form-data` OR raw binary body with metadata headers (`X-Vellum-Filename`, `Content-Type`, an optional `X-Vellum-Why`, and optional `X-Vellum-*` forms of the `kb_add_source` metadata such as `X-Vellum-Title` and `X-Vellum-Effective-At`).
   - Enforces auth (`add_source` scope), CSRF/Origin on cookie sessions, 10 MiB streaming byte cap (413), MIME allowlist + magic-byte check (400/415), and returns `{ source, workItemId, idempotentReplay, auditEntryId }`.
 - **HTTP Streaming Download:** `GET /api/spaces/:spaceId/sources/:sourceId/file`
   - Accepts normal Bearer/Session auth (`read_sources` scope) OR a short-lived (5-minute) HMAC-signed single-resource query/header file token minted by `kb_get_source_file_ref`.

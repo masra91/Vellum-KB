@@ -254,6 +254,7 @@ describe.each([
     const add = tools.find((tool) => tool.name === 'kb_add_source')!.inputSchema;
     expect(Object.keys(add.properties!)).toEqual(expect.arrayContaining(['content', 'contentBase64', 'mimeType',
       'originalFilename', 'byteLength', 'tags', 'effectiveAt', 'effectiveUntil', 'autoEnqueueExtract']));
-    expect(add.required).toEqual(['why']);
+    expect(add.properties).toHaveProperty('why');
+    expect(add.required ?? []).toEqual([]);
   });
 });

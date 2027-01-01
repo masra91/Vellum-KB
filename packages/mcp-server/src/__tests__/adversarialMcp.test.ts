@@ -76,9 +76,13 @@ describe.each(VELLUM_MCP_TOOL_NAMES)('%s', (name) => {
     });
   });
 
-  it('rejects extra, reserved, forged and blank keys before any store call', async () => {
+  it('rejects extra, reserved, forged and invalid values before any store call', async () => {
     const lab = await startLab();
-    for (const extra of [{ unexpected: 1 }, { why: ' \t\u00a0' }, { tenantId: 't_beta' }, { serverSeen: {} }]) {
+    const invalid: object[] = [{ unexpected: 1 }, { tenantId: 't_beta' }, { serverSeen: {} }];
+    // A reason is optional on everyday writes, and read tools ignore one.
+    if (name === 'queue_undo_commit') invalid.push({ why: ' \t\u00a0' });
+    if ('why' in args) invalid.push({ why: 'x'.repeat(2049) }, { why: 1 });
+    for (const extra of invalid) {
       await lab.invoke('alpha', name, { ...args, ...extra }, 'invalid');
     }
     for (const key of ['__proto__', 'constructor', 'prototype']) {

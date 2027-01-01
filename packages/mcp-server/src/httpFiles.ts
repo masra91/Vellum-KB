@@ -124,7 +124,7 @@ export async function handleFileRequest(
     } catch (error) {
       // Drain on early rejection without destroying the socket before the 413 is sent.
       req.resume();
-      if (!validated) await rejectedUpload(store, principal, spaceId, 'http', req.headers['x-vellum-why']?.toString());
+      if (!validated) await rejectedUpload(store, principal, spaceId, 'http');
       throw error;
     }
   }

@@ -43,7 +43,7 @@ export const reviewTools = [
     title: 'Ask the Owner a Question',
     description: 'Ask a standalone question at any time. If similar open, answered or dismissed questions exist, ' +
       'returns their records without saving a duplicate. Use the existing answer, attach context to an open question, ' +
-      'or confirm why a separate question is needed. Dismissed questions also require new source evidence.',
+      'or confirm that a separate question is needed. Dismissed questions also require new source evidence.',
     fields: {
       kind: z.enum(STANDALONE_QUESTION_KINDS).optional()
         .describe('Choose clarification, missing_permission, missing_info, or explore_suggestion. Required for a new question.'),
@@ -53,7 +53,7 @@ export const reviewTools = [
       sourceIds: questionRefs('List the source IDs the owner should consult.'),
       newSourceIds: questionRefs('List newly available source IDs. To reopen after dismissal, include at least one source absent from the dismissed question.'),
       waitingWorkItemIds: questionRefs('List queued job IDs to hold until this question is decided. Each job will receive the decision.'),
-      confirmNew: z.boolean().optional().describe('Set true after reviewing matches if a separate question is needed. Explain the difference in why.'),
+      confirmNew: z.boolean().optional().describe('Set true after reviewing matches if a separate question is needed. You can explain the difference in why.'),
       addDetailToReviewId: nonBlank('Give the ID of an existing open question to append detail, sources, or waiting jobs to.').optional(),
       why: whySchema(),
     },
@@ -80,7 +80,7 @@ export const reviewTools = [
     description: 'Record the owner’s decision on an open review item. Questions accept one of the offered options, ' +
       'a free-text answer in the owner’s own words, or both; sending the same answer again returns the saved one. ' +
       'Source approvals, directives, and claim restores require owner approval authority. ' +
-      'The owner can dismiss a question with optionId dismiss and a rationale. ' +
+      'The owner can dismiss a question with optionId dismiss. ' +
       'Use optionId undo on an approved entity merge with owner approval authority to restore both entities.',
     fields: { reviewId: nonBlank('Use the ID of the review item to resolve or undo.'), ...reviewFields },
     run: (args, { store, principal }) => store.resolveReview(principal, args),

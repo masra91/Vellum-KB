@@ -67,6 +67,19 @@ Feature: Human viewer experience and recovery
     Then the reason appears in the activity history
     And a second or unoffered decision is refused without changing the first
 
+  Scenario: A review can be decided without a reason
+    Given the owner is exploring the demo
+    Then no option is chosen for the owner on a waiting review
+    When the owner decides a waiting review without a reason
+    Then the activity history describes the decision
+    And the decision shows no reason of its own
+
+  Scenario: A failed job is retried with one click
+    Given the owner is exploring the demo
+    Then a failed job offers a retry button and asks for no reason
+    When the owner retries the failed job
+    Then the job is queued and the activity history names it
+
   Scenario: Replies from before sign-out are discarded
     Given the owner is signed in to a live server
     And a library request is waiting for its reply

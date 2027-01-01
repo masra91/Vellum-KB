@@ -6,6 +6,7 @@ import {
   type BrowsePage,
   type ClaimRecord, type GraphResponse,
   type AskQuestionResult,
+  type AuditAction,
   type ClaimQuestionResult,
   type ClaimWorkResult,
   type CommitWorkInput,
@@ -147,7 +148,12 @@ async function library(storage: string) {
   async function snapshot() {
     if (store instanceof AzureSpaceStore) await rebuildSpaceIndex(store, tenantId, spaceId);
   }
-  return { snapshot, call, tool, denied, request, addSource, enqueue, claim, take, queue, reviews };
+  async function audit(action: AuditAction) {
+    const { entries } = await store.queryAudit(
+      { ...principal('owner'), authMethod: 'api_token', scopes: ['admin'] }, { spaceId, action });
+    return entries.filter(entry => entry.outcome === 'ok');
+  }
+  return { snapshot, call, tool, denied, request, addSource, enqueue, claim, take, queue, reviews, audit };
 }
 
 function lease(item: WorkItem) {
@@ -500,6 +506,26 @@ bindFeature<QueueWorld>(new URL('../../../../specs/behavior/06-work-queue-and-oc
       stats: { deadLetter: 1, queued: 0, leased: 0 }, items: [{ id: w.workId, status: 'dead_letter' }],
     });
     expect(await w.library.claim('worker-two')).toBeNull();
+  });
+
+  bind('the owner queues a task with one attempt', w => enqueue(w, 1));
+  bind('a worker reports a failure containing a password without giving a reason', async w => {
+    w.current = (await w.library.take()).workItem;
+    w.failure = await w.library.tool('worker-one', 'queue_fail', { ...lease(w.current), error: privateDiagnostic, retryable: true });
+    expect(w.failure.deadLettered).toBe(true);
+  });
+  bind('the audit trail records the failure with the password removed', async w => {
+    const [entry] = await w.library.audit('queue.fail');
+    expect(entry!.why).toContain(failure);
+    expect(entry!.why).not.toMatch(/sample-pass|readScan|\n/);
+    expect(JSON.stringify(entry)).not.toContain('sample-pass');
+  });
+  bind('the owner retries the failed task without giving a reason', async w => {
+    await json(await w.library.request('/queue/' + w.workId + '/requeue', post({})));
+  });
+  bind('the task is queued again and the audit trail records the retry', async w => {
+    expect((await w.library.queue()).items).toMatchObject([{ id: w.workId, status: 'queued', attempt: 0 }]);
+    expect(await w.library.audit('queue.requeue')).toMatchObject([{ why: 'Retried job ' + w.workId, subjectIds: { workItemId: w.workId } }]);
   });
 
   async function upload(w: QueueWorld, autoEnqueue: boolean) {
@@ -1084,10 +1110,9 @@ bindFeature<ReviewWorld>(new URL('../../../../specs/behavior/07-directives-revie
     w.imports = (await w.library.reviews('open')).filter(r => r.kind === 'source_approval');
     expect(w.imports).toHaveLength(2);
   });
-  bind('a companion cannot decide the import and a blank reason is refused', async w => {
+  bind('a companion cannot decide the import', async w => {
     const input = { reviewIds: w.imports.map(r => r.id), optionId: 'approve', why };
     expect((await w.library.request(batchPath, post(input), 'importer')).status).toBe(403);
-    expect((await w.library.request(batchPath, post({ ...input, why: '  ' }))).status).toBe(400);
   });
   bind('the owner approves the import alongside a missing review and the guidance', async w => {
     const reviewIds = ['missing', w.imports[0]!.id, w.reviewId, w.imports[1]!.id];
@@ -1099,6 +1124,23 @@ bindFeature<ReviewWorld>(new URL('../../../../specs/behavior/07-directives-revie
     ]);
     expect(w.batch.succeeded.map(r => r.reviewId)).toEqual(w.imports.map(r => r.id));
     expect((await w.library.queue()).items.flatMap(i => i.inputRefs).sort()).toEqual(w.imports.flatMap(r => r.sourceIds).sort());
+  });
+  bind('the owner approves the import without giving a reason', async w => {
+    w.batch = await json(await w.library.request(batchPath, post({ reviewIds: w.imports.map(r => r.id), optionId: 'approve' })));
+    expect(w.batch.failed).toEqual([]);
+  });
+  bind('both notes enter processing', async w => {
+    expect((await w.library.queue()).items.flatMap(i => i.inputRefs).sort()).toEqual(w.imports.flatMap(r => r.sourceIds).sort());
+  });
+  bind('the audit trail names each approved note', async w => {
+    const rows = (await w.library.audit('review.resolve')).map(({ why, subjectIds }) => [subjectIds.reviewId, why]);
+    expect(Object.fromEntries(rows)).toEqual(Object.fromEntries(w.imports.map(r => [r.id, 'Approved source: ' + r.detail])));
+    expect(rows.map(([, text]) => text).sort()).toEqual(['Approved source: First note', 'Approved source: Second note']);
+  });
+  bind("no reason is shown as the owner's own words", async w => {
+    const resolved = await w.library.reviews('resolved');
+    expect(resolved).not.toHaveLength(0);
+    for (const { resolution } of resolved) expect(resolution).not.toHaveProperty('why');
   });
   bind('the owner declines the import and repeats the decision', async w => {
     const input = { reviewIds: w.imports.map(r => r.id), optionId: 'reject', why, note };
@@ -1365,6 +1407,15 @@ bindFeature<ReviewWorld>(new URL('../../../../specs/behavior/07-directives-revie
     w.channel = channel;
     w.resolution = (await answer(w)).review;
     expect(w.resolution).toMatchObject({ status: 'resolved', answerText, answerSourceId: expect.any(String) });
+  });
+  bind('the owner answers in their own words without giving a reason', async w => {
+    w.resolution = (await w.library.tool<Answered>('owner', 'kb_resolve_review', { reviewId: w.reviewId, answerText })).review;
+    expect(w.resolution).toMatchObject({ status: 'resolved', answerText, answerSourceId: expect.any(String) });
+  });
+  bind('the audit trail quotes the question and the answer on one line', async w => {
+    expect(await w.library.audit('review.resolve')).toMatchObject([
+      { why: `Answered "${question}": The "eastern" span, not the western one.` },
+    ]);
   });
   bind("the owner's exact words are found in search and can be cited", async w => {
     const sourceId = w.resolution.answerSourceId!;

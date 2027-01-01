@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { AddFileSourceResult, SourceKind } from '@vellum/core';
+import { MAX_WHY_CHARS } from '../../../core/src/auditContext.js';
 import { safeWebUrl } from '../../../core/src/webSource.js';
 import { errorMessage } from '../lib/errors';
 import { vellumClient } from '../api/client';
@@ -92,8 +93,8 @@ export const AddSourceModal = React.memo(function AddSourceModal({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (submitting || issue) return;
-    if (!why.trim() || (upload ? !file : !title.trim() || !content.trim())) {
-      setError(upload ? 'Choose a file and enter a reason.' : 'Enter a title, source text, and a reason.');
+    if (upload ? !file : !title.trim() || !content.trim()) {
+      setError(upload ? 'Choose a file.' : 'Enter a title and source text.');
       return;
     }
     if (url.trim() && !safeWebUrl(url)) {
@@ -111,7 +112,7 @@ export const AddSourceModal = React.memo(function AddSourceModal({
     setError(null);
     try {
       const result = upload && file
-        ? await vellumClient.uploadFileSource({ spaceId, file, title, why: why.trim(), autoEnqueue, ...web })
+        ? await vellumClient.uploadFileSource({ spaceId, file, title, why: why.trim() || undefined, autoEnqueue, ...web })
         : await vellumClient.addSource({
             spaceId,
             title: title.trim(),
@@ -119,7 +120,7 @@ export const AddSourceModal = React.memo(function AddSourceModal({
             origin: origin.trim() || undefined,
             ...web,
             content: content.trim(),
-            why: why.trim(),
+            why: why.trim() || undefined,
             autoEnqueueExtract: autoEnqueue,
           });
       if (!mountedRef.current) return;
@@ -289,9 +290,9 @@ export const AddSourceModal = React.memo(function AddSourceModal({
               </div>
 
               <div className="field">
-                <label htmlFor="src-why" className="field__label">Reason (required)</label>
+                <label htmlFor="src-why" className="field__label">Reason (optional)</label>
                 <input id="src-why" className="input" value={why} onChange={(e) => updateDraft({ why: e.target.value })}
-                  placeholder="Why are you adding this source?" required />
+                  maxLength={MAX_WHY_CHARS} placeholder="Anything worth noting in the activity history" />
               </div>
               <label className="source-enqueue">
                 <input type="checkbox" checked={autoEnqueue} onChange={(e) => updateDraft({ autoEnqueue: e.target.checked })} />

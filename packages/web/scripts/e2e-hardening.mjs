@@ -2,6 +2,7 @@
 // node packages/web/scripts/e2e-hardening.mjs
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
+import { clipLine } from '@vellum/core';
 import { assertViewerLayout, launchChromium, withLocalServer, withPreviewServer } from './browser.mjs';
 import { fileJourney, fileLayouts } from './file-journey.mjs';
 
@@ -102,22 +103,22 @@ async function reviewJourney(page) {
   const count = Number(await reviewBadge(page).textContent());
   assert.ok(count > 1);
   const review = page.locator('.review-card').filter({ hasText: 'merge-lantern' });
+  await expect(review).toBeVisible();
+  await expect(page.locator('.review-card [aria-pressed="true"]')).toHaveCount(0);
   const choice = button(review, /Keep separate records/);
   await choice.click();
   await expect(choice).toHaveAttribute('aria-pressed', 'true');
   const save = button(review, /Record decision/);
-  await save.click();
-  await expect(review.getByRole('alert')).toContainText('Enter a reason');
-  const why = 'Keep the relay records separate until a serial plate is available.';
-  await review.getByLabel(/Decision reason/).fill(why);
-  const result = await submit(page, save, personal + '/reviews/merge-lantern/resolve', 200, why);
+  const result = await submit(page, save, personal + '/reviews/merge-lantern/resolve', 200);
   assert.equal(result.review.resolution.optionId, 'separate');
+  assert.equal(result.review.resolution.why, undefined);
   await expect(reviewBadge(page)).toHaveText(String(count - 1));
   await expect(review).toHaveCount(0);
   await page.getByRole('tab', { name: /Resolved/ }).click();
-  await expect(review).toContainText(why);
-  await checkAudit(page, 'review.resolve', why);
-  console.log('PASS review rationale, badge decrement and exact review.resolve audit');
+  await expect(review).toBeVisible();
+  const { label } = result.review.options.find((option) => option.id === 'separate');
+  await checkAudit(page, 'review.resolve', clipLine(`Chose "${clipLine(label, 80)}": ${result.review.question}`));
+  console.log('PASS decision without a reason or a preselected option, badge decrement and exact review.resolve audit');
 }
 
 async function sourceJourney(page, url) {
@@ -174,18 +175,13 @@ async function queueJourney(page) {
   await expect(history.locator('.error-entry')).toHaveCount(3);
   await expect(history).toContainText('Sequence reconciliation stopped at missing frame 216.');
   await expect(history).not.toContainText(/alignFrames|decodeTransect|replay\.ts|survey\.ts/);
-  await button(row, 'Retry job').click();
-  const confirm = button(row, 'Confirm retry');
-  await expect(confirm).toBeDisabled();
-  const why = 'Retry after restoring the missing receive timestamp in frame 216.';
-  await row.getByLabel(/Reason for retrying/).fill(why);
-  const result = await submit(page, confirm, personal + '/queue/work-8/requeue', 200, why);
+  const result = await submit(page, button(row, 'Retry job'), personal + '/queue/work-8/requeue', 200);
   assert.equal(result.workItem.status, 'queued');
   await expect(value).toHaveText(String(count - 1));
   await expect(page.locator('.queue-row')).toHaveCount(count - 1);
   await expect(nav(page, /Work queue/)).not.toContainText('failed');
-  await checkAudit(page, 'queue.requeue', why);
-  console.log('PASS redacted failure history, dead-letter requeue, count drop and queue.requeue audit');
+  await checkAudit(page, 'queue.requeue', 'Retried job work-8');
+  console.log('PASS redacted failure history, one-click retry, count drop and queue.requeue audit');
 }
 
 async function isolationJourney(page) {

@@ -41,7 +41,7 @@ try {
   await all.check();
   await expect(approve).toHaveText('Approve selected (51)');
   await reason.fill('  ');
-  await expect(approve).toBeDisabled();
+  await expect(approve).toBeEnabled();
   const why = 'Compared the notes with the survey log';
   await reason.fill(why);
   await group.locator('summary').first().click();
@@ -64,8 +64,23 @@ try {
   await assertViewerLayout(page, 'partial failure', true);
   const { entries } = await store.queryAudit(owner, { spaceId, action: 'review.resolve', limit: 100 });
   assert.equal(entries.filter(e => e.outcome === 'ok' && e.why === why && e.subjectIds.sourceId && e.subjectIds.reviewId).length, 50);
+  // One click is enough: the audit log names the source when the owner gives no reason.
+  const { source } = await store.addSource(agent, { spaceId, title: 'Late arrival', content: 'Buoy five reported in.' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.reload();
+  await expect(panel).toBeVisible();
+  await all.check();
+  const quick = page.waitForResponse(r => r.url().endsWith('/reviews/batch-resolve'));
+  await approve.click();
+  const approved = await quick;
+  assert.equal(approved.status(), 200);
+  assert.equal(approved.request().postDataJSON().why, undefined);
+  await expect(panel).toHaveCount(0);
+  const { entries: latest } = await store.queryAudit(owner, { spaceId, action: 'review.resolve', limit: 1 });
+  assert.equal(latest[0].why, 'Approved source: Late arrival');
+  assert.equal(latest[0].subjectIds.sourceId, source.id);
   assert.deepEqual(errors, []);
-  console.log('PASS 50 approvals, 1 stale decision, 50 individual audits, reduced motion at 1440/390/320, zero console/page/CSP errors or popups');
+  console.log('PASS 50 approvals, 1 stale decision, 50 individual audits, one approval without a reason, reduced motion at 1440/390/320, zero console/page/CSP errors or popups');
 } finally {
   await browser.close();
   await server.close();

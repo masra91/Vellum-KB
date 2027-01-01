@@ -117,7 +117,7 @@ it('sanitizes legacy worker diagnostics in both change feeds without changing st
 it('polls by number across REST and MCP without a timestamp or a reason', async () => {
   for (const afterSequence of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1])
     await lab.invoke('alpha', 'kb_list_changes', { afterSequence }, 'invalid');
-  await lab.invoke('alpha', 'kb_list_changes', { afterSequence: 0, why }, 'invalid');
+  await lab.invoke('alpha', 'kb_list_changes', { afterSequence: 0, why });
   const add = (title: string) => lab.invoke<AddSourceResult>('alpha', 'kb_add_source',
     { title, content: title, why, autoEnqueueExtract: false });
   const first = await add('One');

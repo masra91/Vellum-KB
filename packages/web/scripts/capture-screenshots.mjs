@@ -90,8 +90,8 @@ async function captureViews(baseUrl, live) {
     await dialog.getByRole('tab', { name: 'Upload File' }).click();
     await dropFile(page, spec, true);
     await expect(dialog.getByLabel('Title (optional)')).toHaveValue(spec.name);
-    await dialog.getByLabel('Reason (required)').fill('Record the shore interface and acceptance procedure for berth 04.');
-    await dialog.getByLabel('Reason (required)').blur();
+    await dialog.getByLabel('Reason (optional)').fill('Record the shore interface and acceptance procedure for berth 04.');
+    await dialog.getByLabel('Reason (optional)').blur();
     await page.mouse.move(0, 0);
     await capture('14-upload-file-modal-light.png', 'Selected file and upload controls');
     await page.keyboard.press('Escape');

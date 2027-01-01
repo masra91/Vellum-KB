@@ -2,7 +2,7 @@ import {
   CHANGE_KINDS, activeEntities, activeEntity, visibleLink, browsePage, changeOptions, changeQuery,
   changesPage, entityCandidates, evidenceContext, fenceUntrustedSource, sourceWebFields, citationResult,
   entityConnections, entityKnowledge, graphView, hasScope as can, matchesClaim, descriptionMismatch,
-  readEntityPage,
+  readEntityPage, whyOr,
 } from '@vellum/core';
 import type {
   ChangesOptions, SearchOptions, PrincipalContext as Principal, BrowseOptions, EntityPageOptions,
@@ -23,7 +23,7 @@ async function resolveEntityId(tx: Tx, id: string) {
 }
 
 export function search(ops: AzureOperations, p: Principal, s: string, q: string, o: SearchOptions) {
-  return ops.run(p, s, 'kb.search', o.why ?? 'Search knowledge', 'read', [], async (t, p) => {
+  return ops.run(p, s, 'kb.search', whyOr(o.why, 'Search knowledge'), 'read', [], async (t, p) => {
     const sources = can(p, 'read_sources');
     await loadKnowledge(t, t.head.indexHash ? t.head.indexSequence : undefined, ...knowledge);
     return searchIndex(t, q, o, sources);
@@ -31,7 +31,7 @@ export function search(ops: AzureOperations, p: Principal, s: string, q: string,
 }
 
 export function evidence(ops: AzureOperations, p: Principal, s: string, q: string, o: { limit?: number; why?: string }) {
-  return ops.run(p, s, 'kb.evidence', o.why ?? 'Retrieve evidence', 'read', knowledge, async (t, p) => {
+  return ops.run(p, s, 'kb.evidence', whyOr(o.why, 'Retrieve evidence'), 'read', knowledge, async (t, p) => {
     const canReadSources = can(p, 'read_sources');
     const { hits, hasStrongEvidence, abstentionRecommended, abstentionReason } =
       await searchIndex(t, q, { limit: o.limit, kinds: ['claim'] });
@@ -135,7 +135,7 @@ export function getGraph(ops: AzureOperations, p: Principal, s: string) {
 
 export function browseSpace(ops: AzureOperations, p: Principal, s: string, options: BrowseOptions) {
   const kind = options.target === 'sources' ? 'source' : 'entity';
-  return ops.run(p, s, 'kb.changes.read', options.why ?? 'Browse space contents', 'read', [kind, 'claim'],
+  return ops.run(p, s, 'kb.changes.read', whyOr(options.why, 'Browse space contents'), 'read', [kind, 'claim'],
     async (t, p) => {
       const page = browsePage(p, s, options,
         { sources: t.all('source'), entities: t.all('entity'), claims: t.all('claim') });
@@ -149,7 +149,7 @@ export function listChanges(
   options?: string | ChangesOptions,
 ) {
   const opts = changeOptions(since, options);
-  return ops.run(p, s, 'kb.changes.read', opts.why ?? 'List changes', 'read', [], async (t, p) => {
+  return ops.run(p, s, 'kb.changes.read', whyOr(opts.why, 'List changes'), 'read', [], async (t, p) => {
     const query = changeQuery(p, s, opts, t.head.headSequence, t.head.activeGenerationId);
     const { kinds, low } = query;
     if (!canAudit(t, p)) kinds.delete('audit');

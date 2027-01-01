@@ -5,8 +5,8 @@ import {
 } from '@vellum/core';
 import { z } from 'zod';
 import {
-  CreateSpaceBodySchema, NonBlankWhySchema, RevokeConnectionBodySchema, UpdateConnectionBodySchema,
-  isIsoTimestamp, passageQuerySchema, reviewFields, sourceFields,
+  CreateSpaceBodySchema, RevokeConnectionBodySchema, UpdateConnectionBodySchema,
+  isIsoTimestamp, passageQuerySchema, requiredWhySchema, reviewFields, sourceFields, whySchema,
 } from './validation.js';
 import { enforceConnectionManager, isSpaceAllowed } from './authTypes.js';
 import { withSafeWorkItem } from './responses.js';
@@ -25,18 +25,19 @@ const RestSourceBatchSchema = z.object({
   reviewIds: z.array(z.string().max(180)).min(1).max(MAX_SOURCE_APPROVALS),
   optionId: z.enum(['approve', 'reject']),
   note: z.string().max(2048).optional(),
-  why: NonBlankWhySchema.max(2048),
+  why: whySchema(),
 }).strict();
 const RestResolveReviewBodySchema = z.object(reviewFields).strict();
 const generationIdSchema = z.string().trim().min(1).max(128);
 const startGenerationSchema = z.object({
-  why: NonBlankWhySchema.max(2048), enqueue: z.boolean().optional(),
+  why: requiredWhySchema(), enqueue: z.boolean().optional(),
   model: z.string().trim().min(1).max(200).optional(), notes: z.string().max(2048).optional(),
 }).strict();
 const switchGenerationSchema = z.object({
-  generationId: generationIdSchema, why: NonBlankWhySchema.max(2048),
+  generationId: generationIdSchema, why: requiredWhySchema(),
 }).strict();
-const RestQueueReasonSchema = z.object({ why: NonBlankWhySchema }).strict();
+const RestUndoSchema = z.object({ why: requiredWhySchema() }).strict();
+const RestRetrySchema = z.object({ why: whySchema() }).strict();
 async function handleConnections(
   req: IncomingMessage, res: ServerResponse, [rawId, action, ...rest]: string[], principal: PrincipalContext,
   { store, maxBodyBytes }: HandlerOptions,
@@ -68,7 +69,7 @@ async function handleConnections(
     ({ why } = await readPayload(req, maxBodyBytes, RevokeConnectionBodySchema, 'revocation'));
   }
   return sendJson(res, 200, {
-    connection: await store.revokeConnection(principal, connectionId, why ?? 'Revoke connection'),
+    connection: await store.revokeConnection(principal, connectionId, why),
   });
 }
 
@@ -191,15 +192,13 @@ export async function handleApiRequest(
     requireMethod(method, 'GET', null);
     await access('passage', 'read_sources');
     const params = url.searchParams;
-    const why = params.get('why')?.trim();
-    if (!why) throw new HttpError(400, 'A reason (why) is required');
     const query = passageQuerySchema.safeParse(params.get('query') ?? params.get('q') ?? undefined);
     if (!query.success) throw new HttpError(400, 'Invalid passage query');
     const result = await store.getSourcePassage(principal, spaceId, id, {
       query: query.data, quote: params.get('quote') ?? undefined,
       startOffset: intParam(params, 'startOffset', Number.MAX_SAFE_INTEGER, 0),
       maxChars: intParam(params, 'maxChars', 20_000),
-    }, why);
+    }, params.get('why') ?? undefined);
     if (!result) throw new HttpError(404, 'Source not found');
     return sendJson(res, 200, result);
   }
@@ -207,7 +206,7 @@ export async function handleApiRequest(
   if (resource === 'work' && action === 'undo') {
     requireMethod(method, 'POST');
     requireBrowserProof(req);
-    const { why } = await mutation('queue_undo_commit', ['queue_admin', 'admin'], RestQueueReasonSchema, 'commit undo');
+    const { why } = await mutation('queue_undo_commit', ['queue_admin', 'admin'], RestUndoSchema, 'commit undo');
     const result = await store.undoWorkCommit(principal, spaceId, { workItemId: id, why });
     return sendJson(res, result.undone ? 200 : 409, result);
   }
@@ -220,6 +219,6 @@ export async function handleApiRequest(
     const input = await mutation('resolve_review', ['review_decide'], RestResolveReviewBodySchema, 'review resolution');
     return sendJson(res, 200, await store.resolveReview(principal, { spaceId, reviewId: id, ...input }));
   }
-  const { why } = await mutation('queue_requeue', ['queue_admin'], RestQueueReasonSchema, 'requeue');
+  const { why } = await mutation('queue_requeue', ['queue_admin'], RestRetrySchema, 'requeue');
   return sendJson(res, 200, withSafeWorkItem(await store.requeueDeadLetter(principal, spaceId, id, why)));
 }

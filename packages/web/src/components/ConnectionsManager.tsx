@@ -201,7 +201,6 @@ export function ConnectionCard({ connection, spaces, onNotify, onUpdate }: Manag
                         const enabled = event.target.checked;
                         void save('grants', () => vellumClient.updateConnectionGrants(connectionId, {
                           spacePermissions: connection.spacePermissions, trustedDirectAdd: { [spaceId]: enabled },
-                          why: enabled ? 'Allow direct source additions in ' + spaceId : 'Require source approval in ' + spaceId,
                         }));
                       }} />
                     Allow direct source additions without review

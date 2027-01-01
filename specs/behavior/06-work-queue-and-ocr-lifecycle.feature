@@ -111,6 +111,19 @@ Feature: Work queue and OCR lifecycle
       | memory  |
       | Azure   |
 
+  Scenario Outline: Failing and retrying a job without a reason still leaves a clear trail
+    Given a private library backed by <storage>
+    And the owner queues a task with one attempt
+    When a worker reports a failure containing a password without giving a reason
+    Then the audit trail records the failure with the password removed
+    When the owner retries the failed task without giving a reason
+    Then the task is queued again and the audit trail records the retry
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
   Scenario Outline: A worker transcribes an uploaded image
     Given a private library backed by <storage>
     When the owner uploads a scanned image

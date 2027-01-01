@@ -4,6 +4,7 @@ import { PageHeader } from '../components/PageHeader';
 import { EmptyState, ErrorBanner } from '../components/Feedback';
 import { TabList } from '../components/TabList';
 import type { ReviewRecord } from '@vellum/core';
+import { MAX_WHY_CHARS } from '../../../core/src/auditContext.js';
 import { MAX_ANSWER_CHARS, takesAnswer } from '../../../core/src/reviewAnswer.js';
 import { errorMessage } from '../lib/errors';
 import { vellumClient } from '../api/client';
@@ -48,15 +49,11 @@ export const ReviewsView = React.memo(function ReviewsView({
   async function handleResolve({ id, kind }: ReviewRecord, optionId: string) {
     const draft = drafts[id];
     const dismissal = optionId === 'dismiss';
-    const why = draft?.why?.trim();
+    const why = draft?.why?.trim() || undefined;
     // Sent exactly as typed. The server saves it word for word.
     const answerText = !dismissal && takesAnswer(kind) && draft?.answer?.trim() ? draft.answer : undefined;
     if (!optionId && !answerText) {
       update(id, { error: takesAnswer(kind) ? 'Please write an answer, choose an option, or do both.' : 'Please choose an option.' });
-      return;
-    }
-    if (!why) {
-      update(id, { error: 'Enter a reason. Vellum records it in the audit log.' });
       return;
     }
 
@@ -70,7 +67,7 @@ export const ReviewsView = React.memo(function ReviewsView({
       onSuccess(`${dismissal ? 'Question dismissed' : 'Decision recorded'}. Audit entry ${res.auditEntryId}.`);
     } catch (err) {
       const msg = errorMessage(err, 'Could not save the decision. Try again.');
-      // Preserve user draft rationale & note on error
+      // Preserve user draft reason & note on error
       update(id, { error: msg });
       onError(`Unable to record review decision: ${msg}`);
     } finally {
@@ -81,8 +78,8 @@ export const ReviewsView = React.memo(function ReviewsView({
   function renderReview(rev: ReviewRecord) {
     const draft = drafts[rev.id];
     const question = takesAnswer(rev.kind);
-    // A question starts with no option chosen, so a written answer never records one by accident.
-    const chosenOption = draft?.optionId ?? (question ? '' : rev.options[0]?.id ?? '');
+    // Nothing is chosen for the owner, so one click on "Record decision" can never approve by accident.
+    const chosenOption = draft?.optionId ?? '';
     return (
       <article
         key={rev.id}
@@ -161,14 +158,14 @@ export const ReviewsView = React.memo(function ReviewsView({
               {(['why', 'note'] as const).map((key) => (
                 <div key={key} className="field">
                   <label htmlFor={`${key}-${rev.id}`} className="field__label">
-                    {key === 'why' ? 'Decision reason (required)' : 'Optional follow-up note'}
+                    {key === 'why' ? 'Reason (optional)' : 'Follow-up note (optional)'}
                   </label>
-                  <textarea id={`${key}-${rev.id}`} required={key === 'why'} className="textarea"
+                  <textarea id={`${key}-${rev.id}`} maxLength={MAX_WHY_CHARS} className="textarea"
                     style={{ minHeight: 62 }} value={draft?.[key] ?? ''}
                     onChange={(e) => update(rev.id, { [key]: e.target.value })}
                     placeholder={key === 'why'
-                      ? 'Why did you choose this?'
-                      : 'Optional nuance or next step…'} />
+                      ? 'Anything your choice does not already say…'
+                      : 'Nuance or next step…'} />
                 </div>
               ))}
             </div>
@@ -221,9 +218,11 @@ export const ReviewsView = React.memo(function ReviewsView({
                   )}
                 </div>
               )}
-              <p style={{ fontSize: '0.86rem', color: 'var(--ink)' }}>
-                <strong>Why:</strong> {rev.resolution.why}
-              </p>
+              {rev.resolution.why && (
+                <p style={{ fontSize: '0.86rem', color: 'var(--ink)' }}>
+                  <strong>Why:</strong> {rev.resolution.why}
+                </p>
+              )}
               {rev.resolution.note && (
                 <p className="muted-note">
                   Note: {rev.resolution.note}
@@ -258,7 +257,7 @@ export const ReviewsView = React.memo(function ReviewsView({
         <EmptyState title={tab === 'open' ? 'No pending reviews' : 'No resolved reviews yet'}>
           {tab === 'open'
             ? 'New review requests appear here.'
-            : 'Completed reviews show your reason and the date.'}
+            : 'Completed reviews show your decision and the date.'}
         </EmptyState>
       ) : (
         <div className="review-list stack">

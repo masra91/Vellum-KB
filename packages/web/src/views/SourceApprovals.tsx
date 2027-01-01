@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import type { ReviewRecord, SourceApprovalBatchInput, SourceApprovalBatchResult } from '@vellum/core';
+import { MAX_WHY_CHARS } from '../../../core/src/auditContext.js';
 import { MAX_SOURCE_APPROVALS } from '../../../core/src/sourceApprovalBatch.js';
 import { vellumClient } from '../api/client';
 import { SourceButtons } from '../components/ClaimQuotes';
@@ -34,7 +35,7 @@ export function SourceApprovals({ spaceId, reviews, disabled, onBusy, onSuccess,
   const [reason, setReason] = useState('');
   const [failures, setFailures] = useState<{ reviewId: string; error: string; title?: string }[]>([]);
   const ids = reviews.filter(r => selected.has(r.id)).map(r => r.id);
-  const ready = !disabled && ids.length > 0 && !!reason.trim();
+  const ready = !disabled && ids.length > 0;
 
   function check(items: ReviewRecord[], label: string, accessibleName?: string) {
     const count = items.filter(r => selected.has(r.id)).length;
@@ -64,7 +65,7 @@ export function SourceApprovals({ spaceId, reviews, disabled, onBusy, onSuccess,
       for (let start = 0; start < ids.length; start += MAX_SOURCE_APPROVALS) {
         const reviewIds = ids.slice(start, start + MAX_SOURCE_APPROVALS);
         try {
-          const result = await vellumClient.resolveSourceApprovalBatch(spaceId, { reviewIds, optionId, why: reason.trim() });
+          const result = await vellumClient.resolveSourceApprovalBatch(spaceId, { reviewIds, optionId, why: reason.trim() || undefined });
           succeeded += result.succeeded.length;
           failed.push(...result.failed);
         } catch {
@@ -121,8 +122,8 @@ export function SourceApprovals({ spaceId, reviews, disabled, onBusy, onSuccess,
             );
           })}
           <label className="field">
-            <span className="field__label">Shared reason (required)</span>
-            <textarea className="textarea" maxLength={2048} value={reason} required
+            <span className="field__label">Shared reason (optional)</span>
+            <textarea className="textarea" maxLength={MAX_WHY_CHARS} value={reason}
               onChange={event => setReason(event.target.value)} />
           </label>
           <div className="chip-group">
