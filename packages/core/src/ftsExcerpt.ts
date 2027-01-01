@@ -4,32 +4,50 @@ import { DatabaseSync, type StatementSync } from 'node:sqlite';
 const TOKENIZER = 'porter unicode61';
 const EXCERPT_TOKENS = 24;
 
-let tokenizer: { db: DatabaseSync; add: StatementSync; read: StatementSync } | undefined;
+let tokenizer: ReturnType<typeof openTokenizer> | undefined;
 function openTokenizer() {
   const db = new DatabaseSync(':memory:');
   db.exec(`CREATE VIRTUAL TABLE words USING fts5(word, content='', tokenize='${TOKENIZER}');
     CREATE VIRTUAL TABLE tokens USING fts5vocab(words, instance)`);
-  const read = db.prepare('SELECT doc, term FROM tokens ORDER BY doc, offset');
-  read.setReturnArrays(true);
-  return { db, add: db.prepare('INSERT INTO words(rowid, word) VALUES (?, ?)'), read };
+  // node:sqlite types only describe named rows, even in array mode.
+  const read = (sql: string) => {
+    const statement = db.prepare(sql);
+    statement.setReturnArrays(true);
+    return statement;
+  };
+  return {
+    db,
+    add: db.prepare('INSERT INTO words(rowid, word) VALUES (?, ?)'),
+    terms: read('SELECT doc, term FROM tokens ORDER BY doc, offset'),
+    counts: read('SELECT doc, count(*) FROM tokens GROUP BY doc'),
+    places: read('SELECT doc, offset FROM tokens WHERE term = ?'),
+  };
 }
 
 /**
- * The index tokens SQLite makes of each text, after case folding, accent removal and stemming. Asking SQLite
- * avoids a second implementation that could disagree. One empty database serves the whole process and every
- * call rolls back, so no query text is kept.
+ * Let SQLite tokenize each text, numbered from 1, and read the result. Asking SQLite avoids a second
+ * implementation that could disagree. One empty database serves the whole process and every call rolls back,
+ * so no text is kept.
  */
-export function ftsTokens(texts: Iterable<string>): string[][] {
-  const { db, add, read } = tokenizer ??= openTokenizer();
-  const result: string[][] = [];
-  db.exec('BEGIN');
+function tokenize<T>(texts: Iterable<string>, read: (index: ReturnType<typeof openTokenizer>) => T): T {
+  const index = tokenizer ??= openTokenizer();
+  index.db.exec('BEGIN');
   try {
-    for (const text of texts) add.run(result.push([]), text);
-    for (const [doc, term] of read.iterate() as unknown as Iterable<[number, string]>) result[doc - 1]!.push(term);
+    let doc = 0;
+    for (const text of texts) index.add.run(++doc, text);
+    return read(index);
   } finally {
-    db.exec('ROLLBACK');
+    index.db.exec('ROLLBACK');
   }
-  return result;
+}
+
+/** The index tokens SQLite makes of each text, after case folding, accent removal and stemming. */
+export function ftsTokens(texts: readonly string[]): string[][] {
+  return tokenize(texts, ({ terms }) => {
+    const result = texts.map((): string[] => []);
+    for (const [doc, term] of terms.iterate() as unknown as Iterable<[number, string]>) result[doc - 1]!.push(term);
+    return result;
+  });
 }
 
 /** Keep the first of any terms that the index cannot tell apart, such as "tide", "tides" and "tíde". */
@@ -40,9 +58,50 @@ export function distinctFtsTerms(terms: Iterable<string>): string[] {
   return exact.filter((_, i) => keys.indexOf(keys[i]!) === i);
 }
 
-// unicode61 token characters: letters, numbers and private use, then also combining accents.
-const token = /[\p{L}\p{N}\p{Co}][\p{L}\p{N}\p{Co}\u0300-\u0331]*/gu;
-const initial = (text: string) => String.fromCodePoint(text.codePointAt(0)!).normalize('NFD').toLowerCase().codePointAt(0)!;
+// What unicode61 does with a character: a letter starts or continues a token, a mark only continues one and
+// a gap ends it. Nothing else about a character or its neighbors affects where tokens begin and end.
+// JavaScript's Unicode tables differ from SQLite's for over 800,000 code points, so ask SQLite. The answers
+// never change, so each is asked for once per process.
+const LETTER = 1, MARK = 2, GAP = 3;
+const characters = new Uint8Array(0x110000);
+function classify(text: string) {
+  const blocks = new Set<number>();
+  for (let i = 0; i < text.length; i++) {
+    const code = text.codePointAt(i)!;
+    if (code > 0xFFFF) i++;
+    if (!characters[code]) blocks.add(code >> 8);
+  }
+  if (!blocks.size) return;
+  const count = (texts: string[]) => tokenize(texts, ({ counts }) =>
+    new Map(counts.iterate() as unknown as Iterable<[number, number]>));
+  const members = [...blocks].map(block => Array.from({ length: 256 }, (_, i) => block * 256 + i));
+  // Most blocks hold only letters, which show as one token each.
+  const totals = count(members.map(codes => codes.map(code => String.fromCodePoint(code)).join(' ')));
+  const mixed = members.filter((codes, i) => {
+    if (totals.get(i + 1) !== codes.length) return true;
+    characters.fill(LETTER, codes[0]!, codes[0]! + codes.length);
+  }).flat();
+  // A letter gives two tokens here, a mark one and a gap three.
+  const kinds = count(mixed.map(code => String.fromCodePoint(code)).map(c => `${c} x${c}x${c}x`));
+  mixed.forEach((code, i) => characters[code] = [0, MARK, LETTER, GAP][kinds.get(i + 1)!]!);
+}
+
+/** Where each of SQLite's tokens starts and ends. */
+export function tokenSpans(text: string) {
+  classify(text);
+  const starts: number[] = [], ends: number[] = [];
+  let inside = false;
+  for (let i = 0; i < text.length; i++) {
+    const at = i, code = text.codePointAt(i)!;
+    if (code > 0xFFFF) i++;
+    const kind = characters[code];
+    if (inside ? kind !== GAP : kind !== LETTER) continue;
+    (inside ? ends : starts).push(at);
+    inside = !inside;
+  }
+  if (inside) ends.push(text.length);
+  return { starts, ends };
+}
 
 interface Phrase { tokens: number[]; titleOnly: boolean }
 function parsePhrases(expression: string) {
@@ -57,52 +116,40 @@ function parsePhrases(expression: string) {
     });
     phrases.push({ tokens, titleOnly: !!literals[i]![1] });
   });
-  // Folding and stemming keep the first letter, so other words need not be looked up.
-  return { expression, ids, phrases, initials: new Set([...ids.keys()].map(initial)) };
+  return { expression, ids, phrases };
 }
 type Query = ReturnType<typeof parsePhrases>;
 let lastQuery: Query | undefined;
 
-// Hostile text can hold any number of spellings or overlapping phrases. Look no further than this many.
-const MAX_SPELLINGS = 20_000;
+// Hostile text can hold any number of overlapping phrases. Look no further than this many.
 const MAX_MATCHES = 1_000_000;
 
-/** Every token's offsets, and where each phrase starts. Takes one pass over the text. */
-function findMatches(text: string, { ids, phrases, initials }: Query, title: boolean) {
-  const starts: number[] = [], ends: number[] = [], spelled: number[] = [];
-  const spellings = new Map<string, number>();
-  const relevant = new Map<number, boolean>();
-  for (const { 0: word, index } of text.matchAll(token)) {
-    starts.push(index);
-    ends.push(index + word.length);
-    const code = word.codePointAt(0)!;
-    let known = relevant.get(code);
-    if (known === undefined) relevant.set(code, known = initials.has(initial(word)));
-    let spelling = known ? spellings.get(word) : -1;
-    if (spelling === undefined) {
-      spelling = spellings.size < MAX_SPELLINGS ? spellings.size : -1;
-      if (spelling >= 0) spellings.set(word, spelling);
-    }
-    spelled.push(spelling);
-  }
-  const stems = ftsTokens(spellings.keys()).map(terms => terms.length === 1 ? ids.get(terms[0]!) ?? 0 : 0);
-  const at: number[] = [], phrase: number[] = [];
-  const tokens = spelled.map(i => i < 0 ? 0 : stems[i]!);
-  for (let i = 0; i < tokens.length && at.length < MAX_MATCHES; i++) {
-    if (!tokens[i]) continue;
-    for (let p = 0; p < phrases.length; p++) {
-      const { tokens: wanted, titleOnly } = phrases[p]!;
-      if (titleOnly && !title) continue;
-      let n = 0;
-      while (n < wanted.length && tokens[i + n] === wanted[n]) n++;
-      if (n < wanted.length) continue;
-      at.push(i);
-      phrase.push(p);
-    }
-  }
-  return { starts, ends, at, phrase };
+/** Where each phrase starts in the title and in the body, as token numbers. SQLite finds the words itself. */
+function findMatches(title: string, body: string, { ids, phrases }: Query) {
+  return tokenize([title, body], ({ places }) => {
+    // Two tokens need a separator between them.
+    const fields = [title, body].map(text => new Uint32Array((text.length + 1) / 2));
+    for (const [term, id] of ids)
+      for (const [doc, offset] of places.iterate(term) as unknown as Iterable<[number, number]>) fields[doc - 1]![offset] = id;
+    return fields.map((tokens, field) => {
+      const at: number[] = [], phrase: number[] = [];
+      for (let i = 0; i < tokens.length && at.length < MAX_MATCHES; i++) {
+        if (!tokens[i]) continue;
+        for (let p = 0; p < phrases.length; p++) {
+          const { tokens: wanted, titleOnly } = phrases[p]!;
+          if (titleOnly && field) continue;
+          let n = 0;
+          while (n < wanted.length && tokens[i + n] === wanted[n]) n++;
+          if (n < wanted.length) continue;
+          at.push(i);
+          phrase.push(p);
+        }
+      }
+      return { at, phrase };
+    });
+  });
 }
-type Matches = ReturnType<typeof findMatches>;
+interface Matches { at: number[]; phrase: number[] }
 
 /** Token numbers that begin a sentence, by snippet()'s rule: whitespace after a full stop or colon. */
 function sentenceStarts(text: string, starts: number[]) {
@@ -135,7 +182,8 @@ const MAX_COMPARISONS = 500_000;
 
 /**
  * The text snippet(…, '[', ']', ' … ', 24) gives for a body with so many matches that SQLite would take
- * quadratic time, or null when SQLite can render it cheaply.
+ * quadratic time, or null when SQLite can render it cheaply. Only two things prove that: text too short to hold
+ * enough matches, or SQLite's own count of them. Finding none in a longer document that did match proves nothing.
  */
 export function denseExcerpt(title: string, body: string, expression: string): string | null {
   const query = lastQuery?.expression === expression ? lastQuery : lastQuery = parsePhrases(expression);
@@ -143,11 +191,15 @@ export function denseExcerpt(title: string, body: string, expression: string): s
   // Two tokens need a separator between them.
   const most = phrases.length * (title.length + body.length + 2) / 2;
   if (most * most * 3 <= MAX_COMPARISONS) return null;
-  const found = findMatches(body, query, false);
-  const { starts, ends, at, phrase } = found;
-  const total = at.length + findMatches(title, query, true).at.length;
+  const [inTitle, found] = findMatches(title, body, query) as [Matches, Matches];
+  const { at, phrase } = found;
+  const total = inTitle.at.length + at.length;
+  // There are never more sentences than tokens, so most documents need no closer look.
+  const cheap = (sentences: number) => total > 0 && total * (2 * total + sentences) <= MAX_COMPARISONS;
+  if (cheap((body.length + 1) / 2)) return null;
+  const { starts, ends } = tokenSpans(body);
   const sentences = sentenceStarts(body, starts);
-  if (total * (2 * total + sentences.length) <= MAX_COMPARISONS) return null;
+  if (cheap(sentences.length)) return null;
 
   const fromMatch = windowScorer(found, phrases.length), fromSentence = windowScorer(found, phrases.length);
   let best = 0, first = 0, sentence = 0;
@@ -190,5 +242,7 @@ export function denseExcerpt(title: string, body: string, expression: string): s
     open = start;
     close = end;
   }
-  return excerpt + (last >= starts.length - 1 ? body.slice(offset) : body.slice(offset, ends[last]) + ' … ');
+  excerpt += last >= starts.length - 1 ? body.slice(offset) : body.slice(offset, ends[last]) + ' … ';
+  // SQL text functions stop at a NUL.
+  return excerpt.replaceAll('\0', ' ');
 }

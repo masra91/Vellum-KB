@@ -51,6 +51,8 @@ export interface SearchCandidate {
   renderPage?: (page: SearchCandidate[]) => void;
 }
 
+const utf8 = new TextDecoder('utf-8', { ignoreBOM: true });
+
 // Bound the number of SQL shapes per connection and never reuse a statement
 // while its iterator is active. All query terms and IDs are bound parameters.
 const readers = new WeakMap<DatabaseSync, Map<string, StatementSync>>();
@@ -60,7 +62,7 @@ function* queryRows(db: DatabaseSync, sql: string, args: (string | number)[]) {
     cache = new Map();
     readers.set(db, cache);
     db.function('dense_excerpt', { deterministic: true }, (title, body, expression) =>
-      denseExcerpt(String(title), String(body), String(expression)));
+      denseExcerpt(utf8.decode(title as Uint8Array), utf8.decode(body as Uint8Array), String(expression)));
   }
   let statement = cache.get(sql);
   if (statement) cache.delete(sql);
@@ -102,8 +104,10 @@ export function* readFts(
             OR COALESCE(json_extract(data, '$.supersededAt'), '') <> ''
             OR COALESCE(json_extract(data, '$.supersededByWorkItemId'), '') <> ''
             OR COALESCE(json_extract(data, '$.supersededByDirectiveId'), '') <> '')))`;
-  // snippet() takes quadratic time when one document has many matches.
-  const excerpt = expression ? `coalesce(dense_excerpt(title,body,?),snippet(${table},3,'[',']',' … ',24))` : 'body';
+  // snippet() takes quadratic time when one document has many matches. Node cuts a text argument at its first
+  // NUL, which would hide later matches, so pass bytes.
+  const excerpt = expression ? `coalesce(dense_excerpt(CAST(title AS BLOB),CAST(body AS BLOB),?),
+    snippet(${table},3,'[',']',' … ',24))` : 'body';
   const defer = request.deferSnippets && expression && !sourceIds && !checkTerms.length;
   const snippet = `substr(${excerpt},1,1600) AS snippet`;
   const sql = `SELECT kind,id,title,${data} AS data,substr(body,1,512) AS prefix,

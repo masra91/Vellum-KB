@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { seeded } from '../test/hostileText.js';
-import { denseExcerpt, distinctFtsTerms, ftsTokens } from './ftsExcerpt.js';
+import { denseExcerpt, distinctFtsTerms, ftsTokens, tokenSpans } from './ftsExcerpt.js';
 import { readFts, sanitizeFtsQuery } from './index.js';
 
 const literal = (words: string[]) => words.map(word => `"${word}"`).join(' AND ');
@@ -91,6 +91,13 @@ it.each([
   ['many sentences before the matches', 'a. '.repeat(100_000) + 'tide '.repeat(1_000), '"tide"'],
   ['64 distinct words', (distinct.join(' ') + ' ').repeat(300), literal(distinct)],
   ['overlapping phrases', 'tide '.repeat(5_000), Array.from({ length: 30 }, (_, i) => `"${'tide '.repeat(i + 1).trim()}"`).join(' OR ')],
+  ['a letter JavaScript folds differently', 'µm '.repeat(20_000), '"µm"'],
+  ['a long s', 'ſide '.repeat(20_000), '"side"'],
+  ['20,001 other spellings first', Array.from({ length: 20_001 }, (_, i) => `t${i}q `).join('') + 'tide '.repeat(20_000), '"tide"'],
+  ['an accent that splits words', 'x\u0305tide '.repeat(20_000), '"tide"'],
+  ['a New Tai Lue vowel that splits words', 'x\u19B0tide '.repeat(20_000), '"tide"'],
+  ['a Vedic sign that splits words', 'x\u1CF2tide '.repeat(20_000), '"tide"'],
+  ['a NUL before the matches', 'Log\0 ' + 'tide '.repeat(20_000), '"tide"'],
   ['many spellings', Array.from({ length: 20_000 }, (_, i) => `t${i} tide`).join(' '), '"tide"'],
 ])('renders an excerpt without quadratic work: %s', (_label, body, expression) => {
   const db = index();
@@ -102,4 +109,57 @@ it.each([
     fastest = Math.min(fastest, performance.now() - started);
   }
   expect(fastest).toBeLessThan(250);
+});
+
+const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => String.fromCodePoint(from + i));
+it.each([
+  ['letters JavaScript folds differently', [...'µſςϐϑϕϖϰϱϵẛ']],
+  ['accents, joining or splitting', range(0x300, 0x331)],
+  ['New Tai Lue vowels', [...range(0x19B0, 0x19C0), '\u19C8', '\u19C9']],
+  ['Vedic signs', ['\u1CF2', '\u1CF3']],
+  ['unassigned and format characters', ['\u0378', '\u0605', '\u061C', '\u{1FFFE}', '\u{E0001}', '\uE000', '\uFFFD']],
+])('agrees with SQLite on unusual characters: %s', (_label, characters) => {
+  const db = index();
+  for (const c of characters) {
+    const body = `${c}ide x${c}tide tide${c} ${c} tide. `.repeat(600);
+    db.put('Log', body);
+    for (const expression of ['"tide"', `"${c}ide"`, `"x${c}tide"`, `"tide${c}" AND "tide"`]) {
+      const excerpt = denseExcerpt('Log', body, expression);
+      const label = c.codePointAt(0)!.toString(16) + ' ' + expression;
+      expect(excerpt, label).not.toBeNull();
+      expect(excerpt, label).toBe(db.native(expression));
+    }
+  }
+});
+
+it('splits every character as SQLite does', () => {
+  // Each character alone, inside a word and beside its neighbors, in long runs of text.
+  for (let from = 0; from < 0x110000; from += 0x8000) {
+    const text = range(from, from + 0x7FFF).map(c => `${c} a${c}b `).join('').toWellFormed();
+    const run = range(from, from + 0x7FFF).join('').toWellFormed();
+    for (const part of [text, run]) {
+      const { starts, ends } = tokenSpans(part);
+      const [whole] = ftsTokens([part]);
+      expect(starts.length, from.toString(16)).toBe(whole!.length);
+      expect(ends.length).toBe(starts.length);
+      const pieces = ftsTokens(starts.map((start, i) => part.slice(start, ends[i])));
+      expect(pieces.findIndex((terms, i) => terms.length !== 1 || terms[0] !== whole![i]), from.toString(16)).toBe(-1);
+    }
+  }
+}, 60_000);
+
+it('never leaves a long document to SQLite when it finds no match in it', () => {
+  const body = 'pad '.repeat(20_000);
+  expect(denseExcerpt('Log', body, '"tide"')).toBe('pad '.repeat(24).trim() + ' … ');
+});
+
+it('reads text after a NUL, which a plain SQL text argument would lose', () => {
+  const db = index();
+  db.put('Log', '🌊\0\0 ' + 'tide '.repeat(5_000));
+  const { snippet } = db.read('"tide"')[0]!;
+  expect(snippet).toContain('🌊   [tide] [tide]');
+  expect(snippet.isWellFormed()).toBe(true);
+  // The best window can also start after the NUL.
+  db.put('harbor', 'a\0b. ' + 'pad '.repeat(50) + 'tide '.repeat(5_000));
+  expect(db.read('"tide"')[0]!.snippet).toContain('[tide] [tide]');
 });

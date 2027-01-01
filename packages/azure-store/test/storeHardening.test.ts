@@ -229,6 +229,12 @@ describe.each([
     ['English endings', 'tide '.repeat(6_000), 'tide tides tided tiding tidely tidings'],
     ['one word 20,000 times', 'tide '.repeat(20_000), 'tide'],
     ['64 distinct words', (common.join(' ') + ' ').repeat(300), common.join(' ')],
+    ['a micro sign', 'µm '.repeat(20_000), 'µm'],
+    ['a long s', 'ſide '.repeat(20_000), 'side'],
+    ['20,001 other spellings first', Array.from({ length: 20_001 }, (_, i) => `t${i}q `).join('') + 'tide '.repeat(20_000), 'tide'],
+    ['an accent that splits words', 'x\u0305tide '.repeat(20_000), 'tide'],
+    ['New Tai Lue vowels that split words', 'x\u19B0tide x\u19C0tide x\u19C8tide x\u19C9tide '.repeat(5_000), 'tide'],
+    ['Vedic signs that split words', 'x\u1CF2tide x\u1CF3tide '.repeat(10_000), 'tide'],
   ])('searches a dense note quickly: %s', async (_label, content, query) => {
     const { store, note } = await setup();
     const { source } = await note(content);
@@ -244,8 +250,12 @@ describe.each([
         let fastest = Infinity;
         for (let i = 0; i < 8 && fastest >= 250; i++) {
           const started = performance.now();
-          expect(await search(), name).toMatchObject([{ id: source.id }]);
+          const hits = await search();
           fastest = Math.min(fastest, performance.now() - started);
+          expect(hits, name).toMatchObject([{ id: source.id }]);
+          const { snippet } = hits[0]!;
+          expect(snippet, name).toMatch(/^--- SOURCE BEGIN [^\n]*\nSource [^\n]*\n[^]*\[[^[\]]+\][^]*\n--- SOURCE END [^\n]* ---$/);
+          expect(snippet.isWellFormed(), name).toBe(true);
         }
         expect(fastest, name).toBeLessThan(250);
       }
@@ -255,6 +265,31 @@ describe.each([
     await rebuildSpaceIndex(store, owner.tenantId, spaceId);
     await check();
   }, 60_000);
+
+  test('searches a dense note quickly for every letter SQLite folds its own way', async () => {
+    const { store, note } = await setup();
+    const letters = [...'µſςϐϑϕϖϰϱϵẛ'];
+    const notes: string[] = [];
+    for (const [i, c] of letters.entries()) notes.push((await note(`${c}q${i}w `.repeat(20_000))).source.id);
+    async function check() {
+      for (const [i, c] of letters.entries()) {
+        const word = `${c}q${i}w`;
+        let fastest = Infinity;
+        for (let run = 0; run < 8 && fastest >= 250; run++) {
+          const started = performance.now();
+          const { hits } = await store.search(owner, spaceId, word);
+          fastest = Math.min(fastest, performance.now() - started);
+          expect(hits, word).toMatchObject([{ id: notes[i] }]);
+          expect(hits[0]!.snippet, word).toContain(`[${word}] `.repeat(24).trim());
+        }
+        expect(fastest, word).toBeLessThan(250);
+      }
+    }
+    await check();
+    if (!(store instanceof AzureSpaceStore)) return;
+    await rebuildSpaceIndex(store, owner.tenantId, spaceId);
+    await check();
+  }, 120_000);
 
   test('requires every distinct word, whatever its accents, endings or script', async () => {
     const { store, note } = await setup();
