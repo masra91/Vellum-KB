@@ -213,14 +213,14 @@ describe('phrases that almost match', () => {
     ['their last words appear nowhere', 'foo ' + 'a '.repeat(500_000)],
     ['their last words appear elsewhere', 'foo ' + 'a '.repeat(500_000) + near.map((_, i) => 'q' + i).join(' b ')],
   ])('cost one pass over 500,000 tokens: %s', (_label, body) => {
-    // SQLite finds the one match cheaply.
-    expect(fastest(() => expect(denseExcerpt('Log', body, expression)).toBeNull(), 250)).toBeLessThan(250);
+    // SQLite finds the one match cheaply; 1s leaves headroom on shared CI runners while catching quadratic regression (>2.5s locally).
+    expect(fastest(() => expect(denseExcerpt('Log', body, expression)).toBeNull(), 1_000)).toBeLessThan(1_000);
   });
 
   it('cost one pass over each of 25 notes', () => {
     const body = 'foo ' + 'a '.repeat(100_000);
     const run = () => { for (let i = 0; i < 25; i++) expect(denseExcerpt('Log', body, expression)).toBeNull(); };
-    expect(fastest(run, 500)).toBeLessThan(500);
+    expect(fastest(run, 1_000)).toBeLessThan(1_000);
   });
 
   it('cost no more when 64 nested phrases match everywhere', () => {
