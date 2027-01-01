@@ -1,5 +1,5 @@
 import {
-  citedTextVersions, currentTextVersion, matchesReceipt, receiptHash, sourceSummary, textHistory,
+  citedTextVersions, currentTextVersion, matchesReceipt, receiptHash, sanitizeAuditEntry, sourceSummary, textHistory,
   textVersionFile, verifyQuoteInSource, withoutTextHistory,
 } from '@vellum/core';
 import type {
@@ -217,7 +217,7 @@ export class Tx extends TableRows {
     why: string,
     { explicit, writeHead = false }: { explicit?: Partial<AuditEntry>; writeHead?: boolean } = {},
   ) {
-    const audit: AuditEntry = {
+    const audit: AuditEntry = sanitizeAuditEntry({
       tenantId: this.tenantId,
       spaceId: this.spaceId,
       principalId: this.actor.principalId,
@@ -232,7 +232,7 @@ export class Tx extends TableRows {
       id: this.auditId,
       sequence: this.head.headSequence,
       ts: explicit?.ts ?? this.now,
-    };
+    });
     if (this.preview && !this.tx.actions.length) return audit;
     if (!writeHead && !this.tx.actions.length) {
       await this.db.table.createEntity({

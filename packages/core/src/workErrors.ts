@@ -140,6 +140,12 @@ function redactSecretAssignments(input: string, replacement: string): string {
   return cursor === 0 ? input : out + input.slice(cursor);
 }
 
+/** The first `max` UTF-16 units, or one fewer if the cut would split a surrogate pair. */
+export function truncateText(text: string, max: number) {
+  const splits = text.length > max && /[\uD800-\uDBFF]/.test(text[max - 1] ?? '') && /[\uDC00-\uDFFF]/.test(text[max]!);
+  return text.slice(0, splits ? max - 1 : max);
+}
+
 /** Keep a bounded diagnostic, without forwarding worker credentials, local paths, or stack traces. */
 export function sanitizeWorkError(message: string, maxLen = 500): string {
   const withoutStacks = stripStackFrames(message);
@@ -151,7 +157,7 @@ export function sanitizeWorkError(message: string, maxLen = 500): string {
     .replace(/\b(?:vellum_tok_|sk-|ghp_|gho_|xox[baprs]-)[A-Za-z0-9._-]+/gi, '[redacted]')
     .replace(ABS_PATH_RE, '[path]')
     .trim();
-  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+  return truncateText(cleaned, maxLen);
 }
 
 /** Also protect reads of records created before error sanitization. */

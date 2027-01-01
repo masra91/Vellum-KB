@@ -17,6 +17,7 @@ import { checkedWebMetadata } from './webSource.js';
 import { hasScope, withoutTextHistory } from './storeRecords.js';
 import { textSourceTitle } from './sourceTitle.js';
 import { assertText } from './validators.js';
+import { truncateText } from './workErrors.js';
 import type { MemoryOperations } from './memoryOperations.js';
 
 function scheduleSource(op: Operation, source: SourceRecord, autoEnqueue = true) {
@@ -78,7 +79,7 @@ export async function addSource(
           contentHash: createHash('sha256').update(i.content).digest('hex'),
           byteLength: Buffer.byteLength(i.content),
           blobRef: [d.space.tenantId, i.spaceId, id].map(encodeURIComponent).join('/'),
-          preview: i.content.slice(0, 240),
+          preview: truncateText(i.content, 240),
           idempotencyKey: i.idempotencyKey,
           createdAt: now(),
         };

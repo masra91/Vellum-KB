@@ -158,10 +158,12 @@ export function compareGraphs(space: SpaceRecord, input: CompareGenerationsInput
   const missingClaims: ClaimRecord[] = [];
   const remaining = new Set(b.claims);
   const bySubject = groupBy(b.claims, b.key);
+  const exactKey = (subject: string | undefined, { status, statement }: ClaimRecord) =>
+    JSON.stringify([subject ?? null, status, normalized(statement)]);
+  const exact = groupBy(b.claims, c => exactKey(b.key(c), c));
   // Reserve exact matches before pairing changes, including repeated statements and namesakes.
   const unmatched = a.claims.filter(before => {
-    const match = bySubject.get(a.key(before))?.find(after => remaining.has(after) &&
-      normalized(before.statement) === normalized(after.statement) && before.status === after.status);
+    const match = exact.get(exactKey(a.key(before), before))?.shift();
     if (!match) return true;
     remaining.delete(match);
     return false;

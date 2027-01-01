@@ -156,7 +156,9 @@ function formatSnippet(hit: SearchHitItem, raw: string) {
 }
 
 export const ftsLiteral = (value: string) => '"' + value.replaceAll('"', '""') + '"';
-const and = (terms: string[]) => terms.map(ftsLiteral).join(' AND ');
+// Requiring a word twice matches the same documents, but ranking and excerpts would visit every pair of
+// occurrences. A repeated common word could then block the process for minutes.
+const and = (terms: string[]) => [...new Set(terms)].map(ftsLiteral).join(' AND ');
 const phrase = (terms: string[]) => ' ' + terms.join(' ') + ' ';
 const genericAttribute = /^(?:number|no|id|code|date|time|name|value|status|type)$/;
 

@@ -1,0 +1,327 @@
+import { randomUUID } from 'node:crypto';
+import { describe, expect, onTestFinished, test } from 'vitest';
+import {
+  DEFAULT_DEV_PRINCIPAL, InMemorySpaceStore, scopesForSpacePermission, seedSyntheticVault,
+  type AuditQueryResult, type CommitWorkInput, type PrincipalContext, type SpaceStore,
+} from '@vellum/core';
+import { hostileStrings } from '../../core/test/hostileText.js';
+import { createStaticBearerAuthResolver, startVellumServer } from '../../mcp-server/src/index.js';
+import { AzureSpaceStore } from '../src/azureSpaceStore.js';
+import { emulator } from './emulator.js';
+import { privateSpace } from './space.js';
+import { connect, memoryStore } from './specs/harness.js';
+
+const db = emulator();
+const spaceId = 'pier', why = 'Check the pier log';
+const owner: PrincipalContext = {
+  tenantId: 'hardening', principalId: 'owner', connectionId: 'desk', displayName: 'Owner',
+  authMethod: 'api_token', scopes: scopesForSpacePermission('admin'), allowedSpaces: [spaceId], trustedDirectAdd: true,
+};
+const strings = hostileStrings();
+const NO_HISTORY = 'Cannot undo commit: commit history was not recorded for this job.';
+
+/** Leave a committed job as v0.1.0-rc.1 stored it. Some imported jobs also lack the commit's sequence. */
+async function forgetHistory(store: SpaceStore, workItemId: string, keepSequence = true) {
+  if (store instanceof InMemorySpaceStore) {
+    const data = store['partitions'].get(JSON.stringify([owner.tenantId, spaceId]))!;
+    expect(data.commitHistory.delete(workItemId)).toBe(true);
+    if (!keepSequence) data.work.set(workItemId, { ...data.work.get(workItemId)!, commitSequence: undefined });
+    return;
+  }
+  const row = await db.table.getEntity<Record<string, string>>(owner.tenantId + '__' + spaceId, 'work!' + workItemId);
+  const { undoData, undoHash, etag, timestamp, ...kept } = row;
+  expect(undoData ?? undoHash).toBeTruthy();
+  const data = JSON.parse(row.data!);
+  if (!keepSequence) delete data.commitSequence;
+  await db.table.updateEntity({ ...kept, partitionKey: row.partitionKey!, rowKey: row.rowKey!, data: JSON.stringify(data) }, 'Replace');
+}
+
+async function serve(store: SpaceStore, principal = owner, space = spaceId) {
+  const token = randomUUID();
+  const server = await startVellumServer({ store, auth: createStaticBearerAuthResolver({ [token]: principal }) });
+  onTestFinished(server.close);
+  const headers = { authorization: 'Bearer ' + token, 'content-type': 'application/json' };
+  const rest = async (path: string, body?: object | string) => {
+    const response = await fetch(`${server.url}/api/spaces/${space}${path}`, {
+      headers, method: body === undefined ? 'GET' : 'POST', body: typeof body === 'object' ? JSON.stringify(body) : body,
+    });
+    return { status: response.status, body: await response.json() as any };
+  };
+  const client = await connect(server.url, 'Bearer ' + token);
+  const tool = async (name: string, args: object) => {
+    const result = await client.callTool({ name, arguments: { spaceId: space, ...args } });
+    return { isError: !!result.isError, body: JSON.parse((result.content as Array<{ text: string }>)[0]!.text) };
+  };
+  return { rest, tool };
+}
+
+describe.each([
+  { name: 'memory', create: memoryStore },
+  { name: 'Azurite', create: () => new AzureSpaceStore(db) },
+])('$name store hardening', ({ create }) => {
+  async function setup() {
+    const store: SpaceStore = create();
+    await store.upsertSpace(privateSpace(owner, spaceId, 'Pier'));
+    const lease = async () => {
+      await store.enqueueWork(owner, { spaceId, type: 'custom', inputRefs: [], payload: { run: randomUUID() } });
+      const { workItem } = (await store.claimWork(owner, { spaceId }))!;
+      return { spaceId, workItemId: workItem.id, leaseToken: workItem.leaseToken! };
+    };
+    const commit = async (result: CommitWorkInput['result']) => {
+      const job = await lease();
+      return store.commitWork(owner, { ...job, idempotencyKey: job.workItemId, result });
+    };
+    const note = (content: string) => store.addSource(owner, { spaceId, title: 'Log', content, autoEnqueueExtract: false });
+    return { store, lease, commit, note };
+  }
+
+  test.each([
+    ['saved no history', true], ['saved neither history nor its sequence', false],
+  ])('refuses to undo a finished job that %s with 409, and changes nothing', async (_label, keepSequence) => {
+    const { store, commit, note } = await setup();
+    const quote = 'The pier has nine lamps.';
+    const { source } = await note(quote);
+    const facts = (id: string) => ({
+      entities: [{ id, name: id, kind: 'place', derivedFrom: [source.id] }],
+      claims: [{ subjectEntityId: id, statement: quote, status: 'fact' as const, quotes: [{ sourceId: source.id, quote }] }],
+    });
+    const old = await commit(facts('pier'));
+    await forgetHistory(store, old.workItemId, keepSequence);
+    const state = async () => ({
+      head: (await store.getSpace(owner.tenantId, spaceId))!.headSequence, claims: await store.listClaims(owner, spaceId),
+      entities: await store.listEntities(owner, spaceId), work: await store.listWorkItems(owner, spaceId),
+      graph: await store.getGraph(owner, spaceId),
+    });
+    const before = await state();
+    const { rest, tool } = await serve(store);
+    for (let i = 0; i < 2; i++)
+      expect(await rest(`/work/${old.workItemId}/undo`, { why })).toEqual({ status: 409, body: { error: NO_HISTORY } });
+    expect(await tool('queue_undo_commit', { workItemId: old.workItemId, why })).toMatchObject({ isError: true, body: { error: NO_HISTORY } });
+    await expect(store.undoWorkCommit(owner, spaceId, { workItemId: old.workItemId, why })).rejects.toThrow(NO_HISTORY);
+    expect(await state()).toEqual(before);
+    const { entries } = await store.queryAudit(owner, { spaceId, action: 'queue.undo_commit' });
+    expect(entries.map(({ outcome, why }) => [outcome, why])).toEqual(Array(4).fill(['rejected', 'Rejected queue.undo_commit']));
+
+    // A newer job next to it keeps its own history.
+    const recent = await commit(facts('quay'));
+    expect(await rest(`/work/${recent.workItemId}/undo`, { why })).toMatchObject({ status: 200, body: { undone: true } });
+    expect((await rest('/work/absent/undo', { why })).status).toBe(404);
+  });
+
+  test('refuses an undo that later work without history might depend on, naming that job', async () => {
+    const { store, commit } = await setup();
+    const first = await commit({ summary: 'First' }), later = await commit({ summary: 'Later' });
+    await forgetHistory(store, later.workItemId);
+    const { rest } = await serve(store);
+    const { status, body } = await rest(`/work/${first.workItemId}/undo`, { why });
+    expect(status).toBe(409);
+    expect(body.error).toBe(`Cannot undo commit: commit history was not recorded for later job ${later.workItemId}.`);
+  });
+
+  test('records a failure whose message has nothing printable, and never keeps a supplied secret', async () => {
+    const { store, lease } = await setup();
+    await store.failWork(owner, { ...await lease(), error: '\0\u0001', retryable: false });
+    const wave = 'x'.repeat(499) + '🌊';
+    const { workItem } = await store.failWork(owner, { ...await lease(), error: wave, why: 'Login failed: password=sample-pass', retryable: false });
+    expect(workItem.errors[0]!.message).toBe('x'.repeat(499));
+    const { entries } = await store.queryAudit(owner, { spaceId, action: 'queue.fail' });
+    expect(entries.map(entry => entry.why)).toEqual(['Login failed: [redacted]', 'Worker reported failure']);
+    expect((await store.queryAudit(owner, { spaceId, action: 'queue.fail', text: 'sample-pass' })).totalMatched).toBe(0);
+  });
+
+  test('keeps a source preview well formed when a character crosses its limit', async () => {
+    const { note } = await setup();
+    for (const limit of [240, 400]) {
+      const { source } = await note('x'.repeat(limit - 1) + '🌊 tail');
+      expect(source.preview.isWellFormed()).toBe(true);
+      expect(source.preview).toMatch(/^x{200}/);
+    }
+  });
+
+  test('finds awkward text in the audit trail, page by page', async () => {
+    const { store } = await setup();
+    // Each entry holds several strings, which keeps every query to one short partition.
+    const sample = strings.filter((text, i) => text.length <= 200 && i % 3 === 0);
+    const groups = Array.from({ length: 24 }, (_, i) => sample.filter((_, n) => n % 24 === i));
+    const reason = (i: number) => `Entry ${i}: ` + groups[i]!.join(' | ').slice(0, 1_900).toWellFormed();
+    for (let i = 0; i < groups.length; i++) {
+      const entry = { tenantId: owner.tenantId, spaceId, principalId: 'owner', connectionId: 'desk', subjectIds: {}, serverSeen: {},
+        agentClaimed: {}, outcome: 'ok' as const };
+      await store.appendAudit({ ...entry, action: 'kb.source.add', why: reason(i) });
+      await store.appendAudit({ ...entry, action: 'kb.search', why: reason(i) });
+    }
+    for (const text of sample.filter((_, i) => i % 4 === 0).map(text => text.toWellFormed())) {
+      const expected = groups.flatMap((_, i) => reason(i).toLowerCase().includes(text.toLowerCase()) ? [`Entry ${i}:`] : []);
+      const found: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = await store.queryAudit(owner, { spaceId, action: 'kb.source.add', hideReads: true, text, limit: 10, cursor });
+        found.push(...page.entries.map(entry => /^Entry \d+:/.exec(entry.why)![0]));
+        cursor = page.nextCursor;
+        if (!cursor) expect(page.totalMatched).toBe(found.length);
+      } while (cursor);
+      expect(new Set(found).size).toBe(found.length);
+      expect(found, JSON.stringify(text)).toEqual(expect.arrayContaining(expected));
+    }
+    expect(await store.queryAudit(owner, { spaceId, text: '"AND" OR absent-marker', hideReads: true })).toMatchObject({ entries: [], totalMatched: 0 });
+  });
+
+  test('reads audit times as instants, not as text', async () => {
+    const { store } = await setup();
+    await store.appendAudit({ tenantId: owner.tenantId, spaceId, principalId: 'owner', connectionId: 'desk', action: 'kb.source.add',
+      why, ts: '2026-01-15T09:30:00.500Z', subjectIds: {}, serverSeen: {}, agentClaimed: {}, outcome: 'ok' });
+    const count = async (range: { since?: string; until?: string }) =>
+      (await store.queryAudit(owner, { spaceId, action: 'kb.source.add', ...range })).totalMatched;
+    expect(await count({ since: '2026-01-15T09:30:00Z', until: '2026-01-15T09:30:01Z' })).toBe(1);
+    expect(await count({ since: '2026-01-15T11:30:00+02:00', until: '2026-01-15T04:30:01-05:00' })).toBe(1);
+    expect(await count({ since: '2026-01-15T09:30:01Z' })).toBe(0);
+    expect(await count({ until: '2026-01-15T09:30:00Z' })).toBe(0);
+  });
+
+  test('searches for any text without a syntax error', async () => {
+    const { store, note } = await setup();
+    await note('The harbor word AND tide OR 42 stay literal. 🌊');
+    const queries = strings.filter(text => text.trim());
+    for (let i = 0; i < queries.length; i += 12) await Promise.all(queries.slice(i, i + 12).map(async query => {
+      try {
+        const { hits } = await store.search(owner, spaceId, query, { limit: 5 });
+        expect(hits.length).toBeLessThanOrEqual(1);
+      } catch (error) {
+        // Only the documented length limit may refuse a query.
+        expect((error as Error).message, JSON.stringify(query).slice(0, 200)).toBe('Invalid search query length');
+      }
+    }));
+    expect((await store.search(owner, spaceId, 'harbor AND tide')).hits).toHaveLength(1);
+    expect((await store.search(owner, spaceId, 'absent OR tide')).hits).toHaveLength(0);
+    const { rest, tool } = await serve(store);
+    for (const query of ['"', 'NOT', 'NEAR(', 'title:', 'a" OR "b', '*', "'; DROP TABLE docs; --", '\0', '\\'])  {
+      expect((await rest('/search?q=' + encodeURIComponent(query))).status, query).toBe(200);
+      expect((await tool('kb_search', { query })).isError, query).toBe(false);
+    }
+    expect((await rest('/search?q=' + 'x'.repeat(4_097))).status).toBe(400);
+  }, 60_000);
+
+  test('treats a repeated word as one, so it cannot multiply the cost of a search', async () => {
+    const { store, note } = await setup();
+    await note('High tide at the harbor. Low tide at the quay.');
+    const [once] = (await store.search(owner, spaceId, 'tide')).hits;
+    const [repeated] = (await store.search(owner, spaceId, 'tide TIDE '.repeat(32))).hits;
+    expect(repeated).toEqual(once);
+    await note('tide '.repeat(2_500));
+    const started = performance.now();
+    expect((await store.search(owner, spaceId, 'tide '.repeat(64))).hits).toHaveLength(2);
+    // This took minutes when each repeat was searched for separately.
+    expect(performance.now() - started).toBeLessThan(10_000);
+  });
+
+  test('keeps an entity page of escaped multibyte text within 2 KiB', async () => {
+    const { store, commit, note } = await setup();
+    const quote = '"\\🌊"\t\u0001 tide 𠮷 ';
+    const { source } = await note(quote.repeat(40));
+    await commit({
+      entities: [{ id: 'pier', name: 'Pier "\\🌊"'.repeat(20), kind: 'place', summary: quote.repeat(60), aliases: [quote.repeat(20), 'Dock'], derivedFrom: [source.id] }],
+      claims: Array.from({ length: 12 }, (_, i) => ({ subjectEntityId: 'pier', statement: `Reading ${i} ` + quote.repeat(i), status: 'fact' as const,
+        quotes: [{ sourceId: source.id, quote: quote.repeat(1 + i).trim() }] })),
+    });
+    const { rest } = await serve(store);
+    for (const maxBytes of [2048, 2049, 3000, 32768]) {
+      const { status, body } = await rest('/entities/pier/page?maxBytes=' + maxBytes);
+      expect(status).toBe(200);
+      const text = JSON.stringify(body);
+      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(maxBytes);
+      expect(text).not.toMatch(/\\ud[89a-f]/i);
+      expect(body.facts.length + body.omitted.facts).toBe(12);
+      expect(body.facts.length).toBeGreaterThan(0);
+    }
+  });
+
+  test('requeues and leases a failed job once when retries and workers race', async () => {
+    const { store, lease } = await setup();
+    for (let round = 0; round < 6; round++) {
+      const job = await lease();
+      await store.failWork(owner, { ...job, error: 'Offline', retryable: false });
+      const requeue = () => store.requeueDeadLetter(owner, spaceId, job.workItemId);
+      const claim = () => store.claimWork(owner, { spaceId });
+      const order = round % 2 ? [claim, requeue, claim, requeue] : [requeue, claim, requeue, claim];
+      const results = await Promise.allSettled(order.map(run => run()));
+      const claims = results.flatMap((r, i) => order[i] === claim && r.status === 'fulfilled' && r.value ? [r.value] : []);
+      const requeues = results.filter((_, i) => order[i] === requeue);
+      expect(results.filter((r, i) => order[i] === claim && r.status === 'rejected')).toEqual([]);
+      expect(claims.length).toBeLessThanOrEqual(1);
+      expect(requeues.some(r => r.status === 'fulfilled')).toBe(true);
+      // A retry that arrives after a worker took the job has nothing left to requeue.
+      for (const r of requeues) if (r.status === 'rejected') {
+        expect(r.reason.message).toBe('Dead letter unavailable');
+        expect(claims).toHaveLength(1);
+      }
+      const held = claims[0] ?? await claim();
+      expect(held!.workItem).toMatchObject({ id: job.workItemId, attempt: 1 });
+      expect(await claim()).toBeNull();
+      const { entries } = await store.queryAudit(owner, { spaceId, action: 'queue.requeue', subjectId: job.workItemId });
+      expect(entries.filter(entry => entry.outcome === 'ok')).toHaveLength(1);
+      const { leaseToken } = held!.workItem as { leaseToken: string };
+      await store.commitWork(owner, { ...job, leaseToken, idempotencyKey: job.workItemId, result: {} });
+    }
+  });
+
+  test('pages through changes exactly once while others read and write', async () => {
+    const { store, note } = await setup();
+    const added: string[] = [];
+    for (let i = 0; i < 9; i++) added.push((await note('Reading ' + i)).auditEntryId);
+    const seen: string[] = [];
+    let cursor: string | undefined, writes = 0;
+    do {
+      const query = { spaceId, hideReads: true, limit: 2, cursor };
+      const page = await store.queryAudit(owner, query);
+      expect(page.totalMatched).toBe(added.length + writes);
+      seen.push(...page.entries.map(entry => entry.id));
+      cursor = page.nextCursor;
+      await Promise.all([note('Late ' + writes), store.search(owner, spaceId, 'reading'), store.listSources(owner, spaceId), store.queryAudit(owner, query)]);
+      writes++;
+    } while (cursor);
+    expect(seen).toEqual(added.toReversed());
+    for (const cursor of ['nonsense', '0', '-1', '1e0', 'NaN'])
+      await expect(store.queryAudit(owner, { spaceId, cursor })).rejects.toThrow('Invalid cursor');
+  });
+
+  test('answers out-of-range and malformed REST input with a 4xx', async () => {
+    const { store, lease, note } = await setup();
+    await note('Reading');
+    const job = await lease();
+    await store.failWork(owner, { ...job, error: 'Offline', retryable: false });
+    const { rest, tool } = await serve(store);
+    const requeue = `/queue/${job.workItemId}/requeue`, undo = `/work/${job.workItemId}/undo`;
+    const expected: [number, string, (object | string)?][] = [
+      ...['audit', 'changes'].flatMap(path => ['0', '-1', '99999', '1.5', 'x'].map(n => [400, `/${path}?limit=${n}`] as [number, string])),
+      ...['0', '-1', '99999'].map(n => [400, `/search?q=reading&limit=${n}`] as [number, string]),
+      [400, '/changes?afterSequence=-1'], [400, '/changes?afterSequence=1e400'], [200, '/changes?afterSequence=99999'],
+      [400, '/audit?hideReads=invalid'], [400, '/audit?hideReads=TRUE'], [200, '/audit?hideReads=false'], [200, '/audit?limit=500'],
+      [400, '/audit?cursor=nonsense'], [400, '/changes?cursor=nonsense'], [400, '/audit?since=yesterday'],
+      [400, '/entities/pier/page?maxBytes=2047'],
+      ...['{', '', '[]', 'null', '"text"', '{"__proto__":{}}', '{"why":1}'].flatMap(body =>
+        [requeue, undo, '/sources'].map(path => [400, path, body] as [number, string, string])),
+      [400, undo, {}], [400, undo, { why: ' ' }], [400, undo, { why: 'x'.repeat(2049) }], [404, undo, { why: 'x'.repeat(2048) }],
+      [400, requeue, { why: 'x'.repeat(2049) }], [200, requeue, { why: 'x'.repeat(2048) }],
+      [400, '/sources', { content: 'Note', why: 'x'.repeat(2049) }], [201, '/sources', { content: 'Note', why: 'x'.repeat(2048) }],
+      [404, '/work/%00/undo', { why }], [404, '/queue/%F0%9F%8C%8A/requeue', {}], [400, '/work/%FF/undo', { why }],
+    ];
+    for (const [status, path, body] of expected) {
+      const reply = await rest(path, body);
+      expect([path, body && JSON.stringify(body).slice(0, 60), reply.status, reply.body.error]).toEqual(
+        [path, body && JSON.stringify(body).slice(0, 60), status, status < 400 ? undefined : expect.any(String)]);
+    }
+    expect(await tool('audit_query', { cursor: 'nonsense' })).toMatchObject({ isError: true, body: { error: expect.stringContaining('Invalid cursor') } });
+  });
+});
+
+test('refuses to undo a job from the seeded demo library with 409', async () => {
+  const store = memoryStore();
+  await seedSyntheticVault(store);
+  const principal = { ...DEFAULT_DEV_PRINCIPAL, scopes: scopesForSpacePermission('admin') };
+  const { rest } = await serve(store, principal, 'personal-lab');
+  const { body } = await rest('/queue');
+  const finished = (body.items as { id: string; status: string }[]).filter(item => item.status === 'done' || item.status === 'needs_review').map(item => item.id);
+  expect(finished).toContain('work-1');
+  for (const id of finished) expect(await rest(`/work/${id}/undo`, { why })).toEqual({ status: 409, body: { error: NO_HISTORY } });
+  expect((await rest('/audit?hideReads=true&limit=5')).body as AuditQueryResult).toMatchObject({ entries: expect.any(Array) });
+});

@@ -1,5 +1,6 @@
 import {
-  generationList, readerSpace, activeEntities, visibleLink, ConnectionError, requiredWhy, auditEntryContains, isReadAction,
+  generationList, readerSpace, activeEntities, visibleLink, ConnectionError, requiredWhy,
+  auditMatcher, auditPageSize, sanitizeAuditEntry,
   isGlobalAudit, normalizeSpacePermissions, principalForSpace, requireConnectionManager, newSpaceRecord,
   SPACE_CREATED_REASON, SpaceCreationError, hasScope as can, isSuperseded, withoutLegacyLabels,
 } from '@vellum/core';
@@ -24,10 +25,11 @@ import * as reviews from './azureReviews.js';
 import * as generations from './azureGenerations.js';
 import * as work from './azureWork.js';
 
-function auditRows(tx: Tx) {
-  return tx
-    .all('audit')
-    .sort((a, b) => b.sequence - a.sequence || b.ts.localeCompare(a.ts) || b.id.localeCompare(a.id));
+/** Newest first. Timestamps and IDs are plain ASCII, so they need no locale rules. */
+function auditRows(tx: Tx, matches: (entry: AuditEntry) => boolean = () => true) {
+  const newest = (a: string, b: string) => a < b ? 1 : a > b ? -1 : 0;
+  return tx.all('audit').filter(matches)
+    .sort((a, b) => b.sequence - a.sequence || newest(a.ts, b.ts) || newest(a.id, b.id));
 }
 
 export class AzureSpaceStore implements SpaceStore {
@@ -360,26 +362,17 @@ export class AzureSpaceStore implements SpaceStore {
       'audit_read',
       ['audit'],
       async (t) => {
-        const all = auditRows(t).filter(
-          (a) =>
-            (!f.action || a.action === f.action) &&
-            (!f.hideReads || !isReadAction(a.action)) &&
-            (!f.principalId || a.principalId === f.principalId) &&
-            (!f.connectionId || a.connectionId === f.connectionId) &&
-            (!f.subjectId || Object.values(a.subjectIds).includes(f.subjectId)) &&
-            (!f.since || a.ts >= f.since) &&
-            (!f.until || a.ts <= f.until) &&
-            (!f.text || auditEntryContains(a, f.text)),
-        );
-        const limit = Math.max(1, Math.min(500, f.limit ?? 100));
+        const all = auditRows(t, auditMatcher(f));
+        const limit = auditPageSize(f.limit);
         // Several entries can share a head sequence, even in the same millisecond.
         // Resume after the immutable row rather than skipping the entire sequence.
-        const page = f.cursor ? all.slice(all.findIndex((a) => a.id === f.cursor) + 1) : all;
-        const entries = page.slice(0, limit);
+        const last = f.cursor ? all.findIndex((a) => a.id === f.cursor) : -1;
+        check(!f.cursor || last >= 0, 'Invalid cursor');
+        const entries = all.slice(last + 1, last + 1 + limit).map(sanitizeAuditEntry);
         return {
           entries,
           totalMatched: all.length,
-          nextCursor: page.length > limit ? entries.at(-1)!.id : undefined,
+          nextCursor: last + 1 + limit < all.length ? entries.at(-1)!.id : undefined,
         };
       },
     );

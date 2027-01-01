@@ -1,6 +1,6 @@
 import {
   CommitConflictError, effectiveSpacePermission, EntityMatchConflictError, principalForSpace, sanitizeAuditEntry,
-  sanitizeWorkError,
+  sanitizeWorkError, truncateText,
   type AuditQueryFilter, type ChangesOptions, type PrincipalContext, type SpaceRecord, type SpaceStore, type WorkItem,
   type WorkItemStatus,
 } from '@vellum/core';
@@ -21,7 +21,7 @@ export function redactSensitiveText(raw: string, maxLen = 300): string {
   const firstLine = raw.split(/\r?\n/, 1)[0] ?? '';
   const redacted = sanitizeWorkError(firstLine.replace(STORAGE_URL_RE, '[storage URL]'), maxLen + 32);
   if (!redacted) return '';
-  return redacted.length > maxLen ? `${redacted.slice(0, Math.max(0, maxLen - 3))}...` : redacted;
+  return redacted.length > maxLen ? `${truncateText(redacted, Math.max(0, maxLen - 3))}...` : redacted;
 }
 
 /**

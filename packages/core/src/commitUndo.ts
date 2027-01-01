@@ -26,6 +26,19 @@ export function commitHistory(
   };
 }
 
+/**
+ * Seeded jobs and jobs committed by v0.1.0-rc.1 saved no before-images, so what they replaced is unknown.
+ * Storage retries any error with a 409 `statusCode`. This refusal is final, so it only sets `status`.
+ */
+export class MissingCommitHistoryError extends Error {
+  readonly status = 409;
+
+  constructor(laterWorkItemId?: string) {
+    super('Cannot undo commit: commit history was not recorded for ' +
+      (laterWorkItemId === undefined ? 'this job.' : `later job ${laterWorkItemId}.`));
+  }
+}
+
 interface UndoContext {
   jobs: WorkItem[];
   graphFacts(generationId: string): Pick<GenerationGraph, 'claims' | 'links'>;
@@ -128,7 +141,7 @@ function dependencies(job: WorkItem, before: CommitHistory, ctx: UndoContext): C
     if (child || w.dependsOn.includes(job.id) || references(w.inputRefs, w.commitSequence)) work.add(w.id);
     if (!later.has(w.id)) continue;
     const saved = ctx.history(w.id);
-    if (!saved) throw Error('Missing later commit history. Cannot safely undo this work item.');
+    if (!saved) throw new MissingCommitHistoryError(w.id);
     if (w.parentWorkItemId === job.id || references(saved.reused, w.commitSequence)) work.add(w.id);
     for (const e of saved.previous) if (written.has(e.id)) {
       entities.add(e.id);
@@ -200,12 +213,15 @@ function dependencies(job: WorkItem, before: CommitHistory, ctx: UndoContext): C
 /** Make the full refusal decision before either adapter writes a single row. */
 export function planUndo(workItemId: string, ctx: UndoContext, undoneAt: string, undoneByAuditId: string) {
   const job = ctx.jobs.find(w => w.id === workItemId);
-  if (!job?.commitSequence) throw Error('Committed work item not found');
+  if (!job?.commitSequence) {
+    if (job?.status === 'done' || job?.status === 'needs_review') throw new MissingCommitHistoryError();
+    throw Error('Committed work item not found');
+  }
   if (job.undoneByAuditId) return { result: {
     workItemId, undone: true, idempotentReplay: true, auditEntryId: job.undoneByAuditId,
   } satisfies UndoWorkCommitResult };
   const before = ctx.history(workItemId);
-  if (!before) throw Error('Missing commit history. Cannot safely undo this work item.');
+  if (!before) throw new MissingCommitHistoryError();
   const blocked = dependencies(job, before, ctx);
   if (blocked) return { result: {
     workItemId, undone: false, code: 'DEPENDENT_WORK', ...blocked,
