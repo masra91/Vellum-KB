@@ -124,6 +124,12 @@ async function observeQueue<Args>(
   return data;
 }
 
+export function withoutWhy(args: unknown) {
+  if (!args || typeof args !== 'object' || Array.isArray(args) || !Object.hasOwn(args, 'why')) return args;
+  const { why: _, ...rest } = args as Record<string, unknown>;
+  return rest;
+}
+
 type ToolConfig = { title: string; description: string; inputSchema: z.AnyZodObject; annotations: ToolAnnotations };
 
 export function describeTool(name: VellumMcpToolName, { inputSchema, ...config }: ToolConfig): Tool {
@@ -148,10 +154,14 @@ export function defineTool<Shape extends z.ZodRawShape>(
     queue?: QueueObserver<ToolArgs<Shape>>;
   },
 ) {
-  const config = { title, description, inputSchema: toolInput(fields), annotations };
+  const inputSchema = toolInput(fields);
+  const config = { title, description, inputSchema, annotations };
+  // Clients used to sending a reason often add one to reads. Drop it instead of failing the call.
+  // The catalog still describes the strict schema, without `why`.
+  const accepted = (annotations.readOnlyHint ? z.preprocess(withoutWhy, inputSchema) : inputSchema) as typeof inputSchema;
   const actionLabel = 'mcp:' + name;
   function register(server: McpServer, context: ToolContext) {
-    server.registerTool(name, config, async (args) => observeTool(context, name, async (status) => {
+    server.registerTool(name, { ...config, inputSchema: accepted }, async (args) => observeTool(context, name, async (status) => {
       const input = args as ToolArgs<Shape>;
       const access = await enforceMcpAccess(context.store, context.principal, {
         actionLabel, requiredScopes: scopesForCall?.(input) ?? requiredScopes, spaceId: args.spaceId, subjectIds: subjects?.(input),

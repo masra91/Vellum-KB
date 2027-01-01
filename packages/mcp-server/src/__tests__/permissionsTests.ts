@@ -189,7 +189,7 @@ export function permissionsTests() {
       const input = { reviewIds: ['missing'], optionId: 'approve', why };
       expect((await send(input, 'agent')).status).toBe(403);
       expect((await send(input, OWNER_TOKEN, { Origin: 'https://other.example' })).status).toBe(403);
-      for (const invalid of [{ why: ' ' }, { reviewIds: [] }, { reviewIds: Array(101).fill('x') },
+      for (const invalid of [{ why: 'x'.repeat(2049) }, { reviewIds: [] }, { reviewIds: Array(101).fill('x') },
         { optionId: 'dismiss' }, { answerText: 'unexpected' }]) {
         expect((await send({ ...input, ...invalid })).status).toBe(400);
       }
@@ -231,7 +231,8 @@ export function permissionsTests() {
         expect((await send(OWNER_TOKEN, path + '/other', 'POST')).status).toBe(404);
         expect((await send(OWNER_TOKEN, path + '/revoke', 'POST', { why: 'Finished' })).status).toBe(200);
         expect(appendAudit.mock.calls.map(([entry]) => [entry.action, entry.why])).toEqual([
-          ['connection.update_grants', 'Change connection permissions'], ['connection.revoke', 'Finished'],
+          ['connection.update_grants', 'Renamed Claude to Helper; Changed Helper: space_read read to none, '
+            + 'space_write none to worker+companion; Allowed direct adds in space_write'], ['connection.revoke', 'Finished'],
         ]);
       } finally {
         appendAudit.mockRestore();

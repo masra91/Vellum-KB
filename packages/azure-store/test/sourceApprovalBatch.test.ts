@@ -35,7 +35,7 @@ describe.each(['memory', 'Azure'])('%s source approval', backend => {
     const reviewIds = reviews.map(r => r.id);
     const input = { reviewIds, optionId: 'approve', note: 'Checked', why } as const;
     await expect(store.resolveSourceApprovalBatch(agent, spaceId, input)).rejects.toThrow(/denied/i);
-    await expect(store.resolveSourceApprovalBatch(owner, spaceId, { ...input, why: ' ' })).rejects.toThrow();
+    await expect(store.resolveSourceApprovalBatch(owner, spaceId, { ...input, why: 'x'.repeat(2049) })).rejects.toThrow(/2048/);
     const result = await store.resolveSourceApprovalBatch(owner, spaceId, {
       ...input, reviewIds: ['missing', ...reviewIds.slice(0, 25), ' ', ...reviewIds.slice(25)],
     });

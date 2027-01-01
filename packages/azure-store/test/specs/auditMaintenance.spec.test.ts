@@ -90,6 +90,7 @@ function createWorld() {
     records: [] as Array<{ id: string; auditId: string }>,
     entityId: 'observatory', claimId: '',
     denied: undefined as Response | undefined,
+    conflict: '',
     audit: [] as AuditEntry[], repeatedAudit: [] as AuditEntry[],
     pages: [] as ChangesPage[], referenceAudit: [] as AuditEntry[], readerPage: undefined as ChangesPage | undefined,
     async poll(transport: string, afterSequence: number, limit = 50): Promise<ChangesPage> {
@@ -219,6 +220,28 @@ bindFeature<ReturnType<typeof createWorld>>(new URL('../../../../specs/behavior/
       ];
       expect(entries).toEqual(expect.arrayContaining(patterns.map(pattern => expect.objectContaining(pattern))));
       w.audit = entries;
+    });
+    const unexplained = { title: 'Dome log', content: 'The dome opened at dusk.', idempotencyKey: 'dome', autoEnqueueExtract: false };
+    const additions = async (w: World) => (await w.get<{ entries: AuditEntry[] }>('owner', auditPath(w))).entries
+      .filter(entry => entry.action === 'kb.source.add').map(({ outcome, why }) => [outcome, why]);
+    bind('the owner adds a source without giving a reason', async w => {
+      const result = await w.rpc('owner', 'kb_add_source', unexplained);
+      expect(result.isError, result.content[0].text).toBeFalsy();
+    });
+    bind('the audit trail records which source was added', async w => {
+      expect(await additions(w)).toContainEqual(['ok', 'Added note: Dome log']);
+    });
+    bind('the owner sends different text under the same request key', async w => {
+      const result = await w.rpc('owner', 'kb_add_source', { ...unexplained, title: 'Changed log', content: 'Something else.' });
+      expect(result.isError).toBe(true);
+      w.conflict = result.content[0].text;
+    });
+    bind('the request is refused and the audit trail records a rejected write', async w => {
+      expect(w.conflict).toMatch(/conflict/i);
+      expect(await additions(w)).toContainEqual(['rejected', 'Rejected kb.source.add']);
+    });
+    bind('the audit trail does not say the refused source was added', async w => {
+      expect(JSON.stringify(await additions(w))).not.toContain('Changed log');
     });
     bind('the audit trail omits the credentials and original passage', w => {
       for (const privateValue of [...Object.values(w.keys), passage, calibration]) {

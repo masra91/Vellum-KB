@@ -1,4 +1,6 @@
-import { principalForSpace, memberHasScope } from '@vellum/core';
+import {
+  auditWhy, checkReason, principalForSpace, memberHasScope, rejectedWhy, type AuditReason,
+} from '@vellum/core';
 import type {
   SpaceStore, PrincipalContext as Principal, AuditEntry, ConnectionScope,
 } from '@vellum/core/contracts';
@@ -9,10 +11,6 @@ import { loadKnowledge, pendingReadings, settleReplacements } from './queueShare
 export type Kinds = Parameters<Tx['load']>;
 type Action = AuditEntry['action'];
 export const knowledge = ['source', 'entity', 'claim'] as const;
-export const auditReason = (v: string) => {
-  check(typeof v === 'string' && v.trim() && v.length <= 2048, 'A reason is required');
-  return v;
-};
 export function canAudit(tx: Tx, p: Principal) {
   return memberHasScope(p, members(p, tx.head)?.role, 'audit_read');
 }
@@ -31,7 +29,7 @@ export class AzureOperations {
     caller: Principal,
     spaceId: string,
     action: Action,
-    reason: string,
+    reason: string | AuditReason<NoInfer<T>>,
     scope: ConnectionScope,
     kinds: readonly Kinds[number][],
     fn: (t: Tx, p: Principal) => Promise<T>,
@@ -46,7 +44,7 @@ export class AzureOperations {
         exists = await t.open();
         check(exists, 'Access denied');
         t.authorize(p, scope);
-        auditReason(reason);
+        checkReason(reason);
         if (action.startsWith('generation.')) await t.loadGenerations();
         await loadKnowledge(t, undefined, ...kinds);
         const result = await fn(t, p);
@@ -68,7 +66,7 @@ export class AzureOperations {
         if (t.preview || t.skipAudit) return result;
         t.seen.operation = action;
         const actual = action === 'kb.source.download_file' && t.outcome !== 'ok' ? 'auth.denied' : action;
-        await t.finish(actual, reason, {
+        await t.finish(actual, auditWhy(reason, result), {
           writeHead: action === 'generation.start' || action === 'generation.switch',
         });
         return result;
@@ -83,7 +81,7 @@ export class AzureOperations {
           connectionId: p.connectionId,
           action: denied ? 'auth.denied' : action,
           subjectIds: {},
-          why: 'Rejected ' + action,
+          why: rejectedWhy(action),
           outcome: 'rejected',
           serverSeen: { operation: action },
           agentClaimed: {},

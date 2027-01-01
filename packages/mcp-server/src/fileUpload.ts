@@ -1,6 +1,6 @@
 import type { IncomingMessage } from 'node:http';
 import {
-  type FileUploadStream, type FileSourceMetadata,
+  rejectedWhy, type FileUploadStream, type FileSourceMetadata,
   type PrincipalContext,
   type SpaceStore,
 } from '@vellum/core';
@@ -29,7 +29,7 @@ const metadata = z
     kind: SourceKindSchema.optional(),
     url: webUrl().optional(),
     capturedAt: capturedAt().optional(),
-    why: NonBlankStringSchema,
+    why: sourceFields.why,
     idempotencyKey: NonBlankStringSchema.optional(),
     origin: z.string().optional(),
     tags: z.string().transform(parseJson).pipe(sourceFields.tags).optional(),
@@ -188,7 +188,6 @@ export async function rejectedUpload(
   principal: PrincipalContext,
   spaceId: string,
   channel: 'mcp' | 'http',
-  why?: string,
 ) {
   await store.appendAudit({
     tenantId: principal.tenantId,
@@ -196,7 +195,7 @@ export async function rejectedUpload(
     principalId: principal.principalId,
     connectionId: principal.connectionId,
     action: 'kb.source.upload_file',
-    why: why?.trim() || 'Reject invalid file upload',
+    why: rejectedWhy('kb.source.upload_file'),
     subjectIds: {},
     outcome: 'rejected',
     serverSeen: { channel, stage: 'validation' },
@@ -244,7 +243,7 @@ export async function readFileUpload(
     spaceId, filename, mimeType, maxBytes, chunks: chunks(),
     metadata() {
       const fields = formMetadata(req, form);
-      // The signed grant fixes all worker provenance. This POST carries only file data and why.
+      // The signed grant fixes all worker provenance. This POST carries only file data and an optional why.
       if (mode === 'artifact' && Object.entries(fields).some(([key, value]) => key !== 'why' && value !== undefined))
         throw new Error('Invalid source metadata on artifact upload');
       return { spaceId, filename, mimeType, ...fields };
@@ -256,8 +255,8 @@ function formMetadata(req: IncomingMessage, form?: Multipart): Omit<FileSourceMe
   const parsed = metadata.safeParse(Object.fromEntries(Object.keys(metadata.shape).map(
     (name) => [name, form?.fields.get(name) ?? req.headers['x-vellum-' + headerName(name)]])));
   if (!parsed.success) {
-    const issue = parsed.error.issues.find(i => ['kind', 'url', 'capturedAt'].includes(String(i.path[0])));
-    throw new Error('Invalid file metadata. ' + (issue ? issue.path[0] + ': ' + issue.message : 'A non-empty why is required.'));
+    const { path, message } = parsed.error.issues[0]!;
+    throw new Error(`Invalid file metadata. ${path.join('.')}: ${message}`);
   }
   const { autoEnqueueExtract, autoEnqueue = autoEnqueueExtract, ...fields } = parsed.data;
   if (autoEnqueueExtract !== undefined && autoEnqueueExtract !== autoEnqueue)

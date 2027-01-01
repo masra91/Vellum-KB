@@ -125,7 +125,7 @@ describe('Standalone study originals', () => {
     URL.revokeObjectURL(url);
   });
 
-  it('guards size, type, signature, filename and rationale before making any changes', async () => {
+  it('guards size, type, signature, filename and reason length before making any changes', async () => {
     const store = createSyntheticStore();
     const before = store.getOverview(spaceId);
     const max = new File([new ArrayBuffer(10 * 1024 * 1024)], 'max.txt', { type: 'text/plain' });
@@ -138,7 +138,7 @@ describe('Standalone study originals', () => {
     ]) {
       await expect(store.uploadFileSource({ ...input, file })).rejects.toThrow();
     }
-    await expect(store.uploadFileSource({ ...input, why: ' ', file: new File(['x'], 'file.txt') })).rejects.toThrow(/rationale/);
+    await expect(store.uploadFileSource({ ...input, why: 'x'.repeat(2049), file: new File(['x'], 'file.txt') })).rejects.toThrow(/2048/);
     expect(store.getOverview(spaceId)).toEqual(before);
   });
 });

@@ -164,12 +164,26 @@ describe('in-memory connections', () => {
     expect(saved[0]).toMatchObject({ serverSeen: { targetConnectionId: id, connectionId: 'viewer', spacePermissions: { alpha: 'worker+companion' } } });
   });
 
+  test('describes each change when the owner gives no reason', async () => {
+    const audit = await setup();
+    const { connectionId } = await store.createConnection(owner, { ...input, spacePermissions: { alpha: 'read' } });
+    const change = (edit: Omit<UpdateConnectionGrantsInput, 'connectionId'>) => store.updateConnectionGrants(owner, { connectionId, ...edit });
+    await change({ spacePermissions: { alpha: 'write' } });
+    await change({ spacePermissions: { alpha: 'write' }, trustedDirectAdd: { alpha: true }, why: ' ' });
+    await change({ spacePermissions: { alpha: 'write' }, trustedDirectAdd: { alpha: false } });
+    await store.revokeConnection(owner, connectionId, '  ');
+    expect(audit.mock.calls.slice(1).map(([entry]) => entry.why)).toEqual([
+      'Changed Claude: alpha read to worker+companion', 'Allowed direct adds in alpha', 'Stopped direct adds in alpha',
+      'Revoked connection: Claude',
+    ]);
+  });
+
   test('refuses grants for spaces that do not exist and invalid reasons without changing anything', async () => {
     const audit = await setup();
     await expect(store.createConnection(owner, { ...input, spacePermissions: { future: 'read' } })).rejects.toMatchObject({ status: 400 });
     const { connectionId } = await store.createConnection(owner, { ...input, spacePermissions: {} });
     const rejected: Omit<UpdateConnectionGrantsInput, 'connectionId'>[] =
-      [{ spacePermissions: { future: 'read' } }, { spacePermissions: { alpha: 'read' }, why: ' ' }];
+      [{ spacePermissions: { future: 'read' } }, { spacePermissions: { alpha: 'read' }, why: 'x'.repeat(2049) }];
     for (const change of rejected)
       await expect(store.updateConnectionGrants(owner, { connectionId, ...change })).rejects.toMatchObject({ status: 400 });
     await expect(store.revokeConnection(owner, connectionId, 'x'.repeat(2049))).rejects.toMatchObject({ status: 400 });

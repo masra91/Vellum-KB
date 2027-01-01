@@ -1,4 +1,5 @@
 import {
+  askQuestionReason, claimQuestionReason, decisionReason, directiveReason, undoMergeReason,
   principalForSpace, hasScope as can, proposedDirective, requireSourceApproval, runSourceApprovalBatch,
   questionList,
 } from '@vellum/core';
@@ -27,7 +28,7 @@ const reviewHandlers: ReviewHandlers = new Map([
 
 export function addDirective(ops: AzureOperations, p: Principal, x: AddDirectiveInput) {
   const reserve = ops.budget(p);
-  return ops.run(p, x.spaceId, 'kb.directive.add', x.why, 'suggest', knowledge, async (t) =>
+  return ops.run(p, x.spaceId, 'kb.directive.add', directiveReason(x), 'suggest', knowledge, async (t) =>
     t.replay('kb.directive.add', x.idempotencyKey, x, async () => {
       const { targetId, summary } = x;
       if (!t.visible('entity', targetId) && !t.visible('claim', targetId) && !t.visible('source', targetId))
@@ -66,20 +67,20 @@ export function listReviews(ops: AzureOperations, p: Principal, s: string, statu
 
 export function askQuestion(ops: AzureOperations, p: Principal, input: AskQuestionInput) {
   const x = structuredClone(input);
-  return ops.run(p, x.spaceId, 'review.ask', x.why, 'suggest', ['review', 'source', 'work'],
+  return ops.run(p, x.spaceId, 'review.ask', askQuestionReason(x), 'suggest', ['review', 'source', 'work'],
     async t => createQuestion(t, x));
 }
 
 export function claimQuestion(ops: AzureOperations, p: Principal, input: ClaimQuestionInput) {
   const x = { ...input };
-  return ops.run(p, x.spaceId, 'review.claim', x.why, 'review_answer', ['review'], async t => leaseQuestion(t, x));
+  return ops.run(p, x.spaceId, 'review.claim', claimQuestionReason(x), 'review_answer', ['review'], async t => leaseQuestion(t, x));
 }
 
 export async function resolveSourceApprovalBatch(
   ops: AzureOperations, p: Principal, spaceId: string, input: SourceApprovalBatchInput,
 ) {
   return runSourceApprovalBatch(spaceId, input, i =>
-    ops.run(p, spaceId, 'review.resolve', i.why, 'review_decide', [], async (t, scoped) => {
+    ops.run(p, spaceId, 'review.resolve', decisionReason(i), 'review_decide', [], async (t, scoped) => {
       await t.loadPoint('review', i.reviewId);
       const review = requireSourceApproval(t.get('review', i.reviewId));
       if (review.status === 'open') {
@@ -100,7 +101,7 @@ export async function resolveReview(ops: AzureOperations, p: Principal, x: Resol
     p,
     x.spaceId,
     'review.resolve',
-    x.why,
+    decisionReason(x),
     scope,
     ['review', 'source', 'directive', 'claim', 'entity', 'work'],
     async (t, scoped) => {
@@ -121,7 +122,7 @@ export async function resolveReview(ops: AzureOperations, p: Principal, x: Resol
 
 export async function undoEntityMerge(ops: AzureOperations, p: Principal, spaceId: string, input: UndoEntityMergeInput) {
   let tx!: Tx;
-  const result = await ops.run(p, spaceId, 'review.resolve', input.why, 'review_decide',
+  const result = await ops.run(p, spaceId, 'review.resolve', undoMergeReason(input.why), 'review_decide',
     ['review', 'entity', 'entityMerge'], async t => {
       tx = t;
       t.subjects.reviewId = input.reviewId;

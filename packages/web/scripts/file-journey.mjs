@@ -22,7 +22,7 @@ export async function fileJourney(page, liveUploadUrl) {
   const upload = dialog.getByRole('button', { name: 'Upload file', exact: true });
   const picker = dialog.locator('input[type=file]');
   const titleField = dialog.locator('#src-title');
-  const rationale = dialog.getByLabel('Reason (required)');
+  const rationale = dialog.getByLabel('Reason (optional)');
   const queue = dialog.getByRole('checkbox', { name: 'Extract text automatically' });
   const imageTitle = 'December survey · loop 04';
   const pdfTitle = 'Commissioning procedure · berth 04';
@@ -71,8 +71,7 @@ export async function fileJourney(page, liveUploadUrl) {
   await expect(titleField).toHaveValue(scan.name);
   await titleField.fill(imageTitle);
   await expect(queue).toBeChecked();
-  await upload.click();
-  await expect(rationale).toBeFocused();
+  await expect(upload).toBeEnabled();
   await rationale.fill(why);
   await tab('Text Note').click();
   await expect(titleField).toHaveValue('');
@@ -161,7 +160,6 @@ export async function fileJourney(page, liveUploadUrl) {
   };
   await fileTab();
   await picker.setInputFiles(html);
-  await rationale.fill('Keep a read-only copy of the berth log.');
   await queue.uncheck();
   await save(html.name, 'ready');
   await card(html.name).click();

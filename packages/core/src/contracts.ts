@@ -591,7 +591,8 @@ export interface ReviewRecord {
     /** Absent when a question was answered only in words. */
     optionId?: string;
     note?: string;
-    why: string;
+    /** Only a reason the decider gave separately. The audit entry always has one. */
+    why?: string;
     resolvedBy: PrincipalId;
     resolvedAt: string;
   };
@@ -710,7 +711,7 @@ export interface EnqueueWorkInput {
   instructionVersion?: string;
   maxAttempts?: number;
   idempotencyKey?: string;
-  why: string;
+  why?: string;
 }
 
 export interface EnqueueWorkResult {
@@ -908,7 +909,7 @@ export interface CommitWorkInput {
   idempotencyKey: string;
   /** Revision used to check entity updates. Defaults to the revision at claim time. */
   expectedBaseSequence?: number;
-  why: string;
+  why?: string;
   result: {
     entities?: WorkCommitEntityInput[];
     claims?: WorkCommitClaimInput[];
@@ -1012,7 +1013,7 @@ export interface AuditEntry {
   action: AuditAction;
   principalId: PrincipalId;
   connectionId: string;
-  /** Mandatory human-readable reason explaining WHY the action/decision happened. */
+  /** Never blank. The caller's reason, or else a one-line account of what was done, such as the owner's words. */
   why: string;
   subjectIds: {
     sourceId?: string;
@@ -1319,7 +1320,7 @@ export interface AddSourceInput extends SourceTiming, WebSourceMetadata {
   tags?: string[];
   authoredByAgent?: boolean;
   idempotencyKey?: string;
-  why: string;
+  why?: string;
   autoEnqueueExtract?: boolean;
 }
 
@@ -1341,7 +1342,7 @@ export interface AddFileSourceInput extends SourceTiming, WebSourceMetadata {
   tags?: string[];
   authoredByAgent?: boolean;
   idempotencyKey?: string;
-  why: string;
+  why?: string;
   autoEnqueue?: boolean;
 }
 
@@ -1386,7 +1387,7 @@ export interface AddDirectiveInput {
   summary: string;
   payload: Record<string, unknown>;
   idempotencyKey?: string;
-  why: string;
+  why?: string;
 }
 
 export interface AddDirectiveResult {
@@ -1407,7 +1408,7 @@ export interface AskQuestionInput {
   waitingWorkItemIds?: string[];
   confirmNew?: boolean;
   addDetailToReviewId?: string;
-  why: string;
+  why?: string;
 }
 
 export type AskQuestionResult = { auditEntryId: string } & (
@@ -1419,7 +1420,7 @@ export interface ClaimQuestionInput {
   spaceId: SpaceId;
   reviewId: string;
   leaseSeconds?: number;
-  why: string;
+  why?: string;
 }
 
 export interface ClaimQuestionResult {
@@ -1431,7 +1432,7 @@ export interface SourceApprovalBatchInput {
   reviewIds: string[];
   optionId: 'approve' | 'reject';
   note?: string;
-  why: string;
+  why?: string;
 }
 
 export interface SourceApprovalBatchResult {
@@ -1449,12 +1450,12 @@ export interface ResolveReviewInput {
   answerText?: string;
   /** A comment on the decision. It is not saved as a source. */
   note?: string;
-  why: string;
+  why?: string;
 }
 
 export interface UndoEntityMergeInput {
   reviewId: string;
-  why: string;
+  why?: string;
 }
 
 export interface ListClaimsOptions {
@@ -1483,12 +1484,12 @@ export interface SpaceStore {
   getConnection?(principal: PrincipalContext, connectionId: string): Promise<McpConnectionRecord | null>;
   createConnection?(principal: PrincipalContext, input: CreateConnectionInput): Promise<McpConnectionRecord>;
   updateConnectionGrants?(principal: PrincipalContext, input: UpdateConnectionGrantsInput): Promise<McpConnectionRecord>;
-  revokeConnection?(principal: PrincipalContext, connectionId: string, why: string): Promise<McpConnectionRecord>;
+  revokeConnection?(principal: PrincipalContext, connectionId: string, why?: string): Promise<McpConnectionRecord>;
 
   // Sources
   addSource(principal: PrincipalContext, input: AddSourceInput): Promise<AddSourceResult>;
   addFileSourceStream?(principal: PrincipalContext, input: FileUploadStream): Promise<AddFileSourceResult>;
-  checkArtifactUpload?(principal: PrincipalContext, spaceId: string, grant: ArtifactGrant, why: string): Promise<void>;
+  checkArtifactUpload?(principal: PrincipalContext, spaceId: string, grant: ArtifactGrant, why?: string): Promise<void>;
   uploadArtifact?(principal: PrincipalContext, grant: ArtifactGrant, input: FileUploadStream): Promise<{ artifactId: string }>;
   getSourceFileStream?(principal: PrincipalContext, spaceId: SpaceId, sourceId: string, why?: string, artifactId?: string): Promise<SourceFileStream | null>;
   addFileSource?(principal: PrincipalContext, input: AddFileSourceInput): Promise<AddFileSourceResult>;
@@ -1500,7 +1501,7 @@ export interface SpaceStore {
     spaceId: SpaceId,
     sourceId: string,
     queryOrOffset: PassageOptions,
-    why: string,
+    why?: string,
   ): Promise<WebSourceMetadata & Pick<SourceRecord, 'sourceDescriptions' | 'artifacts'> & {
     sourceId: string; title: string; passage: string; matched: boolean;
   } | null>;
@@ -1548,7 +1549,7 @@ export interface SpaceStore {
   commitWork(principal: PrincipalContext, input: CommitWorkInput & { dryRun: true }): Promise<CommitPreview>;
   commitWork(principal: PrincipalContext, input: CommitWorkInput): Promise<CommitWorkResult>;
   failWork(principal: PrincipalContext, input: FailWorkInput): Promise<{ workItem: WorkItem; deadLettered: boolean; auditEntryId: string }>;
-  requeueDeadLetter(principal: PrincipalContext, spaceId: SpaceId, workItemId: string, why: string): Promise<{ workItem: WorkItem; auditEntryId: string }>;
+  requeueDeadLetter(principal: PrincipalContext, spaceId: SpaceId, workItemId: string, why?: string): Promise<{ workItem: WorkItem; auditEntryId: string }>;
   listWorkItems(principal: PrincipalContext, spaceId: SpaceId, status?: WorkItemStatus): Promise<WorkItem[]>;
   getQueueStats(principal: PrincipalContext, spaceId: SpaceId): Promise<QueueStats>;
 

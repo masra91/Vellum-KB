@@ -1,4 +1,5 @@
 import {
+  claimWorkReason, commitReason, enqueueReason, failWorkReason, heartbeatReason, retryWorkReason, whyOr,
   generationScope, requireBuilding, principalForSpace, sanitizeWorkError, hasScope as can, deadLetterReason,
   leaseDeadline, retryDelayMs,
 } from '@vellum/core';
@@ -19,7 +20,7 @@ export function enqueueWork(ops: AzureOperations, p: Principal, x: EnqueueWorkIn
   const scoped = principalForSpace(p, x.spaceId);
   const scope = x.targetGenerationId !== undefined ? generationScope(scoped) :
     can(scoped, 'queue_work') ? 'queue_work' : 'queue_admin';
-  return ops.run(p, x.spaceId, 'queue.enqueue', x.why, scope, [], async t => {
+  return ops.run(p, x.spaceId, 'queue.enqueue', enqueueReason(x), scope, [], async t => {
     return t.replay('queue.enqueue', x.idempotencyKey, x, async () => {
       if (x.targetGenerationId !== undefined) {
         await t.loadGenerations();
@@ -37,11 +38,11 @@ export function enqueueWork(ops: AzureOperations, p: Principal, x: EnqueueWorkIn
 }
 
 export function claimWork(ops: AzureOperations, p: Principal, x: ClaimWorkInput) {
-  return ops.run(p, x.spaceId, 'queue.claim', x.why ?? 'Lease available work', 'queue_work', ['work'], t => claim(t, x));
+  return ops.run(p, x.spaceId, 'queue.claim', claimWorkReason(x), 'queue_work', ['work'], t => claim(t, x));
 }
 
 export function heartbeatWork(ops: AzureOperations, p: Principal, x: HeartbeatWorkInput) {
-  return ops.run(p, x.spaceId, 'queue.heartbeat', x.why ?? 'Renew work lease', 'queue_work', [], async t => {
+  return ops.run(p, x.spaceId, 'queue.heartbeat', heartbeatReason(x), 'queue_work', [], async t => {
     await t.loadPoint('work', x.workItemId);
     const w = leased(t, x);
     const expires = leaseDeadline(t.clock(), x.extendSeconds);
@@ -74,7 +75,7 @@ export async function undoWorkCommit(
 export async function commitWork(ops: AzureOperations, p: Principal, x: CommitWorkInput) {
   if (x.dryRun) {
     const request = structuredClone(x);
-    return ops.run(p, request.spaceId, 'queue.commit', request.why, 'queue_work',
+    return ops.run(p, request.spaceId, 'queue.commit', whyOr(request.why, 'Checked a commit without saving it'), 'queue_work',
       ['work', 'directive', 'link', 'review', ...knowledge], t => preview(t, request));
   }
   // Keep the hash, quoted text, staged bytes and committed source in sync
@@ -82,7 +83,7 @@ export async function commitWork(ops: AzureOperations, p: Principal, x: CommitWo
   if (x.result.extractedText || x.result.artifacts || x.result.description) x = structuredClone(x);
   const reserve = ops.budget(p, x.result.followUpWork?.length ?? 0);
   let tx!: Tx;
-  const result = await ops.run(p, x.spaceId, 'queue.commit', x.why, 'queue_work', ['work', 'directive', ...knowledge], async (t) => {
+  const result = await ops.run(p, x.spaceId, 'queue.commit', commitReason(x), 'queue_work', ['work', 'directive', ...knowledge], async (t) => {
     tx = t;
     t.subjects.workItemId = x.workItemId;
     check(x.idempotencyKey, 'Missing idempotency key');
@@ -98,7 +99,7 @@ export async function commitWork(ops: AzureOperations, p: Principal, x: CommitWo
 }
 
 export function failWork(ops: AzureOperations, p: Principal, x: FailWorkInput) {
-  return ops.run(p, x.spaceId, 'queue.fail', x.why ?? 'Report work failure', 'queue_work', [], async t => {
+  return ops.run(p, x.spaceId, 'queue.fail', failWorkReason(x), 'queue_work', [], async t => {
     await t.loadPoint('work', x.workItemId);
     const w = leased(t, x);
     const deadLettered = !x.retryable || w.attempt >= w.maxAttempts;
@@ -122,8 +123,8 @@ export function failWork(ops: AzureOperations, p: Principal, x: FailWorkInput) {
   });
 }
 
-export function requeueDeadLetter(ops: AzureOperations, p: Principal, s: string, i: string, reason: string) {
-  return ops.run(p, s, 'queue.requeue', reason, 'queue_admin', [], async (t) => {
+export function requeueDeadLetter(ops: AzureOperations, p: Principal, s: string, i: string, reason?: string) {
+  return ops.run(p, s, 'queue.requeue', retryWorkReason(reason, i), 'queue_admin', [], async (t) => {
     await t.loadPoint('work', i);
     t.require('work', i);
     const w = t.get('work', i)!;

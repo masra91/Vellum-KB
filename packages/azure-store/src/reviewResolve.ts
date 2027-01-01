@@ -1,6 +1,6 @@
 import {
   answerExtraction, answerSource, claimedByOther, clearQuestionClaim, hasScope,
-  repeatsSourceApproval, repeatsAnswer, repeatsEntityMerge, reviewResolutionScope, validateResolution,
+  repeatsSourceApproval, repeatsAnswer, repeatsEntityMerge, reviewResolutionScope, suppliedWhy, validateResolution,
 } from '@vellum/core';
 import type {
   PrincipalContext, ResolveReviewInput, ResolveReviewResult, ReviewRecord,
@@ -22,7 +22,7 @@ export type ReviewHandlers = ReadonlyMap<ReviewRecord['kind'], (decision: Review
 export async function resolveOpenReview(
   t: Tx, p: PrincipalContext, x: ResolveReviewInput, handlers: ReviewHandlers, reserve: () => Promise<void>,
 ): Promise<ResolveReviewResult> {
-  const { reviewId, optionId, answerText, note, why } = x;
+  const { reviewId, optionId, answerText, note } = x;
   t.subjects.reviewId = reviewId;
   const previous = t.get('review', reviewId);
   check(previous, 'Review not found');
@@ -45,7 +45,8 @@ export async function resolveOpenReview(
   t.bump();
   const i = r.subjectIds[0]!;
   r.status = dismiss ? 'dismissed' : 'resolved';
-  r.resolution = { optionId, note, why, resolvedBy: p.principalId, resolvedAt: t.now };
+  const why = suppliedWhy(x.why);
+  r.resolution = { optionId, note, ...(why && { why }), resolvedBy: p.principalId, resolvedAt: t.now };
   if (answerText !== undefined) {
     // The review and head etags let only one answer commit. Each attempt needs a new ID, because
     // orphan cleanup may delete a file left at the path of an attempt that failed.

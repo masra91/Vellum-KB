@@ -1,5 +1,5 @@
 import {
-  descriptionMismatch, workerOutputs,
+  savedTextWhy, descriptionMismatch, workerOutputs,
   commitHistory, quoteProblem, jobGeneration, extractionRun, commitEntityIds, committedClaim, committedEntity, contradictionReview, earlierReading, EntityMatchConflictError,
   heldClaimReview, inspectEntityCreations, isOpenWork, pinnedQuote, redirectCommitEntities, rejectEntityConflicts,
   rereadReviews, rereadSources, restatedClaim, restatedLink, supersedeClaims, supersededClaim, supersedeLinks,
@@ -214,7 +214,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     ...savedClaimIds.filter(id => !newClaims.some(c => c.id === id)),
     ...savedLinkIds.filter(id => !newLinks.some(l => l.id === id)),
   ], updated && tx.get('source', updated.id));
-  if (updated && extractedText) await saveExtraction(tx, updated, extractedText, staged, commitSequence, input.why);
+  if (updated && extractedText) await saveExtraction(tx, updated, extractedText, staged, commitSequence, savedTextWhy(input));
   if (!tx.preview) await immutable(tx.db.container, staged, bytes);
   const completed = {
     ...w,

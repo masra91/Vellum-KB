@@ -1,6 +1,7 @@
 import type {
   AuditAction, AuditEntry, ConnectionScope, PrincipalContext, McpConnectionRecord, SpaceStore,
 } from './contracts.js';
+import { auditWhy, checkReason, rejectedWhy, type AuditReason } from './auditContext.js';
 import { directSourceAllowed, GLOBAL_AUDIT_SPACE, principalForSpace } from './connections.js';
 import { type AuditInput, auditFacts, canAccessSpace, now, Operation, Partition } from './partition.js';
 import { sanitizeAuditEntry } from './workErrors.js';
@@ -72,7 +73,7 @@ export class MemoryOperations {
     caller: PrincipalContext,
     spaceId: string,
     action: AuditAction,
-    why: string,
+    reason: string | AuditReason<NoInfer<T>>,
     apply: (op: Operation) => T,
     { write, scope = scopes[action] ?? 'read', subjects = {}, agent }: Options = {},
   ): T {
@@ -100,10 +101,10 @@ export class MemoryOperations {
     const op = new Operation(current, p);
     op.subjects = subjects;
     const execute = () => {
-      assertText(why, 'Audit why');
+      checkReason(reason);
       const result = structuredClone(apply(op));
       if (op.skipAudit) return result;
-      op.event(action, why, op.subjects, op.seen, op.outcome, op.auditId, agent);
+      op.event(action, auditWhy(reason, result), op.subjects, op.seen, op.outcome, op.auditId, agent);
       if (action === 'queue.fail' && op.seen.deadLettered) {
         op.event(
           'queue.dead_letter',
@@ -119,7 +120,7 @@ export class MemoryOperations {
     } catch (error) {
       new Operation(current, p).event(
         error instanceof ReviewDecisionAccessError ? 'auth.denied' : action,
-        why?.trim() || 'Missing required reason',
+        rejectedWhy(action),
         subjects,
         { error: error instanceof Error ? error.message : 'Operation failed' },
         'rejected',

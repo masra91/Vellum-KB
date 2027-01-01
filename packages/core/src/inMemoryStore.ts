@@ -9,6 +9,7 @@ import type {
   SwitchGenerationInput, McpConnectionRecord, SpaceRecord, SpaceStore, UpdateConnectionGrantsInput,
   WorkItem, WorkItemStatus,
 } from './contracts.js';
+import { auditEntryContains } from './auditContext.js';
 import { generationList, readerSpace } from './generations.js';
 import { newSpaceRecord, SPACE_CREATED_REASON, SpaceCreationError } from './spaceCreation.js';
 import {
@@ -83,7 +84,7 @@ export class InMemorySpaceStore implements SpaceStore {
 
   async createConnection(principal: PrincipalContext, input: CreateConnectionInput) {
     requireConnectionManager(principal);
-    const why = connectionReason(input.why, 'Connect a new client');
+    const why = connectionReason(input.why);
     const record = newConnectionRecord(principal, input, now());
     this.assertGrantable(principal, record);
     if (this.connections.has(record.connectionId)) throw new ConnectionError(409, 'Connection already exists');
@@ -94,7 +95,7 @@ export class InMemorySpaceStore implements SpaceStore {
 
   async updateConnectionGrants(principal: PrincipalContext, input: UpdateConnectionGrantsInput) {
     const previous = this.managedConnection(principal, input.connectionId);
-    const why = connectionReason(input.why, 'Change connection permissions');
+    const why = connectionReason(input.why);
     const record = updatedConnection(previous, input, now());
     this.assertGrantable(principal, record);
     this.connections.set(record.connectionId, record);
@@ -102,9 +103,9 @@ export class InMemorySpaceStore implements SpaceStore {
     return structuredClone(record);
   }
 
-  async revokeConnection(principal: PrincipalContext, connectionId: string, reason: string) {
+  async revokeConnection(principal: PrincipalContext, connectionId: string, reason?: string) {
     const previous = this.managedConnection(principal, connectionId);
-    const why = connectionReason(reason, 'Revoke connection');
+    const why = connectionReason(reason);
     const at = now();
     const record: McpConnectionRecord = previous.status === 'revoked' ? previous
       : { ...previous, status: 'revoked', revokedAt: at, updatedAt: at };
@@ -192,7 +193,7 @@ export class InMemorySpaceStore implements SpaceStore {
     return sources.addFileSourceStream(this.#ops, p, input);
   }
 
-  checkArtifactUpload(p: PrincipalContext, spaceId: string, grant: ArtifactGrant, why: string) {
+  checkArtifactUpload(p: PrincipalContext, spaceId: string, grant: ArtifactGrant, why?: string) {
     return sources.checkArtifactUpload(this.#ops, p, spaceId, grant, why);
   }
 
@@ -221,7 +222,7 @@ export class InMemorySpaceStore implements SpaceStore {
     return sources.getSource(this.#ops, p, spaceId, sourceId);
   }
 
-  getSourcePassage(p: PrincipalContext, spaceId: string, sourceId: string, query: PassageOptions, why: string) {
+  getSourcePassage(p: PrincipalContext, spaceId: string, sourceId: string, query: PassageOptions, why?: string) {
     return sources.getSourcePassage(this.#ops, p, spaceId, sourceId, query, why);
   }
 
@@ -350,7 +351,7 @@ export class InMemorySpaceStore implements SpaceStore {
   }
 
   requeueDeadLetter(
-    p: PrincipalContext, spaceId: string, workItemId: string, why: string,
+    p: PrincipalContext, spaceId: string, workItemId: string, why?: string,
   ): ReturnType<SpaceStore['requeueDeadLetter']> {
     return work.requeueDeadLetter(this.#ops, p, spaceId, workItemId, why);
   }
@@ -365,7 +366,6 @@ export class InMemorySpaceStore implements SpaceStore {
 
   async queryAudit(p: PrincipalContext, f: AuditQueryFilter) {
     return this.#ops.run(p, f.spaceId, 'audit.query', 'Inspect the space audit trail', (op) => {
-      const text = f.text?.toLowerCase();
       const cursor = f.cursor ? Number(f.cursor) : Infinity;
       const since = f.since ? Date.parse(f.since) : -Infinity;
       const until = f.until ? Date.parse(f.until) : Infinity;
@@ -377,7 +377,7 @@ export class InMemorySpaceStore implements SpaceStore {
           (!f.subjectId || Object.values(a.subjectIds).includes(f.subjectId)) &&
           (!f.since || Date.parse(a.ts) >= since) &&
           (!f.until || Date.parse(a.ts) <= until) &&
-          (!text || JSON.stringify(sanitizeAuditEntry(a)).toLowerCase().includes(text)),
+          (!f.text || auditEntryContains(sanitizeAuditEntry(a), f.text)),
       );
       const remaining = entries.filter((a) => a.sequence < cursor).reverse();
       const page = remaining.slice(0, Math.max(1, f.limit ?? 100));

@@ -1145,7 +1145,7 @@ test('changing permissions applies to the very next call with the same access to
   });
   for (const body of [
     {}, { spacePermissions: { alpha: 'owner' } }, { spacePermissions: { missing: 'read' } }, { spacePermissions: { '*': 'admin' } },
-    { spacePermissions: { alpha: 'read' }, status: 'active' }, { spacePermissions: {}, why: ' ' }, { spacePermissions: {}, name: 'x'.repeat(81) },
+    { spacePermissions: { alpha: 'read' }, status: 'active' }, { spacePermissions: {}, why: 'x'.repeat(2049) }, { spacePermissions: {}, name: 'x'.repeat(81) },
   ]) expect([body, (await w.api('/' + record.connectionId, 'PATCH', body)).status]).toEqual([body, 400]);
   expect(w.audits('connection.update_grants')).toHaveLength(2);
   expect((await w.api('/conn_' + 'a'.repeat(24), 'PATCH', { spacePermissions: {} })).status).toBe(404);
@@ -1185,7 +1185,7 @@ test('revoking kills the access token, the refresh token and issued file tokens 
   expect((await w.api(path, 'PATCH', { spacePermissions: { alpha: 'read' } })).status).toBe(409);
   expect((await w.api(path + '/revoke', 'POST', { why: 'Again' })).status).toBe(200);
   expect(w.audits('connection.revoke').map(entry => [entry.spaceId, entry.outcome, entry.why]))
-    .toEqual([['_global', 'ok', 'Revoke connection'], ['_global', 'idempotent_replay', 'Again']]);
+    .toEqual([['_global', 'ok', 'Revoked connection: ' + first.connection.name], ['_global', 'idempotent_replay', 'Again']]);
   expect(await w.search(other.access_token, 'alpha')).toBe('ok');
   expect((await refresh(other)).status).toBe(200);
 });

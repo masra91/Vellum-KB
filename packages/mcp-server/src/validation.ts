@@ -1,4 +1,4 @@
-import { CHANGE_KINDS, isoTime, MAX_ANSWER_CHARS, MAX_CONNECTION_NAME, MAX_WEB_URL_LENGTH, safeWebUrl, SPACE_PERMISSIONS, SPACE_SLUG_PATTERN, type AuditAction } from '@vellum/core';
+import { CHANGE_KINDS, isoTime, MAX_ANSWER_CHARS, MAX_CONNECTION_NAME, MAX_WEB_URL_LENGTH, MAX_WHY_CHARS, safeWebUrl, SPACE_PERMISSIONS, SPACE_SLUG_PATTERN, type AuditAction } from '@vellum/core';
 import { z } from 'zod';
 
 export function isIsoTimestamp(val: string): boolean {
@@ -85,8 +85,11 @@ export const nonBlank = (description: string) => z.string().trim()
   .min(1, 'Provide a non-blank string.')
   .describe(description);
 export const passageQuerySchema = nonBlank('Find a passage around these search terms.').max(4096).optional();
-export const whySchema = () => z.string().trim()
-  .min(1, 'why must be a non-empty string')
+const whyText = () => z.string().trim().max(MAX_WHY_CHARS, `why must be at most ${MAX_WHY_CHARS} characters`);
+export const whySchema = () => whyText().optional()
+  .describe('Add a reason for the audit trail if it says more than the request itself. Otherwise Vellum records what you did.');
+/** Only for changes that replace or withdraw accepted knowledge in bulk. */
+export const requiredWhySchema = () => whyText().min(1, 'why must be a non-empty string')
   .describe('Explain why you are making this request for the audit trail.');
 export const timestamp = (description: string) => z.string().trim()
   .refine(isIsoTimestamp, { message: 'Supply an ISO-8601 timestamp such as 2026-01-15T09:30:00Z' })
@@ -103,7 +106,6 @@ export const sourceTitle = () => nonBlank('Give the source a title of up to 500 
 export const idempotencyKey = () => nonBlank('Use a key such as import-notes-001 and reuse it only when retrying the same request.');
 
 export const NonBlankStringSchema = z.string().trim().min(1);
-export const NonBlankWhySchema = whySchema();
 export const SearchKindSchema = z.enum(['entity', 'claim', 'source']);
 export const ChangeKindSchema = z.enum([...CHANGE_KINDS, 'audit']);
 export const SourceTitleSchema = sourceTitle();
@@ -125,14 +127,13 @@ export const sourceFields = {
     .describe('Label the source with up to 32 short tags, such as ["harbor", "survey"].'),
   autoEnqueueExtract: z.boolean().optional().describe('Set this to true to queue extraction after ingest.'),
 };
-const ConnectionReasonSchema = NonBlankWhySchema.max(2048).optional();
 export const UpdateConnectionBodySchema = z.object({
   name: NonBlankStringSchema.max(MAX_CONNECTION_NAME).optional(),
   spacePermissions: z.record(z.string(), z.enum(SPACE_PERMISSIONS)),
   trustedDirectAdd: z.record(z.string(), z.boolean()).optional(),
-  why: ConnectionReasonSchema,
+  why: whySchema(),
 }).strict();
-export const RevokeConnectionBodySchema = z.object({ why: ConnectionReasonSchema }).strict();
+export const RevokeConnectionBodySchema = z.object({ why: whySchema() }).strict();
 export const reviewFields = {
   optionId: nonBlank('Use the ID of an offered option. Approval and directive reviews require it. For questions give this, answerText, or both. Owners can use dismiss without answerText.').optional(),
   // No trim here: the owner's words are saved exactly as given.

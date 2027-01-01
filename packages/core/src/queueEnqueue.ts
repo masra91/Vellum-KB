@@ -1,15 +1,15 @@
+import { auditWhy, enqueueReason, suppliedWhy } from './auditContext.js';
 import { jobScope } from './generations.js';
 import { findOpenWork, queuedWork } from './storeRecords.js';
 import type { EnqueueWorkInput, WorkItem } from './contracts.js';
 import { sanitizeWorkItem } from './workErrors.js';
 import { now, Operation } from './partition.js';
 import { newUlid } from './ulid.js';
-import { assertText } from './validators.js';
 
 /** Returns the identical open job instead, if there is one. */
 export function enqueue(op: Operation, input: EnqueueWorkInput): { workItem: WorkItem; alreadyOpen?: true } {
   const d = op.data;
-  assertText(input.why, 'Enqueue why');
+  suppliedWhy(input.why);
   const parent = input.parentWorkItemId ? d.work.get(input.parentWorkItemId) : undefined;
   if (input.parentWorkItemId && !parent) throw new Error('Missing parent work item');
   const depth = parent ? parent.depth + 1 : 0;
@@ -36,7 +36,8 @@ export function enqueue(op: Operation, input: EnqueueWorkInput): { workItem: Wor
 }
 
 export function enqueueChild(op: Operation, input: EnqueueWorkInput) {
-  const { workItem: { id, depth, type }, alreadyOpen } = enqueue(op, input);
-  op.event('queue.enqueue', input.why, { workItemId: id }, { depth, type, ...(alreadyOpen && { alreadyOpen }) });
+  const queued = enqueue(op, input);
+  const { workItem: { id, depth, type }, alreadyOpen } = queued;
+  op.event('queue.enqueue', auditWhy(enqueueReason(input), queued), { workItemId: id }, { depth, type, ...(alreadyOpen && { alreadyOpen }) });
   return { id, alreadyOpen };
 }

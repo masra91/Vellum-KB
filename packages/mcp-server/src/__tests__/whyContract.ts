@@ -7,7 +7,7 @@ import { expect, onTestFinished } from 'vitest';
 import { createStaticBearerAuthResolver, startVellumServer, VELLUM_MCP_TOOL_NAMES, type VellumMcpToolName } from '../index.js';
 import { principals, since, spaceId } from './securityFixture.js';
 
-/** The catalog-wide rule: only writes take a caller's `why`, and every read is still audited. */
+/** The catalog-wide rule: writes may take a caller's `why`, only an undo needs one, and every call is audited. */
 const READS = [
   'kb_start', 'kb_browse', 'kb_search', 'kb_evidence', 'kb_get_entity', 'kb_entity_page', 'kb_get_connections', 'kb_get_source_passage',
   'kb_get_source_file_ref', 'kb_list_changes', 'kb_check_citations', 'kb_list_reviews', 'queue_status', 'audit_query',
@@ -82,7 +82,6 @@ export async function startWhyContract(store: SpaceStore) {
     audit_query: { args: {}, action: 'audit.query' },
   };
   const lease = { workItemId: 'absent', leaseToken: 'absent' };
-  // Valid apart from the missing reason, so a refusal can only be about `why`.
   const writes: Record<(typeof WRITES)[number], Args> = {
     kb_add_source: { title: 'Another survey', content: 'Text' },
     kb_request_upload: {},
@@ -110,12 +109,16 @@ export async function startWhyContract(store: SpaceStore) {
       expect(names(false)).toEqual([...WRITES].sort());
       for (const { name, inputSchema, annotations } of catalog) {
         if (annotations?.readOnlyHint) expect(inputSchema.properties ?? {}, name).not.toHaveProperty('why');
-        else expect(inputSchema.required, name).toContain('why');
+        else {
+          expect(inputSchema.properties, name).toHaveProperty('why');
+          expect((inputSchema.required ?? []).includes('why'), name).toBe(name === 'queue_undo_commit');
+        }
       }
     },
-    async checkReadsAreAudited() {
+    async checkReadsAreAudited(volunteered: Args = {}) {
       for (const name of READS) {
-        const { args, action, subject } = reads[name];
+        const { action, subject } = reads[name];
+        const args = { ...reads[name].args, ...volunteered };
         const seen = new Set((await trail()).map(entry => entry.id));
         const reply = await call(name, args);
         expect(reply.isError, name + ': ' + reply.text).toBe(false);
@@ -127,35 +130,40 @@ export async function startWhyContract(store: SpaceStore) {
           subjectIds: subject ?? {},
         });
         expect(entry!.why.trim(), name).not.toBe('');
+        if (volunteered.why) expect(entry!.why, name).not.toBe(volunteered.why);
         expect(Date.parse(entry!.ts), name).not.toBeNaN();
       }
     },
-    async checkReadsRefuseWhy() {
-      const before = await trail();
-      for (const name of READS) {
-        const reply = await call(name, { ...reads[name].args, why: 'Volunteer a reason' });
-        expect(reply.isError, name).toBe(true);
-        expect(reply.text, name).toContain('Input validation error');
-        expect(reply.text, name).toContain('Remove unrecognized fields');
-      }
-      expect(await trail()).toEqual(before);
-    },
-    async checkWritesRequireWhy() {
-      const before = await trail();
-      for (const name of WRITES) {
-        for (const extra of [{}, { why: '   ' }]) {
+    async checkWritesTakeOptionalWhy() {
+      for (const name of WRITES.filter(tool => tool !== 'queue_undo_commit')) {
+        for (const extra of [{}, { why: '   ' }, { why: 'Exercise the write contract' }]) {
           const reply = await call(name, { ...writes[name], ...extra });
-          expect(reply.isError, name).toBe(true);
-          expect(reply.text, name).toContain('Input validation error');
-          expect(reply.text, name).toContain('why');
+          expect(reply.text, name).not.toContain('Input validation error');
         }
+        const reply = await call(name, { ...writes[name], why: 'x'.repeat(2049) });
+        expect(reply.text, name).toContain('Input validation error');
+        expect(reply.text, name).toContain('2048');
+      }
+      const entries = await trail();
+      for (const expected of [
+        { action: 'kb.source.add', outcome: 'ok', why: 'Added note: Another survey' },
+        { action: 'review.ask', outcome: 'ok', why: 'Asked: Which bank is the north marker on?' },
+        { action: 'kb.source.add', outcome: 'ok', why: 'Exercise the write contract' },
+        { action: 'queue.fail', outcome: 'rejected', why: 'Rejected queue.fail' },
+      ]) expect(entries).toContainEqual(expect.objectContaining(expected));
+      expect(entries.every(entry => entry.why.trim())).toBe(true);
+    },
+    async checkUndoRequiresWhy() {
+      const before = await trail();
+      for (const extra of [{}, { why: '   ' }]) {
+        const reply = await call('queue_undo_commit', { ...writes.queue_undo_commit, ...extra });
+        expect(reply.isError).toBe(true);
+        expect(reply.text).toContain('Input validation error');
+        expect(reply.text).toContain('why');
       }
       expect(await trail()).toEqual(before);
-      // The same arguments pass the schema once they carry a reason.
-      for (const name of WRITES) {
-        const reply = await call(name, { ...writes[name], why: 'Exercise the write contract' });
-        expect(reply.text, name).not.toContain('Input validation error');
-      }
+      expect((await call('queue_undo_commit', { ...writes.queue_undo_commit, why: 'Incorrect reading' })).text)
+        .not.toContain('Input validation error');
     },
   };
 }

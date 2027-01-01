@@ -165,17 +165,17 @@ export function regressionsTests() {
       }
     });
 
-    it('rejects unknown extra keys via strict Zod schemas, blank why strings, and invalid ISO-8601 timestamps', async () => {
+    it('rejects unknown extra keys via strict Zod schemas, overlong why strings, and invalid ISO-8601 timestamps', async () => {
       // Unknown extra key on kb_search must be rejected
       const extraKeyRes = await toolRequest(OWNER_TOKEN, 'kb_search', { query: 'Vellum', unexpectedExtraKey: 'boom' });
       expect(extraKeyRes.status).toBe(200);
       expect(extraKeyRes.body.result?.isError).toBe(true);
 
-      // Blank whitespace-only why must be rejected
-      const blankWhyRes = await toolRequest(OWNER_TOKEN, 'kb_add_source', {
-        title: 'Blank Why Test', content: 'Some content', why: '   ',
+      const longWhyRes = await toolRequest(OWNER_TOKEN, 'kb_add_source', {
+        title: 'Long Why Test', content: 'Some content', why: 'x'.repeat(2049),
       });
-      expect(blankWhyRes.body.result?.isError).toBe(true);
+      expect(longWhyRes.body.result?.isError).toBe(true);
+      expect(JSON.stringify(longWhyRes.body)).toContain('2048');
 
       // Invalid ISO-8601 timestamp on kb_list_changes & audit_query must be rejected
       const badSinceRes = await toolRequest(OWNER_TOKEN, 'kb_list_changes', { since: 'not-a-valid-date' });

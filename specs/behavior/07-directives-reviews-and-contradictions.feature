@@ -1,6 +1,6 @@
 Feature: Directives, reviews and contradictions
   Collaborators can propose guidance on shared knowledge for owner review.
-  Review decisions retain their rationale and attribution.
+  Review decisions retain their attribution, and their rationale when one is given.
   Conflicting accounts stay available with their supporting evidence.
 
   Scenario Outline: An owner decides a proposed directive
@@ -173,10 +173,36 @@ Feature: Directives, reviews and contradictions
     Given a private library backed by <storage>
     And the owner proposes guidance for a source
     And an importer submits two notes for approval
-    Then a companion cannot decide the import and a blank reason is refused
+    Then a companion cannot decide the import
     When the owner approves the import alongside a missing review and the guidance
     Then both notes enter processing and only the missing review and guidance are listed as failures
     And the owner can list the proposed guidance among pending reviews
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
+  Scenario Outline: An owner approves an import without giving a reason
+    Given a private library backed by <storage>
+    And an importer submits two notes for approval
+    When the owner approves the import without giving a reason
+    Then both notes enter processing
+    And the audit trail names each approved note
+    And no reason is shown as the owner's own words
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
+  Scenario Outline: An owner's answer explains itself
+    Given a private library backed by <storage>
+    And a worker has asked the owner a question and queued a follow-up that waits for the answer
+    When the owner answers in their own words without giving a reason
+    Then the owner's exact words are found in search and can be cited
+    And the audit trail quotes the question and the answer on one line
+    And no reason is shown as the owner's own words
 
     Examples:
       | storage |

@@ -1,3 +1,4 @@
+import { suppliedWhy } from './auditContext.js';
 import type {
   ResolveReviewInput, ResolveReviewResult, ReviewRecord, SourceApprovalBatchInput, SourceApprovalBatchResult,
 } from './contracts.js';
@@ -33,7 +34,7 @@ export async function runSourceApprovalBatch(
       (optionId !== 'approve' && optionId !== 'reject') ||
       (note !== undefined && (typeof note !== 'string' || note.length > 2048)))
     throw new Error('Invalid source approval batch');
-  if (typeof why !== 'string' || !why.trim() || why.length > 2048) throw new Error('A reason is required');
+  suppliedWhy(why);
 
   const result: SourceApprovalBatchResult = { succeeded: [], failed: [] };
   for (const reviewId of new Set(reviewIds)) {

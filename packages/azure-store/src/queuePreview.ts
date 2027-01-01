@@ -1,5 +1,5 @@
 import { sharedDirectives } from './reviewDirective.js';
-import { jobGeneration, previewCommit, type SourceRecord, type ClaimQuote, type CommitWorkInput } from '@vellum/core';
+import { auditWhy, commitReason, jobGeneration, previewCommit, type SourceRecord, type ClaimQuote, type CommitWorkInput } from '@vellum/core';
 import { leased } from './queueShared.js';
 import { commit } from './queueCommit.js';
 import { extraction } from './queueExtract.js';
@@ -43,8 +43,8 @@ export async function preview(tx: Tx, input: CommitWorkInput) {
   // Exercise the real serializer, row, batch and receipt limits on this disposable transaction.
   if (report.valid) {
     try {
-      await tx.replay('queue.commit', idempotencyKey, input, () => commit(tx, input));
-      await tx.finish('queue.commit', input.why);
+      const saved = await tx.replay('queue.commit', idempotencyKey, input, () => commit(tx, input));
+      await tx.finish('queue.commit', auditWhy(commitReason(input), saved));
     } catch (e) {
       if (!(e instanceof Error) || !/exceeds|lease|idempotency/i.test(e.message)) throw e;
       report.valid = false;

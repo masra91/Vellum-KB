@@ -4,6 +4,7 @@ import {
   rereadSources, restatedClaim, restatedLink, supersedeClaims, supersededClaim, supersedeLinks,
   validateCommitBaseline, violatedCorrection,
 } from './storeRecords.js';
+import { savedTextWhy } from './auditContext.js';
 import { commitEntityIds, redirectCommitEntities, suppressEntityMerge, validateMergeReviews } from './entityMerge.js';
 import { contradictionReview } from './reviewContradiction.js';
 import { directiveTargets, sharedDirectives } from './reviewDirective.js';
@@ -65,7 +66,7 @@ function save(op: Operation, input: CommitWorkInput, item: WorkItem, run: Extrac
   const connection = op.principal.connectionId;
   const previousSource = extracted && d.sources.get(extracted.sourceId)?.source;
   for (const [id, source] of outputs) d.saveSource({ ...d.sources.get(id)!, source });
-  if (extracted) saveExtraction(op, item, extracted, input.why);
+  if (extracted) saveExtraction(op, item, extracted, savedTextWhy(input));
   function requireEntity(id: string) {
     if (!d.entities.has(id)) throw new Error('Missing entity reference');
   }

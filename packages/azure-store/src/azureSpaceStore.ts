@@ -1,5 +1,5 @@
 import {
-  generationList, readerSpace, activeEntities, visibleLink, ConnectionError, connectionReason,
+  generationList, readerSpace, activeEntities, visibleLink, ConnectionError, requiredWhy, auditEntryContains,
   isGlobalAudit, normalizeSpacePermissions, principalForSpace, requireConnectionManager, newSpaceRecord,
   SPACE_CREATED_REASON, SpaceCreationError, hasScope as can, isSuperseded, withoutLegacyLabels,
 } from '@vellum/core';
@@ -17,7 +17,7 @@ import { check, members, retry, segment, status, system, Tx, type Storage } from
 import { connectionStore } from './auth/connectionStore.js';
 import { stats } from './queue.js';
 import { loadKnowledge, pendingReadings, setPendingReadings, spaceRecord } from './queueShared.js';
-import { AzureOperations, type Kinds, knowledge, canAudit, auditReason } from './azureOperations.js';
+import { AzureOperations, type Kinds, knowledge, canAudit } from './azureOperations.js';
 import * as sources from './azureSources.js';
 import * as reads from './azureReads.js';
 import * as reviews from './azureReviews.js';
@@ -135,9 +135,9 @@ export class AzureSpaceStore implements SpaceStore {
     await this.assertGrantable(p, input.spacePermissions);
     return this.connections().update(p, input);
   }
-  async revokeConnection(p: Principal, connectionId: string, reason: string): Promise<McpConnectionRecord> {
+  async revokeConnection(p: Principal, connectionId: string, reason?: string): Promise<McpConnectionRecord> {
     requireConnectionManager(p);
-    return this.connections().revoke(p, connectionId, connectionReason(reason, 'Revoke connection'));
+    return this.connections().revoke(p, connectionId, reason);
   }
   // A grant for a space that does not exist yet would silently open it on creation.
   private async assertGrantable(p: Principal, permissions: CreateConnectionInput['spacePermissions']) {
@@ -169,7 +169,7 @@ export class AzureSpaceStore implements SpaceStore {
         });
         return audit;
       }
-      return t.finish(entry.action, auditReason(entry.why), { explicit: entry });
+      return t.finish(entry.action, requiredWhy(entry.why), { explicit: entry });
     });
   }
 
@@ -185,7 +185,7 @@ export class AzureSpaceStore implements SpaceStore {
     return sources.addFileSourceStream(this.#ops, p, input);
   }
 
-  checkArtifactUpload(p: Principal, spaceId: string, grant: ArtifactGrant, reason: string) {
+  checkArtifactUpload(p: Principal, spaceId: string, grant: ArtifactGrant, reason?: string) {
     return sources.checkArtifactUpload(this.#ops, p, spaceId, grant, reason);
   }
 
@@ -213,7 +213,7 @@ export class AzureSpaceStore implements SpaceStore {
     return sources.getSource(this.#ops, p, s, i);
   }
 
-  getSourcePassage(p: Principal, s: string, i: string, q: PassageOptions, reason: string) {
+  getSourcePassage(p: Principal, s: string, i: string, q: PassageOptions, reason?: string) {
     return sources.getSourcePassage(this.#ops, p, s, i, q, reason);
   }
 
@@ -339,7 +339,7 @@ export class AzureSpaceStore implements SpaceStore {
     return work.failWork(this.#ops, p, x);
   }
 
-  requeueDeadLetter(p: Principal, s: string, i: string, reason: string) {
+  requeueDeadLetter(p: Principal, s: string, i: string, reason?: string) {
     return work.requeueDeadLetter(this.#ops, p, s, i, reason);
   }
 
@@ -360,7 +360,6 @@ export class AzureSpaceStore implements SpaceStore {
       'audit_read',
       ['audit'],
       async (t) => {
-        const text = f.text?.toLowerCase();
         const all = auditRows(t).filter(
           (a) =>
             (!f.action || a.action === f.action) &&
@@ -369,7 +368,7 @@ export class AzureSpaceStore implements SpaceStore {
             (!f.subjectId || Object.values(a.subjectIds).includes(f.subjectId)) &&
             (!f.since || a.ts >= f.since) &&
             (!f.until || a.ts <= f.until) &&
-            (!text || JSON.stringify(a).toLowerCase().includes(text)),
+            (!f.text || auditEntryContains(a, f.text)),
         );
         const limit = Math.max(1, Math.min(500, f.limit ?? 100));
         // Several entries can share a head sequence, even in the same millisecond.

@@ -18,6 +18,19 @@ Feature: Audit, changes and maintenance
       | memory  |
       | Azure   |
 
+  Scenario Outline: Everyday activity in <storage> explains itself
+    Given a private library in <storage> contains two sources
+    When the owner adds a source without giving a reason
+    Then the audit trail records which source was added
+    When the owner sends different text under the same request key
+    Then the request is refused and the audit trail records a rejected write
+    And the audit trail does not say the refused source was added
+
+    Examples:
+      | storage |
+      | memory  |
+      | Azure   |
+
   Scenario Outline: The change feed in <storage> can be read one page at a time over <interface>
     Given a private library in <storage> contains two sources
     And the library has indexed an entity and a claim

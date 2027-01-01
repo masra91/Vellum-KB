@@ -14,6 +14,7 @@ import {
   type SpaceRole,
   type UpdateConnectionGrantsInput,
 } from './contracts.js';
+import { clipLine, connectionChangeText, suppliedWhy } from './auditContext.js';
 import { canCreateSpace } from './spaceCreation.js';
 import { newUlid } from './ulid.js';
 
@@ -245,11 +246,12 @@ export function connectionName(value: unknown): string {
 }
 
 /** Validate before changing a record, so a rejected reason cannot leave an unaudited change. */
-export function connectionReason(value: string | undefined, fallback: string): string {
-  if (value === undefined) return fallback;
-  if (typeof value !== 'string' || !value.trim() || value.length > 2048)
-    throw new ConnectionError(400, 'A reason must be 1–2048 characters');
-  return value.trim();
+export function connectionReason(value: string | undefined): string | undefined {
+  try {
+    return suppliedWhy(value);
+  } catch (error) {
+    throw new ConnectionError(400, (error as Error).message);
+  }
 }
 
 export function newConnectionRecord(
@@ -334,13 +336,19 @@ export function reconnectedConnection(
   };
 }
 
+function connectionText(action: string, record: McpConnectionRecord, previous?: McpConnectionRecord) {
+  if (action === 'connection.update_grants' && previous) return connectionChangeText(previous, record);
+  if (action === 'connection.revoke') return clipLine(`Revoked connection: ${record.name}`);
+  return action === 'connection.reconnect' ? 'Reconnect a client' : 'Connect a new client';
+}
+
 export function connectionAudit(
   actor: Pick<PrincipalContext, 'principalId' | 'connectionId'>,
-  action: Extract<AuditAction, `connection.${string}`>, record: McpConnectionRecord, why: string,
+  action: Extract<AuditAction, `connection.${string}`>, record: McpConnectionRecord, why: string | undefined,
   previous?: McpConnectionRecord,
 ): Omit<AuditEntry, 'id' | 'sequence' | 'ts'> {
   return {
-    tenantId: record.tenantId, spaceId: GLOBAL_AUDIT_SPACE, action, why,
+    tenantId: record.tenantId, spaceId: GLOBAL_AUDIT_SPACE, action, why: why ?? connectionText(action, record, previous),
     principalId: actor.principalId, connectionId: actor.connectionId, subjectIds: {},
     outcome: action === 'connection.revoke' && previous?.status === 'revoked' ? 'idempotent_replay' : 'ok',
     // `connectionId` is the actor, so the managed connection needs its own key.

@@ -4,7 +4,7 @@ export interface UploadFileInput {
   spaceId: string;
   file: File;
   title?: string;
-  why: string;
+  why?: string;
   url?: string;
   capturedAt?: string;
   autoEnqueue?: boolean;

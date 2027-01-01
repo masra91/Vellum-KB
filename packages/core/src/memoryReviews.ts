@@ -1,7 +1,10 @@
 import type {
   AddDirectiveInput, AddDirectiveResult, AskQuestionInput, ClaimQuestionInput, PrincipalContext,
-  ResolveReviewInput, SourceApprovalBatchInput, UndoEntityMergeInput, ReviewRecord,
+  ResolveReviewInput, ResolveReviewResult, SourceApprovalBatchInput, UndoEntityMergeInput, ReviewRecord,
 } from './contracts.js';
+import {
+  askQuestionReason, claimQuestionReason, decisionReason, directiveReason, undoMergeReason,
+} from './auditContext.js';
 import { principalForSpace } from './connections.js';
 import { now } from './partition.js';
 import { resolveOpenReview, type ReviewHandlers } from './reviewResolve.js';
@@ -32,7 +35,7 @@ export async function addDirective(
     p,
     i.spaceId,
     'kb.directive.add',
-    i.why,
+    directiveReason(i),
     (op) =>
       op.once('kb.directive.add', i.idempotencyKey, i, () => {
         const d = op.data;
@@ -76,7 +79,7 @@ export async function listReviews(
 }
 
 export async function askQuestion(ops: MemoryOperations, p: PrincipalContext, input: AskQuestionInput) {
-  return ops.run(p, input.spaceId, 'review.ask', input.why, op => {
+  return ops.run(p, input.spaceId, 'review.ask', askQuestionReason(input), op => {
     const { data, principal } = op;
     const time = new Date(Date.now()).toISOString();
     const result = planQuestion(input, {
@@ -98,7 +101,7 @@ export async function askQuestion(ops: MemoryOperations, p: PrincipalContext, in
 }
 
 export async function claimQuestion(ops: MemoryOperations, p: PrincipalContext, input: ClaimQuestionInput) {
-  return ops.run(p, input.spaceId, 'review.claim', input.why, op => {
+  return ops.run(p, input.spaceId, 'review.claim', claimQuestionReason(input), op => {
     const review = leaseQuestion(op.data.visibleReview(op.data.reviews.get(input.reviewId)), op.principal,
       new Date(Date.now()).toISOString(), input.leaseSeconds);
     op.data.saveReview(review);
@@ -109,7 +112,7 @@ export async function claimQuestion(ops: MemoryOperations, p: PrincipalContext, 
 export async function resolveSourceApprovalBatch(
   ops: MemoryOperations, p: PrincipalContext, spaceId: string, input: SourceApprovalBatchInput,
 ) {
-  return runSourceApprovalBatch(spaceId, input, i => ops.run(p, spaceId, 'review.resolve', i.why, op => {
+  return runSourceApprovalBatch(spaceId, input, i => ops.run<ResolveReviewResult>(p, spaceId, 'review.resolve', decisionReason(i), op => {
     const review = requireSourceApproval(op.data.reviews.get(i.reviewId));
     if (review.status === 'open' && op.data.sources.get(review.sourceIds[0]!)?.source.status !== 'pending_review')
       throw new Error('Source is not pending review');
@@ -129,7 +132,7 @@ export async function resolveReview(ops: MemoryOperations, p: PrincipalContext, 
     p,
     i.spaceId,
     'review.resolve',
-    i.why,
+    decisionReason(i),
     (op) => resolveOpenReview(op, op.principal, i, reviewHandlers),
     { write: true, scope, subjects: { reviewId: i.reviewId } },
   );
@@ -138,7 +141,7 @@ export async function resolveReview(ops: MemoryOperations, p: PrincipalContext, 
 export async function undoEntityMerge(
   ops: MemoryOperations, p: PrincipalContext, spaceId: string, input: UndoEntityMergeInput,
 ) {
-  return ops.run(p, spaceId, 'review.resolve', input.why, op => applyMergeUndo(op, input), {
+  return ops.run(p, spaceId, 'review.resolve', undoMergeReason(input.why), op => applyMergeUndo(op, input), {
     write: true, scope: 'review_decide', subjects: { reviewId: input.reviewId },
   });
 }

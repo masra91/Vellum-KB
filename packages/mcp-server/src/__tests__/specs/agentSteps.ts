@@ -23,10 +23,11 @@ export function bindAgentSteps(bind: Bind) {
     if (memory) onTestFinished(() => memory.close());
     w.contract = await startWhyContract(memory ?? new AzureSpaceStore(clients));
   });
-  bind('no read capability accepts a reason and every write capability requires one', w => w.contract!.checkSchemas());
+  bind('reads leave a reason out of their schemas and only undoing a commit requires one', w => w.contract!.checkSchemas());
   bind('every read succeeds without a reason and is recorded in the audit trail', w => w.contract!.checkReadsAreAudited());
-  bind('every read that is given a reason is refused', w => w.contract!.checkReadsRefuseWhy());
-  bind('every write without a reason is refused before it reaches the library', w => w.contract!.checkWritesRequireWhy());
+  bind('a reason volunteered on a read is ignored', w => w.contract!.checkReadsAreAudited({ why: 'Volunteer a reason' }));
+  bind('every other write accepts an optional reason and records what happened without one', w => w.contract!.checkWritesTakeOptionalWhy());
+  bind('undoing a commit without a reason is refused before it reaches the library', w => w.contract!.checkUndoRequiresWhy());
   bind('the agent requests the MCP tool catalog', async w => {
     if (w.contract) return w.contract.listTools();
     w.response = await w.lab.request('alpha', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' });

@@ -1,5 +1,5 @@
 import {
-  citedTextVersions, currentTextVersion, sourceSummary, textHistory,
+  citedTextVersions, currentTextVersion, matchesReceipt, receiptHash, sourceSummary, textHistory,
   textVersionFile, verifyQuoteInSource, withoutTextHistory,
 } from '@vellum/core';
 import type {
@@ -183,7 +183,7 @@ export class Tx extends TableRows {
   async replay<T>(
     action: AuditEntry['action'],
     k: string | undefined,
-    input: unknown,
+    input: object,
     fn: () => Promise<T>,
   ): Promise<T> {
     if (k === undefined) return fn();
@@ -202,15 +202,14 @@ export class Tx extends TableRows {
         if (decode<'audit'>(audit).action === action) r = legacy;
       }
     }
-    const hash = hashInput(input);
     if (r) {
       const saved = decode<'receipt'>(r);
-      check(saved.hash === hash, 'Idempotency payload hash conflict');
+      check(matchesReceipt(saved.hash, input), 'Idempotency payload hash conflict');
       this.outcome = 'idempotent_replay';
       return { ...(saved.result as T), idempotentReplay: true };
     }
     const result = await fn();
-    this.put('receipt', rk, { hash, result });
+    this.put('receipt', rk, { hash: receiptHash(input), result });
     return result;
   }
   async finish(

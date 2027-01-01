@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { PrincipalContext, ResolveReviewInput, ResolveReviewResult, ReviewRecord } from './contracts.js';
+import { suppliedWhy } from './auditContext.js';
 import { reviewResolutionScope } from './connections.js';
 import { now, Operation } from './partition.js';
 import * as queue from './queue.js';
@@ -48,10 +49,11 @@ export function resolveOpenReview(
     return { review: prev, auditEntryId: op.auditId, idempotentReplay: true };
   }
   validateResolution(prev, i);
+  const why = suppliedWhy(i.why);
   const resolution = {
     optionId: i.optionId,
     note: i.note,
-    why: i.why,
+    ...(why && { why }),
     resolvedBy: p.principalId,
     resolvedAt: now(),
   };

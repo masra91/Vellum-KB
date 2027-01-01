@@ -118,7 +118,7 @@ export function connectionStore(
       });
     },
     async create(actor: Actor, input: CreateConnectionInput) {
-      const why = connectionReason(input.why, 'Connect a new client');
+      const why = connectionReason(input.why);
       const record = newConnectionRecord(actor, input, timestamp());
       try {
         await table.createEntity(encode(record));
@@ -134,7 +134,7 @@ export function connectionStore(
      * state the owner approved: a revocation or edit made since then refuses the reconnect.
      */
     async reconnect(actor: Actor, input: ReconnectConnectionInput & { version: string }) {
-      const why = connectionReason(input.why, 'Reconnect a client');
+      const why = connectionReason(input.why);
       const { previous, record } = await change(actor, input.connectionId, current => {
         if (connectionVersion(current) !== input.version)
           throw new ConnectionError(409, 'Connection changed. Review it again.');
@@ -144,13 +144,14 @@ export function connectionStore(
       return record;
     },
     async update(actor: Actor, input: UpdateConnectionGrantsInput) {
-      const why = connectionReason(input.why, 'Change connection permissions');
+      const why = connectionReason(input.why);
       const { previous, record } = await change(actor, input.connectionId,
         current => updatedConnection(current, input, timestamp()));
       await audit.appendAudit(connectionAudit(actor, 'connection.update_grants', record, why, previous));
       return record;
     },
-    async revoke(actor: Actor, connectionId: string, why: string) {
+    async revoke(actor: Actor, connectionId: string, reason?: string) {
+      const why = connectionReason(reason);
       const { previous, record } = await change(actor, connectionId, current => {
         if (current.status === 'revoked') return current;
         const at = timestamp();

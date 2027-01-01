@@ -2,6 +2,7 @@ import type {
   ClaimQuote, ClaimRecord, CommitPreview, CommitWorkInput, DirectiveRecord, EntityRecord, LinkRecord,
   ReviewRecord, SourceRecord, SpaceRecord, WorkItem,
 } from './contracts.js';
+import { suppliedWhy } from './auditContext.js';
 import { extractionRun, InvalidModelError } from './generations.js';
 import { redirectCommitEntities, validateMergeReviews } from './entityMerge.js';
 import {
@@ -199,7 +200,7 @@ export function previewCommit(input: CommitWorkInput, ctx: PreviewContext): Comm
   followUpWork.forEach((child, i) => {
     const path = 'result.followUpWork[' + i + ']';
     if ((item?.depth ?? 0) >= 2) problem(path, 'DEPTH_LIMIT', 'Maximum work depth is 2', 'Remove this follow-up.');
-    if (!child.why?.trim()) problem(path + '.why', 'REQUIRED', 'Missing reason', 'Explain the follow-up.');
+    check(path + '.why', 'INVALID_WHY', 'Shorten or omit the reason.', () => suppliedWhy(child.why));
     const n = child.maxAttempts ?? 3;
     if (!Number.isSafeInteger(n) || n < 1 || n > 20)
       problem(path + '.maxAttempts', 'INVALID_ATTEMPTS', 'Invalid attempt limit', 'Choose an integer from 1 to 20.');

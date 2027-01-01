@@ -169,7 +169,8 @@ describe('ingest, decisions and audit custody', () => {
     expect(next.source.title).toBe('Weather');
     expect((await store.getSource(p, spaceId, receipt.source.id))?.rawContent).toBe(input.content);
     await expect(store.addSource(p, { ...input, content: 'changed' })).rejects.toThrow(/conflict/);
-    await expect(store.addSource(p, { ...input, why: '' })).rejects.toThrow(/why/i);
+    expect((await store.addSource(p, { ...input, why: '' })).idempotentReplay).toBe(true);
+    await expect(store.addSource(p, { ...input, why: 'x'.repeat(2049) })).rejects.toThrow('at most 2048 characters');
     const entity = (await store.getEntity(p, spaceId, 'pier'))!.entity;
     entity.aliases.push('mutable');
     expect(await store.getEntity(p, spaceId, 'mutable')).toBeNull();

@@ -1,4 +1,4 @@
-import { jobScope, findOpenWork, queuedWork } from '@vellum/core';
+import { jobScope, findOpenWork, queuedWork, suppliedWhy } from '@vellum/core';
 import type { EnqueueWorkInput, WorkItem } from '@vellum/core/contracts';
 import { check, id, Tx } from './storage.js';
 
@@ -11,8 +11,9 @@ export function makeWork(
   tx: Tx, input: EnqueueWorkInput, open = tx.all('work'),
 ): { item: WorkItem; alreadyOpen?: true } {
   const { inputRefs, dependsOn = [], maxAttempts = 3, parentWorkItemId } = input;
+  suppliedWhy(input.why);
   check(
-    input.why?.trim() && Number.isSafeInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= 20,
+    Number.isSafeInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= 20,
     'Invalid work parameters',
   );
   let depth = 0;

@@ -2,6 +2,7 @@ import type {
   BrowseOptions, EntityPageOptions, CitationRef, ListClaimsOptions, PrincipalContext, ChangesOptions,
   SearchOptions,
 } from './contracts.js';
+import { whyOr } from './auditContext.js';
 import { Operation } from './partition.js';
 import { sharedDirectives, directiveTargets } from './reviewDirective.js';
 import { browsePage } from './browse.js';
@@ -40,7 +41,7 @@ export async function search(
   ops: MemoryOperations, p: PrincipalContext, spaceId: string, query: string, opts: SearchOptions,
 ) {
   const start = performance.now();
-  return ops.run(p, spaceId, 'kb.search', opts.why ?? 'Search indexed knowledge', (op) => {
+  return ops.run(p, spaceId, 'kb.search', whyOr(opts.why, 'Search indexed knowledge'), (op) => {
     const result = retrieve(op, query, opts);
     op.seen.hitCount = result.hits.length;
     return { ...result, elapsedMs: performance.now() - start };
@@ -51,7 +52,7 @@ export async function evidence(
   ops: MemoryOperations, p: PrincipalContext, spaceId: string, query: string,
   opts: { limit?: number; why?: string },
 ) {
-  return ops.run(p, spaceId, 'kb.evidence', opts.why ?? 'Inspect supporting quotations', (op) => {
+  return ops.run(p, spaceId, 'kb.evidence', whyOr(opts.why, 'Inspect supporting quotations'), (op) => {
     const d = op.data;
     const canReadSources = hasScope(op.principal, 'read_sources');
     const { hits, hasStrongEvidence, abstentionRecommended, abstentionReason } =
@@ -158,7 +159,7 @@ export async function getGraph(ops: MemoryOperations, p: PrincipalContext, space
 }
 
 export async function browseSpace(ops: MemoryOperations, p: PrincipalContext, spaceId: string, options: BrowseOptions) {
-  return ops.run(p, spaceId, 'kb.changes.read', options.why ?? 'Browse space contents', (op) => {
+  return ops.run(p, spaceId, 'kb.changes.read', whyOr(options.why, 'Browse space contents'), (op) => {
     const d = op.data;
     const page = browsePage(op.principal, spaceId, options, {
       sources: options.target === 'sources' ? Array.from(d.sources.values(), row => row.source) : [],
@@ -175,7 +176,7 @@ export async function listChanges(
   options?: string | ChangesOptions,
 ) {
   const opts = changeOptions(since, options);
-  return ops.run(p, spaceId, 'kb.changes.read', opts.why ?? 'Catch up on recent changes', (op) => {
+  return ops.run(p, spaceId, 'kb.changes.read', whyOr(opts.why, 'Catch up on recent changes'), (op) => {
     const { data: d, principal } = op;
     const query = changeQuery(principal, spaceId, opts, d.space.headSequence, d.space.activeGenerationId);
     const { kinds } = query;

@@ -60,11 +60,12 @@ describe('Review Queue controls', () => {
     expect(html).not.toContain('aria-pressed="true"');
   });
 
-  it.each(['source_approval', 'directive'] as const)('keeps a %s a choice between its options', kind => {
+  it.each(['source_approval', 'directive'] as const)('keeps a %s a choice between its options, with none preselected', kind => {
     const html = only(kind);
     expect(html).not.toContain('answer-rev');
     expect(html).not.toContain('>Dismiss</button>');
-    expect(html.match(/aria-pressed="true"/g)).toHaveLength(1);
+    expect(html).toContain('aria-pressed="false"');
+    expect(html).not.toContain('aria-pressed="true"');
   });
 
   it('lets the owner answer or dismiss a question with an active companion claim', () => {
@@ -86,13 +87,15 @@ describe('Dismissing a question', () => {
     vi.restoreAllMocks();
   });
 
-  it.each(['', '  \n\t '])('sends nothing while the rationale is %j', async rationale => {
+  it.each(['', '  \n\t '])('sends no reason while the rationale is %j', async rationale => {
     const resolve = send();
     const view = mount(review);
     view.type('why-question', rationale);
     await view.dismiss();
-    expect(resolve).not.toHaveBeenCalled();
-    expect(view.errors()).toEqual([expect.stringContaining('Enter a reason')]);
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('personal-lab', 'question', {
+      optionId: 'dismiss', answerText: undefined, note: undefined, why: undefined,
+    });
+    expect(view.errors()).toEqual([]);
   });
 
   it('sends the rationale the owner wrote', async () => {

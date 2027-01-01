@@ -9,6 +9,8 @@ import { bindFeature } from '../../../../../specs/behavior/gherkin';
 import { ServerUnreachableError, VellumApiClient } from '../../api/client';
 import { App } from '../../App';
 import { ConnectView, type McpClientId } from '../../views/ConnectView';
+import { QueueView } from '../../views/QueueView';
+import { ReviewsView } from '../../views/ReviewsView';
 import { splitHighlight, splitSnippet } from '../../lib/format';
 
 type Seen = { method: string; path: string; headers: IncomingMessage['headers']; body: Buffer };
@@ -24,6 +26,7 @@ type World = {
   spaceId?: string;
   sourceId?: string;
   reviewId?: string;
+  workItemId?: string;
   connectionId?: string;
   uploads: File[];
   sourceIds: string[];
@@ -260,6 +263,46 @@ bindFeature<World>(
       const reviews = await w.client.listReviews('personal-lab');
       expect(reviews.find((r) => r.id === w.reviewId)!.resolution!.why).toBe(w.expected[1]);
       expect(reviews.find((r) => r.id === open!.id)!.status).toBe('open');
+    });
+
+    bind('no option is chosen for the owner on a waiting review', async (w) => {
+      const openList = await w.client.listReviews('personal-lab', 'open');
+      const html = renderToStaticMarkup(createElement(ReviewsView,
+        { spaceId: 'personal-lab', openList, resolvedList: [], onSuccess() {}, onError() {}, onOpenSource() {} }));
+      expect(html).toContain('aria-pressed="false"');
+      expect(html).not.toContain('aria-pressed="true"');
+    });
+    bind('the owner decides a waiting review without a reason', async (w) => {
+      const review = (await w.client.listReviews('personal-lab', 'open')).find((r) => r.kind === 'directive')!;
+      w.reviewId = review.id;
+      const [option] = review.options;
+      w.expected = [`Chose "${option!.label}": ${review.question}`];
+      await w.client.resolveReview('personal-lab', review.id, { optionId: option!.id });
+    });
+    bind('the activity history describes the decision', async (w) => {
+      const audit = await w.client.queryAudit({ spaceId: 'personal-lab', action: 'review.resolve' });
+      expect(audit.entries[0]!.why).toBe(w.expected[0]);
+    });
+    bind('the decision shows no reason of its own', async (w) => {
+      const review = (await w.client.listReviews('personal-lab')).find((r) => r.id === w.reviewId)!;
+      expect(review.status).toBe('resolved');
+      expect(review.resolution).not.toHaveProperty('why');
+    });
+    bind('a failed job offers a retry button and asks for no reason', async (w) => {
+      const { stats, items } = await w.client.getQueue('personal-lab');
+      const failed = items.filter((item) => item.status === 'dead_letter').slice(0, 1);
+      w.workItemId = failed[0]!.id;
+      const html = renderToStaticMarkup(createElement(QueueView,
+        { spaceId: 'personal-lab', stats, items: failed, onSuccess() {}, onError() {} }));
+      expect(html).toMatch(/Retry job<\/button>/);
+      expect(html).not.toMatch(/<(input|textarea)/);
+    });
+    bind('the owner retries the failed job', async (w) => { await w.client.requeueWorkItem('personal-lab', w.workItemId!); });
+    bind('the job is queued and the activity history names it', async (w) => {
+      const { items } = await w.client.getQueue('personal-lab');
+      expect(items.find((item) => item.id === w.workItemId)).toMatchObject({ status: 'queued', attempt: 0 });
+      const audit = await w.client.queryAudit({ spaceId: 'personal-lab', action: 'queue.requeue' });
+      expect(audit.entries[0]!.why).toBe('Retried job ' + w.workItemId);
     });
 
     // --- Sessions, cancellation and timeouts ---
