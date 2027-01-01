@@ -113,7 +113,7 @@ export const recallTools = [
   }),
 
   defineTool('kb_get_source_passage', ['read_sources'], READ, {
-    title: 'Get Fenced Source Passage',
+    title: 'Get Source Passage',
     description: 'Read a fenced passage with read_sources. Model descriptions and derived files appear separately. Only source text supports quotes.',
     fields: {
       sourceId: nonBlank('Use the ID of the immutable source.'),
@@ -146,8 +146,8 @@ export const recallTools = [
   }),
 
   defineTool('kb_check_citations', ['read'], READ, {
-    title: 'Verify Citations Against Immutable Sources',
-    description: 'Deterministically verify that quotes exist verbatim in their cited sources.',
+    title: 'Verify Citations',
+    description: 'Verify that quotes appear verbatim in their cited sources.',
     fields: {
       citations: z.array(strict({
         sourceId: nonBlank('Use the ID of the immutable source.'), quote: nonEmpty('Copy the exact text you expect to find in the cited source.'),

@@ -241,7 +241,7 @@ export const queueTools = [
   }),
 
   defineTool('queue_requeue_dead_letter', ['queue_admin'], WRITE, {
-    title: 'Requeue Dead-Letter Work Item',
+    title: 'Requeue Failed Work Item',
     description: 'Requeue a dead-lettered work item for retry (requires queue_admin scope).',
     fields: { workItemId: workItemId(), why: whySchema() },
     run: async (args, { store, principal }) => {

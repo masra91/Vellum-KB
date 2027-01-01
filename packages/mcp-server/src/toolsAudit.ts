@@ -6,7 +6,7 @@ import { READ, defineTool, sinceTimestamp, untilTimestamp } from './toolShared.j
 export const auditTools = [
   // Audit
   defineTool('audit_query', ['audit_read'], READ, {
-    title: 'Query Append-Only Audit Trail',
+    title: 'Query Audit Log',
     description: 'Query immutable audit entries for a space by action, principal, connection, subject, time, or text.',
     fields: {
       action: AuditActionSchema.optional().describe('Filter the audit log by the recorded action.'),

@@ -38,12 +38,12 @@ export function protocolTests() {
       expect(variant.data.hits).toEqual(canonical.data.hits);
     });
 
-    it('directs connections with no granted spaces to Connect MCP', async () => {
+    it('directs connections with no granted spaces to Connect apps', async () => {
       const refusal = await callMcpTool<ToolError>(NO_SPACES_TOKEN, 'kb_search', { query: 'Vellum' });
       expect(refusal.isError).toBe(true);
       expect(refusal.data).toEqual({
         code: 'FORBIDDEN_SPACE',
-        error: 'Forbidden: this connection currently has access to no spaces. Ask the owner to grant access in Connect MCP.',
+        error: 'Forbidden: this connection currently has access to no spaces. Ask the owner to grant access in Connect apps.',
       });
     });
 
@@ -294,7 +294,7 @@ export function protocolTests() {
       expect(noSourcePassage.isError).toBe(true);
       expect(noSourcePassage.data.code).toBe('FORBIDDEN_SCOPE');
       expect(noSourcePassage.data.error).toContain('read_sources');
-      expect(noSourcePassage.data.error).toContain('Connect MCP');
+      expect(noSourcePassage.data.error).toContain('Connect apps');
 
       const noClaim = await callMcpTool<ToolError>(READER_TOKEN, 'queue_claim', { why: 'unauthorized claim' });
       expect(noClaim.isError).toBe(true);

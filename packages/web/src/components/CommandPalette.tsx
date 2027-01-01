@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { EmptyState, ErrorBanner } from './Feedback';
 import type { SearchHitItem } from '@vellum/core';
-import { useSearch, type ResultKind } from '../lib/useSearch';
+import { useSearch, useSlowRefresh, type ResultKind } from '../lib/useSearch';
 import { HitPills, HitText } from './SearchResults';
 import { FilterChips } from './Filters';
 import { useEscape, useFocusTrap } from '../lib/useFocusTrap';
@@ -34,6 +34,7 @@ export const CommandPalette = React.memo(function CommandPalette({
   const [query, setQuery] = useState('');
   const [kindFilter, setKindFilter] = useState<ResultKind>('all');
   const { result, loading, error } = useSearch(spaceId, open ? query : '', kindFilter, 16, 'Search failed.');
+  const updating = useSlowRefresh(Boolean(loading && result));
   const [selectedIdx, setSelectedIdx] = useState(0);
   const panelRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -59,7 +60,8 @@ export const CommandPalette = React.memo(function CommandPalette({
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         setSelectedIdx((i) => Math.max(0, i - 1));
-      } else if (e.key === 'Enter' && isInInput && result && result.hits[selectedIdx]) {
+      } else if (e.key === 'Enter' && isInInput && !e.isComposing && !loading && result?.hits[selectedIdx]) {
+        // Never open a hit left over from the previous query.
         e.preventDefault();
         onSelectHit(result.hits[selectedIdx]);
         onClose();
@@ -67,7 +69,7 @@ export const CommandPalette = React.memo(function CommandPalette({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, result, selectedIdx, onClose, onSelectHit]);
+  }, [open, result, loading, selectedIdx, onClose, onSelectHit]);
 
   useEffect(() => {
     if (!open || !result?.hits.length) return;
@@ -115,7 +117,9 @@ export const CommandPalette = React.memo(function CommandPalette({
           <FilterChips label="Filter result kind" labels={KIND_LABELS} value={kindFilter} onChange={setKindFilter} />
           {result && (
             <span className="font-mono mono-caption" role="status">
-              {result.hits.length} {result.hits.length === 1 ? 'result' : 'results'} · {result.elapsedMs.toFixed(1)}ms
+              {updating ? 'Updating…' : <>
+                {result.hits.length} {result.hits.length === 1 ? 'result' : 'results'} · {result.elapsedMs.toFixed(1)}ms
+              </>}
             </span>
           )}
         </div>
@@ -126,13 +130,14 @@ export const CommandPalette = React.memo(function CommandPalette({
           </div>
         )}
 
-        <div className="palette-results stack" id="search-options" role="listbox" aria-label="Search results">
+        <div className="palette-results stack" id="search-options" role="listbox" aria-label="Search results"
+          aria-busy={loading || undefined}>
           {!trimmedQuery ? (
             <EmptyState title={`Start typing to search ${spaceName}`} card={false} style={{ padding: '28px 16px' }}>
               Enter a name, keyword, or phrase.
             </EmptyState>
-          ) : loading ? (
-            <EmptyState title="Searching…" card={false} style={{ padding: '28px 16px' }} />
+          ) : !result ? (
+            loading && <EmptyState title="Searching…" card={false} style={{ padding: '28px 16px' }} />
           ) : hits.length === 0 ? (
             <EmptyState title="No matches" card={false} style={{ padding: '28px 16px' }}>
               Try another keyword or clear filters.

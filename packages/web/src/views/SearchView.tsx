@@ -1,9 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { PageHeader } from '../components/PageHeader';
 import { EmptyState, ErrorBanner } from '../components/Feedback';
 import { FilterChips, SearchField } from '../components/Filters';
 import type { SearchHitItem } from '@vellum/core';
-import { useSearch, type ResultKind } from '../lib/useSearch';
+import { useSearch, useSlowRefresh, type ResultKind } from '../lib/useSearch';
 import { HitPills, HitText } from '../components/SearchResults';
 import { WebSourceLine } from '../components/WebSource';
 
@@ -24,6 +24,8 @@ export const SearchView = React.memo(function SearchView({ spaceId, initialQuery
   const [query, setQuery] = useState(initialQuery);
   const [kindFilter, setKindFilter] = useState<ResultKind>('all');
   const { result, loading, error } = useSearch(spaceId, query, kindFilter, 60, 'Unable to execute search.');
+  const updating = useSlowRefresh(Boolean(loading && result));
+  const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => setQuery(initialQuery), [initialQuery]);
 
@@ -40,7 +42,9 @@ export const SearchView = React.memo(function SearchView({ spaceId, initialQuery
         {result && (
           <div className="page-header__actions">
             <span className="pill pill--mono pill--slate" role="status">
-              {hits.length} {hits.length === 1 ? 'result' : 'results'} · {result.elapsedMs.toFixed(1)}ms
+              {updating ? 'Updating…' : <>
+                {hits.length} {hits.length === 1 ? 'result' : 'results'} · {result.elapsedMs.toFixed(1)}ms
+              </>}
             </span>
           </div>
         )}
@@ -48,7 +52,7 @@ export const SearchView = React.memo(function SearchView({ spaceId, initialQuery
 
       <div className="vellum-card vellum-card--pad" style={{ marginBottom: 16 }}>
         <div className="filter-bar" style={{ marginBottom: 12 }}>
-          <SearchField label="Search study" value={query} onChange={setQuery} maxWidth={480}
+          <SearchField label="Search study" inputRef={inputRef} value={query} onChange={setQuery} maxWidth={480}
             placeholder="Search entities, claims, or sources…" />
         </div>
 
@@ -63,14 +67,25 @@ export const SearchView = React.memo(function SearchView({ spaceId, initialQuery
         <EmptyState title="Start a search">
           Enter a name, keyword, or phrase.
         </EmptyState>
-      ) : loading ? (
-        <EmptyState title="Searching…" />
+      ) : !result ? (
+        // A failed search has only the banner above: it says nothing about what matches.
+        loading && <EmptyState title="Searching…" />
       ) : hits.length === 0 ? (
         <EmptyState title="No matches">
           Try another search or clear a filter.
+          <div className="empty-state__actions">
+            {kindFilter !== 'all' && (
+              <button type="button" className="btn btn--sm" onClick={() => { setKindFilter('all'); inputRef.current?.focus(); }}>
+                Show all kinds
+              </button>
+            )}
+            <button type="button" className="btn btn--sm" onClick={() => { setQuery(''); inputRef.current?.focus(); }}>
+              Clear search
+            </button>
+          </div>
         </EmptyState>
       ) : (
-        <div className="claims-list stack">
+        <div className="claims-list stack" aria-busy={loading || undefined}>
           {hits.map((hit) => (
             <div key={`${hit.kind}-${hit.id}`} className="web-record">
               <button

@@ -32,7 +32,7 @@ const spaceToolArgs: Record<Exclude<VellumMcpToolName, 'kb_start'>, Record<strin
 
 const noSpaces = {
   code: 'FORBIDDEN_SPACE',
-  error: 'Forbidden: this connection currently has access to no spaces. Ask the owner to grant access in Connect MCP.',
+  error: 'Forbidden: this connection currently has access to no spaces. Ask the owner to grant access in Connect apps.',
 };
 
 function expectDescribedSchema(schema: unknown, location: string) {

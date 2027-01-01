@@ -18,7 +18,7 @@ function Attribution({ source }: { source: PageSource }) {
   const url = safeWebUrl(source.url);
   return (
     <div className="entity-page__source">
-      <strong>{labels[attribution]}</strong>{extractionMethod && ` (${EXTRACTION_METHOD_LABELS[extractionMethod]})`}
+      <strong>{labels[attribution]}</strong>{extractionMethod && ` · ${EXTRACTION_METHOD_LABELS[extractionMethod]}`}
       {attribution === 'model_extraction' && capturedAt
         ? <> · Captured <DateLine date={capturedAt} /> · Extracted <DateLine date={date} /></>
         : <>{capturedAt ? ' as of ' : ' · '}<DateLine date={capturedAt ?? date} /></>}
