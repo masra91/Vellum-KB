@@ -173,7 +173,7 @@ export const App: React.FC = () => {
               aria-label="Open quick search"
             >
               <IconSearch size={15} />
-              <span className="search-trigger__placeholder truncate">
+              <span className="search-trigger__placeholder">
                 {isAuthenticated
                   ? 'Search entities, claims, and sources…'
                   : 'Sign in to search your spaces…'}

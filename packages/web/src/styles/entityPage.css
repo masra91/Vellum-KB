@@ -69,3 +69,12 @@
   .entity-page aside { border-top: var(--hairline); padding-top: 24px; }
   .entity-page figure { padding: 14px; }
 }
+@media (max-width: 800px) {
+  .entity-card__name a, .entity-page nav a, .entity-page aside > section > a, .entity-page__link h3 a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+}

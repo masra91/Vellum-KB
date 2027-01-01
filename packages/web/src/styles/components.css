@@ -517,13 +517,15 @@
 }
 
 .empty-state__desc { max-width: 44ch; font-size: 0.86rem; }
+.empty-state__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 12px; }
 
 /* Highlight mark for search snippets */
 mark.search-hl {
   background: var(--tint-gold);
   color: var(--ink);
   border-radius: 3px;
-  padding: 0 2px;
+  /* No padding: a match inside a word must not split it apart. */
+  padding: 0;
 }
 
 /* Toast feedback */
@@ -555,7 +557,8 @@ mark.search-hl {
 
 @media (max-width: 640px) {
   .filter-bar__search { flex-basis: 100%; max-width: none; }
-  .segmented__btn { min-height: 38px; padding: 5px 8px; }
+  .segmented { flex-wrap: wrap; max-width: 100%; }
+  .segmented__btn { min-height: 38px; padding: 5px 8px; overflow-wrap: break-word; }
   .modal-backdrop { padding: 16px 10px; }
   .modal-panel__header, .modal-panel__body, .modal-panel__footer {
     padding-left: 16px;

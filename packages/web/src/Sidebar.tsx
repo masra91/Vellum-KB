@@ -39,7 +39,7 @@ export function Sidebar({
       <button key={item.id} type="button" className="nav-item row" disabled={!enabled}
         aria-current={enabled && view === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}>
         <span className="nav-item__icon">{item.icon}</span>
-        <span className="nav-item__label truncate">{item.label}</span>
+        <span className="nav-item__label">{item.label}</span>
         {badge}
       </button>
     );

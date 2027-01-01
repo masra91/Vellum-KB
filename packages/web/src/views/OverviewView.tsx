@@ -107,13 +107,13 @@ export const OverviewView = React.memo(function OverviewView({
             <span className="pill pill--sprout">Clear</span>
           )}
         </MetricCard>
-        <MetricCard label="Work Queue" value={queue.queued + queue.leased} detail={queueHealthText}
+        <MetricCard label="Work queue" value={queue.queued + queue.leased} detail={queueHealthText}
           tone={queue.deadLetter > 0 ? 'oxide' : 'viridian'} onClick={() => onNavigate('queue')}>
           <span className={`pill ${queue.deadLetter > 0 ? 'pill--oxide' : 'pill--sprout'}`}>
             {queue.deadLetter > 0 ? `${queue.deadLetter} failed` : 'Healthy'}
           </span>
         </MetricCard>
-        <MetricCard label="Audit Trail" value={counts.auditEntries} detail="Actions and reasons" onClick={() => onNavigate('audit')}>
+        <MetricCard label="Audit log" value={counts.auditEntries} detail="Actions and reasons" onClick={() => onNavigate('audit')}>
           <span className="pill pill--mono pill--stone">#{overview.space.headSequence}</span>
         </MetricCard>
       </section>
@@ -233,7 +233,7 @@ export const OverviewView = React.memo(function OverviewView({
               )}
             </div>
             <button type="button" className="btn btn--ghost btn--sm" onClick={() => onNavigate('reviews')}>
-              Review queue →
+              Open Reviews →
             </button>
           </div>
 
@@ -263,12 +263,12 @@ export const OverviewView = React.memo(function OverviewView({
         </section>
       </div>
 
-      {/* Recent Audit Trail Preview */}
+      {/* Recent audit log preview */}
       <section className="vellum-card vellum-card--pad" aria-labelledby="recent-audit-heading">
         <div className="section-head split-row">
           <div>
             <h2 id="recent-audit-heading" className="section-head__title">
-              Recent Audit Trail
+              Recent audit log
             </h2>
             <p className="section-head__desc">
               Recent actions and their reasons

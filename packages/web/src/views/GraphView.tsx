@@ -23,8 +23,6 @@ interface GraphViewProps {
 
 type EntityDetail = Awaited<ReturnType<typeof vellumClient.getEntity>>;
 
-const chipStyle = { minHeight: 28, padding: '3px 9px', fontSize: '0.73rem' };
-
 interface Gesture {
   pointerId: number;
   node?: PositionedNode;
@@ -373,7 +371,7 @@ export const GraphView = React.memo(function GraphView({
       const background = theme === 'dark' ? colorDark : colorLight;
       chips.push(
         <button key={kind} type="button" className="filter-chip"
-          style={chipStyle} aria-pressed={activeKinds.has(kind)} onClick={() => toggle(kind)}>
+          aria-pressed={activeKinds.has(kind)} onClick={() => toggle(kind)}>
           <span className="filter-chip__dot" style={{ background }} />
           {label}
         </button>,
@@ -674,7 +672,6 @@ export const GraphView = React.memo(function GraphView({
             <button
               type="button"
               className="filter-chip"
-              style={chipStyle}
               aria-pressed={showEdgeLabels}
               onClick={() => setShowEdgeLabels((v) => !v)}
             >

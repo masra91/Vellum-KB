@@ -36,6 +36,7 @@ test('attributes each quote, renders approved guidance and reports shortening', 
   const html = renderToStaticMarkup(createElement(EntityPage, { page }));
   for (const label of ['Owner', 'Model description', 'Agent transcription (OCR)', 'Web page', 'as of', 'Feb 20, 2026',
     'href="https://example.org/tide"', '2 records were left out', 'Corrections and guidance']) expect(html).toContain(label);
+  expect(html).toContain('</strong> · Agent transcription (OCR) · Captured');
   expect(html).toContain('href="https://example.org/river"');
   expect(html).toMatch(/Captured <time[^>]*>Feb 1, 2025<\/time> · Extracted <time[^>]*>Feb 20, 2026/);
   expect(html).not.toMatch(/javascript:|target="_blank"/);

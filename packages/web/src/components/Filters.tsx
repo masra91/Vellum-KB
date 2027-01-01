@@ -1,17 +1,18 @@
-import type { CSSProperties, ReactNode } from 'react';
+import type { CSSProperties, ReactNode, Ref } from 'react';
 import { IconSearch } from './Icons';
 
-export function SearchField({ label, placeholder, value, onChange, maxWidth }: {
+export function SearchField({ label, placeholder, value, onChange, maxWidth, inputRef }: {
   label: string;
   placeholder: string;
   value: string;
   onChange: (value: string) => void;
   maxWidth?: number;
+  inputRef?: Ref<HTMLInputElement>;
 }) {
   return (
     <div className="filter-bar__search" style={{ maxWidth }}>
       <span className="filter-bar__search-icon"><IconSearch size={15} /></span>
-      <input className="input" type="search" value={value} onChange={(e) => onChange(e.target.value)}
+      <input ref={inputRef} className="input" type="search" value={value} onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder} aria-label={label} />
     </div>
   );

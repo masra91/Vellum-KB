@@ -156,7 +156,9 @@
 }
 .nav-item[aria-current='page'] .nav-item__icon { color: var(--slate); }
 
-.nav-item__label { flex: 1; min-width: 0; }
+/* The label stays beside its icon (18px + 10px gap); only a badge that cannot fit drops below. */
+.nav-item { flex-wrap: wrap; }
+.nav-item__label { flex: 1 1 auto; max-width: calc(100% - 28px); min-width: 0; overflow-wrap: break-word; }
 
 .nav-badge {
   font-family: var(--mono);
@@ -280,7 +282,9 @@
   flex: 1;
   max-width: 420px;
   min-width: 140px;
-  height: 36px;
+  min-height: 36px;
+  overflow: hidden;
+  white-space: nowrap;
   gap: 9px;
   padding: 0 12px;
   color: var(--stone);
@@ -290,7 +294,19 @@
 }
 .search-trigger:hover:not(:disabled) { border-color: var(--slate); color: var(--ink); }
 .search-trigger:disabled { opacity: 0.5; cursor: not-allowed; }
-.search-trigger__placeholder { flex: 1; text-align: left; }
+.search-trigger > svg { flex-shrink: 0; }
+/* One line with an ellipsis. A clamp, unlike nowrap, leaves nothing overflowing sideways. */
+.search-trigger__placeholder {
+  flex: 1;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-align: left;
+}
 
 .kbd-hint {
   font-family: var(--mono);
@@ -381,12 +397,7 @@
   .topbar { padding: 0 12px; gap: 8px; }
   .topbar__space-chip, .kbd-hint, .topbar__add-label { display: none; }
   .search-trigger { min-width: 0; padding: 0 10px; }
-  .topbar__right .btn { min-height: 40px; min-width: 40px; }
   .main-content { padding: 16px 14px 36px; }
   .main-content--wide { padding: 12px 12px 24px; }
   .page-header__title { font-size: 1.5rem; }
-}
-
-@media (max-width: 370px) {
-  .search-trigger__placeholder { white-space: normal; text-wrap: balance; }
 }

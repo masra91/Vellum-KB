@@ -272,7 +272,7 @@ export function canInvokeInSpace(
 }
 
 const NO_SPACES =
-  'Forbidden: this connection currently has access to no spaces. Ask the owner to grant access in Connect MCP.';
+  'Forbidden: this connection currently has access to no spaces. Ask the owner to grant access in Connect apps.';
 
 /** Resolve MCP space arguments from the connection's grants before checking tool scopes. */
 export async function enforceMcpAccess(store: SpaceStore, principal: PrincipalContext, opts: AccessCheckOptions) {
@@ -328,7 +328,7 @@ export async function enforceMcpAccess(store: SpaceStore, principal: PrincipalCo
     return {
       ok: false,
       code: 'FORBIDDEN_SCOPE',
-      error: `${access.error}. Ask the owner to update this space’s access in Connect MCP or use a connection with the required scope.`,
+      error: `${access.error}. Ask the owner to update this space’s access in Connect apps or use a connection with the required scope.`,
     } as const;
   }
   return { ok: false, code: 'FORBIDDEN_SPACE', error: access.error } as const;

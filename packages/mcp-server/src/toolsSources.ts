@@ -139,7 +139,7 @@ async function addFile(args: AddArgs, context: ToolContext) {
 export const sourceTools = [
   // Ingest and decisions
   defineTool('kb_add_source', ['add_source'], WRITE, {
-    title: 'Add Immutable Source',
+    title: 'Add Source',
     description:
       'Save an immutable source: text in content, or a file in contentBase64 with mimeType and originalFilename. ' +
       'A file over 512 KiB returns uploadRequired with an upload link instead; send byteLength rather than its bytes.',
