@@ -156,9 +156,9 @@
 }
 .nav-item[aria-current='page'] .nav-item__icon { color: var(--slate); }
 
-/* Beside a wide badge at large text sizes, the badge drops below rather than cutting the label. */
+/* The label stays beside its icon (18px + 10px gap); only a badge that cannot fit drops below. */
 .nav-item { flex-wrap: wrap; }
-.nav-item__label { flex: 1 1 auto; min-width: 0; overflow-wrap: break-word; }
+.nav-item__label { flex: 1 1 auto; max-width: calc(100% - 28px); min-width: 0; overflow-wrap: break-word; }
 
 .nav-badge {
   font-family: var(--mono);
