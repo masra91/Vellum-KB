@@ -1,3 +1,4 @@
+import { distinctFtsTerms } from './ftsExcerpt.js';
 import { ftsLiteral, readFts, type FtsRequest } from './search.js';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import type { ClaimRecord, EntityRecord, LinkRecord, SearchHitItem, SourceRecord } from './contracts.js';
@@ -14,7 +15,7 @@ export interface SearchBodiesOptions {
 /** Treat all input as literal AND terms, including quotes, MATCH operators and column names. Repeats add only cost. */
 export function sanitizeFtsQuery(raw: string): string {
   const terms = raw.replaceAll('\0', ' ').split(/\s+/).filter((word) => /[\p{L}\p{N}\p{Co}]/u.test(word));
-  return [...new Set(terms)].map(ftsLiteral).join(' ');
+  return distinctFtsTerms(terms).map(ftsLiteral).join(' ');
 }
 
 // Both the live index and immutable snapshots must tokenize identical text.

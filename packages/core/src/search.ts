@@ -2,6 +2,7 @@ import type { DatabaseSync, SQLOutputValue, StatementSync } from 'node:sqlite';
 import type {
   ClaimRecord, EntityRecord, SearchHitItem, SearchOptions, SearchResponse, SourceRecord, SourceTiming,
 } from './contracts.js';
+import { denseExcerpt, distinctFtsTerms } from './ftsExcerpt.js';
 import { pagePosition, pageSize } from './pagination.js';
 import { isoTime, significantTerms, unchanged, words, sourceWebFields } from './recall.js';
 import { isSuperseded } from './storeRecords.js';
@@ -50,6 +51,8 @@ export interface SearchCandidate {
   renderPage?: (page: SearchCandidate[]) => void;
 }
 
+const utf8 = new TextDecoder('utf-8', { ignoreBOM: true });
+
 // Bound the number of SQL shapes per connection and never reuse a statement
 // while its iterator is active. All query terms and IDs are bound parameters.
 const readers = new WeakMap<DatabaseSync, Map<string, StatementSync>>();
@@ -58,6 +61,8 @@ function* queryRows(db: DatabaseSync, sql: string, args: (string | number)[]) {
   if (!cache) {
     cache = new Map();
     readers.set(db, cache);
+    db.function('dense_excerpt', { deterministic: true }, (title, body, expression) =>
+      denseExcerpt(utf8.decode(title as Uint8Array), utf8.decode(body as Uint8Array), String(expression)));
   }
   let statement = cache.get(sql);
   if (statement) cache.delete(sql);
@@ -99,7 +104,10 @@ export function* readFts(
             OR COALESCE(json_extract(data, '$.supersededAt'), '') <> ''
             OR COALESCE(json_extract(data, '$.supersededByWorkItemId'), '') <> ''
             OR COALESCE(json_extract(data, '$.supersededByDirectiveId'), '') <> '')))`;
-  const excerpt = expression ? `snippet(${table},3,'[',']',' … ',24)` : 'body';
+  // snippet() takes quadratic time when one document has many matches. Node cuts a text argument at its first
+  // NUL, which would hide later matches, so pass bytes.
+  const excerpt = expression ? `coalesce(dense_excerpt(CAST(title AS BLOB),CAST(body AS BLOB),?),
+    snippet(${table},3,'[',']',' … ',24))` : 'body';
   const defer = request.deferSnippets && expression && !sourceIds && !checkTerms.length;
   const snippet = `substr(${excerpt},1,1600) AS snippet`;
   const sql = `SELECT kind,id,title,${data} AS data,substr(body,1,512) AS prefix,
@@ -110,7 +118,7 @@ export function* readFts(
     ${rowIds ? 'AND rowid IN (SELECT value FROM json_each(?))' : ''}
     ${current}
     ${request.limit === undefined ? '' : 'ORDER BY score, id, kind'} LIMIT ?`;
-  const rows = queryRows(db, sql, [...checkTerms.map(ftsLiteral), ...indexedKinds, ...(expression ? [expression] : []),
+  const rows = queryRows(db, sql, [...(expression && !defer ? [expression] : []), ...checkTerms.map(ftsLiteral), ...indexedKinds, ...(expression ? [expression] : []),
     ...(sourceIds ? [JSON.stringify(sourceIds)] : []), ...(rowIds ? [JSON.stringify(rowIds)] : []), limit]);
   // A single FTS cursor can render a whole page. The unary + keeps SQLite
   // from re-running MATCH once per rowid. Still verify every document's key.
@@ -118,7 +126,7 @@ export function* readFts(
     const pending = new Map(page.map(({ rowId, hit }) => [rowId!, hit]));
     const sql = `SELECT rowid,kind,id,${snippet} FROM ${table}
       WHERE ${table} MATCH ? AND +rowid IN (SELECT value FROM json_each(?))`;
-    for (const [rowId, kind, id, raw] of queryRows(db, sql, [expression, JSON.stringify([...pending.keys()])])) {
+    for (const [rowId, kind, id, raw] of queryRows(db, sql, [expression, expression, JSON.stringify([...pending.keys()])])) {
       const hit = pending.get(Number(rowId));
       if (!hit || (hit.matchKind ?? hit.kind) !== kind || hit.id !== id) throw new Error('Invalid excerpt identity');
       hit.snippet = formatSnippet(hit, String(raw));
@@ -156,9 +164,9 @@ function formatSnippet(hit: SearchHitItem, raw: string) {
 }
 
 export const ftsLiteral = (value: string) => '"' + value.replaceAll('"', '""') + '"';
-// Requiring a word twice matches the same documents, but ranking and excerpts would visit every pair of
-// occurrences. A repeated common word could then block the process for minutes.
-const and = (terms: string[]) => [...new Set(terms)].map(ftsLiteral).join(' AND ');
+// Requiring a word twice matches the same documents but multiplies the work of ranking and excerpts. Spellings
+// that the index folds or stems to the same tokens count as repeats too.
+const and = (terms: string[]) => distinctFtsTerms(terms).map(ftsLiteral).join(' AND ');
 const phrase = (terms: string[]) => ' ' + terms.join(' ') + ' ';
 const genericAttribute = /^(?:number|no|id|code|date|time|name|value|status|type)$/;
 
@@ -366,7 +374,7 @@ export function searchKnowledge(context: SearchContext | RoutedSearchContext, qu
   if (tokens.length) collect({ expression: and(tokens), kinds }, 'exact');
   if (bridge && kinds.some(k => k !== 'entity')) {
     const rest = and(bridge.remaining);
-    const names = [...bridge.names].map(ftsLiteral).join(' OR ');
+    const names = distinctFtsTerms(bridge.names).map(ftsLiteral).join(' OR ');
     if (names) collect({ expression: ['(' + names + ')', rest].filter(Boolean).join(' AND '),
       kinds: kinds.filter(k => k !== 'entity') }, 'alias');
     if (kinds.includes('source') && bridge.links.size) {
