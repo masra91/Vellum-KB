@@ -581,26 +581,31 @@ describe('SourceReaderDrawer prop-change reset and QueueView idle timer gating',
     });
     vi.stubGlobal('window', { addEventListener, removeEventListener });
 
-    const closeOuter = vi.fn();
+    const closeOuterInitial = vi.fn();
+    const closeOuterUpdated = vi.fn();
     const closeInner = vi.fn();
     startHooks();
 
-    function Stacked({ outer, inner }: { outer: boolean; inner: boolean }) {
-      useEscape(outer, closeOuter, false);
+    function Stacked({ outer, inner, outerClose }: { outer: boolean; inner: boolean; outerClose: () => void }) {
+      useEscape(outer, outerClose, false);
       useEscape(inner, closeInner, true);
       return null;
     }
 
-    const render = (outer: boolean, inner: boolean) => {
+    const render = (outer: boolean, inner: boolean, outerClose = closeOuterInitial) => {
       hooks.next = 0;
       hooks.refNext = 0;
       hooks.effectNext = 0;
-      Stacked({ outer, inner });
+      Stacked({ outer, inner, outerClose });
       flushEffects();
     };
 
-    render(true, true);
+    render(true, true, closeOuterInitial);
     expect(captureListener).toBeTruthy();
+
+    // Re-rendering the outer overlay with a fresh callback must NOT re-push it above inner or churn listeners.
+    render(true, true, closeOuterUpdated);
+    expect(addEventListener).toHaveBeenCalledTimes(1);
 
     // First Escape closes only the topmost overlay and stops propagation (preventing underlying view close).
     const firstEvent = {
@@ -610,24 +615,26 @@ describe('SourceReaderDrawer prop-change reset and QueueView idle timer gating',
     } as unknown as KeyboardEvent;
     captureListener!(firstEvent);
     expect(closeInner).toHaveBeenCalledTimes(1);
-    expect(closeOuter).not.toHaveBeenCalled();
+    expect(closeOuterInitial).not.toHaveBeenCalled();
+    expect(closeOuterUpdated).not.toHaveBeenCalled();
     expect(firstEvent.preventDefault).toHaveBeenCalledTimes(1);
     expect(firstEvent.stopPropagation).toHaveBeenCalledTimes(1);
 
-    // Unmounting inner leaves outer active; second Escape closes outer.
-    render(true, false);
+    // Unmounting inner leaves outer active; second Escape invokes outer's latest callback reference.
+    render(true, false, closeOuterUpdated);
     const secondEvent = {
       key: 'Escape',
       preventDefault: vi.fn(),
       stopPropagation: vi.fn(),
     } as unknown as KeyboardEvent;
     captureListener!(secondEvent);
-    expect(closeOuter).toHaveBeenCalledTimes(1);
+    expect(closeOuterInitial).not.toHaveBeenCalled();
+    expect(closeOuterUpdated).toHaveBeenCalledTimes(1);
     expect(secondEvent.preventDefault).not.toHaveBeenCalled();
     expect(secondEvent.stopPropagation).toHaveBeenCalledTimes(1);
 
     // Unmounting all overlays removes the capture listener cleanly.
-    render(false, false);
+    render(false, false, closeOuterUpdated);
     expect(captureListener).toBeNull();
   });
 });

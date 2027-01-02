@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -88,21 +88,31 @@ export function useFocusTrap(
   }, [active, containerRef, initialFocusRef]);
 }
 
-const escapeStack: Array<{ close: () => void; preventDefault: boolean }> = [];
+interface EscapeEntry {
+  closeRef: RefObject<() => void>;
+  preventDefaultRef: RefObject<boolean>;
+}
+
+const escapeStack: EscapeEntry[] = [];
 let escapeListening = false;
 
 function onEscapeCapture(e: KeyboardEvent) {
   if (e.key !== 'Escape' || !escapeStack.length) return;
   const top = escapeStack[escapeStack.length - 1]!;
-  if (top.preventDefault) e.preventDefault();
+  if (top.preventDefaultRef.current) e.preventDefault();
   e.stopPropagation();
-  top.close();
+  top.closeRef.current();
 }
 
 export function useEscape(active: boolean, close: () => void, preventDefault = false) {
+  const closeRef = useRef(close);
+  const preventDefaultRef = useRef(preventDefault);
+  closeRef.current = close;
+  preventDefaultRef.current = preventDefault;
+
   useEffect(() => {
     if (!active) return;
-    const entry = { close, preventDefault };
+    const entry: EscapeEntry = { closeRef, preventDefaultRef };
     escapeStack.push(entry);
     if (!escapeListening) {
       window.addEventListener('keydown', onEscapeCapture, true);
@@ -116,5 +126,5 @@ export function useEscape(active: boolean, close: () => void, preventDefault = f
         escapeListening = false;
       }
     };
-  }, [active, close, preventDefault]);
+  }, [active]);
 }
