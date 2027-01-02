@@ -3,7 +3,7 @@ import { TableClient, type TransactionAction } from '@azure/data-tables';
 import { ContainerClient } from '@azure/storage-blob';
 import { AzureSpaceStore } from './azureSpaceStore.js';
 import {
-  check, decode, digest, findRow, id, immutable, partition, retry, segment, status, system, Tx,
+  check, decode, digest, findRow, id, immutable, mapBounded, partition, retry, segment, status, system, Tx,
   type Storage, type Stored, stageBlob, verifiedBlob, BlobIntegrityError,
 } from './storage.js';
 import { buildSnapshot, indexPath } from './sqliteSnapshot.js';
@@ -217,13 +217,6 @@ async function copyFile(
   }
 }
 
-async function each<T>(items: T[], fn: (item: T) => Promise<void>) {
-  const queue = items.values();
-  await Promise.all(Array.from({ length: 4 }, async () => {
-    for (const item of queue) await fn(item);
-  }));
-}
-
 /**
  * Back up a space's rows, then copy the rows and every file they reference to
  * the second storage account. Files never change, so only new ones are copied.
@@ -243,7 +236,7 @@ export async function backupSpace(
     path, offsite: !!backupContainer, filesCopied: 0, bytesCopied: 0, filesSkipped: 0, bytesSkipped: 0,
     artifactsCopied: 0, artifactBytesCopied: 0,
   };
-  await each(expectedFiles(t), async ({ path, hash, artifact }) => {
+  await mapBounded(expectedFiles(t), async ({ path, hash, artifact }) => {
     const file = present.get(path);
     if (!file) {
       problems.push({ path, problem: 'missing' });
@@ -270,7 +263,7 @@ export async function backupSpace(
       result.filesCopied++;
       result.bytesCopied += file.size;
     }
-  });
+  }, 4);
   // Rows go last, after the files they reference. A damaged file must not stop
   // newer rows from leaving the primary account, so copy them before failing.
   if (backupContainer) await immutable(backupContainer, path, rows, 'application/x-ndjson');
@@ -307,7 +300,7 @@ export async function restoreSpaceFromBackup(
     .map(({ path }) => ({ path, problem: 'missing' }));
   if (problems.length) throw new BackupFileError('Backup is incomplete', problems);
   let filesRestored = 0, bytesRestored = 0;
-  await each(files, async ({ path, hash, artifact }) => {
+  await mapBounded(files, async ({ path, hash, artifact }) => {
     const file = saved.get(path)!;
     if (!await copyFile(backupContainer, container, path, hash, file, true))
       problems.push({ path, problem: 'hash mismatch' });
@@ -315,7 +308,7 @@ export async function restoreSpaceFromBackup(
       filesRestored++;
       bytesRestored += file.size;
     }
-  });
+  }, 4);
   if (problems.length) throw new BackupFileError('Restore stopped', problems);
 
   let batch: TransactionAction[] = [], bytes = 0;
@@ -392,14 +385,14 @@ export function gcOrphanBlobs(
     t.seen = { operation: 'gc', candidateCount: candidates.size };
     await t.finish('kb.changes.read', 'Repair artifacts and collect orphan blobs', { writeHead: true });
     let deleted = 0;
-    for (const [path, ifMatch] of candidates) {
+    await mapBounded([...candidates], async ([path, ifMatch]) => {
       try {
         const response = await t.db.container.getBlobClient(path).deleteIfExists({ conditions: { ifMatch } });
         if (response.succeeded) deleted++;
       } catch (e) {
         if (status(e) !== 412) throw e;
       }
-    }
+    });
     return deleted;
   });
 }
@@ -416,19 +409,30 @@ function bearerExpiry(data?: string) {
 // Keep the existing maintenance entry point for expiring authentication records.
 export async function gcExpiredOAuthCodes(tokens: TableClient) {
   const now = Date.now();
+  const deleteChunk = async (partitionKey: string, chunk: Array<{ rowKey: string; etag: string }>) => {
+    await mapBounded(chunk, async ({ rowKey, etag }) => {
+      try {
+        await tokens.deleteEntity(partitionKey, rowKey, { etag });
+      } catch (e) {
+        // Another replica may have consumed or collected it since the scan.
+        if (status(e) !== 404 && status(e) !== 412) throw e;
+      }
+    });
+  };
   for (const partitionKey of ['code', 'refresh', 'refresh-revoked', 'session-revoked', 'pat']) {
+    let batch: Array<{ rowKey: string; etag: string }> = [];
     for await (const row of tokens.listEntities<{ expires?: number; data?: string }>({
       queryOptions: { filter: "PartitionKey eq '" + partitionKey + "'" },
     })) {
       const expires = partitionKey === 'pat' ? bearerExpiry(row.data) : row.expires ?? NaN;
       if (!row.rowKey || !row.etag || !(expires <= now)) continue;
-      try {
-        await tokens.deleteEntity(partitionKey, row.rowKey, { etag: row.etag });
-      } catch (e) {
-        // Another replica may have consumed or collected it since the scan.
-        if (status(e) !== 404 && status(e) !== 412) throw e;
+      batch.push({ rowKey: row.rowKey, etag: row.etag });
+      if (batch.length >= 128) {
+        await deleteChunk(partitionKey, batch);
+        batch = [];
       }
     }
+    if (batch.length) await deleteChunk(partitionKey, batch);
   }
 }
 
