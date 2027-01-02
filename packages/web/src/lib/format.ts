@@ -350,3 +350,28 @@ export function formatCapturedAt(iso: string): string {
   // A bare date has no time of day. Converting it from UTC would show the previous day in the Americas.
   return iso.length === 10 || Number.isNaN(date.getTime()) ? iso : capturedDate.format(date);
 }
+
+/**
+ * Parse a date or datetime-local string into a UTC ISO instant, rejecting impossible
+ * Gregorian calendar dates (such as 2026-02-31) that JS Date would silently roll over.
+ */
+export function parseCalendarDateTime(value: string, endOfDay = false): string | undefined {
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  const datePrefix = /^(\d{4})-(\d{2})-(\d{2})(?:$|[Tt ])/.exec(trimmed);
+  if (datePrefix) {
+    const year = Number(datePrefix[1]);
+    const month = Number(datePrefix[2]);
+    const day = Number(datePrefix[3]);
+    const check = new Date(Date.UTC(year, month - 1, day));
+    if (check.getUTCFullYear() !== year || check.getUTCMonth() + 1 !== month || check.getUTCDate() !== day) {
+      return undefined;
+    }
+    if (trimmed.length === 10) {
+      return endOfDay ? `${trimmed}T23:59:59.999Z` : `${trimmed}T00:00:00.000Z`;
+    }
+  }
+  const parsed = Date.parse(trimmed);
+  if (Number.isNaN(parsed)) return undefined;
+  return new Date(parsed).toISOString();
+}
