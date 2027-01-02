@@ -54,7 +54,7 @@ export const recallTools = [
     title: 'Search Knowledge Base',
     description: 'Search visible knowledge. Check abstentionRecommended and missingQueryTerms before answering. Use nextCursor with the same filters.',
     fields: {
-      query: nonBlank('Enter the words or question to look up.'),
+      query: nonBlank('Enter the words or question to look up (maximum 4096 characters and 64 words).'),
       kinds: z.array(SearchKindSchema).optional().describe('Filter results to these record types.'),
       currentOnly: z.boolean().optional().describe('Set this to true to limit results to current knowledge.'),
       since: sinceTimestamp().optional(),
@@ -70,7 +70,7 @@ export const recallTools = [
     title: 'Retrieve Evidence Bundle',
     description: 'Return claims with verbatim fenced source quotes supporting a query.',
     fields: {
-      query: nonBlank('Enter the words or question to look up.'),
+      query: nonBlank('Enter the words or question to look up (maximum 4096 characters and 64 words).'),
       limit: z.number().int().min(1).max(100).optional().describe('Set the maximum number of claims to include, from 1 to 100.'),
     },
     run: ({ spaceId, query, limit }, { store, principal }) => store.evidence(principal, spaceId, query, { limit }),

@@ -196,7 +196,8 @@ describe.each([
         expect(hits.length).toBeLessThanOrEqual(1);
       } catch (error) {
         // Only the documented length limit may refuse a query.
-        expect((error as Error).message, JSON.stringify(query).slice(0, 200)).toBe('Invalid search query length');
+        expect((error as Error).message, JSON.stringify(query).slice(0, 200))
+          .toMatch(/^Invalid search query length: maximum (?:4096 characters|64 words)$/);
       }
     }));
     expect((await store.search(owner, spaceId, 'harbor AND tide')).hits).toHaveLength(1);
@@ -266,31 +267,35 @@ describe.each([
     await check();
   }, 60_000);
 
-  test.each([['one 1 MB note', 1, 500_000], ['25 notes of 200 KB', 25, 100_000]])(
-    'searches quickly when an entity has many long aliases that almost match: %s', async (_label, count, repeats) => {
-      const { store, commit, note } = await setup();
-      const aliases = ['foo', ...Array.from({ length: 62 }, (_, i) => 'a '.repeat(95) + 'q' + i)];
-      const { source: origin } = await note('A list of names.');
-      await commit({ entities: [{ id: 'zed', name: 'zed', kind: 'thing', aliases, derivedFrom: [origin.id] }] });
-      for (let i = 0; i < count; i++) await note('foo ' + 'a '.repeat(repeats));
-      async function check() {
-        let fastest = Infinity;
-        for (let i = 0; i < 5 && fastest >= 2_000; i++) {
-          const started = performance.now();
-          const { hits } = await store.search(owner, spaceId, 'zed');
-          fastest = Math.min(fastest, performance.now() - started);
-          const notes = hits.filter(hit => hit.kind === 'source' && hit.id !== origin.id);
-          expect(notes.length).toBeGreaterThanOrEqual(Math.min(count, 23));
-          for (const { snippet } of notes) expect(snippet).toContain('[foo] a a a');
-        }
-        // Comparing every alias at every word took at least 3.5 seconds, and over 12 for 25 notes.
-        expect(fastest).toBeLessThan(2_000);
+  test.each([
+    ['overlong aliases with tail tokens in a 1 MB note', 1, 500_000, 95, true],
+    ['in-budget multi-word aliases with tail tokens in a 1 MB note', 1, 500_000, 11, true],
+    ['in-budget multi-word aliases across 25 notes of 200 KB', 25, 100_000, 11, false],
+  ])('searches quickly when an entity has many long aliases that almost match: %s', async (_label, count, repeats, prefixWords, includeTail) => {
+    const { store, commit, note } = await setup();
+    const aliases = ['foo', ...Array.from({ length: 62 }, (_, i) => 'a '.repeat(prefixWords) + 'q' + i)];
+    const { source: origin } = await note('A list of names.');
+    await commit({ entities: [{ id: 'zed', name: 'zed', kind: 'thing', aliases, derivedFrom: [origin.id] }] });
+    const tail = includeTail ? Array.from({ length: 62 }, (_, i) => 'q' + i).join(' b ') : '';
+    for (let i = 0; i < count; i++) await note('foo ' + 'a '.repeat(repeats) + tail);
+    async function check() {
+      let fastest = Infinity;
+      for (let i = 0; i < 5 && fastest >= 2_000; i++) {
+        const started = performance.now();
+        const { hits } = await store.search(owner, spaceId, 'zed');
+        fastest = Math.min(fastest, performance.now() - started);
+        const notes = hits.filter(hit => hit.kind === 'source' && hit.id !== origin.id);
+        expect(notes.length).toBeGreaterThanOrEqual(Math.min(count, 23));
+        for (const { snippet } of notes) expect(snippet).toContain('[foo] a a a');
       }
-      await check();
-      if (!(store instanceof AzureSpaceStore)) return;
-      await rebuildSpaceIndex(store, owner.tenantId, spaceId);
-      await check();
-    }, 120_000);
+      // Unbounded alias expansion hung SQLite MATCH/bm25 for 10-80s when tail tokens appeared.
+      expect(fastest).toBeLessThan(2_000);
+    }
+    await check();
+    if (!(store instanceof AzureSpaceStore)) return;
+    await rebuildSpaceIndex(store, owner.tenantId, spaceId);
+    await check();
+  }, 120_000);
 
   test('searches a dense note quickly for every letter SQLite folds its own way', async () => {
     const { store, note } = await setup();
@@ -502,4 +507,54 @@ test.each([
   expect(await ids('tide')).toEqual([...sources, later].map(source => source.id).sort());
   const dense = (await search('tides')).find(hit => hit.id === sources[1]!.id)!;
   expect(dense.snippet).toContain('[tide] '.repeat(24).trim());
+});
+
+test('matches accent-folded entity queries against legacy snapshots with unfolded accented anchors', async () => {
+  const store = new AzureSpaceStore(db);
+  await store.upsertSpace(privateSpace(owner, spaceId, 'Pier'));
+  const berthNote = (await store.addSource(owner, {
+    spaceId, title: 'Berth log', content: 'Berth 7 mooring check completed.', autoEnqueueExtract: false,
+  })).source;
+  const soloNote = (await store.addSource(owner, {
+    spaceId, title: 'Daily log', content: 'Roaster maintenance scheduled for Friday.', autoEnqueueExtract: false,
+  })).source;
+
+  const dir = await mkdtemp(join(tmpdir(), 'vellum-legacy-accents-'));
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'library.db'), snapshot = new DatabaseSync(path);
+  snapshot.exec(`CREATE VIRTUAL TABLE docs USING fts5(${columns}, metadata UNINDEXED, tokenize='porter unicode61');
+    CREATE TABLE routing(kind TEXT, id TEXT, data TEXT, anchors TEXT)`);
+  const insertDoc = snapshot.prepare('INSERT INTO docs VALUES (?,?,?,?,?)');
+  insertDoc.run('source', berthNote.id, berthNote.title, 'Berth 7 mooring check completed.', JSON.stringify({ effectiveAt: berthNote.createdAt }));
+  insertDoc.run('source', soloNote.id, soloNote.title, 'Roaster maintenance scheduled for Friday.', JSON.stringify({ effectiveAt: soloNote.createdAt }));
+  const insertRoute = snapshot.prepare('INSERT INTO routing VALUES (?,?,?,?)');
+  // Base 05a0a221 routingTerms() stored unfolded accented Latin words in routing.anchors.
+  insertRoute.run('entity', 'cafe-pier', JSON.stringify({
+    name: 'Café Pier', aliases: ['Allée Nord'], tags: [], derivedFrom: [berthNote.id],
+  }), ' café pier allée ');
+  insertRoute.run('entity', 'cafe-solo', JSON.stringify({
+    name: 'Café', aliases: [], tags: [], derivedFrom: [soloNote.id],
+  }), ' café ');
+  snapshot.close();
+  const bytes = await readFile(path);
+
+  const open = async () => {
+    const tx = new Tx(db, owner.tenantId, spaceId, owner);
+    await tx.open();
+    return tx;
+  };
+  const sequence = (await open()).head.headSequence;
+  await db.container.getBlockBlobClient(indexPath(await open(), sequence)).uploadData(bytes);
+  const querySnapshot = async (query: string) => {
+    const tx = new Tx(db, owner.tenantId, spaceId, owner);
+    await tx.open();
+    Object.assign(tx.head, { indexSequence: sequence, indexHash: digest(bytes) });
+    await loadKnowledge(tx, sequence, 'source', 'entity', 'claim');
+    return (await searchIndex(tx, query, { kinds: ['source'] })).hits.map(hit => hit.id);
+  };
+
+  expect(await querySnapshot('Cafe Pier berth')).toEqual([berthNote.id]);
+  expect(await querySnapshot('Café Pier berth')).toEqual([berthNote.id]);
+  expect(await querySnapshot('Allee Nord mooring')).toEqual([berthNote.id]);
+  expect(await querySnapshot('Cafe roaster')).toEqual([soloNote.id]);
 });

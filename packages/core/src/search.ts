@@ -169,6 +169,25 @@ export const ftsLiteral = (value: string) => '"' + value.replaceAll('"', '""') +
 const and = (terms: string[]) => distinctFtsTerms(terms).map(ftsLiteral).join(' AND ');
 const phrase = (terms: string[]) => ' ' + terms.join(' ') + ' ';
 const genericAttribute = /^(?:number|no|id|code|date|time|name|value|status|type)$/;
+const nonAscii = /[^\x00-\x7f]/;
+const MAX_EXPANSION_NAMES = 64;
+const MAX_EXPANSION_NAME_CHARS = 200;
+const MAX_EXPANSION_CANONICAL_WORDS = 24;
+const MAX_EXPANSION_ALIAS_WORDS = 12;
+const MAX_EXPANSION_TOTAL_TOKENS = 128;
+
+/** Fold Latin combining diacritics to align label/query matching with SQLite FTS5 unicode61 while keeping non-Latin scripts intact. */
+export function foldDiacritics(text: string): string {
+  return nonAscii.test(text)
+    ? text.normalize('NFD').replace(/(\p{Script=Latin})[\u0300-\u036f]+/gu, '$1').normalize('NFC')
+    : text;
+}
+// Normalize precomposed forms and strip uncomposed Latin combining marks before tokenizing
+// so NFD input (e.g. "Cafe\u0301s" or "İx") stays one word while preserving non-Latin scripts.
+const normalizeSearchText = (text: string) =>
+  nonAscii.test(text) ? text.normalize('NFC').toLowerCase().replace(/(\p{Script=Latin})[\u0300-\u036f]+/gu, '$1') : text;
+const searchWords = (text: string) => words(normalizeSearchText(text));
+const foldedWords = (text: string) => searchWords(text).map(foldDiacritics);
 
 export interface SearchContext {
   scope: unknown[];
@@ -181,36 +200,41 @@ export interface SearchContext {
 // Reuse only the spelling of an entity's labels. Membership, provenance
 // and two-letter abbreviations are evaluated for each query.
 function labelTokens({ name, aliases, tags }: SearchEntity) {
-  const canonical = words(name);
+  const rawCanonical = searchWords(name);
+  const canonical = rawCanonical.map(foldDiacritics);
   const initials = canonical.map(t => t[0]).join('');
-  const variants = [canonical, ...aliases.map(words)];
-  if (canonical.length >= 3) variants.push(words(initials));
-  return { canonical, initials, variants, tagTokens: tags.map(words) };
+  const rawVariants = [rawCanonical, ...aliases.map(searchWords)];
+  if (canonical.length >= 3) rawVariants.push(searchWords(initials));
+  const variants = rawVariants.map(tokens => tokens.map(foldDiacritics));
+  return { canonical, initials, variants, rawVariants, tagTokens: tags.map(foldedWords) };
 }
 
 // Snapshot routing is only a prefilter. Keep a token from every label,
 // two-letter codes and every canonical word (the partial-match fallback).
 export function routingTerms(entity: SearchEntity) {
   const { canonical, initials, variants, tagTokens } = labelTokens(entity);
-  // variants[0] is the canonical name. Reuse its private token array.
-  if (canonical.length === 2) canonical.push(initials);
+  const terms = canonical.slice();
+  if (canonical.length === 2) terms.push(initials);
   for (let i = 1; i < variants.length; i++) {
     const first = variants[i]![0];
-    if (first) canonical.push(first);
+    if (first) terms.push(first);
   }
-  for (const tokens of tagTokens) if (tokens.length) canonical.push(tokens[0]!);
-  return phrase(canonical);
+  for (const tokens of tagTokens) if (tokens.length) terms.push(tokens[0]!);
+  return phrase(terms);
 }
 
 function prepareLabels(entity: SearchEntity) {
   const { name, aliases, tags } = entity;
-  const { canonical, initials, variants, tagTokens } = labelTokens(entity);
+  const { canonical, initials, variants, rawVariants, tagTokens } = labelTokens(entity);
   const shortCode = canonical.length === 2 ? initials : undefined;
-  const labels = [...variants, ...tagTokens].map(tokens => ({ width: tokens.length, text: phrase(tokens), code: false }));
-  if (shortCode) labels.splice(variants.length, 0, { width: 1, text: ' ' + shortCode + ' ', code: true });
+  const labels = [
+    ...variants.map(tokens => ({ width: tokens.length, text: phrase(tokens), code: false, tag: false })),
+    ...(shortCode ? [{ width: 1, text: ' ' + shortCode + ' ', code: true, tag: false }] : []),
+    ...tagTokens.map(tokens => ({ width: tokens.length, text: phrase(tokens), code: false, tag: true })),
+  ];
   return {
     name, aliases: aliases.slice(), tags: tags.slice(), canonical, labels, shortCode,
-    names: variants.map(tokens => tokens.join(' ')),
+    names: rawVariants.map((tokens, index) => ({ text: tokens.join(' '), words: tokens.length, canonical: index === 0 })),
   };
 }
 const labelCache = new WeakMap<SearchEntity, ReturnType<typeof prepareLabels>>();
@@ -227,44 +251,65 @@ function entityLabels(entity: SearchEntity) {
 // Prefer the longest complete entity phrase. Keep all homonyms and require
 // every non-name term even when following an explicit provenance link.
 function expansion(terms: string[], entities: SearchEntity[], query: string) {
-  const names = new Set<string>(), links = new Set<string>();
-  const text = phrase(terms);
-  const shortCodes = new Set((query.match(/\b[A-Z]{2}\b/g) ?? []).map(code => code.toLowerCase()));
-  let width = 0, start = -1, matches = 0;
+  const folded = terms.map(foldDiacritics);
+  const text = phrase(folded);
+  const shortCodes = new Set((foldDiacritics(query).match(/\b[A-Z]{2}\b/g) ?? []).map(code => code.toLowerCase()));
+  let width = 0, start = -1, nameMatches = 0;
+  const entries: Array<{ parsed: ReturnType<typeof prepareLabels>; code?: string; entity: SearchEntity }> = [];
   for (const entity of entities) {
     const parsed = entityLabels(entity);
     const code = parsed.shortCode && shortCodes.has(parsed.shortCode) ? parsed.shortCode : undefined;
     let matched = false;
     // A tag can identify this entity, but generic tags are not synonyms
-    // for the canonical name in unrelated documents.
+    // for the canonical name in unrelated documents and do not imply homonyms.
     for (const label of parsed.labels) {
       if (label.code && !code) continue;
-      if (!label.width || label.width < width || label.width > terms.length) continue;
+      if (!label.width || label.width < width || label.width > folded.length) continue;
       const index = text.indexOf(label.text);
       if (index < 0) continue;
       if (label.width > width || (label.width === width && index < start)) {
         width = label.width;
         start = index;
-        matches = 0;
+        nameMatches = 0;
         matched = false;
-        names.clear();
-        links.clear();
+        entries.length = 0;
       }
       if (index !== start || matched) continue;
-      matches++;
+      if (!label.tag) nameMatches++;
       matched = true;
-      for (const name of parsed.names)
-        if (name && name.length <= 200 && names.size < 64) names.add(name);
-      if (code && names.size < 64) names.add(code);
-      for (const id of entity.derivedFrom) links.add(id);
+      entries.push({ parsed, code, entity });
     }
   }
   if (!width) return;
+  const names = new Set<string>(), links = new Set<string>();
+  let totalTokens = 0;
+  const addName = (value: string, count: number) => {
+    if (!value || !count || value.length > MAX_EXPANSION_NAME_CHARS || names.has(value)) return;
+    if (names.size >= MAX_EXPANSION_NAMES || totalTokens + count > MAX_EXPANSION_TOTAL_TOKENS) return;
+    names.add(value);
+    totalTokens += count;
+  };
+  // Keep every matched entity's canonical name (and active short code) before filling remaining budget with aliases.
+  const extraAliases: Array<{ text: string; words: number; entityIndex: number; aliasIndex: number }> = [];
+  entries.forEach(({ parsed, code, entity }, entityIndex) => {
+    for (const id of entity.derivedFrom) links.add(id);
+    const canonical = parsed.names[0];
+    if (canonical && canonical.words <= MAX_EXPANSION_CANONICAL_WORDS) addName(canonical.text, canonical.words);
+    if (code) addName(code, 1);
+    for (let aliasIndex = 1; aliasIndex < parsed.names.length; aliasIndex++) {
+      const alias = parsed.names[aliasIndex]!;
+      if (alias.text && alias.words > 0 && alias.words <= MAX_EXPANSION_ALIAS_WORDS && alias.text.length <= MAX_EXPANSION_NAME_CHARS) {
+        extraAliases.push({ text: alias.text, words: alias.words, entityIndex, aliasIndex });
+      }
+    }
+  });
+  extraAliases.sort((a, b) => a.words - b.words || a.entityIndex - b.entityIndex || a.aliasIndex - b.aliasIndex);
+  for (const alias of extraAliases) addName(alias.text, alias.words);
   let first = 0;
-  for (let offset = 0; offset < start; first++) offset += terms[first]!.length + 1;
+  for (let offset = 0; offset < start; first++) offset += folded[first]!.length + 1;
   const remaining = terms.slice();
   remaining.splice(first, width);
-  return { names, links, ambiguous: matches > 1, remaining };
+  return { names, links, ambiguous: nameMatches > 1, remaining };
 }
 
 type Result = SearchCandidate & { type: Match; linked: boolean; date: number };
@@ -274,13 +319,14 @@ const timestamp = (hit: SearchHitItem) => Date.parse(hit.effectiveAt ?? '') || 0
 const revision = /\b(?:supersedes?|replaces?|revised|updated?|now (?:is|set)|is now)\b/i;
 
 function scoreResults(results: Result[], terms: string[], sort: SearchOptions['sortBy']) {
-  const subject = phrase(terms);
+  const foldedTerms = terms.map(foldDiacritics);
+  const subject = phrase(foldedTerms);
   let newest = -Infinity, revisionTime = -Infinity;
   let exactSources = 0, sourceTitle = false;
   const signals = results.map(({ hit, prefix, replaces, type, date }) => {
-    const title = words(hit.title), body = words(prefix);
-    const inTitle = terms.length === 1 ? title.includes(terms[0]!) : phrase(title).includes(subject);
-    const inBody = terms.length === 1 ? body.includes(terms[0]!) : phrase(body).includes(subject);
+    const title = foldedWords(hit.title), body = foldedWords(prefix);
+    const inTitle = foldedTerms.length === 1 ? title.includes(foldedTerms[0]!) : phrase(title).includes(subject);
+    const inBody = foldedTerms.length === 1 ? body.includes(foldedTerms[0]!) : phrase(body).includes(subject);
     const update = hit.kind === 'source' && (replaces || (inTitle && revision.test(hit.title)) ||
       (inBody && revision.test(prefix)));
     if (hit.kind === 'source') {
@@ -289,7 +335,7 @@ function scoreResults(results: Result[], terms: string[], sort: SearchOptions['s
       newest = Math.max(date, newest);
       if (update && !hit.superseded && inBody) revisionTime = Math.max(date, revisionTime);
     }
-    return { inTitle, inBody, update, bodyMatch: !inBody && terms.length > 1 && terms.some(t => body.includes(t)),
+    return { inTitle, inBody, update, bodyMatch: !inBody && foldedTerms.length > 1 && foldedTerms.some(t => body.includes(t)),
       repeats: title.length - new Set(title).size };
   });
   const competingTopics = exactSources > 1 && sourceTitle;
@@ -344,13 +390,14 @@ export function searchKnowledge(context: SearchContext | RoutedSearchContext, qu
   const from = since === undefined ? -Infinity : isoTime(since);
   const to = until === undefined ? Infinity : isoTime(until) + (until.length === 10 ? day - 1 : 0);
   if (!(from <= to)) throw new Error('Invalid search date range');
-  if (query.length > 4096) throw new Error('Invalid search query length');
-  const tokens = words(query);
-  if (tokens.length > 64) throw new Error('Invalid search query length');
+  if (query.length > 4096) throw new Error('Invalid search query length: maximum 4096 characters');
+  const tokens = searchWords(query);
+  if (tokens.length > 64) throw new Error('Invalid search query length: maximum 64 words');
   const terms = significantTerms(tokens);
+  const foldedTerms = terms.map(foldDiacritics);
   const results = new Map<string, Result>();
   let matchedSource = false;
-  const entities = typeof context.visibleEntities === 'function' ? context.visibleEntities(tokens) : context.visibleEntities;
+  const entities = typeof context.visibleEntities === 'function' ? context.visibleEntities(tokens.map(foldDiacritics)) : context.visibleEntities;
   const bridge = expansion(tokens, entities, query);
   function collect(request: FtsRequest, type: Match) {
     for (const item of context.read(request)) {
@@ -366,7 +413,7 @@ export function searchKnowledge(context: SearchContext | RoutedSearchContext, qu
       const date = timestamp(hit);
       if (date < from || date > to) continue;
       const linked = hit.kind === 'source' && !!bridge?.links.has(hit.id);
-      if (type === 'partial' && !words(hit.title).includes(terms[0]!)) continue;
+      if (type === 'partial' && !foldedWords(hit.title).includes(foldedTerms[0]!)) continue;
       if (hit.kind === 'source') matchedSource = true;
       results.set(key, Object.assign(item, { type, linked, date }));
     }
@@ -386,7 +433,7 @@ export function searchKnowledge(context: SearchContext | RoutedSearchContext, qu
   // Never relax a resolved name's constraints or issue an unbounded OR query.
   if (!bridge && kinds.includes('source') && terms.length >= 3 && terms.length <= 8 &&
       !matchedSource &&
-      (/^\s*\p{Lu}/u.test(query) || entities.some(e => entityLabels(e).canonical.includes(terms[0]!)))) {
+      (/^\s*\p{Lu}/u.test(query) || entities.some(e => entityLabels(e).canonical.includes(foldedTerms[0]!)))) {
     // A generic attribute head (e.g. “number”) is meaningless alone.
     // Retain the qualifier as well (e.g. “invoice number”).
     const tail = genericAttribute.test(terms.at(-1)!) ? 2 : 1;

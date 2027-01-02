@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import {
-  claimBody, descriptionBody, entityBody, isSuperseded, readFts, routingTerms, searchKnowledge, searchMetadata,
+  claimBody, descriptionBody, entityBody, foldDiacritics, isSuperseded, readFts, routingTerms, searchKnowledge, searchMetadata,
   type ClaimRecord, type FtsRequest, type SearchContext,
 } from '@vellum/core';
 import type { SearchOptions, SearchResponse } from '@vellum/core/contracts';
@@ -15,6 +15,8 @@ async function cacheDir() {
 }
 const schema =
   "CREATE VIRTUAL TABLE docs USING fts5(kind UNINDEXED, id UNINDEXED, title, body, metadata UNINDEXED, tokenize='porter unicode61')";
+// Legacy snapshots stored accented Latin words in routing.anchors before diacritic folding.
+const accentedLatinGlob = '*[\u00C0-\u024F\u0300-\u036F\u1E00-\u1EFF]*';
 export const indexPath = (tx: Tx, sequence: number) => tx.prefix + 'index/library-' + sequence + '.db';
 
 // Snapshots are immutable and stay in use until the next rebuild. Older ones can also have link tables
@@ -144,12 +146,23 @@ export async function searchIndex(
   function routes(tokens: string[]) {
     if (!snapshot || legacy) return visibleEntities;
     const entities: SearchContext['visibleEntities'] = [];
-    // Older snapshots lack anchors. In either format keep every inverse
-    // supersession link and mask routes replaced by this transaction.
-    const terms = anchored ? tokens : [];
-    const filter = terms.length ? ' WHERE anchors IS NULL OR ' + terms.map(() => 'instr(anchors, ?)').join(' OR ') : '';
+    // Older snapshots lack anchors; base snapshots kept unfolded accented Latin words in anchors.
+    // Match both folded and original terms, plus accented-Latin legacy rows on Latin queries,
+    // while keeping inverse supersession links and masking routes replaced by this transaction.
+    const terms = anchored ? [...new Set(tokens.flatMap(token => {
+      const folded = foldDiacritics(token);
+      return folded === token ? [token] : [folded, token];
+    }))] : [];
+    const checkAccented = terms.some(term => /\p{Script=Latin}/u.test(term));
+    const clauses = [
+      'anchors IS NULL',
+      ...terms.map(() => 'instr(anchors, ?)'),
+      ...(checkAccented ? ['anchors GLOB ?'] : []),
+    ];
+    const filter = terms.length ? ' WHERE ' + clauses.join(' OR ') : '';
+    const args = [...terms.map(term => ' ' + term + ' '), ...(checkAccented ? [accentedLatinGlob] : [])];
     const rows = snapshot.prepare('SELECT kind,id,data FROM routing' + filter);
-    for (const row of rows.iterate(...terms.map(term => ' ' + term + ' '))) {
+    for (const row of rows.iterate(...args)) {
       if (replaced(row.kind as 'entity' | 'source', String(row.id))) continue;
       const record = JSON.parse(String(row.data));
       if (row.kind === 'entity') entities.push(record);

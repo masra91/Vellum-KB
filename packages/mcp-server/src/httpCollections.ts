@@ -16,7 +16,7 @@ function search(store: SpaceStore, principal: PrincipalContext, spaceId: string,
   const q = params.get('q')?.trim();
   if (!q) throw new HttpError(400, "Query parameter 'q' is required");
   for (const key of params.keys()) {
-    if (!SEARCH_PARAMS.has(key)) throw new HttpError(400, 'Invalid search parameter');
+    if (!SEARCH_PARAMS.has(key)) throw new HttpError(400, 'Invalid search parameter: ' + key);
   }
   const kinds = kindsParam(params, SearchKindSchema.options, 'search');
   const current = params.get('currentOnly');
