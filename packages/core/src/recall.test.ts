@@ -564,3 +564,58 @@ it('InMemorySpaceStore.evidence preserves quote offsets and textVersion, and lis
   expect(entity?.links).toHaveLength(1);
   expect(entity?.links[0]!.relation).toBe('installed_at');
 });
+
+it('matches natural-language questions containing stop words in both search and evidence without relaxing meaningful words', async () => {
+  const grillBody = 'Alex will bring the charcoal grill to the cookout.';
+  const grillQuote = 'Alex will bring the charcoal grill';
+  const bbqBody = 'Sam will bring the BBQ tongs and charcoal.';
+  const { source: grillSrc } = await store.addSource(owner, { spaceId, title: 'Cookout plan', content: grillBody });
+  const { source: bbqSrc } = await store.addSource(owner, { spaceId, title: 'Supplies', content: bbqBody, autoEnqueueExtract: false });
+  const lease = (await store.claimWork(owner, { spaceId, leaseSeconds: 60 }))!;
+  await store.commitWork(owner, {
+    spaceId,
+    workItemId: lease.workItem.id,
+    expectedBaseSequence: lease.workItem.baseSequence,
+    leaseToken: lease.workItem.leaseToken!,
+    idempotencyKey: 'stopword-question-search',
+    result: {
+      entities: [
+        { id: 'cookout', name: 'Cookout', kind: 'event', aliases: ['BBQ'], derivedFrom: [grillSrc.id] },
+      ],
+      claims: [{
+        subjectEntityId: 'cookout',
+        statement: 'Alex is bringing the charcoal grill.',
+        status: 'fact',
+        quotes: [{ sourceId: grillSrc.id, quote: grillQuote }],
+      }],
+    },
+  });
+
+  // Full natural-language question with stop words ("who", "is", "the") finds the fact in both search and evidence.
+  const searchRes = await store.search(owner, spaceId, 'who is bringing the grill?');
+  expect(searchRes.hits.some(h => h.kind === 'claim' && h.snippet.includes('charcoal'))).toBe(true);
+  expect(searchRes.hits.some(h => h.kind === 'source' && h.id === grillSrc.id)).toBe(true);
+
+  const evidenceRes = await store.evidence(owner, spaceId, 'who is bringing the grill');
+  expect(evidenceRes.claims).toHaveLength(1);
+  expect(evidenceRes.claims[0]!.claim.statement).toBe('Alex is bringing the charcoal grill.');
+  expect(evidenceRes.claims[0]!.quotes[0]!.quote).toBe(grillQuote);
+
+  // Alias-expanded natural-language questions also ignore stop words in remaining tokens.
+  const aliasRes = await store.search(owner, spaceId, 'who is bringing the Cookout tongs');
+  expect(aliasRes.hits.some(h => h.kind === 'source' && h.id === bbqSrc.id)).toBe(true);
+  const whatIsRes = await store.search(owner, spaceId, 'what is Cookout?');
+  expect(whatIsRes.hits.some(h => h.kind === 'source' && h.id === bbqSrc.id)).toBe(true);
+
+  // Missing meaningful words still abstain and return no hits.
+  const missRes = await store.search(owner, spaceId, 'who is bringing the kayak');
+  expect(missRes.hits).toEqual([]);
+  expect(missRes.abstentionRecommended).toBe(true);
+
+  // Stop-word-only queries fall back to matching all tokens.
+  const { source: bandSrc } = await store.addSource(owner, {
+    spaceId, title: 'Music', content: 'The Who played live at the harbor.', autoEnqueueExtract: false,
+  });
+  const stopOnly = await store.search(owner, spaceId, 'the who');
+  expect(stopOnly.hits.some(h => h.id === bandSrc.id)).toBe(true);
+});

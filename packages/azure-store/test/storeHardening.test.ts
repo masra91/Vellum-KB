@@ -500,6 +500,27 @@ describe.each([
       textVersion: 1,
     });
   });
+
+  test('natural-language questions with stop words find facts in both search and evidence', async () => {
+    const { store, commit, note } = await setup();
+    const quote = 'Alex will bring the charcoal grill';
+    const { source } = await note(`${quote} to the cookout.`);
+    await commit({
+      entities: [{ id: 'cookout', name: 'Cookout', kind: 'event', derivedFrom: [source.id] }],
+      claims: [{
+        subjectEntityId: 'cookout',
+        statement: 'Alex is bringing the charcoal grill.',
+        status: 'fact',
+        quotes: [{ sourceId: source.id, quote }],
+      }],
+    });
+    const search = await store.search(owner, spaceId, 'who is bringing the grill');
+    expect(search.hits.some(h => h.kind === 'claim')).toBe(true);
+    expect(search.hits.some(h => h.kind === 'source' && h.id === source.id)).toBe(true);
+    const ev = await store.evidence(owner, spaceId, 'who is bringing the grill');
+    expect(ev.claims).toHaveLength(1);
+    expect(ev.claims[0]!.claim.statement).toBe('Alex is bringing the charcoal grill.');
+  });
 });
 
 test('refuses to undo a job from the seeded demo library with 409', async () => {
