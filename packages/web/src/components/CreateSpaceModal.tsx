@@ -38,7 +38,11 @@ export function CreateSpaceModal({ onClose, onSuccess }: CreateSpaceModalProps) 
     event.preventDefault();
     if (submitting) return;
     if (!name.trim()) return setError('Enter a space name.');
-    if (!SPACE_SLUG_PATTERN.test(slug || suggestSpaceSlug(name))) {
+    const candidateSlug = customSlug || suggestSpaceSlug(name);
+    if (!SPACE_SLUG_PATTERN.test(candidateSlug)) {
+      if (!customSlug && !candidateSlug) {
+        return setError('Add a letter or number to the name, or enter a Space ID below.');
+      }
       return setError('Start the ID with a lowercase letter or number. Use only those characters and hyphens.');
     }
     setError(null);

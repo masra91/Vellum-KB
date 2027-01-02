@@ -63,7 +63,11 @@ button.vellum-card, .palette-item { width: 100%; }
   gap: 16px;
   margin-bottom: 18px;
 }
-.section-head { gap: 10px; margin-bottom: 12px; }
+.section-head { flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+.section-head > div { flex: 1 1 auto; min-width: 0; }
+.section-head__heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.section-head__badge { white-space: nowrap; flex-shrink: 0; }
+.section-head__cta { white-space: nowrap; flex-shrink: 0; }
 .section-head__title { font-size: 1.14rem; }
 .section-head__desc {
   margin-top: 2px;
@@ -186,10 +190,11 @@ button.vellum-card, .palette-item { width: 100%; }
 }
 
 .graph-toolbar .filter-chip { min-height: 28px; padding: 3px 9px; font-size: 0.73rem; }
+.graph-toolbar .select { min-height: 28px; padding: 2px 8px; font-size: 0.75rem; }
 
 .graph-search-input {
   width: 175px;
-  height: 30px;
+  min-height: 30px;
   padding: 4px 10px;
   border-radius: var(--r-pill);
   border: 1px solid var(--hair-strong);
@@ -248,7 +253,7 @@ button.vellum-card, .palette-item { width: 100%; }
 
 .graph-controls__btn {
   min-width: 30px;
-  height: 30px;
+  min-height: 30px;
   padding: 0 8px;
   border: 0;
   border-radius: 7px;
@@ -605,7 +610,7 @@ button.vellum-card, .palette-item { width: 100%; }
 }
 
 /* ---- Work Queue Monitor ---- */
-.queue-kpi-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); margin-bottom: 18px; }
+.queue-kpi-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); margin-bottom: 18px; }
 .queue-row, .audit-row { padding: 15px 18px; }
 .queue-row__top { gap: 10px; }
 .queue-row__meta { gap: 14px; font-size: 0.77rem; }
@@ -638,6 +643,12 @@ button.vellum-card, .palette-item { width: 100%; }
   color: var(--stone);
 }
 .audit-date .input { width: auto; min-width: 0; max-width: 100%; padding: 5px 8px; font-size: 0.78rem; }
+.filter-bar .input.audit-subject-input {
+  width: auto;
+  flex: 1 1 14rem;
+  min-width: 0;
+  max-width: min(100%, 19rem);
+}
 .audit-row__why { font-size: 0.92rem; }
 .audit-verify-grid { padding-top: 8px; }
 .audit-verify-box { overflow: hidden; }
@@ -671,7 +682,7 @@ button.vellum-card, .palette-item { width: 100%; }
 
 /* Responsive grids */
 @media (max-width: 1180px) {
-  .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .kpi-grid, .queue-kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .entities-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .graph-workspace.has-inspector { grid-template-columns: minmax(0, 1fr) 330px; }
 }
@@ -696,6 +707,7 @@ button.vellum-card, .palette-item { width: 100%; }
 @media (max-width: 640px) {
   .auth-card .btn { flex-shrink: 0; }
   .overview-hero__greeting { font-size: 1.65rem; text-wrap: balance; }
+  .filter-bar .input.audit-subject-input { flex-basis: 100%; max-width: none; }
   .section-head, .palette-item__top, .palette-footer { flex-wrap: wrap; }
   .palette-item__top {
     flex-direction: column;
@@ -705,8 +717,7 @@ button.vellum-card, .palette-item { width: 100%; }
   .palette-item__pills { max-width: 100%; }
   .palette-footer { justify-content: center; gap: 4px; }
   .mini-graph-stage__cta { display: none; }
-  .graph-controls__btn { height: 36px; min-width: 36px; }
-  .queue-kpi-grid .kpi-card:last-child { grid-column: 1 / -1; }
+  .graph-controls__btn { min-height: 36px; min-width: 36px; }
   .entities-grid { grid-template-columns: minmax(0, 1fr); }
   .kpi-grid, .queue-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .audit-preview-row { grid-template-columns: minmax(0, 1fr); gap: 5px; }
@@ -779,12 +790,12 @@ button.vellum-card, .palette-item { width: 100%; }
   .btn, .filter-chip, .segmented__btn, .connect-tabs .segmented__btn, .nav-item, .search-trigger,
   .account-btn, .sidebar__brand-btn, .space-picker__select, .select, .input, .graph-search-input,
   .quote-card__source-btn, .source-check, .connection-trust, .disclosure > summary,
-  .graph-toolbar .filter-chip, .review-option, .palette-input, .hop-btn, .source-enqueue,
+  .graph-toolbar .filter-chip, .graph-toolbar .select, .review-option, .palette-input, .hop-btn, .source-enqueue,
   .search-toggle { min-height: 44px; }
   .filter-chip { min-width: 44px; justify-content: center; }
   .icon-btn, .mobile-menu-btn, .theme-btn, .graph-controls__btn, .topbar__right .btn { min-width: 44px; min-height: 44px; }
   .icon-btn, .mobile-menu-btn, .theme-btn { width: 44px; height: 44px; }
-  .graph-search-input { height: 44px; }
+  .graph-search-input { min-height: 44px; }
   .palette-results { max-height: min(410px, 55dvh); }
   /* Keyboard hints mean nothing to a touch screen. */
   .palette-footer > span { display: none; }

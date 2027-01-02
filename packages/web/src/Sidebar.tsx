@@ -158,8 +158,8 @@ export function Sidebar({
                 {initials}
               </span>
               <span className="account-meta column">
-                <span className="account-meta__name truncate">{displayName}</span>
-                <span className="account-meta__role truncate">
+                <span className="account-meta__name">{displayName}</span>
+                <span className="account-meta__role">
                   {isAuthenticated ? 'Account settings' : 'Sign in required'}
                 </span>
               </span>

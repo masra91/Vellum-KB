@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SearchHitItem, SearchResponse } from '@vellum/core';
+import { isoTime } from '../../../core/src/webSource.js';
 import { vellumClient } from '../api/client';
 import { errorMessage, isAbortError } from './errors';
 
@@ -40,6 +41,14 @@ export function countSearchWords(query: string): number {
   return (query.match(WORD_RE) ?? []).length;
 }
 
+function parseDateBound(value: string): number | null {
+  try {
+    return isoTime(value);
+  } catch {
+    return null;
+  }
+}
+
 /** Validate query bounds and date range client-side before sending a request that would HTTP 400. */
 export function validateSearchQuery(query: string, since?: string, until?: string): string | null {
   const trimmed = query.trim();
@@ -49,12 +58,18 @@ export function validateSearchQuery(query: string, since?: string, until?: strin
   if (trimmed && countSearchWords(trimmed) > MAX_SEARCH_QUERY_WORDS) {
     return `Search query has too many words (maximum ${MAX_SEARCH_QUERY_WORDS} words).`;
   }
-  if (since && until) {
-    const from = Date.parse(since);
-    const to = Date.parse(until);
-    if (Number.isNaN(from) || Number.isNaN(to) || from > to) {
-      return 'Start date must be on or before the end date.';
-    }
+  const sinceTrimmed = since?.trim();
+  const untilTrimmed = until?.trim();
+  const from = sinceTrimmed ? parseDateBound(sinceTrimmed) : undefined;
+  if (sinceTrimmed && from === null) {
+    return 'Enter a valid start date.';
+  }
+  const to = untilTrimmed ? parseDateBound(untilTrimmed) : undefined;
+  if (untilTrimmed && to === null) {
+    return 'Enter a valid end date.';
+  }
+  if (from !== undefined && from !== null && to !== undefined && to !== null && from > to) {
+    return 'Start date must be on or before the end date.';
   }
   return null;
 }

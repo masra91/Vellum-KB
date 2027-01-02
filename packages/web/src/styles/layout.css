@@ -212,14 +212,22 @@
   font-size: 0.82rem;
   font-weight: 600;
 }
-.account-meta { min-width: 0; }
+.account-meta { flex: 1 1 auto; min-width: 0; }
 
 .account-meta__name {
   font-size: 0.8rem;
   font-weight: 600;
-  line-height: 1.2;
+  line-height: 1.25;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
-.account-meta__role { font-size: 0.69rem; color: var(--stone); }
+.account-meta__role {
+  font-size: 0.69rem;
+  line-height: 1.25;
+  color: var(--stone);
+  overflow-wrap: break-word;
+  word-break: normal;
+}
 
 .theme-btn {
   width: 38px;

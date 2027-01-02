@@ -6,12 +6,15 @@ import { EmptyState } from '../components/Feedback';
 import { FilterChips, FilterSelect, reviewOptions, SearchField } from '../components/Filters';
 import { TabList } from '../components/TabList';
 import type { ClaimRecord, ClaimStatus, EntityRecord, SourceRecord } from '@vellum/core';
-import { ENTITY_KINDS } from '../lib/format';
+import { ENTITY_KINDS, getKindStyle } from '../lib/format';
 import { IconArrowRight } from '../components/Icons';
 import { entityHref } from '../lib/entityHref';
 import { ClaimPills, EntityPills, EntityTags } from '../components/Pills';
 
-const kindLabels = { all: 'All kinds', ...Object.fromEntries(ENTITY_KINDS.map((kind) => [kind, kind])) };
+const kindLabels = {
+  all: 'All kinds',
+  ...Object.fromEntries(ENTITY_KINDS.map((kind) => [kind, getKindStyle(kind).label])),
+};
 
 export type EntitiesClaimsTab = 'entities' | 'claims' | 'contradictions';
 
@@ -111,6 +114,20 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
       (!q || searchText[i].includes(q)));
   }, [tab, claims, statusFilter, reviewFilter, searchText, q]);
 
+  const hasEntityFilters = Boolean(q || kindFilter !== 'all');
+  const hasClaimFilters = Boolean(q || statusFilter !== 'all' || reviewFilter !== 'all');
+
+  function clearEntityFilters() {
+    setSearch('');
+    setKindFilter('all');
+  }
+
+  function clearClaimFilters() {
+    setSearch('');
+    setStatusFilter('all');
+    setReviewFilter('all');
+  }
+
   return (
     <div className="view-enter">
       <PageHeader
@@ -152,6 +169,21 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
 
       {/* TAB 1: Entities */}
       {tab === 'entities' && (
+        filteredEntities.length === 0 ? (
+          <EmptyState
+            title={hasEntityFilters ? 'No matching entities' : 'No entities yet'}
+            role="status"
+            actions={hasEntityFilters ? (
+              <button type="button" className="btn btn--sm" onClick={clearEntityFilters}>
+                Clear filters
+              </button>
+            ) : undefined}
+          >
+            {hasEntityFilters
+              ? 'Try another search or clear your filters.'
+              : 'Entities extracted from your sources will appear here.'}
+          </EmptyState>
+        ) : (
         <div className="entities-grid">
           {filteredEntities.map((ent) => (
             <article key={ent.id} className="vellum-card vellum-card--lift entity-card stack">
@@ -186,10 +218,26 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
             </article>
           ))}
         </div>
+        )
       )}
 
       {/* TAB 2: Claims */}
       {tab === 'claims' && (
+        filteredClaims.length === 0 ? (
+          <EmptyState
+            title={hasClaimFilters ? 'No matching claims' : 'No claims yet'}
+            role="status"
+            actions={hasClaimFilters ? (
+              <button type="button" className="btn btn--sm" onClick={clearClaimFilters}>
+                Clear filters
+              </button>
+            ) : undefined}
+          >
+            {hasClaimFilters
+              ? 'Try another search or clear your filters.'
+              : 'Claims cited from your sources will appear here.'}
+          </EmptyState>
+        ) : (
         <div className="claims-list stack">
           {filteredClaims.map((claim) => {
             const subject = entityById.get(claim.subjectEntityId);
@@ -226,6 +274,7 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
             );
           })}
         </div>
+        )
       )}
 
       {/* TAB 3: Disputed / Contradictions Side-by-Side */}
