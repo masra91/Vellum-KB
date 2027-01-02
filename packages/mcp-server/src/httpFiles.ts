@@ -10,7 +10,7 @@ import { canReadFile, filePrincipal, type FileTarget, type UploadSource } from '
 import { readFileUpload, rejectedUpload } from './fileUpload.js';
 import {
   type HandlerOptions, HttpError, sendJson, sendCreated, validateSameOriginIfPresent,
-  authenticateRequest, requireRestAccess, requireBrowserProof, requireMethod,
+  authenticateRequest, requireRestAccess, requireBrowserProof, requireMethod, etagMatches,
 } from './httpShared.js';
 
 // File tokens outlive the request that issued them. Recheck a managed connection when one is used,
@@ -35,6 +35,20 @@ function grantedUpload(input: FileSourceMetadata, granted: UploadSource = {}): F
   const result = { ...input, ...posted, ...declared };
   requireWebMetadata(result.kind ?? 'document', result);
   return result;
+}
+
+function closeDownloadStream(stream: AsyncIterable<Uint8Array>) {
+  const candidate = stream as {
+    on?: (event: string, listener: () => void) => void;
+    destroy?: () => void;
+    return?: () => unknown;
+  };
+  if (typeof candidate.destroy === 'function') {
+    candidate.on?.('error', () => {});
+    candidate.destroy();
+  } else if (typeof candidate.return === 'function') {
+    void Promise.resolve(candidate.return()).catch(() => {});
+  }
 }
 
 export async function handleFileRequest(
@@ -136,23 +150,37 @@ export async function handleFileRequest(
     req.headers['x-vellum-why']?.toString().trim() || 'Download immutable source file',
     target.artifactId,
   );
-  if (!file || file.artifact?.artifactId !== target.artifactId || !canReadFile(principal, target, file.source))
-    throw new HttpError(404, 'Source file not found');
-  const disposition = buildSafeContentDisposition(
-    file.filename,
-    file.mimeType,
-    !target.artifactId && params.get('disposition') === 'inline',
-  );
-  if (disposition.startsWith('inline;')) {
-    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-    res.setHeader('Content-Security-Policy', "frame-ancestors 'self'");
+  if (!file) throw new HttpError(404, 'Source file not found');
+  let handedOff = false;
+  try {
+    if (file.artifact?.artifactId !== target.artifactId || !canReadFile(principal, target, file.source))
+      throw new HttpError(404, 'Source file not found');
+    const etag = '"' + file.sha256 + '"';
+    if (etagMatches(req.headers['if-none-match'], etag)) {
+      res.statusCode = 304;
+      res.setHeader('ETag', etag);
+      res.end();
+      return;
+    }
+    const disposition = buildSafeContentDisposition(
+      file.filename,
+      file.mimeType,
+      !target.artifactId && params.get('disposition') === 'inline',
+    );
+    if (disposition.startsWith('inline;')) {
+      res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+      res.setHeader('Content-Security-Policy', "frame-ancestors 'self'");
+    }
+    res.setHeader('Content-Disposition', disposition);
+    const mimeType = downloadMimeType(file.mimeType);
+    if (mimeType === 'application/octet-stream')
+      res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; frame-ancestors 'none'");
+    res.setHeader('Content-Type', mimeType);
+    res.setHeader('Content-Length', file.artifact?.byteLength ?? file.source.byteLength);
+    res.setHeader('ETag', etag);
+    handedOff = true;
+    await pipeline(file.downloadStream, res);
+  } finally {
+    if (!handedOff) closeDownloadStream(file.downloadStream);
   }
-  res.setHeader('Content-Disposition', disposition);
-  const mimeType = downloadMimeType(file.mimeType);
-  if (mimeType === 'application/octet-stream')
-    res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; frame-ancestors 'none'");
-  res.setHeader('Content-Type', mimeType);
-  res.setHeader('Content-Length', file.artifact?.byteLength ?? file.source.byteLength);
-  res.setHeader('ETag', '"' + file.sha256 + '"');
-  await pipeline(file.downloadStream, res);
 }

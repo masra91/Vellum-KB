@@ -10,7 +10,7 @@ import { sanitizeErrorMessage } from './responses.js';
 import {
   type VellumServerOptions, type HandlerOptions, requestMethod, HttpError, mapDomainErrorToStatus, isApi,
   applySecurityHeaders, sendJson, readJsonBody, assertJsonContentType, listenerScheme,
-  validateSameOriginIfPresent, safeDecodeSegment, authenticateRequest, requireMethod,
+  validateSameOriginIfPresent, safeDecodeSegment, authenticateRequest, requireMethod, etagMatches,
 } from './httpShared.js';
 import { handleFileRequest } from './httpFiles.js';
 import { handleApiRequest } from './httpApi.js';
@@ -183,12 +183,32 @@ async function tryServeStaticFile(
       if (!info.isFile()) return false;
       const ext = path.extname(realTarget).toLowerCase();
       const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
+      const etag = `W/"${info.size.toString(16)}-${Math.trunc(info.mtimeMs).toString(16)}"`;
+      const isHashedAsset = isAssetPath && /-[A-Za-z0-9_-]{6,}\.[a-z0-9]+$/i.test(path.basename(realTarget));
+      const cacheControl = isHashedAsset ? 'public, max-age=31536000, immutable' : 'no-cache';
+      if (etagMatches(req.headers['if-none-match'], etag)) {
+        res.statusCode = 304;
+        res.setHeader('Cache-Control', cacheControl);
+        res.setHeader('ETag', etag);
+        res.end();
+        return true;
+      }
+      if (method === 'HEAD') {
+        res.statusCode = 200;
+        res.setHeader('Cache-Control', cacheControl);
+        res.setHeader('ETag', etag);
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Content-Length', info.size);
+        res.end();
+        return true;
+      }
       const content = await readFile(realTarget);
       res.statusCode = 200;
+      res.setHeader('Cache-Control', cacheControl);
+      res.setHeader('ETag', etag);
       res.setHeader('Content-Type', contentType);
       res.setHeader('Content-Length', content.byteLength);
-      if (method === 'HEAD') res.end();
-      else res.end(content);
+      res.end(content);
       return true;
     } catch {
       return false;
