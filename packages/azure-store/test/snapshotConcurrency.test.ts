@@ -5,7 +5,9 @@ import { join } from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
 import type { PrincipalContext } from '@vellum/core/contracts';
 import { AzureSpaceStore } from '../src/azureSpaceStore.js';
+import { loadMergeSnapshot, mergeSnapshotPath, saveMergeSnapshot } from '../src/entityMergeSettlement.js';
 import { gcExpiredOAuthCodes, gcOrphanBlobs, rebuildSpaceIndex } from '../src/maintenance.js';
+import { historyPath } from '../src/queueUndo.js';
 import { BLOB_READ_CONCURRENCY, compactPages, createLimiter, digest, fileDigest, mapBounded, Tx } from '../src/storage.js';
 import { emulator } from './emulator.js';
 import { privateSpace } from './space.js';
@@ -816,6 +818,128 @@ describe('Azure snapshot streaming & bounded blob concurrency', () => {
       expect(peak).toBeLessThanOrEqual(BLOB_READ_CONCURRENCY);
     } finally {
       blobSpy.mockRestore();
+    }
+  }, 60_000);
+
+  test('validates merge/history blob segments, bounds loadMergeSnapshot, and decodes review rows once', async () => {
+    const spaceId = randomUUID();
+    const store = new AzureSpaceStore(clients);
+    await store.upsertSpace(privateSpace(owner, spaceId, 'TableRows & Segments', new Date().toISOString()));
+
+    const tx = new Tx(store.db, owner.tenantId, spaceId, owner);
+    expect(await tx.open()).toBe(true);
+
+    // Reject path traversal and invalid segment characters for both historyPath and mergeSnapshotPath.
+    for (const badHash of ['', '../evil', 'a/b', 'bad!key', 'has space']) {
+      expect(() => historyPath(tx, badHash)).toThrow();
+      expect(() => mergeSnapshotPath(tx, badHash)).toThrow();
+    }
+    expect(historyPath(tx, 'abc123')).toBe(`${tx.prefix}commit-history/abc123`);
+    expect(mergeSnapshotPath(tx, 'abc123')).toBe(`${tx.prefix}entity-merges/abc123.json`);
+
+    // Save 20 merge snapshots and load them concurrently through loadMergeSnapshot() -> shares Tx.blobLimit.
+    const hashes = await Promise.all(
+      Array.from({ length: 20 }, (_, i) =>
+        saveMergeSnapshot(tx, {
+          reviewId: `rev-${i}`,
+          survivorEntityId: `ent-s-${i}`,
+          retiredEntityId: `ent-r-${i}`,
+          mergedAt: tx.now,
+          claims: [],
+          links: [],
+        }),
+      ),
+    );
+    let active = 0;
+    let peak = 0;
+    const origGetBlobClient = clients.container.getBlobClient.bind(clients.container);
+    const blobSpy = vi.spyOn(clients.container, 'getBlobClient').mockImplementation((blobName: string) => {
+      const client = origGetBlobClient(blobName);
+      if (blobName.includes('/entity-merges/')) {
+        const origDownload = client.downloadToBuffer.bind(client);
+        vi.spyOn(client, 'downloadToBuffer').mockImplementation(async (...args) => {
+          active++;
+          peak = Math.max(peak, active);
+          try {
+            await new Promise((r) => setTimeout(r, 10));
+            return await origDownload(...args);
+          } finally {
+            active--;
+          }
+        });
+      }
+      return client;
+    });
+    try {
+      const loaded = await Promise.all(hashes.map((h) => loadMergeSnapshot(tx, h)));
+      expect(loaded.map((s) => s.reviewId)).toEqual(Array.from({ length: 20 }, (_, i) => `rev-${i}`));
+      expect(peak).toBeGreaterThan(1);
+      expect(peak).toBeLessThanOrEqual(BLOB_READ_CONCURRENCY);
+    } finally {
+      blobSpy.mockRestore();
+    }
+
+    // Verify all('review') & readChanges() decode each review row strictly once and filter by generation.
+    const now = tx.now;
+    const mkRev = (id: string, extra: Record<string, unknown> = {}) => ({
+      rowKey: `review!${id}`,
+      sequence: 1,
+      etag: 'e',
+      data: JSON.stringify({
+        id,
+        tenantId: owner.tenantId,
+        spaceId,
+        kind: 'disambiguation',
+        status: 'open',
+        question: 'Q?',
+        detail: 'D',
+        subjectIds: ['ent-1'],
+        sourceIds: ['src-1'],
+        options: [{ id: 'a', label: 'A' }],
+        raisedByConnection: 'agent',
+        createdAt: now,
+        ...extra,
+      }),
+    });
+    tx.rows.set('review!rev-global', mkRev('rev-global'));
+    tx.rows.set('review!rev-gen0', mkRev('rev-gen0', { workItemId: 'w0', generationId: 'gen_0' }));
+    tx.rows.set('review!rev-gen1', mkRev('rev-gen1', { workItemId: 'w1', generationId: 'gen_other' }));
+    tx.rows.set('review!rev-answered', mkRev('rev-answered', { workItemId: 'w2', generationId: 'gen_other', answerSourceId: 'src-ans' }));
+    tx.rows.set('entity!ent-1', {
+      rowKey: 'entity!ent-1',
+      sequence: 1,
+      etag: 'e',
+      data: JSON.stringify({
+        id: 'ent-1', tenantId: owner.tenantId, spaceId, name: 'Dock', kind: 'place',
+        aliases: [], tags: [], summary: '', reviewState: 'unreviewed', version: 1,
+        derivedFrom: ['src-1'], createdAt: now, updatedAt: now,
+      }),
+    });
+    tx.head.headSequence = 2;
+
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      const reviews = tx.all('review');
+      expect(reviews.map((r) => r.id).sort()).toEqual(['rev-answered', 'rev-gen0', 'rev-global']);
+      // Exactly 4 review rows in tx.rows -> decoded once each (not twice).
+      expect(parseSpy).toHaveBeenCalledTimes(4);
+      expect(tx.count('review')).toBe(3);
+
+      parseSpy.mockClear();
+      const changes = await tx.readChanges(0, ['review', 'entity']);
+      expect(changes.map((c) => `${c.kind}:${c.id}`).sort()).toEqual([
+        'entity:ent-1',
+        'review:rev-answered',
+        'review:rev-gen0',
+        'review:rev-global',
+      ]);
+      // 4 review rows decoded once each (not twice, excluding Azure SDK HTTP response JSON parsing).
+      const reviewParses = parseSpy.mock.calls.filter(
+        ([arg]) => typeof arg === 'string' && arg.includes('"question":"Q?"'),
+      );
+      expect(reviewParses).toHaveLength(4);
+    } finally {
+      parseSpy.mockRestore();
     }
   }, 60_000);
 });

@@ -4,6 +4,8 @@ import { directiveTargets, sharedDirectives } from './reviewDirective.js';
 import { check, digest, immutable, mapBounded, segment, type Tx } from './storage.js';
 import { maxBatchBytes, putFact, rowBytes, settleReplacements } from './queueShared.js';
 
+export const historyPath = (tx: Tx, hash: string) => tx.prefix + 'commit-history/' + segment(hash);
+
 // Keep private history out of WorkItem DTOs and the worker's published artifact.
 // A separate Table property costs no EGT slots. Large before-images spill to an immutable blob.
 export async function saveHistory(tx: Tx, history: CommitHistory) {
@@ -11,7 +13,7 @@ export async function saveHistory(tx: Tx, history: CommitHistory) {
   const undoData = data.toString('base64');
   if (undoData.length <= 32000) return { undoData };
   const undoHash = digest(data);
-  if (!tx.preview) await immutable(tx.db.container, tx.prefix + 'commit-history/' + undoHash, data);
+  if (!tx.preview) await immutable(tx.db.container, historyPath(tx, undoHash), data);
   return { undoHash };
 }
 
@@ -19,7 +21,7 @@ async function loadHistory(tx: Tx, id: string): Promise<CommitHistory | undefine
   const { undoData, undoHash } = tx.row('work', id)!;
   if (!undoData && !undoHash) return;
   const bytes = undoData ? Buffer.from(undoData, 'base64')
-    : await tx.downloadBlob(tx.prefix + 'commit-history/' + segment(undoHash!));
+    : await tx.downloadBlob(historyPath(tx, undoHash!));
   check(!undoHash || digest(bytes) === undoHash, 'Commit history integrity failure');
   return JSON.parse(gunzipSync(bytes).toString());
 }

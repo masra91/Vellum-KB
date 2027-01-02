@@ -17,11 +17,14 @@ function isGraphRow(kind: Kind) {
 
 // Earlier installations only stored the latest row sequence. Keep that
 // starting point when the first journaled edit replaces a legacy row.
-function legacyChange(batch: Map<string, ChangeItem>, kind: RecordKind, row: Stored) {
-  const value = decode<RecordKind>(row);
+function legacyChangeValue(batch: Map<string, ChangeItem>, kind: RecordKind, row: Stored, value: Records[RecordKind]) {
   if (value.updatedSequence !== undefined) return;
   const date = 'updatedAt' in value ? value.updatedAt : value.createdAt;
   recordChange(batch, Math.max(1, row.sequence), date, kind === 'work' ? 'work_item' : kind, value);
+}
+
+function legacyChange(batch: Map<string, ChangeItem>, kind: RecordKind, row: Stored) {
+  legacyChangeValue(batch, kind, row, decode<RecordKind>(row));
 }
 
 // One partition snapshot, its pending table writes and the matching change journal.
@@ -71,16 +74,17 @@ export abstract class TableRows {
     return key(kind, id);
   }
 
+  private reviewInGraph(review: Records['review']) {
+    return !review.workItemId || !!review.answerSourceId ||
+      (review.generationId ?? initialGeneration) === this.generationId;
+  }
+
   private inGraph(kind: Kind, row: Stored) {
     if (isGraphRow(kind)) {
       const prefix = this.storageKey(kind, '');
       return row.rowKey.startsWith(prefix) && !row.rowKey.includes('!', prefix.length);
     }
-    if (kind === 'review') {
-      const review = decode<'review'>(row);
-      return !review.workItemId || !!review.answerSourceId ||
-        (review.generationId ?? initialGeneration) === this.generationId;
-    }
+    if (kind === 'review') return this.reviewInGraph(decode<'review'>(row));
     return true;
   }
 
@@ -219,17 +223,34 @@ export abstract class TableRows {
     return value as Records[K];
   }
   count(k: Kind) {
-    const prefix = k + '!';
+    const graph = isGraphRow(k);
+    const prefix = graph ? this.storageKey(k, '') : k + '!';
     let count = 0;
-    for (const row of this.rows.values())
-      if (row.rowKey.startsWith(prefix) && !row.inactive && this.inGraph(k, row)) count++;
+    for (const row of this.rows.values()) {
+      if (row.inactive || !row.rowKey.startsWith(prefix)) continue;
+      if (graph) {
+        if (!row.rowKey.includes('!', prefix.length)) count++;
+      } else if (k !== 'review' || this.reviewInGraph(decode<'review'>(row))) {
+        count++;
+      }
+    }
     return count;
   }
   all<K extends Kind>(k: K): Records[K][] {
     const result: Records[K][] = [];
-    const prefix = k + '!';
-    for (const r of this.rows.values())
-      if (r.rowKey.startsWith(prefix) && !r.inactive && this.inGraph(k, r)) result.push(decode<K>(r));
+    const graph = isGraphRow(k);
+    const prefix = graph ? this.storageKey(k, '') : k + '!';
+    for (const r of this.rows.values()) {
+      if (r.inactive || !r.rowKey.startsWith(prefix)) continue;
+      if (graph) {
+        if (!r.rowKey.includes('!', prefix.length)) result.push(decode<K>(r));
+      } else if (k === 'review') {
+        const review = decode<'review'>(r);
+        if (this.reviewInGraph(review)) result.push(review as Records[K]);
+      } else {
+        result.push(decode<K>(r));
+      }
+    }
     return result;
   }
   require(k: Kind, i: string) {
@@ -255,9 +276,18 @@ export abstract class TableRows {
   async readChanges(after: number, kinds: RecordKind[]) {
     if (after >= this.head.headSequence || !kinds.length) return [];
     const baseline = new Map<string, ChangeItem>();
-    for (const kind of kinds) {
-      for (const row of this.rows.values())
-        if (row.rowKey.startsWith(kind + '!') && this.inGraph(kind, row)) legacyChange(baseline, kind, row);
+    const wanted = new Set<string>(kinds);
+    for (const row of this.rows.values()) {
+      const bang = row.rowKey.indexOf('!');
+      if (bang <= 0) continue;
+      const kind = row.rowKey.slice(0, bang) as RecordKind;
+      if (!wanted.has(kind)) continue;
+      if (kind === 'review') {
+        const review = decode<'review'>(row);
+        if (this.reviewInGraph(review)) legacyChangeValue(baseline, kind, row, review);
+      } else if (this.inGraph(kind, row)) {
+        legacyChange(baseline, kind, row);
+      }
     }
     const changes: ChangeItem[] = [];
     const filter = "PartitionKey eq '" + this.pk + "' and RowKey ge 'audit!' and RowKey lt 'audit~'" +
