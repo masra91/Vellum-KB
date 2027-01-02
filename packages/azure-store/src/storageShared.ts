@@ -21,6 +21,21 @@ export async function fileDigest(path: string) {
   for await (const chunk of createReadStream(path)) hash.update(chunk);
   return hash.digest('hex');
 }
+export function createLimiter(limit = BLOB_READ_CONCURRENCY) {
+  const max = Number.isFinite(limit) ? Math.max(1, Math.trunc(limit)) : BLOB_READ_CONCURRENCY;
+  let active = 0;
+  const queue: Array<() => void> = [];
+  return async function runLimited<T>(fn: () => Promise<T>): Promise<T> {
+    if (active >= max) await new Promise<void>((resolve) => queue.push(resolve));
+    active++;
+    try {
+      return await fn();
+    } finally {
+      active--;
+      queue.shift()?.();
+    }
+  };
+}
 export async function mapBounded<T, R>(
   items: readonly T[],
   fn: (item: T, index: number) => Promise<R>,
@@ -32,7 +47,8 @@ export async function mapBounded<T, R>(
   let next = 0;
   let failed = false;
   let firstError: unknown;
-  const workers = Math.min(Math.max(1, concurrency), items.length);
+  const cap = Number.isFinite(concurrency) ? Math.max(1, Math.trunc(concurrency)) : BLOB_READ_CONCURRENCY;
+  const workers = Math.min(cap, items.length);
   await Promise.all(Array.from({ length: workers }, async () => {
     while (!failed) {
       const index = next++;
