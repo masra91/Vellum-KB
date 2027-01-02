@@ -297,6 +297,31 @@ describe.each([
     await check();
   }, 120_000);
 
+  test('searches a 1 MB tail note well under 500 ms when aliases use U+19B0 splitters', async () => {
+    const { store, commit, note } = await setup();
+    const aliases = ['foo', ...Array.from({ length: 62 }, (_, i) => 'a\u19B0'.repeat(95) + 'q' + i)];
+    const { source: origin } = await note('A list of names.');
+    await commit({ entities: [{ id: 'zed', name: 'zed', kind: 'thing', aliases, derivedFrom: [origin.id] }] });
+    const tail = Array.from({ length: 62 }, (_, i) => 'q' + i).join(' b ');
+    await note('foo ' + 'a '.repeat(500_000) + tail);
+    async function check(mode: string) {
+      let fastest = Infinity;
+      for (let i = 0; i < 5 && fastest >= 500; i++) {
+        const started = performance.now();
+        const { hits } = await store.search(owner, spaceId, 'zed');
+        fastest = Math.min(fastest, performance.now() - started);
+        const notes = hits.filter(hit => hit.kind === 'source' && hit.id !== origin.id);
+        expect(notes, mode).toHaveLength(1);
+        expect(notes[0]!.snippet, mode).toContain('[foo] a a a');
+      }
+      expect(fastest, mode).toBeLessThan(500);
+    }
+    await check(store instanceof AzureSpaceStore ? 'delta' : 'memory');
+    if (!(store instanceof AzureSpaceStore)) return;
+    await rebuildSpaceIndex(store, owner.tenantId, spaceId);
+    await check('rebuilt');
+  }, 120_000);
+
   test('searches a dense note quickly for every letter SQLite folds its own way', async () => {
     const { store, note } = await setup();
     const letters = [...'µſςϐϑϕϖϰϱϵẛ'];

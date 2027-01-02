@@ -2,7 +2,7 @@ import type { DatabaseSync, SQLOutputValue, StatementSync } from 'node:sqlite';
 import type {
   ClaimRecord, EntityRecord, SearchHitItem, SearchOptions, SearchResponse, SourceRecord, SourceTiming,
 } from './contracts.js';
-import { denseExcerpt, distinctFtsTerms } from './ftsExcerpt.js';
+import { denseExcerpt, distinctFtsTerms, ftsTokens } from './ftsExcerpt.js';
 import { pagePosition, pageSize } from './pagination.js';
 import { isoTime, significantTerms, unchanged, words, sourceWebFields } from './recall.js';
 import { isSuperseded } from './storeRecords.js';
@@ -175,6 +175,8 @@ const MAX_EXPANSION_NAME_CHARS = 200;
 const MAX_EXPANSION_CANONICAL_WORDS = 24;
 const MAX_EXPANSION_ALIAS_WORDS = 12;
 const MAX_EXPANSION_TOTAL_TOKENS = 128;
+const MAX_EXPANSION_FTS_CANDIDATES = 512;
+const combiningMarks = /[\u0300-\u036f]/;
 
 /** Fold Latin combining diacritics to align label/query matching with SQLite FTS5 unicode61 while keeping non-Latin scripts intact. */
 export function foldDiacritics(text: string): string {
@@ -281,30 +283,104 @@ function expansion(terms: string[], entities: SearchEntity[], query: string) {
     }
   }
   if (!width) return;
-  const names = new Set<string>(), links = new Set<string>();
-  let totalTokens = 0;
-  const addName = (value: string, count: number) => {
-    if (!value || !count || value.length > MAX_EXPANSION_NAME_CHARS || names.has(value)) return;
-    if (names.size >= MAX_EXPANSION_NAMES || totalTokens + count > MAX_EXPANSION_TOTAL_TOKENS) return;
-    names.add(value);
-    totalTokens += count;
-  };
-  // Keep every matched entity's canonical name (and active short code) before filling remaining budget with aliases.
-  const extraAliases: Array<{ text: string; words: number; entityIndex: number; aliasIndex: number }> = [];
+  const links = new Set<string>();
+  const priorityCandidates: Array<{ text: string; raw?: string; maxWords: number }> = [];
+  const extraAliases: Array<{ text: string; raw?: string; words: number; entityIndex: number; aliasIndex: number }> = [];
   entries.forEach(({ parsed, code, entity }, entityIndex) => {
     for (const id of entity.derivedFrom) links.add(id);
     const canonical = parsed.names[0];
-    if (canonical && canonical.words <= MAX_EXPANSION_CANONICAL_WORDS) addName(canonical.text, canonical.words);
-    if (code) addName(code, 1);
+    if (canonical && canonical.text && canonical.words > 0 && canonical.words <= MAX_EXPANSION_CANONICAL_WORDS &&
+        canonical.text.length <= MAX_EXPANSION_NAME_CHARS) {
+      priorityCandidates.push({ text: canonical.text, raw: parsed.name, maxWords: MAX_EXPANSION_CANONICAL_WORDS });
+    }
+    if (code && code.length <= MAX_EXPANSION_NAME_CHARS) {
+      priorityCandidates.push({ text: code, maxWords: MAX_EXPANSION_CANONICAL_WORDS });
+    }
     for (let aliasIndex = 1; aliasIndex < parsed.names.length; aliasIndex++) {
       const alias = parsed.names[aliasIndex]!;
       if (alias.text && alias.words > 0 && alias.words <= MAX_EXPANSION_ALIAS_WORDS && alias.text.length <= MAX_EXPANSION_NAME_CHARS) {
-        extraAliases.push({ text: alias.text, words: alias.words, entityIndex, aliasIndex });
+        const raw = aliasIndex <= parsed.aliases.length ? parsed.aliases[aliasIndex - 1] : undefined;
+        extraAliases.push({ text: alias.text, raw, words: alias.words, entityIndex, aliasIndex });
       }
     }
   });
-  extraAliases.sort((a, b) => a.words - b.words || a.entityIndex - b.entityIndex || a.aliasIndex - b.aliasIndex);
-  for (const alias of extraAliases) addName(alias.text, alias.words);
+  // Sort by JS word count then length before bounding the FTS batch so long splitter-heavy aliases
+  // cannot crowd out short valid aliases when an entity has many aliases.
+  extraAliases.sort((a, b) => a.words - b.words || a.text.length - b.text.length || a.entityIndex - b.entityIndex || a.aliasIndex - b.aliasIndex);
+
+  // Deduplicate candidate strings before one bounded batched SQLite tokenization call.
+  // Also tokenize raw strings containing combining marks that normalizeSearchText strips from Latin letters
+  // (e.g. U+0305), while deduplicating on the emitted text's exact FTS5 token sequence.
+  const ftsBatch: string[] = [];
+  const ftsIndex = new Map<string, number>();
+  const seenCandidates = new Set<string>();
+  const queueCandidate = (text: string, raw?: string) => {
+    const checkRaw = raw !== undefined && raw !== text && raw.length <= MAX_EXPANSION_NAME_CHARS && combiningMarks.test(raw);
+    const key = checkRaw ? text + '\0' + raw : text;
+    if (seenCandidates.has(key)) return;
+    const need = (ftsIndex.has(text) ? 0 : 1) + (checkRaw && !ftsIndex.has(raw) ? 1 : 0);
+    if (ftsBatch.length + need > MAX_EXPANSION_FTS_CANDIDATES) return;
+    seenCandidates.add(key);
+    let textIdx = ftsIndex.get(text);
+    if (textIdx === undefined) {
+      textIdx = ftsBatch.length;
+      ftsIndex.set(text, textIdx);
+      ftsBatch.push(text);
+    }
+    let rawIdx: number | undefined;
+    if (checkRaw) {
+      rawIdx = ftsIndex.get(raw);
+      if (rawIdx === undefined) {
+        rawIdx = ftsBatch.length;
+        ftsIndex.set(raw, rawIdx);
+        ftsBatch.push(raw);
+      }
+    }
+    return { textIdx, rawIdx };
+  };
+  const queuedPriority: Array<{ text: string; maxWords: number; textIdx: number; rawIdx?: number }> = [];
+  for (const item of priorityCandidates) {
+    if (ftsBatch.length >= MAX_EXPANSION_FTS_CANDIDATES) break;
+    const indices = queueCandidate(item.text, item.raw);
+    if (indices) queuedPriority.push({ text: item.text, maxWords: item.maxWords, ...indices });
+  }
+  const queuedAliases: Array<{ text: string; entityIndex: number; aliasIndex: number; textIdx: number; rawIdx?: number }> = [];
+  for (const alias of extraAliases) {
+    if (ftsBatch.length >= MAX_EXPANSION_FTS_CANDIDATES) break;
+    const indices = queueCandidate(alias.text, alias.raw);
+    if (indices) queuedAliases.push({ text: alias.text, entityIndex: alias.entityIndex, aliasIndex: alias.aliasIndex, ...indices });
+  }
+
+  const tokenized = ftsBatch.length ? ftsTokens(ftsBatch) : [];
+  const names = new Set<string>(), seenFtsKeys = new Set<string>();
+  let totalTokens = 0;
+  const resolveTokenInfo = (textIdx: number, rawIdx?: number) => {
+    const textTokens = tokenized[textIdx]!;
+    if (!textTokens.length) return;
+    const rawCount = rawIdx === undefined ? 0 : tokenized[rawIdx]!.length;
+    return { count: Math.max(textTokens.length, rawCount), key: textTokens.join(' ') };
+  };
+  const addName = (value: string, count: number, ftsKey: string) => {
+    if (!value || !count || value.length > MAX_EXPANSION_NAME_CHARS || seenFtsKeys.has(ftsKey)) return;
+    if (names.size >= MAX_EXPANSION_NAMES || totalTokens + count > MAX_EXPANSION_TOTAL_TOKENS) return;
+    names.add(value);
+    seenFtsKeys.add(ftsKey);
+    totalTokens += count;
+  };
+  // Keep every matched entity's canonical name (and active short code) before filling remaining budget with aliases.
+  for (const item of queuedPriority) {
+    const info = resolveTokenInfo(item.textIdx, item.rawIdx);
+    if (info && info.count <= item.maxWords) addName(item.text, info.count, info.key);
+  }
+  const acceptedAliases: Array<{ text: string; count: number; key: string; entityIndex: number; aliasIndex: number }> = [];
+  for (const alias of queuedAliases) {
+    const info = resolveTokenInfo(alias.textIdx, alias.rawIdx);
+    if (info && info.count <= MAX_EXPANSION_ALIAS_WORDS) {
+      acceptedAliases.push({ text: alias.text, count: info.count, key: info.key, entityIndex: alias.entityIndex, aliasIndex: alias.aliasIndex });
+    }
+  }
+  acceptedAliases.sort((a, b) => a.count - b.count || a.entityIndex - b.entityIndex || a.aliasIndex - b.aliasIndex);
+  for (const alias of acceptedAliases) addName(alias.text, alias.count, alias.key);
   let first = 0;
   for (let offset = 0; offset < start; first++) offset += folded[first]!.length + 1;
   const remaining = terms.slice();
@@ -392,7 +468,8 @@ export function searchKnowledge(context: SearchContext | RoutedSearchContext, qu
   if (!(from <= to)) throw new Error('Invalid search date range');
   if (query.length > 4096) throw new Error('Invalid search query length: maximum 4096 characters');
   const tokens = searchWords(query);
-  if (tokens.length > 64) throw new Error('Invalid search query length: maximum 64 words');
+  if (tokens.length > 64 || (query.length > 0 && ftsTokens([query])[0]!.length > 64))
+    throw new Error('Invalid search query length: maximum 64 words');
   const terms = significantTerms(tokens);
   const foldedTerms = terms.map(foldDiacritics);
   const results = new Map<string, Result>();
