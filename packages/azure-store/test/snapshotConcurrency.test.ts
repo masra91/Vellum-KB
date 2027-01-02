@@ -78,37 +78,39 @@ describe('mapBounded & fileDigest', () => {
     expect(leafPeak).toBeGreaterThan(1);
     expect(leafPeak).toBeLessThanOrEqual(5);
 
-    // Direct slot handoff preserves strict concurrency=1 and FIFO order even under a 2-hop microtask barge-in
-    // (which enters on the exact microtask after release, before a naive non-handoff waiter wakes up).
-    const serial = createLimiter(1);
-    let serialActive = 0;
-    let serialPeak = 0;
-    const order: string[] = [];
-    let release1!: () => void;
-    const t1 = serial(async () => {
-      serialActive++;
-      serialPeak = Math.max(serialPeak, serialActive);
-      order.push('h0');
-      await new Promise<void>((r) => { release1 = r; });
-      serialActive--;
-    });
-    const t2 = serial(async () => {
-      serialActive++;
-      serialPeak = Math.max(serialPeak, serialActive);
-      order.push('w0');
-      await Promise.resolve();
-      serialActive--;
-    });
-    const t3 = serial(async () => {
-      serialActive++;
-      serialPeak = Math.max(serialPeak, serialActive);
-      order.push('w1');
-      serialActive--;
-    });
-    let barge!: Promise<void>;
-    const bargeScheduled = new Promise<void>((done) => {
-      queueMicrotask(() => {
-        queueMicrotask(() => {
+    // Direct slot handoff preserves strict concurrency=1 and FIFO order even under 2-hop & 3-hop microtask barge-ins
+    // scheduled AFTER release1(), hitting the exact microtask window where a non-handoff limiter drops active to 0.
+    for (const hops of [2, 3]) {
+      const serial = createLimiter(1);
+      let serialActive = 0;
+      let serialPeak = 0;
+      const order: string[] = [];
+      let release1!: () => void;
+      const t1 = serial(async () => {
+        serialActive++;
+        serialPeak = Math.max(serialPeak, serialActive);
+        order.push('h0');
+        await new Promise<void>((r) => { release1 = r; });
+        serialActive--;
+      });
+      const t2 = serial(async () => {
+        serialActive++;
+        serialPeak = Math.max(serialPeak, serialActive);
+        order.push('w0');
+        await Promise.resolve();
+        serialActive--;
+      });
+      const t3 = serial(async () => {
+        serialActive++;
+        serialPeak = Math.max(serialPeak, serialActive);
+        order.push('w1');
+        serialActive--;
+      });
+      release1();
+      let barge!: Promise<void>;
+      const bargeScheduled = new Promise<void>((done) => {
+        const step = (left: number) => {
+          if (left > 0) return queueMicrotask(() => step(left - 1));
           barge = serial(async () => {
             serialActive++;
             serialPeak = Math.max(serialPeak, serialActive);
@@ -116,14 +118,14 @@ describe('mapBounded & fileDigest', () => {
             serialActive--;
           });
           done();
-        });
+        };
+        step(hops);
       });
-    });
-    release1();
-    await bargeScheduled;
-    await Promise.all([t1, t2, t3, barge]);
-    expect(serialPeak).toBe(1);
-    expect(order).toEqual(['h0', 'w0', 'w1', 'barge']);
+      await bargeScheduled;
+      await Promise.all([t1, t2, t3, barge]);
+      expect(serialPeak).toBe(1);
+      expect(order).toEqual(['h0', 'w0', 'w1', 'barge']);
+    }
 
     // Clamping (0, -1, 1.9, NaN) and sync/async throws never leak slots.
     for (const bad of [0, -1, 1.9, Number.NaN]) {
@@ -409,16 +411,21 @@ describe('Azure snapshot streaming & bounded blob concurrency', () => {
       blobSpy.mockRestore();
     }
 
-    // Expired OAuth/PAT token cleanup deletes concurrently and preserves unexpired rows.
+    // Expired OAuth/PAT token cleanup deletes concurrently across the 128-row chunk boundary and preserves unexpired rows.
     const prefix = `gc-test-${randomUUID()}-`;
     const past = Date.now() - 60_000;
     const future = Date.now() + 600_000;
-    const expiredKeys = Array.from({ length: 20 }, (_, i) => `${prefix}exp-${i}`);
+    const expiredKeys = Array.from({ length: 135 }, (_, i) => `${prefix}exp-${i}`);
     const keepKey = `${prefix}keep`;
-    for (const rowKey of expiredKeys) {
-      await clients.tokens.upsertEntity({ partitionKey: 'code', rowKey, expires: past });
-    }
+    const patExpiredKey = `${prefix}pat-exp`;
+    await mapBounded(expiredKeys, (rowKey) =>
+      clients.tokens.upsertEntity({ partitionKey: 'code', rowKey, expires: past }));
     await clients.tokens.upsertEntity({ partitionKey: 'code', rowKey: keepKey, expires: future });
+    await clients.tokens.upsertEntity({
+      partitionKey: 'pat',
+      rowKey: patExpiredKey,
+      data: JSON.stringify({ expiresAt: new Date(past).toISOString() }),
+    });
 
     let delActive = 0;
     let delPeak = 0;
@@ -427,7 +434,7 @@ describe('Azure snapshot streaming & bounded blob concurrency', () => {
       delActive++;
       delPeak = Math.max(delPeak, delActive);
       try {
-        await new Promise((r) => setTimeout(r, 8));
+        await new Promise((r) => setTimeout(r, 4));
         return await origDeleteEntity(...args);
       } finally {
         delActive--;
@@ -438,6 +445,8 @@ describe('Azure snapshot streaming & bounded blob concurrency', () => {
       expect(delPeak).toBeGreaterThan(1);
       expect(delPeak).toBeLessThanOrEqual(BLOB_READ_CONCURRENCY);
       await expect(clients.tokens.getEntity('code', expiredKeys[0]!)).rejects.toThrow();
+      await expect(clients.tokens.getEntity('code', expiredKeys.at(-1)!)).rejects.toThrow();
+      await expect(clients.tokens.getEntity('pat', patExpiredKey)).rejects.toThrow();
       const kept = await clients.tokens.getEntity('code', keepKey);
       expect(kept.rowKey).toBe(keepKey);
     } finally {
