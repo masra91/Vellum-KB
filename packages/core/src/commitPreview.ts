@@ -187,13 +187,14 @@ export function previewCommit(input: CommitPreviewInput, ctx: PreviewContext): C
     entity(link.toEntityId, path + '.toEntityId');
     sources(link.sourceIds, path + '.sourceIds');
   });
+  const azureLinkIds = azure ? new Set(azure.links.map(l => l.id)) : undefined;
   reviews.forEach((r, i) => {
     const path = 'result.reviews[' + i + ']';
     if (r.kind === 'source_approval' || r.kind === 'directive')
       problem(path + '.kind', 'RESERVED_KIND', 'Reserved review kind', 'Choose a worker review kind such as disambiguation.');
     check(path + '.subjectIds', 'INVALID_MERGE', 'Raise one review per entity pair.', () => validateMergeReviews([r]));
     r.subjectIds.forEach((id, j) => {
-      if (!entities.has(id) && !(azure ? claims.has(id) || source(id) || azure.links.some(l => l.id === id) : ctx.hasRecord(id)))
+      if (!entities.has(id) && !(azure ? claims.has(id) || source(id) || azureLinkIds!.has(id) : ctx.hasRecord(id)))
         problem(path + '.subjectIds[' + j + ']', 'UNKNOWN_SUBJECT', 'Missing subject', 'Reference an existing record.');
     });
     sources(r.sourceIds, path + '.sourceIds');
