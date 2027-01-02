@@ -33,6 +33,17 @@ export class OAuthError extends Error {
     super(descriptions[code]);
   }
 }
+export class OAuthClientDisconnectedError extends Error {
+  constructor() {
+    super('Client disconnected before OAuth token exchange completed.');
+  }
+}
+
+export interface ExchangeOptions {
+  /** Returns true if the HTTP client already closed the connection before a response was sent. */
+  isDisconnected?: () => boolean;
+}
+
 export function requireOAuth(test: unknown, code: OAuthErrorCode): asserts test {
   if (!test) throw new OAuthError(code);
 }
@@ -166,7 +177,11 @@ export function createMcpOAuth(
     });
     return { access_token, refresh_token, token_type: 'Bearer', expires_in: accessLifetime, scope: 'vellum' };
   }
-  async function exchangeCode(params: URLSearchParams) {
+  function ensureConnected(opts?: ExchangeOptions) {
+    if (opts?.isDisconnected?.()) throw new OAuthClientDisconnectedError();
+  }
+  async function exchangeCode(params: URLSearchParams, opts?: ExchangeOptions) {
+    ensureConnected(opts);
     const { clientId, redirect } = validateRedirect(params, 'invalid_grant');
     const verifier = params.get('code_verifier') ?? '', code = params.get('code') ?? '';
     requireOAuth(opaqueToken.test(code), 'invalid_grant');
@@ -177,6 +192,8 @@ export function createMcpOAuth(
       row.etag && row.expires > now && clientId === row.clientId && redirect === row.redirect && allowed(row.principalId),
       'invalid_grant',
     );
+    // Do not consume a single-use code if the client already disconnected (e.g., cold-start timeout).
+    ensureConnected(opts);
     // Consume before checking PKCE so a failed verifier cannot be retried on any replica.
     try {
       await table.deleteEntity('code', rowKey, { etag: row.etag });
@@ -195,7 +212,8 @@ export function createMcpOAuth(
     await table.upsertEntity({ partitionKey: 'refresh-revoked', rowKey: row.familyId, expires }, 'Replace');
     throw new OAuthError('invalid_grant', 'oauth_refresh_reuse_detected');
   }
-  async function refresh(params: URLSearchParams) {
+  async function refresh(params: URLSearchParams, opts?: ExchangeOptions) {
+    ensureConnected(opts);
     const clientId = params.get('client_id') ?? '', token = params.get('refresh_token') ?? '';
     requireOAuth(clientIdFormat.test(clientId) && opaqueToken.test(token), 'invalid_grant');
     const rowKey = digest(token);
@@ -210,14 +228,21 @@ export function createMcpOAuth(
       if (!isMissingEntity(error)) throw error;
     });
     requireOAuth(!revoked, 'invalid_grant');
+    ensureConnected(opts);
     if (row.used === true) return revokeReusedFamily(row);
     requireOAuth(row.used === false, 'invalid_grant');
     // Check before consuming the token. A revoked connection can never be renewed.
     requireOAuth(await liveConnection(row.principalId, row.connectionId), 'invalid_grant');
+    // If the client already timed out or disconnected (e.g., buffered across a scale-from-zero cold start),
+    // abort BEFORE marking the refresh token used so its retry succeeds instead of revoking the 30-day family.
+    ensureConnected(opts);
     try {
       await table.updateEntity({ partitionKey: 'refresh', rowKey, used: true }, 'Merge', { etag: row.etag });
     } catch (error) {
-      if (status(error) === 412) return revokeReusedFamily(row);
+      if (status(error) === 412) {
+        ensureConnected(opts);
+        return revokeReusedFamily(row);
+      }
       if (isMissingEntity(error)) throw new OAuthError('invalid_grant');
       throw error;
     }
@@ -286,11 +311,11 @@ export function createMcpOAuth(
       url.search = new URLSearchParams({ code, state: binding.state, iss: origin }).toString();
       return url.href;
     },
-    async exchange(params: URLSearchParams) {
+    async exchange(params: URLSearchParams, opts?: ExchangeOptions) {
       const grant = params.get('grant_type');
       requireOAuth(grant === 'authorization_code' || grant === 'refresh_token', 'unsupported_grant_type');
       validateTarget(params);
-      return grant === 'authorization_code' ? exchangeCode(params) : refresh(params);
+      return grant === 'authorization_code' ? exchangeCode(params, opts) : refresh(params, opts);
     },
     async access(token: string) {
       const claims = await jwt.verify(audience, token);

@@ -1657,3 +1657,124 @@ test('the agent chooser offers a new agent first, escapes records and caps long 
   expect(html).toContain('Permissions: Alpha: Read only, Beta: Worker + Companion');
   expect(html).toContain('<span class="status active">Active</span>');
 });
+
+test('client disconnect before consuming a refresh token leaves the grant unused so retry succeeds', async (context) => {
+  const { tokens } = clients;
+  const w = await managed(context);
+  const { client_id, refresh_token } = await w.connect({ alpha: 'read' }, 'Duet');
+
+  // Simulate a request buffered across a cold start whose HTTP client aborts while the grant is being read.
+  const readStarted = Promise.withResolvers<void>();
+  const allowReadFinish = Promise.withResolvers<void>();
+  const origGet = tokens.getEntity.bind(tokens);
+  const getSpy = vi.spyOn(tokens, 'getEntity').mockImplementation(async (...args) => {
+    if (args[0] === 'refresh' && args[1] === digest(refresh_token)) {
+      readStarted.resolve();
+      await allowReadFinish.promise;
+    }
+    return origGet(...args);
+  });
+  const updateSpy = vi.spyOn(tokens, 'updateEntity');
+  try {
+    const ac = new AbortController();
+    const aborted = w.request('/oauth/token', {
+      method: 'POST',
+      signal: ac.signal,
+      body: new URLSearchParams({ grant_type: 'refresh_token', client_id, refresh_token }),
+    });
+    await readStarted.promise;
+    ac.abort();
+    await expect(aborted).rejects.toThrow();
+    // Give Node's server socket 'close' event a tick to propagate before releasing the Table read.
+    await new Promise((r) => setTimeout(r, 30));
+    allowReadFinish.resolve();
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(updateSpy.mock.calls.filter(([entity]) => entity.partitionKey === 'refresh')).toHaveLength(0);
+    expect(w.audits('auth.denied')).toHaveLength(0);
+  } finally {
+    getSpy.mockRestore();
+    updateSpy.mockRestore();
+  }
+
+  // Client retries with the exact same refresh token: succeeds and keeps the 30-day session family alive.
+  const retry = await w.refresh({ client_id, refresh_token });
+  expect(retry.status).toBe(200);
+  const rotated = (await retry.json()) as { access_token: string; refresh_token: string };
+  expect(await w.search(rotated.access_token, 'alpha')).toBe('ok');
+
+  // Subsequent rotation on the new refresh token also succeeds.
+  const next = await w.refresh({ client_id, refresh_token: rotated.refresh_token });
+  expect(next.status).toBe(200);
+});
+
+test('aborted refresh that wakes up after retry succeeds does not revoke the renewed family', async (context) => {
+  const { tokens } = clients;
+  const w = await managed(context);
+  const { client_id, refresh_token } = await w.connect({ alpha: 'read' }, 'Duet');
+
+  // Stall ONLY the first request's updateEntity ETag write so the client times out, retries, and succeeds before attempt 1 wakes.
+  const updateStarted = Promise.withResolvers<void>();
+  const allowAttempt1Write = Promise.withResolvers<void>();
+  const origUpdate = tokens.updateEntity.bind(tokens);
+  let stalledOnce = false;
+  const updateSpy = vi.spyOn(tokens, 'updateEntity').mockImplementation(async (...args) => {
+    const entity = args[0] as { partitionKey?: string; rowKey?: string };
+    if (!stalledOnce && entity.partitionKey === 'refresh' && entity.rowKey === digest(refresh_token)) {
+      stalledOnce = true;
+      updateStarted.resolve();
+      await allowAttempt1Write.promise;
+    }
+    return origUpdate(...args);
+  });
+  let rotated: { access_token: string; refresh_token: string };
+  try {
+    const ac = new AbortController();
+    const aborted = w.request('/oauth/token', {
+      method: 'POST',
+      signal: ac.signal,
+      body: new URLSearchParams({ grant_type: 'refresh_token', client_id, refresh_token }),
+    });
+    await updateStarted.promise;
+    ac.abort();
+    await expect(aborted).rejects.toThrow();
+
+    // Retry lands and rotates the token while attempt 1 is still parked on its stale ETag.
+    const retry = await w.refresh({ client_id, refresh_token });
+    expect(retry.status).toBe(200);
+    rotated = (await retry.json()) as { access_token: string; refresh_token: string };
+
+    // Attempt 1 now completes its stale updateEntity -> 412, sees client disconnected, and must NOT revoke the family.
+    allowAttempt1Write.resolve();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(w.audits('auth.denied')).toHaveLength(0);
+  } finally {
+    updateSpy.mockRestore();
+  }
+
+  // The renewed token family remains valid and rotatable.
+  const next = await w.refresh({ client_id, refresh_token: rotated.refresh_token });
+  expect(next.status).toBe(200);
+});
+
+test('client disconnect before consuming an authorization code leaves the code usable on retry', async () => {
+  const { oauth, codeForm } = oauthFlow();
+  const form = await codeForm();
+  let disconnected = false;
+  const origGet = clients.tokens.getEntity.bind(clients.tokens);
+  const getSpy = vi.spyOn(clients.tokens, 'getEntity').mockImplementation(async (...args) => {
+    if (args[0] === 'code') disconnected = true;
+    return origGet(...args);
+  });
+  const deleteSpy = vi.spyOn(clients.tokens, 'deleteEntity');
+  try {
+    await expect(oauth.exchange(form, { isDisconnected: () => disconnected })).rejects.toThrow(/Client disconnected/);
+    expect(deleteSpy).not.toHaveBeenCalled();
+  } finally {
+    getSpy.mockRestore();
+    deleteSpy.mockRestore();
+  }
+
+  const exchanged = await oauth.exchange(form);
+  expect(exchanged.refresh_token).toMatch(/^[\w-]{43}$/);
+});
