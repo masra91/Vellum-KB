@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { chmod, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -650,10 +650,170 @@ describe('Azure snapshot streaming & bounded blob concurrency', () => {
       const stored = txRead.get('source', uploaded.source.id)!;
       peak = 0;
       const view = await txRead.sourceView(stored);
+      expect('pageRanges' in view).toBe(false);
       expect(view.pages).toHaveLength(2);
       expect(view.sourceDescriptions).toHaveLength(1);
       expect(view.sourceDescriptions![0]!.text).toContain('Concise visual description');
       expect(peak).toBeGreaterThanOrEqual(2);
+    } finally {
+      blobSpy.mockRestore();
+    }
+  }, 60_000);
+
+  test('fails putWorkerSource before uploading blobs when description metadata exceeds 64 KiB and preserves version ordering', async () => {
+    const spaceId = randomUUID();
+    const store = new AzureSpaceStore(clients);
+    await store.upsertSpace(privateSpace(owner, spaceId, 'Worker Source Descriptions'));
+
+    const uploaded = await store.addSource(owner, {
+      spaceId,
+      title: 'Described Source',
+      content: 'Base note content.',
+      autoEnqueueExtract: false,
+    });
+
+    const txFail = new Tx(clients, owner.tenantId, spaceId, owner);
+    expect(await txFail.open()).toBe(true);
+    await txFail.loadPoint('source', uploaded.source.id);
+    const baseSource = txFail.get('source', uploaded.source.id)!;
+    const uploadSpy = vi.spyOn(clients.container, 'getBlockBlobClient');
+    try {
+      const tooMany = Array.from({ length: 220 }, (_, i) => ({
+        version: i + 1,
+        text: `Desc ${i}`,
+        createdAt: new Date().toISOString(),
+        workItemId: `work-${'x'.repeat(80)}-${i}`,
+      }));
+      await expect(txFail.putWorkerSource({ ...baseSource, sourceDescriptions: tooMany }))
+        .rejects.toThrow(/Description metadata exceeds 64 KiB/);
+      expect(uploadSpy).not.toHaveBeenCalled();
+    } finally {
+      uploadSpy.mockRestore();
+    }
+
+    const txOk = new Tx(clients, owner.tenantId, spaceId, owner);
+    expect(await txOk.open()).toBe(true);
+    await txOk.loadPoint('source', uploaded.source.id);
+    const multi = Array.from({ length: 5 }, (_, i) => ({
+      version: 99,
+      text: `Ordered description ${i + 1}`,
+      createdAt: new Date().toISOString(),
+      workItemId: `work-${i + 1}`,
+    }));
+    await txOk.putWorkerSource({ ...txOk.get('source', uploaded.source.id)!, sourceDescriptions: multi });
+    await txOk.finish('kb.source.add', 'Save multi descriptions', { writeHead: true });
+
+    const txVerify = new Tx(clients, owner.tenantId, spaceId, owner);
+    expect(await txVerify.open()).toBe(true);
+    await txVerify.loadPoint('source', uploaded.source.id);
+    const view = await txVerify.withDescriptions(txVerify.get('source', uploaded.source.id)!);
+    expect(view.sourceDescriptions?.map((d) => [d.version, d.text])).toEqual([
+      [1, 'Ordered description 1'],
+      [2, 'Ordered description 2'],
+      [3, 'Ordered description 3'],
+      [4, 'Ordered description 4'],
+      [5, 'Ordered description 5'],
+    ]);
+  }, 60_000);
+
+  test('downloads spilled commit-history blobs concurrently during undoWorkCommit', async () => {
+    const spaceId = randomUUID();
+    const store = new AzureSpaceStore(clients);
+    await store.upsertSpace(privateSpace(owner, spaceId, 'Undo History Concurrency'));
+
+    const src = await store.addSource(owner, {
+      spaceId,
+      title: 'Seed Source',
+      content: 'Anchor quote for undo history concurrency test.',
+      autoEnqueueExtract: false,
+    });
+
+    // Seed 4 entities with incompressible ~10 KiB summaries (each fits a Table row, while updating all 4 spills
+    // commit history >32 KiB base64 gzip to a commit-history/<hash> blob).
+    const seedJob = await store.enqueueWork(owner, {
+      spaceId,
+      type: 'extract_source',
+      inputRefs: [src.source.id],
+      payload: {},
+      why: 'Seed large entities',
+    });
+    const seedLease = await store.claimWork(owner, { spaceId, leaseSeconds: 120 });
+    const entIds = Array.from({ length: 4 }, (_, idx) => `ent-${idx}-${randomUUID()}`);
+    await store.commitWork(owner, {
+      spaceId,
+      workItemId: seedLease!.workItem.id,
+      leaseToken: seedLease!.workItem.leaseToken!,
+      idempotencyKey: `seed-${randomUUID()}`,
+      result: {
+        entities: entIds.map((id, idx) => ({
+          id,
+          name: `Large Entity ${idx}`,
+          kind: 'concept',
+          summary: randomBytes(9_000).toString('base64'),
+          derivedFrom: [src.source.id],
+        })),
+      },
+    });
+    expect(seedJob.workItem.id).toBe(seedLease!.workItem.id);
+
+    // Run 4 sequential commits that each update all 4 entities, spilling each job's commit history to blob.
+    const committedWorkIds: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      await store.enqueueWork(owner, {
+        spaceId,
+        type: 'extract_source',
+        inputRefs: [src.source.id],
+        payload: { step: i },
+        why: `Update large entities ${i}`,
+      });
+      const lease = await store.claimWork(owner, { spaceId, leaseSeconds: 120 });
+      const res = await store.commitWork(owner, {
+        spaceId,
+        workItemId: lease!.workItem.id,
+        leaseToken: lease!.workItem.leaseToken!,
+        idempotencyKey: `upd-${i}-${randomUUID()}`,
+        result: {
+          entities: entIds.map((id, idx) => ({
+            id,
+            name: `Large Entity ${idx}`,
+            kind: 'concept',
+            summary: randomBytes(9_000).toString('base64'),
+            derivedFrom: [src.source.id],
+          })),
+        },
+      });
+      committedWorkIds.push(res.workItemId);
+    }
+
+    // Undoing the earliest update checks all 4 spilled commit-history blobs concurrently via mapBounded + Tx.downloadBlob.
+    let active = 0;
+    let peak = 0;
+    const origGetBlobClient = clients.container.getBlobClient.bind(clients.container);
+    const blobSpy = vi.spyOn(clients.container, 'getBlobClient').mockImplementation((blobName: string) => {
+      const client = origGetBlobClient(blobName);
+      if (blobName.includes('/commit-history/')) {
+        const origDownload = client.downloadToBuffer.bind(client);
+        vi.spyOn(client, 'downloadToBuffer').mockImplementation(async (...args) => {
+          active++;
+          peak = Math.max(peak, active);
+          try {
+            await new Promise((r) => setTimeout(r, 15));
+            return await origDownload(...args);
+          } finally {
+            active--;
+          }
+        });
+      }
+      return client;
+    });
+    try {
+      const undoRes = await store.undoWorkCommit(owner, spaceId, {
+        workItemId: committedWorkIds[0]!,
+        why: 'Verify parallel commit-history dependency check',
+      });
+      expect(undoRes.undone).toBe(false);
+      expect(peak).toBeGreaterThan(1);
+      expect(peak).toBeLessThanOrEqual(BLOB_READ_CONCURRENCY);
     } finally {
       blobSpy.mockRestore();
     }

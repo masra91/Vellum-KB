@@ -1,5 +1,5 @@
 import { initialGeneration, movedMergeFacts, type EntityMergeDirection, type EntityMergeSnapshot } from '@vellum/core';
-import { check, digest, immutable, type Tx } from './storage.js';
+import { check, digest, immutable, segment, type Tx } from './storage.js';
 
 export interface PendingEntityMerge {
   generationId?: string;
@@ -9,7 +9,7 @@ export interface PendingEntityMerge {
   snapshotHash: string;
 }
 
-export const mergeSnapshotPath = (tx: Tx, hash: string) => tx.prefix + 'entity-merges/' + hash + '.json';
+export const mergeSnapshotPath = (tx: Tx, hash: string) => tx.prefix + 'entity-merges/' + segment(hash) + '.json';
 
 export async function saveMergeSnapshot(tx: Tx, snapshot: EntityMergeSnapshot) {
   const bytes = Buffer.from(JSON.stringify(snapshot));
@@ -19,7 +19,7 @@ export async function saveMergeSnapshot(tx: Tx, snapshot: EntityMergeSnapshot) {
 }
 
 export async function loadMergeSnapshot(tx: Tx, hash: string): Promise<EntityMergeSnapshot> {
-  const bytes = await tx.db.container.getBlobClient(mergeSnapshotPath(tx, hash)).downloadToBuffer();
+  const bytes = await tx.downloadBlob(mergeSnapshotPath(tx, hash));
   check(digest(bytes) === hash, 'Entity merge snapshot integrity failure');
   return JSON.parse(bytes.toString());
 }

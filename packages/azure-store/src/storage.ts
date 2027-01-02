@@ -28,7 +28,7 @@ export class Tx extends TableRows {
   private readonly texts = new WeakMap<SourceRecord, Map<number, Promise<string>>>();
   // Cap total leaf blob downloads per transaction so nested mapBounded calls never fan out past BLOB_READ_CONCURRENCY.
   private readonly blobLimit = createLimiter();
-  private downloadBlob(blobRef: string) {
+  downloadBlob(blobRef: string) {
     return this.blobLimit(() => this.db.container.getBlobClient(blobRef).downloadToBuffer());
   }
 

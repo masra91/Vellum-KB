@@ -28,7 +28,13 @@ export function readEntityPage(
     throw Error('Invalid lookup: supply exactly one of entityId or query');
   if (!Number.isInteger(maxBytes) || maxBytes < PAGE_MIN_BYTES || maxBytes > PAGE_MAX_BYTES)
     throw Error('Invalid maxBytes: expected an integer from 2048 to 131072');
-  const active = (id: string) => activeEntity(rows.entity, id);
+  const activeCache = new Map<string, EntityRecord | undefined>();
+  const active = (id: string) => {
+    if (activeCache.has(id)) return activeCache.get(id);
+    const resolved = activeEntity(rows.entity, id);
+    activeCache.set(id, resolved);
+    return resolved;
+  };
   let entity = entityId ? active(entityId) : undefined;
   if (query) {
     const matches = entityCandidates(rows.entities, query, { matchIds: false });
