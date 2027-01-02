@@ -1,7 +1,7 @@
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { currentTextVersion, jobGeneration, planUndo, type CommitHistory } from '@vellum/core';
 import { directiveTargets, sharedDirectives } from './reviewDirective.js';
-import { check, digest, immutable, type Tx } from './storage.js';
+import { check, digest, immutable, mapBounded, segment, type Tx } from './storage.js';
 import { maxBatchBytes, putFact, rowBytes, settleReplacements } from './queueShared.js';
 
 // Keep private history out of WorkItem DTOs and the worker's published artifact.
@@ -19,7 +19,7 @@ async function loadHistory(tx: Tx, id: string): Promise<CommitHistory | undefine
   const { undoData, undoHash } = tx.row('work', id)!;
   if (!undoData && !undoHash) return;
   const bytes = undoData ? Buffer.from(undoData, 'base64')
-    : await tx.db.container.getBlobClient(tx.prefix + 'commit-history/' + undoHash).downloadToBuffer();
+    : await tx.downloadBlob(tx.prefix + 'commit-history/' + segment(undoHash!));
   check(!undoHash || digest(bytes) === undoHash, 'Commit history integrity failure');
   return JSON.parse(gunzipSync(bytes).toString());
 }
@@ -30,8 +30,10 @@ export async function undoCommit(tx: Tx, workItemId: string) {
   if (job) tx.selectGraph(jobGeneration(job));
   const history = new Map<string, CommitHistory | undefined>();
   if (job?.commitSequence && !job.undoneAt) {
-    for (const w of jobs) if (jobGeneration(w) === tx.generationId && !w.undoneAt && (w.commitSequence ?? 0) >= job.commitSequence)
-      history.set(w.id, await loadHistory(tx, w.id));
+    const relevant = jobs.filter(w =>
+      jobGeneration(w) === tx.generationId && !w.undoneAt && (w.commitSequence ?? 0) >= job.commitSequence!);
+    const loaded = await mapBounded(relevant, w => loadHistory(tx, w.id));
+    for (let i = 0; i < relevant.length; i++) history.set(relevant[i]!.id, loaded[i]);
   }
   const { result, change } = planUndo(workItemId, {
     graphFacts(id) {

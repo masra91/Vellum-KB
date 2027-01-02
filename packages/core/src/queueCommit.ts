@@ -1,7 +1,7 @@
 import {
   currentTextVersion, committedClaim, committedEntity, earlierReading, EntityMatchConflictError,
   heldClaimReview, inspectEntityCreations, pinnedQuote, rejectEntityConflicts, rereadReviews,
-  rereadSources, restatedClaim, restatedLink, supersedeClaims, supersededClaim, supersedeLinks,
+  rereadSources, restatedClaimMatcher, restatedLinkMatcher, supersedeClaims, supersededClaim, supersedeLinks,
   validateCommitBaseline, violatedCorrection,
 } from './storeRecords.js';
 import { savedTextWhy } from './auditContext.js';
@@ -82,6 +82,8 @@ function save(op: Operation, input: CommitWorkInput, item: WorkItem, run: Extrac
   const accepted = sharedDirectives(d);
   const recorded = accepted.length ? [...d.claims.values()] : [];
   const heldReviews: WorkCommitReviewInput[] = [];
+  const findRestatedClaim = restatedClaimMatcher(earlierClaims.kept);
+  const findRestatedLink = restatedLinkMatcher(earlierLinks.kept);
   const newClaimIds: string[] = [];
   const savedClaimIds = writes.claims.map((claim) => {
     const relatedEntityIds = claim.relatedEntityIds ?? [];
@@ -95,7 +97,7 @@ function save(op: Operation, input: CommitWorkInput, item: WorkItem, run: Extrac
     const saved = committedClaim({ ...claim, quotes }, { ...d.key, ...provenance, id, updatedAt: ts }, item.id, connection);
     const correction = violatedCorrection(saved, accepted, recorded, targets);
     if (!correction) {
-      const restated = restatedClaim(saved, earlierClaims.kept);
+      const restated = findRestatedClaim(saved);
       if (restated) return restated.id;
     }
     if (correction) heldReviews.push(heldClaimReview(saved, correction));
@@ -107,7 +109,7 @@ function save(op: Operation, input: CommitWorkInput, item: WorkItem, run: Extrac
   const savedLinkIds = writes.links.map((link) => {
     requireEntity(link.fromEntityId);
     requireEntity(link.toEntityId);
-    const restated = restatedLink(link, earlierLinks.kept);
+    const restated = findRestatedLink(link);
     if (restated) return restated.id;
     const id = newUlid();
     const { fromEntityId, toEntityId, relation, reason, sourceIds, collapsedByEntityMerge } = link;

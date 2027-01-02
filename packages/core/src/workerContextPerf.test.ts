@@ -1,8 +1,9 @@
 import { performance } from 'node:perf_hooks';
 import { describe, expect, test } from 'vitest';
-import type { EntityRecord, WorkItem } from './contracts.js';
+import type { ClaimRecord, EntityRecord, LinkRecord, PrincipalContext, SourceRecord, WorkItem } from './contracts.js';
+import { readEntityPage } from './readEntityPage.js';
 import { activeEntities, entityCandidates, words } from './recall.js';
-import { inspectEntityCreations } from './storeRecords.js';
+import { inspectEntityCreations, restatedClaim, restatedClaimMatcher, restatedLink, restatedLinkMatcher } from './storeRecords.js';
 import { workerContext } from './workerContext.js';
 
 function makeEntity(id: string, name: string, aliases: string[] = []): EntityRecord {
@@ -299,5 +300,118 @@ describe('inspectEntityCreations indexed equivalence & performance', () => {
     expect(res.matches[0]!.candidates.map((c) => c.id)).toEqual(['ent-2500']);
     expect(res.matches[1]!.candidates.map((c) => c.id)).toEqual(['ent-4999']);
     expect(elapsedMs).toBeLessThan(1_000);
+  });
+});
+
+describe('readEntityPage memoization & restated fact matcher equivalence', () => {
+  test('memoizes activeEntity lookups across hundreds of claims and links on merged chains', () => {
+    const survivor = makeEntity('ent-survivor', 'Kestrel Ferry');
+    const mid = { ...makeEntity('ent-mid', 'Kestrel Old'), mergedIntoEntityId: 'ent-survivor' };
+    const leaf = { ...makeEntity('ent-leaf', 'Kestrel Legacy'), mergedIntoEntityId: 'ent-mid' };
+    const peer = makeEntity('ent-peer', 'Marrow Dock');
+    const entityMap = new Map([survivor, mid, leaf, peer].map((e) => [e.id, e]));
+    const source: SourceRecord = {
+      tenantId: 't', spaceId: 's', id: 'src-1', title: 'Logbook', kind: 'note', origin: 'direct',
+      status: 'accepted', authoredByAgent: false, addedBy: 'owner', connectionId: 'c1',
+      contentHash: 'h1', byteLength: 100, blobRef: 'b1', preview: 'p', createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    const claims: ClaimRecord[] = Array.from({ length: 200 }, (_, i) => ({
+      tenantId: 't', spaceId: 's', id: `clm-${i}`,
+      subjectEntityId: i % 3 === 0 ? 'ent-leaf' : i % 3 === 1 ? 'ent-mid' : 'ent-survivor',
+      statement: `Fact ${i}`, status: 'confirmed', reviewState: 'reviewed',
+      quotes: [{ sourceId: 'src-1', quote: `quote ${i}` }],
+      relatedEntityIds: [], derivedFrom: ['src-1'], workItemId: 'w1', createdByConnection: 'c1',
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+    }));
+    const links: LinkRecord[] = Array.from({ length: 200 }, (_, i) => ({
+      tenantId: 't', spaceId: 's', id: `lnk-${i}`,
+      fromEntityId: i % 2 === 0 ? 'ent-leaf' : 'ent-peer',
+      toEntityId: i % 2 === 0 ? 'ent-peer' : 'ent-mid',
+      relation: 'serves', reason: `r-${i}`, sourceIds: ['src-1'], reviewState: 'reviewed',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    }));
+
+    const calls = new Map<string, number>();
+    const principal: PrincipalContext = {
+      tenantId: 't', principalId: 'owner', connectionId: 'c1', displayName: 'Owner',
+      authMethod: 'session', scopes: ['admin'], allowedSpaces: ['*'],
+    };
+    const page = readEntityPage(principal, { entityId: 'ent-leaf' }, {
+      ownerId: 'owner',
+      entities: entityMap.values(),
+      claims,
+      links,
+      directives: [],
+      reviews: [],
+      entity: (id) => {
+        calls.set(id, (calls.get(id) ?? 0) + 1);
+        return entityMap.get(id);
+      },
+      claim: () => undefined,
+      isSource: () => false,
+      source: (id) => (id === 'src-1' ? source : undefined),
+    });
+
+    expect(page.status).toBe('found');
+    if (page.status === 'found') {
+      expect(page.entity.id).toBe('ent-survivor');
+      expect(page.resolvedFromEntityId).toBe('ent-leaf');
+    }
+    // Each entity ID in the chain should only be resolved once (plus 1 hop when traversing parent), never 400+ times.
+    const totalLookups = [...calls.values()].reduce((a, b) => a + b, 0);
+    expect(totalLookups).toBeLessThanOrEqual(10);
+  });
+
+  test('restatedClaimMatcher and restatedLinkMatcher match linear helpers identically and scale linearly', () => {
+    const keptClaims: ClaimRecord[] = Array.from({ length: 1_500 }, (_, i) => ({
+      tenantId: 't', spaceId: 's', id: `clm-${i}`,
+      subjectEntityId: `ent-${i % 100}`,
+      statement: `  Statement   number   ${i}  `,
+      status: i % 2 === 0 ? 'confirmed' : 'tentative',
+      reviewState: 'reviewed',
+      quotes: [{ sourceId: 'src-a', quote: 'q' }, { sourceId: 'src-b', quote: 'q2' }],
+      relatedEntityIds: [],
+      contradictsClaimIds: i % 5 === 0 ? ['clm-old-1', 'clm-old-2'] : undefined,
+      derivedFrom: ['src-a', 'src-b'],
+      workItemId: 'w1', createdByConnection: 'c1',
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+    }));
+    const keptLinks: LinkRecord[] = Array.from({ length: 1_500 }, (_, i) => ({
+      tenantId: 't', spaceId: 's', id: `lnk-${i}`,
+      fromEntityId: `ent-${i % 100}`, toEntityId: `ent-${(i + 1) % 100}`,
+      relation: `  connects   to ${i} `, reason: 'r',
+      sourceIds: ['src-a', 'src-b'], reviewState: 'reviewed',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    }));
+
+    const probeClaims = [
+      { subjectEntityId: 'ent-0', statement: 'Statement number 0', status: 'confirmed' as const, quotes: [{ sourceId: 'src-a', quote: 'q' }], contradictsClaimIds: ['clm-old-1'] },
+      { subjectEntityId: 'ent-0', statement: 'Statement number 0', status: 'confirmed' as const, quotes: [{ sourceId: 'src-c', quote: 'q' }] },
+      { subjectEntityId: 'ent-0', statement: 'Statement number 0', status: 'confirmed' as const, quotes: [{ sourceId: 'src-a', quote: 'q' }], contradictsClaimIds: ['clm-missing'] },
+      { subjectEntityId: 'ent-99', statement: 'Statement number 1499', status: 'tentative' as const, quotes: [{ sourceId: 'src-b', quote: 'q' }] },
+    ];
+    const probeLinks = [
+      { fromEntityId: 'ent-0', toEntityId: 'ent-1', relation: 'connects to 0', reason: 'new', sourceIds: ['src-a'] },
+      { fromEntityId: 'ent-0', toEntityId: 'ent-1', relation: 'connects to 0', reason: 'new', sourceIds: ['src-z'] },
+      { fromEntityId: 'ent-99', toEntityId: 'ent-0', relation: 'connects to 1499', reason: 'new', sourceIds: ['src-b'] },
+    ];
+
+    const matchClaim = restatedClaimMatcher(keptClaims);
+    const matchLink = restatedLinkMatcher(keptLinks);
+    for (const input of probeClaims) {
+      expect(matchClaim(input)?.id).toBe(restatedClaim(input, keptClaims)?.id);
+    }
+    for (const input of probeLinks) {
+      expect(matchLink(input)?.id).toBe(restatedLink(input, keptLinks)?.id);
+    }
+    expect(restatedClaimMatcher([])(probeClaims[0]!)).toBeUndefined();
+    expect(restatedLinkMatcher([])(probeLinks[0]!)).toBeUndefined();
+
+    const t0 = performance.now();
+    for (let i = 0; i < 200; i++) {
+      matchClaim(probeClaims[i % probeClaims.length]!);
+      matchLink(probeLinks[i % probeLinks.length]!);
+    }
+    expect(performance.now() - t0).toBeLessThan(250);
   });
 });

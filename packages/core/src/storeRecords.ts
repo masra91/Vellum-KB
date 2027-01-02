@@ -598,14 +598,53 @@ const linkFact = (l: Pick<LinkRecord, 'fromEntityId' | 'toEntityId' | 'relation'
   JSON.stringify([l.fromEntityId, l.toEntityId, spaced(l.relation)]);
 const within = (values: readonly string[] = [], known: ReadonlySet<string>) => values.every(v => known.has(v));
 
+/** Pre-indexed lookup for kept claims during a reread commit, avoiding O(C * K) repeated hashing. */
+export function restatedClaimMatcher(kept: readonly ClaimRecord[]) {
+  if (!kept.length) return (_input: WorkCommitClaimInput) => undefined;
+  const byFact = new Map<string, Array<{ record: ClaimRecord; sources: Set<string>; contradicts: Set<string> }>>();
+  for (const record of kept) {
+    const key = claimFact(record);
+    let list = byFact.get(key);
+    if (!list) byFact.set(key, list = []);
+    list.push({ record, sources: recordSources(record), contradicts: new Set(record.contradictsClaimIds) });
+  }
+  return (input: WorkCommitClaimInput) => {
+    const bucket = byFact.get(claimFact(input));
+    if (!bucket) return undefined;
+    const inputSources = input.quotes.map(q => q.sourceId);
+    return bucket.find(({ sources, contradicts }) =>
+      within(inputSources, sources) && within(input.contradictsClaimIds, contradicts))?.record;
+  };
+}
+
+/** Pre-indexed lookup for kept links during a reread commit, avoiding O(L * K) repeated hashing. */
+export function restatedLinkMatcher(kept: readonly LinkRecord[]) {
+  if (!kept.length) return (_input: WorkCommitLinkInput) => undefined;
+  const byFact = new Map<string, Array<{ record: LinkRecord; sources: Set<string> }>>();
+  for (const record of kept) {
+    const key = linkFact(record);
+    let list = byFact.get(key);
+    if (!list) byFact.set(key, list = []);
+    list.push({ record, sources: recordSources(record) });
+  }
+  return (input: WorkCommitLinkInput) => {
+    const bucket = byFact.get(linkFact(input));
+    if (!bucket) return undefined;
+    return bucket.find(({ sources }) => within(input.sourceIds, sources))?.record;
+  };
+}
+
 /** A kept claim that already says everything a new one would. Saving the new one would only duplicate it. */
 export function restatedClaim(input: WorkCommitClaimInput, kept: readonly ClaimRecord[]) {
-  return kept.find(c => claimFact(c) === claimFact(input) &&
-    within(input.quotes.map(q => q.sourceId), recordSources(c)) &&
+  const target = claimFact(input);
+  const inputSources = input.quotes.map(q => q.sourceId);
+  return kept.find(c => claimFact(c) === target &&
+    within(inputSources, recordSources(c)) &&
     within(input.contradictsClaimIds, new Set(c.contradictsClaimIds)));
 }
 export function restatedLink(input: WorkCommitLinkInput, kept: readonly LinkRecord[]) {
-  return kept.find(l => linkFact(l) === linkFact(input) && within(input.sourceIds, recordSources(l)));
+  const target = linkFact(input);
+  return kept.find(l => linkFact(l) === target && within(input.sourceIds, recordSources(l)));
 }
 
 export interface ReadingStamp { at: string; workItemId: string }

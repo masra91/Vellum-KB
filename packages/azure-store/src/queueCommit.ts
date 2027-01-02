@@ -2,7 +2,7 @@ import {
   savedTextWhy, descriptionMismatch, workerOutputs,
   commitHistory, quoteProblem, jobGeneration, extractionRun, commitEntityIds, committedClaim, committedEntity, contradictionReview, earlierReading, EntityMatchConflictError,
   heldClaimReview, inspectEntityCreations, isOpenWork, pinnedQuote, redirectCommitEntities, rejectEntityConflicts,
-  rereadReviews, rereadSources, restatedClaim, restatedLink, supersedeClaims, supersededClaim, supersedeLinks,
+  rereadReviews, rereadSources, restatedClaimMatcher, restatedLinkMatcher, supersedeClaims, supersededClaim, supersedeLinks,
   suppressEntityMerge, validateCommitBaseline, validateMergeReviews, violatedCorrection, type FactRow,
 } from '@vellum/core';
 import type { ClaimRecord, CommitWorkInput, CommitWorkResult, LinkRecord, SourceRecord, WorkItem, WorkItemStatus } from '@vellum/core/contracts';
@@ -149,6 +149,8 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   const targets = directiveTargets(tx);
   const accepted = sharedDirectives(tx);
   const recorded = accepted.length ? tx.all('claim') : [];
+  const findRestatedClaim = restatedClaimMatcher(earlierClaims.kept);
+  const findRestatedLink = restatedLinkMatcher(earlierLinks.kept);
   const newClaims: ClaimRecord[] = [];
   const savedClaimIds = claims.map((c) => {
     const i = id();
@@ -156,7 +158,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
     const claim = committedClaim(c, stamp, w.id, tx.actor.connectionId);
     const correction = violatedCorrection(claim, accepted, recorded, targets);
     if (!correction) {
-      const restated = restatedClaim(claim, earlierClaims.kept);
+      const restated = findRestatedClaim(claim);
       if (restated) return restated.id;
     }
     const saved = correction ? supersededClaim(claim, correction.id, now) : claim;
@@ -171,7 +173,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   });
   const newLinks: LinkRecord[] = [];
   const savedLinkIds = links.map((l) => {
-    const restated = restatedLink(l, earlierLinks.kept);
+    const restated = findRestatedLink(l);
     if (restated) return restated.id;
     const i = id();
     const link: LinkRecord = {
