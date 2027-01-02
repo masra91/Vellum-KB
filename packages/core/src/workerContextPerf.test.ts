@@ -1,8 +1,9 @@
 import { performance } from 'node:perf_hooks';
 import { describe, expect, test } from 'vitest';
+import { browsePage } from './browse.js';
 import type { ClaimRecord, EntityRecord, LinkRecord, PrincipalContext, SourceRecord, WorkItem } from './contracts.js';
 import { readEntityPage } from './readEntityPage.js';
-import { activeEntities, entityCandidates, words } from './recall.js';
+import { activeEntities, entityCandidates, sourcePassage, words } from './recall.js';
 import { inspectEntityCreations, restatedClaim, restatedClaimMatcher, restatedLink, restatedLinkMatcher } from './storeRecords.js';
 import { workerContext } from './workerContext.js';
 
@@ -413,5 +414,98 @@ describe('readEntityPage memoization & restated fact matcher equivalence', () =>
       matchLink(probeLinks[i % probeLinks.length]!);
     }
     expect(performance.now() - t0).toBeLessThan(250);
+  });
+});
+
+describe('browsePage top-K heap & sourcePassage single-pass clustering', () => {
+  const principal: PrincipalContext = {
+    tenantId: 't', principalId: 'owner', connectionId: 'c1', displayName: 'Owner',
+    authMethod: 'session', scopes: ['admin'], allowedSpaces: ['*'],
+  };
+
+  test('walks every page identically to full sort across tie-breaks, limits, filters, and 10k rows', () => {
+    const rand = lcg(0x1234abcd);
+    const sources: SourceRecord[] = Array.from({ length: 300 }, (_, i) => ({
+      tenantId: 't', spaceId: 's',
+      id: `src-${String(i).padStart(4, '0')}`,
+      title: `Source ${i}`,
+      kind: i % 3 === 0 ? 'article' : 'note',
+      origin: 'direct',
+      status: i % 5 === 0 ? 'pending_review' : 'accepted',
+      authoredByAgent: false, addedBy: 'owner', connectionId: 'c1',
+      contentHash: `h-${i}`, byteLength: 10, blobRef: `b-${i}`, preview: 'p',
+      // Intentionally include repeated timestamps to exercise (createdAt, id) tie-breaking.
+      createdAt: `2026-01-${String(1 + (i % 15)).padStart(2, '0')}T00:00:00.000Z`,
+    }));
+    // Deterministic Fisher-Yates shuffle
+    for (let i = sources.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      const tmp = sources[i]!;
+      sources[i] = sources[j]!;
+      sources[j] = tmp;
+    }
+
+    const expectedOrder = sources
+      .filter((s) => s.kind === 'note' && s.status === 'accepted')
+      .sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .map((s) => s.id);
+
+    for (const limit of [1, 7, 25, 50]) {
+      const walked: string[] = [];
+      let cursor: string | undefined;
+      while (true) {
+        const page = browsePage(principal, 's', {
+          target: 'sources', kind: 'note', status: 'accepted', limit, cursor,
+        }, { sources, entities: [], claims: [] });
+        expect(page.totalCount).toBe(expectedOrder.length);
+        walked.push(...page.items.map((item) => item.id));
+        if (!page.hasMore) {
+          expect(page.nextCursor).toBeUndefined();
+          break;
+        }
+        expect(page.nextCursor).toBeTruthy();
+        cursor = page.nextCursor;
+      }
+      expect(walked).toEqual(expectedOrder);
+    }
+
+    // 10,000 shuffled sources, page 1 (limit 25)
+    const tenK: SourceRecord[] = Array.from({ length: 10_000 }, (_, i) => ({
+      tenantId: 't', spaceId: 's',
+      id: `s-${String(9_999 - i).padStart(5, '0')}`,
+      title: `Doc ${i}`, kind: 'note', origin: 'direct', status: 'accepted',
+      authoredByAgent: false, addedBy: 'owner', connectionId: 'c1',
+      contentHash: 'h', byteLength: 10, blobRef: 'b', preview: 'p',
+      createdAt: new Date(Date.UTC(2026, 0, 1) + (9_999 - i) * 1000).toISOString(),
+    }));
+    const t0 = performance.now();
+    const page1 = browsePage(principal, 's', { target: 'sources', limit: 25 }, { sources: tenK, entities: [], claims: [] });
+    expect(performance.now() - t0).toBeLessThan(250);
+    expect(page1.items).toHaveLength(25);
+    expect(page1.totalCount).toBe(10_000);
+    expect(page1.hasMore).toBe(true);
+    expect(page1.items[0]!.id).toBe('s-00000');
+    expect(page1.items[24]!.id).toBe('s-00024');
+  });
+
+  test('sourcePassage finds tightest cluster in both buffered single-pass and >65536-hit fallback modes', () => {
+    // 1. Normal buffered single-pass mode: rare term + tight multi-term cluster far from start
+    const filler = 'harbor vessel logbook entry '.repeat(2_000);
+    const body = `${filler}kestrel\n${filler}kestrel battery thruster\n${filler}`;
+    const res = sourcePassage(body, 'src-1', { query: 'kestrel battery thruster', maxChars: 200 });
+    expect(res.matched).toBe(true);
+    expect(res.passage).toContain('kestrel battery thruster');
+
+    // 2. Stopwords-only / missing-term edge cases
+    const missing = sourcePassage(body, 'src-1', { query: 'nonexistentterm', maxChars: 200 });
+    expect(missing.matched).toBe(false);
+    const stopRes = sourcePassage('the alpha and the beta', 'src-1', { query: 'and', maxChars: 100 });
+    expect(stopRes.matched).toBe(true);
+
+    // 3. Overflow fallback mode (>65,536 hits): still locates the multi-term cluster near the tail
+    const dense = `${'alpha '.repeat(66_000)}alpha beta gamma${' alpha'.repeat(200)}`;
+    const overflowRes = sourcePassage(dense, 'src-2', { query: 'alpha beta gamma', maxChars: 200 });
+    expect(overflowRes.matched).toBe(true);
+    expect(overflowRes.passage).toContain('alpha beta gamma');
   });
 });

@@ -83,9 +83,41 @@ export function browsePage(
   const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
   const order = (a: { createdAt: string; id: string }, b: { createdAt: string; id: string }) =>
     compare(a.createdAt, b.createdAt) || compare(a.id, b.id);
-  const remaining: (SourceRecord | EntityRecord)[] = [];
+  // Bounded max-heap of size `limit` keeps only the smallest `limit` rows without sorting the full space.
+  const heap: (SourceRecord | EntityRecord)[] = [];
+  const pushTopK = (row: SourceRecord | EntityRecord) => {
+    if (heap.length < limit) {
+      let i = heap.length;
+      heap.push(row);
+      while (i > 0) {
+        const parent = (i - 1) >> 1;
+        if (order(heap[parent]!, heap[i]!) >= 0) break;
+        const tmp = heap[parent]!;
+        heap[parent] = heap[i]!;
+        heap[i] = tmp;
+        i = parent;
+      }
+      return;
+    }
+    if (order(row, heap[0]!) >= 0) return;
+    heap[0] = row;
+    let i = 0;
+    const n = heap.length;
+    while (true) {
+      const left = i * 2 + 1;
+      if (left >= n) break;
+      const right = left + 1;
+      const largest = right < n && order(heap[right]!, heap[left]!) > 0 ? right : left;
+      if (order(heap[i]!, heap[largest]!) >= 0) break;
+      const tmp = heap[i]!;
+      heap[i] = heap[largest]!;
+      heap[largest] = tmp;
+      i = largest;
+    }
+  };
   const merged = new Map<string, string>();
   let totalCount = 0;
+  let remainingCount = 0;
   for (const row of target === 'sources' ? rows.sources : rows.entities) {
     if ('mergedIntoEntityId' in row && row.mergedIntoEntityId) {
       merged.set(row.id, row.mergedIntoEntityId);
@@ -94,10 +126,13 @@ export function browsePage(
     if (kind !== undefined && row.kind !== kind) continue;
     if (status !== undefined && ('status' in row ? row.status : row.reviewState) !== status) continue;
     totalCount++;
-    if (!after || order(row, after) > 0) remaining.push(row);
+    if (!after || order(row, after) > 0) {
+      remainingCount++;
+      pushTopK(row);
+    }
   }
-  if (!remaining.length) return { target, items: [], totalCount, hasMore: false };
-  const page = remaining.sort(order).slice(0, limit);
+  if (!remainingCount) return { target, items: [], totalCount, hasMore: false };
+  const page = heap.sort(order);
   const facts = pageFacts(page, rows.claims, target === 'entities' ? id => resolveMergedId(merged, id) : undefined);
   const summarize = (row: SourceRecord | EntityRecord) => 'status' in row ? {
     id: row.id, title: shorten(row.title, 200), kind: row.kind, status: row.status,
@@ -118,8 +153,8 @@ export function browsePage(
     if (items.length && bytes > BROWSE_ITEM_BYTES) break;
     items.push(item);
   }
-  const hasMore = items.length < remaining.length;
-  const last = remaining[items.length - 1];
+  const hasMore = items.length < remainingCount;
+  const last = page[items.length - 1];
   return {
     target, items, totalCount, hasMore,
     ...(hasMore && last && {
