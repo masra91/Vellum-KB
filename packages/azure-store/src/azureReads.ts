@@ -8,7 +8,7 @@ import type {
   ChangesOptions, SearchOptions, PrincipalContext as Principal, BrowseOptions, EntityPageOptions,
   EvidenceBundle, SourceRecord, CitationRef, ListClaimsOptions,
 } from '@vellum/core/contracts';
-import { Tx } from './storage.js';
+import { Tx, mapBounded } from './storage.js';
 import { searchIndex } from './sqliteSnapshot.js';
 import { loadKnowledge, pendingReadings } from './queueShared.js';
 import { sharedDirectives, directiveTargets } from './reviewDirective.js';
@@ -36,12 +36,29 @@ export function evidence(ops: AzureOperations, p: Principal, s: string, q: strin
     const { hits, hasStrongEvidence, abstentionRecommended, abstentionReason } =
       await searchIndex(t, q, { limit: o.limit, kinds: ['claim'] });
     const claims: EvidenceBundle['claims'] = [];
+    const fetches: Array<{ source: SourceRecord; version: number }> = [];
+    const seen = new Set<string>();
+    for (const h of hits) {
+      const claim = t.get('claim', h.id)!;
+      for (const citation of claim.quotes) {
+        t.require('source', citation.sourceId);
+        if (!canReadSources) continue;
+        const version = citation.textVersion ?? 1;
+        const cacheKey = citation.sourceId + ':' + version;
+        if (!seen.has(cacheKey)) {
+          seen.add(cacheKey);
+          fetches.push({ source: t.get('source', citation.sourceId)!, version });
+        }
+      }
+    }
+    if (canReadSources && fetches.length > 1) {
+      await mapBounded(fetches, ({ source, version }) => t.textAt(source, version));
+    }
     for (const h of hits) {
       const claim = t.get('claim', h.id)!;
       const quotes: EvidenceBundle['claims'][number]['quotes'] = [];
       for (const citation of claim.quotes) {
         const { sourceId, quote } = citation;
-        t.require('source', sourceId);
         const source = t.get('source', sourceId)!;
         // Claims without a version were saved when their source had only one.
         const fencedContext = canReadSources
@@ -194,9 +211,16 @@ export function checkCitations(ops: AzureOperations, p: Principal, s: string, re
         else if (t.head.pendingEntityMerge) await applyPendingEntityMerge(t);
       }
     } else if (first) await loadKnowledge(t, undefined, ...knowledge);
-    const results = [];
-    const descriptions = new Map<string, SourceRecord>();
-    for (const citation of refs) {
+    const descriptions = new Map<string, Promise<SourceRecord>>();
+    const getDescriptions = (src: SourceRecord) => {
+      let pending = descriptions.get(src.id);
+      if (!pending) {
+        pending = t.withDescriptions(src);
+        descriptions.set(src.id, pending);
+      }
+      return pending;
+    };
+    return mapBounded(refs, async (citation) => {
       const src = t.get('source', citation.sourceId);
       const accepted = src?.status === 'accepted' && citation.quote.trim();
       const claim = citation.claimId === undefined ? undefined : t.get('claim', citation.claimId);
@@ -205,11 +229,9 @@ export function checkCitations(ops: AzureOperations, p: Principal, s: string, re
         citation.entityId === undefined ? undefined : t.visible('entity', citation.entityId));
       // A description can explain a mismatch, but never participates in validating a quote.
       if (accepted && !result.quoteMatched) {
-        if (!descriptions.has(src.id)) descriptions.set(src.id, await t.withDescriptions(src));
-        result.reason = descriptionMismatch(descriptions.get(src.id), citation.quote) ?? result.reason;
+        result.reason = descriptionMismatch(await getDescriptions(src), citation.quote) ?? result.reason;
       }
-      results.push(result);
-    }
-    return results;
+      return result;
+    });
   });
 }

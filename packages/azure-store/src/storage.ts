@@ -5,14 +5,15 @@ import {
 import type {
   AuditEntry, ClaimRecord, SourceDescription, SourceRecord, SourceTextVersion,
 } from '@vellum/core/contracts';
-import { check, digest, hashInput, id, segment, status } from './storageShared.js';
+import { check, digest, hashInput, id, mapBounded, segment, status } from './storageShared.js';
 import { key, decode, findRow, type StoredSource } from './tableRecords.js';
 import { immutable } from './fileBlobs.js';
 import { TableRows } from './tableRows.js';
 
 export { members } from './access.js';
 export {
-  id, digest, hashInput, check, segment, partition, status, isMissingEntity, retry, type Storage,
+  BLOB_READ_CONCURRENCY, id, digest, fileDigest, hashInput, check, mapBounded, segment, partition, status,
+  isMissingEntity, retry, type Storage,
 } from './storageShared.js';
 export { BlobIntegrityError, stageBlob, verifiedBlob, immutable } from './fileBlobs.js';
 export { compactPages, system, decode, findRow, publicSpace, type Stored, type Actor } from './tableRecords.js';
@@ -24,7 +25,7 @@ type DescriptionFile = Omit<SourceDescription, 'text'> & { blobRef: string; sha2
 export class Tx extends TableRows {
   // Only verified immutable content, per transaction and source object. A replacement
   // row decodes to a different object. Snapshot builds still stream via indexContent.
-  private readonly texts = new WeakMap<SourceRecord, Map<number, string>>();
+  private readonly texts = new WeakMap<SourceRecord, Map<number, Promise<string>>>();
 
   descriptionFiles(s: SourceRecord): DescriptionFile[] {
     const data = this.row('source', s.id)?.descriptionFiles;
@@ -56,12 +57,11 @@ export class Tx extends TableRows {
   async withDescriptions(s: SourceRecord): Promise<SourceRecord> {
     const files = this.descriptionFiles(s);
     if (!files.length) return s;
-    const sourceDescriptions: SourceDescription[] = [];
-    for (const { blobRef, sha256, ...metadata } of files) {
+    const sourceDescriptions = await mapBounded(files, async ({ blobRef, sha256, ...metadata }): Promise<SourceDescription> => {
       const data = await this.db.container.getBlobClient(blobRef).downloadToBuffer();
       check(digest(data) === sha256, 'Description integrity failure');
-      sourceDescriptions.push({ ...metadata, text: data.toString() });
-    }
+      return { ...metadata, text: data.toString() };
+    });
     return { ...s, sourceDescriptions };
   }
   async raw(s: SourceRecord, version = currentTextVersion(s) ?? 0) {
@@ -70,9 +70,13 @@ export class Tx extends TableRows {
     if (!texts) this.texts.set(s, texts = new Map());
     const cached = texts.get(version);
     if (cached !== undefined) return cached;
-    const text = await this.indexContent(s, version);
-    texts.set(version, text);
-    return text;
+    // Coalesce concurrent downloads for the same (source, version) and evict on failure so retries work.
+    const pending = this.indexContent(s, version).catch((error) => {
+      if (texts!.get(version) === pending) texts!.delete(version);
+      throw error;
+    });
+    texts.set(version, pending);
+    return pending;
   }
   /** Defaults to the current text. Undefined when the source has no such version. */
   async textAt(s: SourceRecord, version?: number) {
@@ -114,9 +118,7 @@ export class Tx extends TableRows {
   }
   async sourceViews(rows: StoredSource[], readSources: boolean) {
     if (!readSources) return rows.map(row => sourceSummary(withoutTextHistory(row)));
-    const sources: SourceRecord[] = [];
-    for (const row of rows) sources.push(await this.sourceView(row));
-    return sources;
+    return mapBounded(rows, row => this.sourceView(row));
   }
   sourcePath(s: SourceRecord) {
     check(s.tenantId === this.tenantId && s.spaceId === this.spaceId, 'Invalid source');
