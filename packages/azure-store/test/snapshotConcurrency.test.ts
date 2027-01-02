@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
 import type { PrincipalContext } from '@vellum/core/contracts';
 import { AzureSpaceStore } from '../src/azureSpaceStore.js';
-import { rebuildSpaceIndex } from '../src/maintenance.js';
+import { gcExpiredOAuthCodes, gcOrphanBlobs, rebuildSpaceIndex } from '../src/maintenance.js';
 import { BLOB_READ_CONCURRENCY, compactPages, createLimiter, digest, fileDigest, mapBounded, Tx } from '../src/storage.js';
 import { emulator } from './emulator.js';
 import { privateSpace } from './space.js';
@@ -78,46 +78,52 @@ describe('mapBounded & fileDigest', () => {
     expect(leafPeak).toBeGreaterThan(1);
     expect(leafPeak).toBeLessThanOrEqual(5);
 
-    // Direct slot handoff preserves strict concurrency=1 and FIFO order even under microtask barge-in.
+    // Direct slot handoff preserves strict concurrency=1 and FIFO order even under a 2-hop microtask barge-in
+    // (which enters on the exact microtask after release, before a naive non-handoff waiter wakes up).
     const serial = createLimiter(1);
     let serialActive = 0;
     let serialPeak = 0;
-    const order: number[] = [];
+    const order: string[] = [];
     let release1!: () => void;
     const t1 = serial(async () => {
       serialActive++;
       serialPeak = Math.max(serialPeak, serialActive);
-      order.push(1);
+      order.push('h0');
       await new Promise<void>((r) => { release1 = r; });
       serialActive--;
     });
     const t2 = serial(async () => {
       serialActive++;
       serialPeak = Math.max(serialPeak, serialActive);
-      order.push(2);
+      order.push('w0');
       await Promise.resolve();
       serialActive--;
     });
     const t3 = serial(async () => {
       serialActive++;
       serialPeak = Math.max(serialPeak, serialActive);
-      order.push(3);
+      order.push('w1');
       serialActive--;
     });
-    let t4!: Promise<void>;
-    const barge = t1.then(() => {
-      t4 = serial(async () => {
-        serialActive++;
-        serialPeak = Math.max(serialPeak, serialActive);
-        order.push(4);
-        serialActive--;
+    let barge!: Promise<void>;
+    const bargeScheduled = new Promise<void>((done) => {
+      queueMicrotask(() => {
+        queueMicrotask(() => {
+          barge = serial(async () => {
+            serialActive++;
+            serialPeak = Math.max(serialPeak, serialActive);
+            order.push('barge');
+            serialActive--;
+          });
+          done();
+        });
       });
     });
     release1();
+    await bargeScheduled;
     await Promise.all([t1, t2, t3, barge]);
-    await t4;
     expect(serialPeak).toBe(1);
-    expect(order).toEqual([1, 2, 3, 4]);
+    expect(order).toEqual(['h0', 'w0', 'w1', 'barge']);
 
     // Clamping (0, -1, 1.9, NaN) and sync/async throws never leak slots.
     for (const bad of [0, -1, 1.9, Number.NaN]) {
@@ -360,6 +366,83 @@ describe('Azure snapshot streaming & bounded blob concurrency', () => {
       }
     } finally {
       spy.mockRestore();
+    }
+  }, 60_000);
+
+  test('bounds concurrent deletions in gcOrphanBlobs and gcExpiredOAuthCodes', async () => {
+    const spaceId = randomUUID();
+    let clock = Date.now();
+    const store = new AzureSpaceStore({ ...clients, now: () => clock });
+    await store.upsertSpace(privateSpace(owner, spaceId, 'GC Concurrency', new Date(clock).toISOString()));
+
+    const orphanCount = 20;
+    for (let i = 0; i < orphanCount; i++) {
+      const path = `${owner.tenantId}/${spaceId}/staging/orphan-${i}-${randomUUID()}.bin`;
+      await clients.container.getBlockBlobClient(path).uploadData(Buffer.from(`orphan-${i}`));
+    }
+    clock += 60_000;
+
+    let inFlight = 0;
+    let peak = 0;
+    const origGetBlobClient = clients.container.getBlobClient.bind(clients.container);
+    const blobSpy = vi.spyOn(clients.container, 'getBlobClient').mockImplementation((blobName: string) => {
+      const client = origGetBlobClient(blobName);
+      const origDelete = client.deleteIfExists.bind(client);
+      vi.spyOn(client, 'deleteIfExists').mockImplementation(async (...args) => {
+        inFlight++;
+        peak = Math.max(peak, inFlight);
+        try {
+          await new Promise((r) => setTimeout(r, 8));
+          return await origDelete(...args);
+        } finally {
+          inFlight--;
+        }
+      });
+      return client;
+    });
+    try {
+      const deleted = await gcOrphanBlobs(store, owner.tenantId, spaceId, 1_000);
+      expect(deleted).toBe(orphanCount);
+      expect(peak).toBeGreaterThan(1);
+      expect(peak).toBeLessThanOrEqual(BLOB_READ_CONCURRENCY);
+    } finally {
+      blobSpy.mockRestore();
+    }
+
+    // Expired OAuth/PAT token cleanup deletes concurrently and preserves unexpired rows.
+    const prefix = `gc-test-${randomUUID()}-`;
+    const past = Date.now() - 60_000;
+    const future = Date.now() + 600_000;
+    const expiredKeys = Array.from({ length: 20 }, (_, i) => `${prefix}exp-${i}`);
+    const keepKey = `${prefix}keep`;
+    for (const rowKey of expiredKeys) {
+      await clients.tokens.upsertEntity({ partitionKey: 'code', rowKey, expires: past });
+    }
+    await clients.tokens.upsertEntity({ partitionKey: 'code', rowKey: keepKey, expires: future });
+
+    let delActive = 0;
+    let delPeak = 0;
+    const origDeleteEntity = clients.tokens.deleteEntity.bind(clients.tokens);
+    const tokSpy = vi.spyOn(clients.tokens, 'deleteEntity').mockImplementation(async (...args) => {
+      delActive++;
+      delPeak = Math.max(delPeak, delActive);
+      try {
+        await new Promise((r) => setTimeout(r, 8));
+        return await origDeleteEntity(...args);
+      } finally {
+        delActive--;
+      }
+    });
+    try {
+      await gcExpiredOAuthCodes(clients.tokens);
+      expect(delPeak).toBeGreaterThan(1);
+      expect(delPeak).toBeLessThanOrEqual(BLOB_READ_CONCURRENCY);
+      await expect(clients.tokens.getEntity('code', expiredKeys[0]!)).rejects.toThrow();
+      const kept = await clients.tokens.getEntity('code', keepKey);
+      expect(kept.rowKey).toBe(keepKey);
+    } finally {
+      tokSpy.mockRestore();
+      await clients.tokens.deleteEntity('code', keepKey).catch(() => {});
     }
   }, 60_000);
 });
