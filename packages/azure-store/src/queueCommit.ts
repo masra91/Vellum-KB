@@ -1,6 +1,6 @@
 import {
   savedTextWhy, descriptionMismatch, workerOutputs,
-  commitHistory, quoteProblem, jobGeneration, extractionRun, commitEntityIds, committedClaim, committedEntity, contradictionReview, earlierReading, EntityMatchConflictError,
+  applyOwnerAnswerOverride, commitHistory, quoteProblem, jobGeneration, extractionRun, commitEntityIds, committedClaim, committedEntity, contradictionReview, earlierReading, EntityMatchConflictError,
   heldClaimReview, inspectEntityCreations, isOpenWork, pinnedQuote, redirectCommitEntities, rejectEntityConflicts,
   rereadReviews, rereadSources, restatedClaimMatcher, restatedLinkMatcher, supersedeClaims, supersededClaim, supersedeLinks,
   suppressEntityMerge, validateCommitBaseline, validateMergeReviews, violatedCorrection, type FactRow,
@@ -152,6 +152,7 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   const findRestatedClaim = restatedClaimMatcher(earlierClaims.kept);
   const findRestatedLink = restatedLinkMatcher(earlierLinks.kept);
   const newClaims: ClaimRecord[] = [];
+  const ownerSuperseded = new Map<string, ClaimRecord>();
   const savedClaimIds = claims.map((c) => {
     const i = id();
     const stamp = { ...provenance, tenantId, spaceId, id: i, updatedAt: now };
@@ -161,16 +162,27 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
       const restated = findRestatedClaim(claim);
       if (restated) return restated.id;
     }
-    const saved = correction ? supersededClaim(claim, correction.id, now) : claim;
-    tx.put('claim', i, saved);
-    newClaims.push(saved);
-    if (correction) raisedReviewIds.push(review(tx, heldClaimReview(claim, correction), w.id));
-    else {
-      const question = contradictionReview(saved);
+    if (correction) {
+      const saved = supersededClaim(claim, correction.id, now);
+      tx.put('claim', i, saved);
+      newClaims.push(saved);
+      raisedReviewIds.push(review(tx, heldClaimReview(claim, correction), w.id));
+    } else {
+      const override = applyOwnerAnswerOverride(
+        claim,
+        sid => tx.visibleSource(sid),
+        cid => ownerSuperseded.get(cid) ?? tx.get('claim', cid),
+        now,
+      );
+      for (const prior of override.superseded) ownerSuperseded.set(prior.id, prior);
+      tx.put('claim', i, override.claim);
+      newClaims.push(override.claim);
+      const question = contradictionReview(override.claim);
       if (question) raisedReviewIds.push(review(tx, question, w.id));
     }
     return i;
   });
+  for (const prior of ownerSuperseded.values()) tx.put('claim', prior.id, prior);
   const newLinks: LinkRecord[] = [];
   const savedLinkIds = links.map((l) => {
     const restated = findRestatedLink(l);
@@ -211,8 +223,11 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   });
   const stamp = { at: now, workItemId: w.id };
   const superseded: FactRow[] = [
-    ...supersedeClaims(earlierClaims.retired, [...newClaims, ...earlierClaims.kept], stamp)
-      .map(record => ({ kind: 'claim' as const, record })),
+    ...supersedeClaims(
+      earlierClaims.retired.filter(c => !ownerSuperseded.has(c.id)),
+      [...newClaims, ...earlierClaims.kept],
+      stamp,
+    ).map(record => ({ kind: 'claim' as const, record })),
     ...supersedeLinks(earlierLinks.retired, [...newLinks, ...earlierLinks.kept], stamp)
       .map(record => ({ kind: 'link' as const, record })),
   ];

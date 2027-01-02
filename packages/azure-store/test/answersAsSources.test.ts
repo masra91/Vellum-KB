@@ -282,4 +282,144 @@ describe.each(['memory', 'Azure'])('%s answers as sources', storage => {
     await expect(f.resolve(reviewId, { answerText }, worker)).rejects.toThrow(/denied/i);
     expect(await f.answers()).toEqual([]);
   });
+
+  test('owner answer supersedes older conflicting claims in history without raising a new question or marking disputed', async () => {
+    const f = await fixture(storage);
+    const guessQuote = 'The depot office signed the harbor log.';
+    const guessSourceId = await f.add(guessQuote);
+    await f.store.enqueueWork(owner, { spaceId: f.spaceId, type: 'custom', inputRefs: [guessSourceId], why });
+    const guessJob = (await f.claim('custom'))!;
+    const guessCommit = await f.commit(guessJob, {
+      entities: [{ id: 'trust', name: 'Harbor Trust', kind: 'organization', derivedFrom: [guessSourceId] }],
+      claims: [{
+        subjectEntityId: 'trust',
+        statement: 'The depot office signed the harbor log.',
+        status: 'fact',
+        quotes: [{ sourceId: guessSourceId, quote: guessQuote }],
+      }],
+      reviews: [{
+        kind: 'missing_info',
+        question: 'Which office signed the harbor log?',
+        detail: 'Need confirmation from the owner.',
+        subjectIds: ['trust'],
+        sourceIds: [guessSourceId],
+        options: [{ id: 'depot', label: 'Depot office' }, { id: 'quayside', label: 'Quayside office' }],
+      }],
+    });
+    const oldClaimId = guessCommit.savedClaimIds[0]!;
+    const questionId = guessCommit.raisedReviewIds[0]!;
+
+    // Owner answers the question; extraction job commits a claim citing the answer source that contradicts the old guess.
+    const ownerQuote = 'The quayside office signed the harbor log.';
+    const { review: resolved } = await f.resolve(questionId, { answerText: ownerQuote });
+    const answerSourceId = resolved.answerSourceId!;
+    const extractJob = (await f.claim('extract_source'))!;
+    const answerCommit = await f.commit(extractJob, {
+      claims: [{
+        subjectEntityId: 'trust',
+        statement: 'The quayside office signed the harbor log.',
+        status: 'fact',
+        quotes: [{ sourceId: answerSourceId, quote: ownerQuote }],
+        contradictsClaimIds: [oldClaimId],
+      }],
+    });
+
+    // No new contradiction review is raised.
+    expect(answerCommit.raisedReviewIds).toEqual([]);
+    expect(await f.store.listReviews(owner, f.spaceId, 'open')).toEqual([]);
+
+    // Owner's answer claim is reviewed and undisputed; older guess is superseded but preserved in history.
+    const newClaimId = answerCommit.savedClaimIds[0]!;
+    const activeClaims = (await f.store.listClaims(owner, f.spaceId)).claims;
+    expect(activeClaims.map(c => c.id)).toEqual([newClaimId]);
+    expect(activeClaims[0]).toMatchObject({ id: newClaimId, reviewState: 'reviewed' });
+    expect(activeClaims[0]!.contradictsClaimIds).toBeUndefined();
+
+    const oldClaim = await f.store.getClaim(owner, f.spaceId, oldClaimId);
+    expect(oldClaim).toMatchObject({
+      id: oldClaimId,
+      reviewState: 'superseded',
+      supersededByWorkItemId: extractJob.workItem.id,
+      replacedByClaimIds: [newClaimId],
+    });
+    expect(oldClaim?.supersededAt).toBeTruthy();
+
+    const allWithHistory = (await f.store.listClaims(owner, f.spaceId, { includeSuperseded: true })).claims;
+    expect(allWithHistory.map(c => c.id).sort()).toEqual([oldClaimId, newClaimId].sort());
+
+    const ev = await f.store.evidence(owner, f.spaceId, 'quayside office signed harbor log');
+    expect(ev.claims).toHaveLength(1);
+    expect(ev.claims[0]!.claim.id).toBe(newClaimId);
+    expect(ev.claims[0]!.disputed).toBe(false);
+
+    // Undoing the owner-answer extraction commit restores the older claim cleanly.
+    const undo = await f.store.undoWorkCommit(owner, f.spaceId, { workItemId: extractJob.workItem.id, why });
+    expect(undo.undone).toBe(true);
+    const restoredOld = await f.store.getClaim(owner, f.spaceId, oldClaimId);
+    expect(restoredOld?.reviewState).toBe('unreviewed');
+    expect(restoredOld?.supersededAt).toBeUndefined();
+  });
+
+  test('non-owner contradiction offers "Use the new one" alongside "Keep both" and "Dispute new claim"', async () => {
+    const f = await fixture(storage);
+    const oldQuote = 'Dock gate closes at 18:00.';
+    const newQuote = 'Dock gate closes at 20:00.';
+    const oldSrc = await f.add(oldQuote);
+    const newSrc = await f.add(newQuote);
+
+    await f.store.enqueueWork(owner, { spaceId: f.spaceId, type: 'custom', inputRefs: [oldSrc], why });
+    const first = await f.commit((await f.claim('custom'))!, {
+      entities: [{ id: 'gate', name: 'Dock Gate', kind: 'place', derivedFrom: [oldSrc] }],
+      claims: [{
+        subjectEntityId: 'gate',
+        statement: oldQuote,
+        status: 'fact',
+        quotes: [{ sourceId: oldSrc, quote: oldQuote }],
+      }],
+    });
+    const oldClaimId = first.savedClaimIds[0]!;
+
+    await f.store.enqueueWork(owner, { spaceId: f.spaceId, type: 'custom', inputRefs: [newSrc], why });
+    const second = await f.commit((await f.claim('custom'))!, {
+      claims: [{
+        subjectEntityId: 'gate',
+        statement: newQuote,
+        status: 'fact',
+        quotes: [{ sourceId: newSrc, quote: newQuote }],
+        contradictsClaimIds: [oldClaimId],
+      }],
+    });
+    const newClaimId = second.savedClaimIds[0]!;
+    expect(second.raisedReviewIds).toHaveLength(1);
+    const conflictReview = (await f.store.listReviews(owner, f.spaceId, 'open'))[0]!;
+    expect(conflictReview.kind).toBe('contradiction');
+    expect(conflictReview.options).toEqual([
+      { id: 'keep', label: 'Keep both' },
+      { id: 'use_new', label: 'Use the new one' },
+      { id: 'dispute', label: 'Dispute new claim' },
+    ]);
+
+    // Choosing "Use the new one" supersedes the older claim in history and makes the new claim reviewed/undisputed.
+    const { review: resolved } = await f.resolve(conflictReview.id, { optionId: 'use_new' });
+    expect(resolved.status).toBe('resolved');
+    expect(resolved.resolution?.optionId).toBe('use_new');
+
+    const activeClaims = (await f.store.listClaims(owner, f.spaceId)).claims;
+    expect(activeClaims.map(c => c.id)).toEqual([newClaimId]);
+    expect(activeClaims[0]).toMatchObject({ id: newClaimId, reviewState: 'reviewed' });
+    expect(activeClaims[0]!.contradictsClaimIds).toBeUndefined();
+
+    const oldClaim = await f.store.getClaim(owner, f.spaceId, oldClaimId);
+    expect(oldClaim).toMatchObject({
+      id: oldClaimId,
+      reviewState: 'superseded',
+      replacedByClaimIds: [newClaimId],
+    });
+    expect(oldClaim?.supersededAt).toBeTruthy();
+
+    const ev = await f.store.evidence(owner, f.spaceId, 'Dock gate closes 20:00');
+    expect(ev.claims).toHaveLength(1);
+    expect(ev.claims[0]!.claim.id).toBe(newClaimId);
+    expect(ev.claims[0]!.disputed).toBe(false);
+  });
 });
