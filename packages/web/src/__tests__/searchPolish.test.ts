@@ -174,6 +174,13 @@ describe('Query validation and search state', () => {
     expect(validateSearchQuery(`${sixtyFourWords} extra`)).toMatch(/64 words/);
     expect(validateSearchQuery('ferry', '2026-12-10', '2026-12-01')).toMatch(/Start date/);
     expect(validateSearchQuery('ferry', '2026-12-01', '2026-12-10')).toBeNull();
+    expect(validateSearchQuery('ferry', '2026-99-99')).toMatch(/valid start date/i);
+    expect(validateSearchQuery('ferry', '2026-02-30')).toMatch(/valid start date/i);
+    expect(validateSearchQuery('ferry', '2026-02-29')).toMatch(/valid start date/i);
+    expect(validateSearchQuery('ferry', undefined, '2026-99-99')).toMatch(/valid end date/i);
+    expect(validateSearchQuery('ferry', undefined, '2026-02-30')).toMatch(/valid end date/i);
+    expect(validateSearchQuery('ferry', '2024-02-29')).toBeNull();
+    expect(validateSearchQuery('ferry', undefined, '2024-02-29')).toBeNull();
   });
 
   it('surfaces loadMore state only when active in viewSearch', () => {
@@ -405,6 +412,15 @@ describe('Search API client parameters and hash routes', () => {
       view: 'search',
       search: { sort: 'recency', current: true },
     });
+    expect(parseHashRoute('#search?q=ferry&since=2026-99-99')).toMatchObject({
+      view: 'search',
+      search: { q: 'ferry' },
+    });
+    expect(parseHashRoute('#search?q=ferry&since=2026-99-99').search?.since).toBeUndefined();
+    expect(parseHashRoute('#search?q=ferry&until=2026-02-30').search?.until).toBeUndefined();
+    expect(parseHashRoute('#search?q=ferry&since=2024-02-29').search?.since).toBe('2024-02-29');
+    expect(buildHashRoute('search', { search: { q: 'ferry', since: '2026-99-99', until: '2026-02-30' } }))
+      .toBe('#search?q=ferry');
     expect(parseHashRoute('#claims?tab=claims&claim=clm-04&source=ignored')).toMatchObject({
       view: 'claims',
       tab: 'claims',

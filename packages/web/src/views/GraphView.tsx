@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FilterSelect, reviewOptions } from '../components/Filters';
+import { ErrorBanner } from '../components/Feedback';
 import { useCompactGraph } from '../lib/media';
 import { ClaimQuotes, SourceButtons } from '../components/ClaimQuotes';
 import { indexById } from '../lib/records';
 import type { EntityRecord, GraphResponse, SourceRecord } from '@vellum/core';
 import { vellumClient } from '../api/client';
+import { errorMessage, isAbortError } from '../lib/errors';
 import { ENTITY_KINDS, getKindStyle } from '../lib/format';
 import { computeFitViewport, graphLayout, type PositionedNode } from '../lib/graphLayout';
 import { IconClose } from '../components/Icons';
@@ -266,6 +268,8 @@ export const GraphView = React.memo(function GraphView({
   const inspectorRef = useRef<HTMLElement>(null);
 
   const [inspectorData, setInspectorData] = useState<EntityDetail>(null);
+  const [inspectorError, setInspectorError] = useState<string | null>(null);
+  const [inspectorAttempt, setInspectorAttempt] = useState(0);
 
   useEffect(() => {
     setNodes(baseLayout);
@@ -278,28 +282,34 @@ export const GraphView = React.memo(function GraphView({
   }, [baseLayout, initialViewport]);
 
   useEffect(() => {
-    if (!inspectorData) return;
+    if (!inspectorData && !inspectorError) return;
     inspectorRef.current?.focus({ preventScroll: true });
     inspectorRef.current?.scrollIntoView({ block: 'nearest' });
-  }, [inspectorData]);
+  }, [inspectorData, inspectorError]);
 
   // Fetch inspector detail whenever selectedEntityId changes
   useEffect(() => {
     if (!selectedEntityId) {
       setInspectorData(null);
+      setInspectorError(null);
       return;
     }
+    setInspectorError(null);
     const controller = new AbortController();
     void vellumClient
       .getEntity(spaceId, selectedEntityId, controller.signal)
       .then((res) => {
-        if (!controller.signal.aborted) setInspectorData(res);
+        if (controller.signal.aborted) return;
+        setInspectorData(res);
+        setInspectorError(null);
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setInspectorData(null);
+      .catch((err) => {
+        if (controller.signal.aborted || isAbortError(err)) return;
+        setInspectorData(null);
+        setInspectorError(errorMessage(err, 'Could not load entity details. Try again.'));
       });
     return () => controller.abort();
-  }, [spaceId, selectedEntityId]);
+  }, [spaceId, selectedEntityId, inspectorAttempt]);
 
   // Filtering and search depend on entity metadata, not drag coordinates.
   const { visibleNodes, visibleEdges, neighbors } = useMemo(() => {
@@ -532,6 +542,50 @@ export const GraphView = React.memo(function GraphView({
 
   // Keep the quote cards and connection list out of hover, zoom and pan renders.
   const inspector = useMemo(() => {
+    if (selectedEntityId && inspectorError) {
+      const failedNode = nodeMap.get(selectedEntityId);
+      return (
+        <aside
+          ref={inspectorRef}
+          key={`error:${selectedEntityId}`}
+          tabIndex={-1}
+          className="graph-inspector column"
+          aria-label={`Entity inspector for ${failedNode?.name ?? selectedEntityId}`}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') closeInspector();
+          }}
+        >
+          <div className="graph-inspector__header">
+            <div>
+              <h2 className="graph-inspector__title">{failedNode?.name ?? 'Entity details'}</h2>
+            </div>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={closeInspector}
+              aria-label="Close entity inspector"
+            >
+              <IconClose size={15} />
+            </button>
+          </div>
+          <div className="graph-inspector__body detail-body">
+            <ErrorBanner style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 10 }}>
+              <span>{inspectorError}</span>
+              <button
+                type="button"
+                className="btn btn--sm"
+                onClick={() => {
+                  setInspectorError(null);
+                  setInspectorAttempt((n) => n + 1);
+                }}
+              >
+                Retry
+              </button>
+            </ErrorBanner>
+          </div>
+        </aside>
+      );
+    }
     if (!inspectorData || inspectorData.entity.id !== selectedEntityId) return null;
     const { entity, claims, links } = inspectorData;
     const incomingLinks = links.filter((l) => l.toEntityId === entity.id);
@@ -643,10 +697,14 @@ export const GraphView = React.memo(function GraphView({
         </div>
       </aside>
     );
-  }, [inspectorData, selectedEntityId, closeInspector, onOpenSource, sourceById, nodeMap, hopToEntity]);
+  }, [inspectorData, inspectorError, selectedEntityId, closeInspector, onOpenSource, sourceById, nodeMap, hopToEntity]);
+
+  const hasInspector = Boolean(selectedEntityId && (
+    inspectorData?.entity.id === selectedEntityId || inspectorError
+  ));
 
   return (
-    <div className={`graph-workspace view-enter ${inspectorData && selectedEntityId ? 'has-inspector' : ''}`}>
+    <div className={`graph-workspace view-enter ${hasInspector ? 'has-inspector' : ''}`}>
       <div className="graph-canvas-card column">
         {/* Floating Toolbar */}
         <div className="graph-toolbar split-row wrap">
@@ -666,7 +724,7 @@ export const GraphView = React.memo(function GraphView({
 
           <div className="graph-toolbar__group">
             <FilterSelect label="Filter by review state" all="All states" value={reviewFilter}
-              onChange={setReviewFilter} style={{ height: 28, padding: '2px 8px', fontSize: '0.75rem' }}>
+              onChange={setReviewFilter}>
               {reviewOptions}
             </FilterSelect>
             <button

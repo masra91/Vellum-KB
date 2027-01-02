@@ -95,4 +95,38 @@ describe('Undoing a commit from the work queue', () => {
     expect(html).not.toContain('Claims');
     expect(view.onSuccess).not.toHaveBeenCalled();
   });
+
+  it('includes a Canceled status card that filters to canceled jobs', () => {
+    const canceledItem = { ...items[0]!, id: 'wrk-canceled', status: 'cancelled' as const };
+    const allItems = [...items, canceledItem];
+    const allStats = { ...stats, cancelled: 1 };
+
+    const html = renderToStaticMarkup(createElement(QueueView, {
+      spaceId: 'personal-lab', stats: allStats, items: allItems, onSuccess: noop, onError: noop,
+    }));
+    expect(html).toContain('Canceled');
+
+    Object.assign(hooks, { active: true, cells: [] });
+    const View = (QueueView as unknown as { type: (props: Props) => ReactNode }).type;
+    const render = () => {
+      hooks.next = 0;
+      return elements(View({ spaceId: 'personal-lab', stats: allStats, items: allItems, onSuccess: noop, onError: noop }));
+    };
+
+    const canceledCard = render().find(el => el.type === 'button' && el.props.label === 'Canceled') ??
+      render().find(el => typeof el.type === 'function' && el.type.name === 'MetricCard' && el.props.label === 'Canceled');
+    expect(canceledCard).toBeTruthy();
+    expect(canceledCard!.props.value).toBe(1);
+    canceledCard!.props.onClick();
+
+    const filtered = render();
+    const rowIds = filtered.filter(el => el.type === 'article').map(el => el.key);
+    expect(rowIds).toEqual(['wrk-canceled']);
+    const pressedCard = filtered.find(el => typeof el.type === 'function' && el.type.name === 'MetricCard' && el.props.label === 'Canceled');
+    expect(pressedCard!.props.pressed).toBe(true);
+
+    // Clicking the active Canceled card again resets the filter back to all items.
+    pressedCard!.props.onClick();
+    expect(render().filter(el => el.type === 'article')).toHaveLength(allItems.length);
+  });
 });

@@ -1,4 +1,5 @@
 import type { SearchHitItem } from '@vellum/core';
+import { isoTime } from '../../core/src/webSource.js';
 import {
   IconAudit, IconClaims, IconGraph, IconHome, IconPlug, IconQueue, IconReview, IconSearch,
   IconSources,
@@ -41,6 +42,16 @@ export type RouteOptions = {
 const VALID_VIEWS = new Set<string>([...NAV_ITEMS.map(({ id }) => id), 'signin', 'entity']);
 const DATE_PARAM_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+function isValidDateParam(value: string | null | undefined): value is string {
+  if (!value || !DATE_PARAM_RE.test(value)) return false;
+  try {
+    isoTime(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function sameSearchParams(a?: SearchRouteParams, b?: SearchRouteParams): boolean {
   return (a?.q ?? '') === (b?.q ?? '') &&
     (a?.kind ?? undefined) === (b?.kind ?? undefined) &&
@@ -64,9 +75,9 @@ function parseSearchParams(params: URLSearchParams): SearchRouteParams | undefin
   const rawCurrent = params.get('current');
   const current = rawCurrent === '1' || rawCurrent === 'true' ? true : undefined;
   const rawSince = params.get('since');
-  const since = rawSince && DATE_PARAM_RE.test(rawSince) ? rawSince : undefined;
+  const since = isValidDateParam(rawSince) ? rawSince : undefined;
   const rawUntil = params.get('until');
-  const until = rawUntil && DATE_PARAM_RE.test(rawUntil) ? rawUntil : undefined;
+  const until = isValidDateParam(rawUntil) ? rawUntil : undefined;
   const hasAny = Boolean((q && q.trim()) || kind || sort || current || since || until);
   if (!hasAny) return undefined;
   return {
@@ -116,8 +127,8 @@ export function buildHashRoute(nextView: AppViewId, opts?: RouteOptions): string
     if (s?.kind) params.set('kind', s.kind);
     if (s?.sort === 'recency') params.set('sort', 'newest');
     if (s?.current) params.set('current', '1');
-    if (s?.since && DATE_PARAM_RE.test(s.since)) params.set('since', s.since);
-    if (s?.until && DATE_PARAM_RE.test(s.until)) params.set('until', s.until);
+    if (isValidDateParam(s?.since)) params.set('since', s.since);
+    if (isValidDateParam(s?.until)) params.set('until', s.until);
     if (opts?.source) params.set('source', opts.source);
   }
   const qs = params.toString();

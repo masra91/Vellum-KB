@@ -1,8 +1,9 @@
 import type { CSSProperties, ReactNode } from 'react';
 
-export function EmptyState({ title, children, card = true, style, role }: {
+export function EmptyState({ title, children, actions, card = true, style, role }: {
   title: string;
   children?: ReactNode;
+  actions?: ReactNode;
   card?: boolean;
   style?: CSSProperties;
   role?: 'status';
@@ -11,6 +12,7 @@ export function EmptyState({ title, children, card = true, style, role }: {
     <div className={card ? 'vellum-card empty-state' : 'empty-state'} style={style} role={role}>
       <p className="empty-state__title">{title}</p>
       {children && <p className="empty-state__desc">{children}</p>}
+      {actions && <div className="empty-state__actions">{actions}</div>}
     </div>
   );
 }

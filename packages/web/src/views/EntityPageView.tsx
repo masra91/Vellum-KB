@@ -4,6 +4,7 @@ import { safeWebUrl } from '../../../core/src/webSource.js';
 import { vellumClient } from '../api/client';
 import { EmptyState, ErrorBanner } from '../components/Feedback';
 import { entityHref } from '../lib/entityHref';
+import { getKindStyle } from '../lib/format';
 import { EXTRACTION_METHOD_LABELS } from '../lib/sourceFiles';
 import '../styles/entityPage.css';
 
@@ -130,8 +131,26 @@ export function EntityPageView({ spaceId, entityId }: { spaceId: string; entityI
     <a href="#claims?tab=entities">Browse entities</a>
   </EmptyState>;
   if (!result) return <EmptyState title="Loading entity…" role="status" />;
-  if (result.status === 'ambiguous') return <EmptyState title="Choose an entity">
-    {result.candidates.map(c => <a key={c.id} href={entityHref(c.id, spaceId)}>{c.name} ({c.kind}) </a>)}
-  </EmptyState>;
+  if (result.status === 'ambiguous') {
+    return (
+      <EmptyState
+        title="Choose an entity"
+        actions={
+          <ul className="entity-page__candidates">
+            {result.candidates.map(c => (
+              <li key={c.id}>
+                <a className="btn btn--sm" href={entityHref(c.id, spaceId)}>
+                  <span>{c.name}</span>
+                  <span className="pill pill--stone">{getKindStyle(c.kind).label}</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        }
+      >
+        Multiple entities match this link.
+      </EmptyState>
+    );
+  }
   return <EntityPage page={result} spaceId={spaceId} />;
 }

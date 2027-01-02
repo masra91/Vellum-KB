@@ -235,9 +235,8 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
             placeholder="Search reasons or verified details…" />
 
           <input
-            className="input"
+            className="input audit-subject-input"
             type="search"
-            style={{ width: 170 }}
             value={subjectId}
             onChange={(e) => change('subjectId', e.target.value)}
             placeholder="Subject ID (e.g. ent-…)"

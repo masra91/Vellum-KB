@@ -38,6 +38,7 @@ const STATUS_CARDS: Array<{ key: WorkItemStatus; label: string; statField: keyof
   { key: 'done', label: 'Completed', statField: 'done' },
   { key: 'needs_review', label: 'Needs review', statField: 'needsReview', tone: 'ember' },
   { key: 'dead_letter', label: 'Failed', statField: 'deadLetter', tone: 'oxide' },
+  { key: 'cancelled', label: 'Canceled', statField: 'cancelled' },
 ];
 
 const DEPENDENCIES: Array<[keyof CommitDependencies, string]> = [

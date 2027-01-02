@@ -55,6 +55,7 @@ export const OverviewView = React.memo(function OverviewView({
     return { miniNodes, nodeById: indexById(miniNodes), labeledIds };
   }, [graph]);
 
+  const firstName = displayName.trim().split(/\s+/)[0];
   const { counts, queue } = overview;
   const queueHealthText =
     queue.deadLetter > 0
@@ -66,7 +67,7 @@ export const OverviewView = React.memo(function OverviewView({
       <div className="overview-hero">
         <div>
           <p className="page-header__eyebrow">
-            Welcome back, {displayName.split(' ')[0] || 'Mason'}.
+            {firstName ? `Welcome back, ${firstName}.` : 'Welcome back.'}
           </p>
           <h1 className="overview-hero__greeting">
             {overview.space.name}
@@ -130,7 +131,7 @@ export const OverviewView = React.memo(function OverviewView({
                 Select a node to read its facts, quotes and connections.
               </p>
             </div>
-            <button type="button" className="btn btn--ghost btn--sm" onClick={() => onNavigate('graph')}>
+            <button type="button" className="btn btn--ghost btn--sm section-head__cta" onClick={() => onNavigate('graph')}>
               Open full graph →
             </button>
           </div>
@@ -224,15 +225,15 @@ export const OverviewView = React.memo(function OverviewView({
         {/* Needs-Your-Decision Spotlight */}
         <section className="vellum-card vellum-card--pad" aria-labelledby="spotlight-heading">
           <div className="section-head split-row">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div className="section-head__heading">
               <h2 id="spotlight-heading" className="section-head__title">
                 Needs Your Decision
               </h2>
               {openReviews.length > 0 && (
-                <span className="pill pill--ember decision-pulse">{openReviews.length} open</span>
+                <span className="pill pill--ember decision-pulse section-head__badge">{openReviews.length} open</span>
               )}
             </div>
-            <button type="button" className="btn btn--ghost btn--sm" onClick={() => onNavigate('reviews')}>
+            <button type="button" className="btn btn--ghost btn--sm section-head__cta" onClick={() => onNavigate('reviews')}>
               Open Reviews →
             </button>
           </div>
@@ -274,7 +275,7 @@ export const OverviewView = React.memo(function OverviewView({
               Recent actions and their reasons
             </p>
           </div>
-          <button type="button" className="btn btn--ghost btn--sm" onClick={() => onNavigate('audit')}>
+          <button type="button" className="btn btn--ghost btn--sm section-head__cta" onClick={() => onNavigate('audit')}>
             Open Audit log →
           </button>
         </div>
