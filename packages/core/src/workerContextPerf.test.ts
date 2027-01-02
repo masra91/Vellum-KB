@@ -1,7 +1,9 @@
 import { performance } from 'node:perf_hooks';
 import { describe, expect, test } from 'vitest';
 import { browsePage } from './browse.js';
-import type { ClaimRecord, EntityRecord, LinkRecord, PrincipalContext, SourceRecord, WorkItem } from './contracts.js';
+import { previewCommit } from './commitPreview.js';
+import type { ClaimRecord, EntityRecord, LinkRecord, PrincipalContext, SourceRecord, SpaceRecord, WorkItem } from './contracts.js';
+import { clipLabel, composeEntityPage, jsonBytes } from './entityPage.js';
 import { readEntityPage } from './readEntityPage.js';
 import { activeEntities, entityCandidates, sourcePassage, words } from './recall.js';
 import { inspectEntityCreations, restatedClaim, restatedClaimMatcher, restatedLink, restatedLinkMatcher } from './storeRecords.js';
@@ -507,5 +509,267 @@ describe('browsePage top-K heap & sourcePassage single-pass clustering', () => {
     const overflowRes = sourcePassage(dense, 'src-2', { query: 'alpha beta gamma', maxChars: 200 });
     expect(overflowRes.matched).toBe(true);
     expect(overflowRes.passage).toContain('alpha beta gamma');
+
+    // 4. Exact 65,536 (buffered) vs 65,537 (overflow) boundary equivalence
+    const atCap = `${'alpha '.repeat(65_534)}alpha beta`;
+    const overCap = `${'alpha '.repeat(65_535)}alpha beta`;
+    const resAtCap = sourcePassage(atCap, 'src-3', { query: 'alpha beta', maxChars: 120 });
+    const resOverCap = sourcePassage(overCap, 'src-3', { query: 'alpha beta', maxChars: 120 });
+    expect(resAtCap.matched).toBe(true);
+    expect(resOverCap.matched).toBe(true);
+    expect(resAtCap.passage).toContain('alpha beta');
+    expect(resOverCap.passage).toContain('alpha beta');
+  });
+
+  test('browsePage handles byte-budget truncation and entity merge skipping identically', () => {
+    const entities: EntityRecord[] = [
+      { ...makeEntity('ent-merged', 'Merged Away', []), mergedIntoEntityId: 'ent-00' },
+      ...Array.from({ length: 45 }, (_, i) => ({
+        ...makeEntity(
+          `ent-${String(i).padStart(2, '0')}`,
+          `Entity ${'A'.repeat(180)} ${i}`,
+          Array.from({ length: 10 }, (_, j) => `Alias-${i}-${j}-${'x'.repeat(65)}`),
+        ),
+        createdAt: new Date(Date.UTC(2026, 0, 1) + i * 1000).toISOString(),
+      })),
+    ];
+    const page1 = browsePage(principal, 's', { target: 'entities', limit: 50 }, {
+      sources: [], entities, claims: [],
+    });
+    expect(page1.totalCount).toBe(45);
+    expect(page1.items.length).toBeGreaterThan(0);
+    expect(page1.items.length).toBeLessThan(45);
+    expect(page1.hasMore).toBe(true);
+    expect(page1.nextCursor).toBeTruthy();
+    expect(page1.items.some((item) => item.id === 'ent-merged')).toBe(false);
+
+    const walked = [...page1.items.map((item) => item.id)];
+    let cursor = page1.nextCursor;
+    while (cursor) {
+      const next = browsePage(principal, 's', { target: 'entities', limit: 50, cursor }, {
+        sources: [], entities, claims: [],
+      });
+      walked.push(...next.items.map((item) => item.id));
+      cursor = next.nextCursor;
+      if (!next.hasMore) expect(cursor).toBeUndefined();
+    }
+    expect(walked).toEqual(Array.from({ length: 45 }, (_, i) => `ent-${String(i).padStart(2, '0')}`));
+  });
+});
+
+describe('entityPage clipLabel/composition, readEntityPage cycle/missing cache, restated collisions, and previewCommit link lookup', () => {
+  test('clipLabel matches exact JSON UTF-8 byte counting across all 65,536 BMP code units and astral characters', () => {
+    const refClip = (value: string, bytes: number) => {
+      if (jsonBytes(value) <= bytes) return value;
+      let left = bytes - jsonBytes('…');
+      let end = 0;
+      for (const point of value) {
+        left -= jsonBytes(point) - 2;
+        if (left < 0) break;
+        end += point.length;
+      }
+      return value.slice(0, end) + '…';
+    };
+
+    // Exhaustively verify every BMP code unit (controls, escapes, quotes, backslashes, ASCII, UTF-8 2/3-byte, lone surrogates)
+    for (let cp = 0; cp <= 0xffff; cp++) {
+      const s = String.fromCharCode(cp) + 'Z';
+      for (const budget of [0, 2, 5, 6, 7, 8, 9, 10]) {
+        expect(clipLabel(s, budget)).toBe(refClip(s, budget));
+      }
+    }
+
+    // Mixed strings with astral emoji, CJK, controls, quotes, backslashes, lone surrogates, and empty string
+    const samples = [
+      '',
+      'abcdef',
+      'a"b\\c\nd\te\u0000f\u000bg\u001fh',
+      '🚀🌊⚓️東京 café \ud800 lone \udfff end',
+      'x'.repeat(200),
+    ];
+    for (const sample of samples) {
+      for (const budget of [0, 1, 2, 5, 6, 7, 8, 12, 16, 25, 40, 100]) {
+        expect(clipLabel(sample, budget)).toBe(refClip(sample, budget));
+      }
+    }
+  });
+
+  test('composeEntityPage memoizes source attribution and orders dense facts cleanly', () => {
+    const entity = makeEntity('ent-1', 'Kestrel Ferry');
+    const peer = makeEntity('ent-2', 'Marrow Dock');
+    const sources = new Map<string, SourceRecord>([
+      ['src-1', {
+        tenantId: 't', spaceId: 's', id: 'src-1', title: 'Logbook', kind: 'note', origin: 'direct',
+        status: 'accepted', authoredByAgent: false, addedBy: 'owner', connectionId: 'c1',
+        contentHash: 'h1', byteLength: 100, blobRef: 'b1', preview: 'p', createdAt: '2026-01-01T00:00:00.000Z',
+      }],
+      ['src-2', {
+        tenantId: 't', spaceId: 's', id: 'src-2', title: 'Report', kind: 'document', origin: 'upload',
+        status: 'accepted', authoredByAgent: false, addedBy: 'owner', connectionId: 'c1',
+        contentHash: 'h2', byteLength: 200, blobRef: 'b2', preview: 'p', createdAt: '2026-02-01T00:00:00.000Z',
+      }],
+    ]);
+    let sourceCalls = 0;
+    const claims: ClaimRecord[] = Array.from({ length: 500 }, (_, i) => ({
+      tenantId: 't', spaceId: 's', id: `clm-${String(i).padStart(4, '0')}`,
+      subjectEntityId: 'ent-1',
+      statement: `Fact ${i}`, status: 'confirmed', reviewState: i % 2 === 0 ? 'reviewed' : 'unreviewed',
+      quotes: [
+        { sourceId: 'src-1', quote: `q1-${i}` },
+        { sourceId: 'src-2', quote: `q2-${i}` },
+      ],
+      relatedEntityIds: [], derivedFrom: ['src-1', 'src-2'], workItemId: 'w1', createdByConnection: 'c1',
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+    }));
+    const links: LinkRecord[] = Array.from({ length: 50 }, (_, i) => ({
+      tenantId: 't', spaceId: 's', id: `lnk-${i}`,
+      fromEntityId: 'ent-1', toEntityId: 'ent-2',
+      relation: 'docks_at', reason: 'r', sourceIds: ['src-1'], reviewState: 'reviewed',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    }));
+
+    const page = composeEntityPage(entity, {
+      ownerId: 'owner',
+      claims,
+      links,
+      directives: [],
+      reviews: [],
+      entity: (id) => (id === 'ent-1' ? entity : id === 'ent-2' ? peer : undefined),
+      source: (id) => {
+        sourceCalls++;
+        return sources.get(id);
+      },
+    });
+
+    expect(page.facts.length).toBeGreaterThan(0);
+    expect(page.facts[0]!.date).toBe('2026-02-01T00:00:00.000Z');
+    expect(page.facts[0]!.reviewState).toBe('reviewed');
+    // Only 2 distinct (sourceId, version) keys across 1,050 quote/link lookups
+    expect(sourceCalls).toBe(2);
+  });
+
+  test('readEntityPage caches missing and cyclic merged entity lookups without repeated scans', () => {
+    const survivor = makeEntity('ent-ok', 'Harbor');
+    const cycA = { ...makeEntity('ent-cyc-a', 'Cycle A'), mergedIntoEntityId: 'ent-cyc-b' };
+    const cycB = { ...makeEntity('ent-cyc-b', 'Cycle B'), mergedIntoEntityId: 'ent-cyc-a' };
+    const map = new Map([survivor, cycA, cycB].map((e) => [e.id, e]));
+    const calls = new Map<string, number>();
+    const principal: PrincipalContext = {
+      tenantId: 't', principalId: 'owner', connectionId: 'c1', displayName: 'Owner',
+      authMethod: 'session', scopes: ['admin'], allowedSpaces: ['*'],
+    };
+    const claims: ClaimRecord[] = Array.from({ length: 40 }, (_, i) => ({
+      tenantId: 't', spaceId: 's', id: `clm-${i}`,
+      subjectEntityId: i % 2 === 0 ? 'ent-missing' : 'ent-cyc-a',
+      statement: `S${i}`, status: 'confirmed', reviewState: 'reviewed',
+      quotes: [{ sourceId: 'src-1', quote: 'q' }],
+      relatedEntityIds: [], derivedFrom: ['src-1'], workItemId: 'w1', createdByConnection: 'c1',
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+    }));
+    const res = readEntityPage(principal, { entityId: 'ent-ok' }, {
+      ownerId: 'owner',
+      entities: map.values(),
+      claims,
+      links: [],
+      directives: [],
+      reviews: [],
+      entity: (id) => {
+        calls.set(id, (calls.get(id) ?? 0) + 1);
+        return map.get(id);
+      },
+      claim: () => undefined,
+      isSource: () => false,
+      source: () => undefined,
+    });
+    expect(res.status).toBe('found');
+    // Both missing and cyclic entity IDs are cached on first miss instead of re-queried 20 times each
+    expect(calls.get('ent-missing')).toBe(1);
+    expect(calls.get('ent-cyc-a')).toBeLessThanOrEqual(2);
+    expect(calls.get('ent-cyc-b')).toBe(1);
+  });
+
+  test('restatedClaimMatcher and restatedLinkMatcher preserve first-match order on bucket collisions', () => {
+    const claimA: ClaimRecord = {
+      tenantId: 't', spaceId: 's', id: 'clm-first',
+      subjectEntityId: 'ent-1', statement: 'Dock length is 40m', status: 'confirmed', reviewState: 'reviewed',
+      quotes: [{ sourceId: 'src-1', quote: 'q' }],
+      relatedEntityIds: [], derivedFrom: ['src-1'], workItemId: 'w1', createdByConnection: 'c1',
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const claimB: ClaimRecord = { ...claimA, id: 'clm-second', derivedFrom: ['src-1', 'src-2'] };
+    const matchClaim = restatedClaimMatcher([claimA, claimB]);
+    const probe = { subjectEntityId: 'ent-1', statement: '  Dock   length is 40m ', status: 'confirmed' as const, quotes: [{ sourceId: 'src-1', quote: 'q' }] };
+    expect(matchClaim(probe)?.id).toBe('clm-first');
+    expect(matchClaim(probe)?.id).toBe(restatedClaim(probe, [claimA, claimB])?.id);
+
+    const linkA: LinkRecord = {
+      tenantId: 't', spaceId: 's', id: 'lnk-first',
+      fromEntityId: 'ent-1', toEntityId: 'ent-2', relation: 'serves', reason: 'r1',
+      sourceIds: ['src-1'], reviewState: 'reviewed', createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    const linkB: LinkRecord = { ...linkA, id: 'lnk-second', sourceIds: ['src-1', 'src-2'] };
+    const matchLink = restatedLinkMatcher([linkA, linkB]);
+    const linkProbe = { fromEntityId: 'ent-1', toEntityId: 'ent-2', relation: ' serves ', reason: 'r', sourceIds: ['src-1'] };
+    expect(matchLink(linkProbe)?.id).toBe('lnk-first');
+    expect(matchLink(linkProbe)?.id).toBe(restatedLink(linkProbe, [linkA, linkB])?.id);
+  });
+
+  test('previewCommit validates azure review subject links via O(1) lookup', () => {
+    const space: SpaceRecord = {
+      tenantId: 't', spaceId: 's', name: 'Study', ownerId: 'owner', createdAt: '2026-01-01T00:00:00.000Z',
+      headSequence: 1, members: { owner: 'owner' }, activeGenerationId: 'gen_0',
+    };
+    const work: WorkItem = {
+      ...makeWorkItem(['src-1']),
+      leasedByConnection: 'c1',
+      instructionHash: 'h',
+      leasedInputs: [{ id: 'src-1' }],
+    };
+    const src: SourceRecord = {
+      tenantId: 't', spaceId: 's', id: 'src-1', title: 'Log', kind: 'note', origin: 'direct',
+      status: 'accepted', authoredByAgent: false, addedBy: 'owner', connectionId: 'c1',
+      contentHash: 'h', byteLength: 10, blobRef: 'b', preview: 'p', createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    const links: LinkRecord[] = Array.from({ length: 2_000 }, (_, i) => ({
+      tenantId: 't', spaceId: 's', id: `lnk-${i}`,
+      fromEntityId: 'ent-a', toEntityId: 'ent-b', relation: 'rel', reason: 'r',
+      sourceIds: ['src-1'], reviewState: 'reviewed', createdAt: '2026-01-01T00:00:00.000Z',
+    }));
+    const preview = previewCommit({
+      spaceId: 's', workItemId: work.id, leaseToken: 'tok', dryRun: true,
+      result: {
+        reviews: [
+          {
+            kind: 'disambiguation', question: 'Known link?', detail: 'd',
+            subjectIds: ['lnk-1999'], sourceIds: ['src-1'],
+            options: [{ id: 'a', label: 'A', effect: 'e' }],
+          },
+          {
+            kind: 'disambiguation', question: 'Missing link?', detail: 'd',
+            subjectIds: ['lnk-missing'], sourceIds: ['src-1'],
+            options: [{ id: 'a', label: 'A', effect: 'e' }],
+          },
+        ],
+      },
+    }, {
+      space,
+      work: new Map([[work.id, work]]),
+      entities: new Map(),
+      claims: new Map(),
+      directives: [],
+      source: (id) => (id === 'src-1' ? src : undefined),
+      text: () => 'hello',
+      sequence: () => 1,
+      hasRecord: () => false,
+      lease: () => {},
+      extraction: () => {},
+      pendingFiles: [],
+      usedKey: false,
+      azure: { links, reviews: [], segment: (id) => id },
+    });
+    expect(preview.valid).toBe(false);
+    expect(preview.problems.map((p) => [p.field, p.code])).toEqual([
+      ['result.reviews[1].subjectIds[0]', 'UNKNOWN_SUBJECT'],
+    ]);
   });
 });

@@ -6,17 +6,35 @@ import { sourceWebFields } from './recall.js';
 const encoder = new TextEncoder();
 export const jsonBytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
 
+function jsonCodePointBytes(code: number): number {
+  if (code < 0x80) {
+    if (code === 0x22 || code === 0x5c || (code >= 0x08 && code <= 0x0d && code !== 0x0b)) return 2;
+    return code < 0x20 ? 6 : 1;
+  }
+  if (code < 0x800) return 2;
+  if (code < 0x10000) return code >= 0xd800 && code <= 0xdfff ? 6 : 3;
+  return 4;
+}
+
 // Count escaped characters as they appear in the JSON string, without splitting a code point.
 export function clipLabel(value: string, bytes: number) {
-  if (jsonBytes(value) <= bytes) return value;
-  let left = bytes - jsonBytes('…');
+  if (value.length * 6 + 2 <= bytes) return value;
+  const ellipsizedLimit = bytes - 5; // jsonBytes('…') === 5 (2 quotes + 3-byte UTF-8 ellipsis)
+  let used = 0;
   let end = 0;
-  for (const point of value) {
-    left -= jsonBytes(point) - 2;
-    if (left < 0) break;
-    end += point.length;
+  let clipping = false;
+  for (let i = 0; i < value.length;) {
+    const code = value.codePointAt(i)!;
+    const width = code >= 0x10000 ? 2 : 1;
+    used += jsonCodePointBytes(code);
+    if (!clipping) {
+      if (used <= ellipsizedLimit) end = i + width;
+      else clipping = true;
+    }
+    if (used + 2 > bytes) return value.slice(0, end) + '…';
+    i += width;
   }
-  return value.slice(0, end) + '…';
+  return used + 2 > bytes ? value.slice(0, end) + '…' : value;
 }
 
 function attribution(source: SourceRecord, ownerId: string, version?: number): PageSource {
@@ -53,23 +71,40 @@ export function composeEntityPage(
   entity: EntityRecord, rows: PageRows, maxBytes = 32768, resolvedFromEntityId?: string,
 ): EntityPage {
   const { id, name, kind, summary, aliases, tags } = entity;
-  const source = (id: string, version?: number) => {
-    const row = rows.source(id);
-    return row?.status === 'accepted' ? [attribution(row, rows.ownerId, version)] : [];
+  const attributionCache = new Map<string, PageSource | null>();
+  const source = (sourceId: string, version?: number): PageSource[] => {
+    const key = version === undefined ? sourceId : `${sourceId}\0${version}`;
+    let cached = attributionCache.get(key);
+    if (cached === undefined) {
+      const row = rows.source(sourceId);
+      cached = row?.status === 'accepted' ? attribution(row, rows.ownerId, version) : null;
+      attributionCache.set(key, cached);
+    }
+    return cached ? [{ ...cached }] : [];
   };
   const facts = rows.claims.flatMap(({ id, statement, status, reviewState, quotes }) => {
     const citations = quotes.flatMap(({ sourceId, quote, textVersion }) =>
       source(sourceId, textVersion).map(s => ({ ...s, quote, textVersion })));
     if (!citations.length) return [];
-    const date = citations.reduce((latest, c) => Date.parse(c.date) > Date.parse(latest) ? c.date : latest, citations[0]!.date);
+    let date = citations[0]!.date;
+    let dateMs = Date.parse(date);
+    for (let i = 1; i < citations.length; i++) {
+      const candidate = citations[i]!.date;
+      const candidateMs = Date.parse(candidate);
+      if (candidateMs > dateMs) {
+        date = candidate;
+        dateMs = candidateMs;
+      }
+    }
     return [{
       fact: { id, statement, status, reviewState, date, quotes: citations },
+      dateMs,
       reviewed: Number(reviewState === 'reviewed'),
       owner: Number(citations.some(s => s.attribution === 'owner')),
       sources: new Set(citations.map(s => s.sourceId)).size,
     }];
   }).sort((a, b) => b.reviewed - a.reviewed || b.owner - a.owner || b.sources - a.sources ||
-    Date.parse(b.fact.date) - Date.parse(a.fact.date) || a.fact.id.localeCompare(b.fact.id));
+    b.dateMs - a.dateMs || a.fact.id.localeCompare(b.fact.id));
 
   const connections = rows.links.flatMap(link => {
     const from = rows.entity(link.fromEntityId), to = rows.entity(link.toEntityId);
