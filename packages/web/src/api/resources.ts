@@ -2,7 +2,7 @@ import type {
   AddFileSourceResult, AddSourceInput, AddSourceResult, AuditQueryFilter, AuditQueryResult,
   ClaimRecord, EntityPageResult, EntityRecord, GraphResponse, LinkRecord, McpConnectionRecord,
   UpdateConnectionGrantsInput, QueueStats, RequeueWorkResult, ResolveReviewInput, SourceApprovalBatchInput,
-  SourceApprovalBatchResult, ResolveReviewResult, ReviewRecord, SearchResponse, SourceRecord,
+  SourceApprovalBatchResult, ResolveReviewResult, ReviewRecord, SearchOptions, SearchResponse, SourceRecord,
   SpaceRecord, CreateSpaceInput, ViewerOverviewResponse, WorkItem, WorkItemStatus, UndoWorkCommitResult,
 } from '@vellum/core';
 import { fileMime, fileProblem, type UploadFileInput } from '../lib/sourceFiles';
@@ -83,10 +83,19 @@ export class VellumApiClient extends ViewerSession {
   async search(
     spaceId: string,
     query: string,
-    opts?: { kinds?: Array<'entity' | 'claim' | 'source'>; limit?: number; signal?: AbortSignal },
+    opts?: Omit<SearchOptions, 'why'> & { signal?: AbortSignal },
   ): Promise<SearchResponse> {
     if (this.mode === 'live') {
-      const params = { q: query, kinds: opts?.kinds?.length ? opts.kinds.join(',') : undefined, limit: opts?.limit || undefined };
+      const params = {
+        q: query,
+        kinds: opts?.kinds?.length ? opts.kinds.join(',') : undefined,
+        limit: opts?.limit || undefined,
+        cursor: opts?.cursor || undefined,
+        currentOnly: opts?.currentOnly ? 'true' : undefined,
+        since: opts?.since || undefined,
+        until: opts?.until || undefined,
+        sortBy: opts?.sortBy && opts.sortBy !== 'relevance' ? opts.sortBy : undefined,
+      };
       return this.fetchJson(spaceUrl(spaceId, 'search', params), opts?.signal);
     }
     return this.synthetic.search(spaceId, query, opts);

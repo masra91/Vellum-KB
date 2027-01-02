@@ -42,7 +42,17 @@ export const CommandPalette = React.memo(function CommandPalette({
   useFocusTrap(open, panelRef, inputRef);
   useEscape(open, onClose, true);
 
+  useEffect(() => {
+    if (!open) {
+      setQuery('');
+      setKindFilter('all');
+      setSelectedIdx(0);
+    }
+  }, [open]);
+
   useEffect(() => setSelectedIdx(0), [open, result]);
+
+  const trimmedQuery = query.trim();
 
   useEffect(() => {
     if (!open) return;
@@ -60,16 +70,22 @@ export const CommandPalette = React.memo(function CommandPalette({
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         setSelectedIdx((i) => Math.max(0, i - 1));
-      } else if (e.key === 'Enter' && isInInput && !e.isComposing && !loading && result?.hits[selectedIdx]) {
+      } else if (e.key === 'Enter' && isInInput && !e.isComposing && !loading) {
         // Never open a hit left over from the previous query.
-        e.preventDefault();
-        onSelectHit(result.hits[selectedIdx]);
-        onClose();
+        if (result?.hits[selectedIdx]) {
+          e.preventDefault();
+          onSelectHit(result.hits[selectedIdx]);
+          onClose();
+        } else if (trimmedQuery && result && result.hits.length === 0) {
+          e.preventDefault();
+          onOpenFullSearch(trimmedQuery);
+          onClose();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, result, loading, selectedIdx, onClose, onSelectHit]);
+  }, [open, result, loading, selectedIdx, trimmedQuery, onClose, onSelectHit, onOpenFullSearch]);
 
   useEffect(() => {
     if (!open || !result?.hits.length) return;
@@ -78,8 +94,10 @@ export const CommandPalette = React.memo(function CommandPalette({
 
   if (!open) return null;
 
-  const trimmedQuery = query.trim();
   const hits = result?.hits ?? [];
+  const totalMatched = result?.totalMatched ?? hits.length;
+  const isPartial = Boolean(result && (result.hasMore || totalMatched > hits.length));
+  const highlightQuery = result?.query ?? '';
 
   return (
     <div
@@ -115,10 +133,13 @@ export const CommandPalette = React.memo(function CommandPalette({
 
         <div className="palette-filters split-row wrap">
           <FilterChips label="Filter result kind" labels={KIND_LABELS} value={kindFilter} onChange={setKindFilter} />
-          {result && (
+          {trimmedQuery && result && (
             <span className="font-mono mono-caption" role="status">
               {updating ? 'Updating…' : <>
-                {result.hits.length} {result.hits.length === 1 ? 'result' : 'results'} · {result.elapsedMs.toFixed(1)}ms
+                {isPartial
+                  ? (totalMatched > hits.length ? `${hits.length} of ${totalMatched} results` : `${hits.length}+ results`)
+                  : `${hits.length} ${hits.length === 1 ? 'result' : 'results'}`}
+                {' · '}{result.elapsedMs.toFixed(1)}ms
               </>}
             </span>
           )}
@@ -140,7 +161,7 @@ export const CommandPalette = React.memo(function CommandPalette({
             loading && <EmptyState title="Searching…" card={false} style={{ padding: '28px 16px' }} />
           ) : hits.length === 0 ? (
             <EmptyState title="No matches" card={false} style={{ padding: '28px 16px' }}>
-              Try another keyword or clear filters.
+              Try another keyword, clear filters, or press Enter for full Search.
             </EmptyState>
           ) : (
             hits.map((hit, idx) => (
@@ -160,14 +181,14 @@ export const CommandPalette = React.memo(function CommandPalette({
               >
                 <div className="palette-item__top split-row">
                   <span className="palette-item__title">
-                    <HitText hit={hit} query={query} title />
+                    <HitText hit={hit} query={highlightQuery} title />
                   </span>
                   <span className="palette-item__pills">
                     <HitPills hit={hit} />
                   </span>
                 </div>
                 <div className="palette-item__snippet">
-                  <HitText hit={hit} query={query} />
+                  <HitText hit={hit} query={highlightQuery} />
                 </div>
               </button>
             ))

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { PageHeader } from '../components/PageHeader';
 import { ClaimQuotes } from '../components/ClaimQuotes';
 import { claimCounts, indexById } from '../lib/records';
@@ -20,6 +20,7 @@ interface EntitiesClaimsViewProps {
   claims: ClaimRecord[];
   sources: SourceRecord[];
   initialTab: EntitiesClaimsTab;
+  selectedClaimId?: string | null;
   onInspectInGraph: (entityId: string) => void;
   onOpenSource: (sourceId: string) => void;
   onJumpToReviews: () => void;
@@ -30,6 +31,7 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
   claims,
   sources,
   initialTab,
+  selectedClaimId,
   onInspectInGraph,
   onOpenSource,
   onJumpToReviews,
@@ -39,8 +41,19 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
   const [kindFilter, setKindFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<ClaimStatus | 'all'>('all');
   const [reviewFilter, setReviewFilter] = useState<ClaimRecord['reviewState'] | 'all'>('all');
+  const claimRefs = useRef(new Map<string, HTMLElement>());
 
   useEffect(() => setTab(initialTab), [initialTab]);
+
+  useEffect(() => {
+    if (!selectedClaimId || tab !== 'claims') return;
+    const el = claimRefs.current.get(selectedClaimId);
+    if (!el) return;
+    const reduced = typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+    el.focus({ preventScroll: true });
+  }, [selectedClaimId, tab, claims]);
 
   const entityById = useMemo(() => indexById(entities), [entities]);
   const sourceById = useMemo(() => indexById(sources), [sources]);
@@ -180,8 +193,19 @@ export const EntitiesClaimsView = React.memo(function EntitiesClaimsView({
         <div className="claims-list stack">
           {filteredClaims.map((claim) => {
             const subject = entityById.get(claim.subjectEntityId);
+            const highlighted = selectedClaimId === claim.id;
             return (
-              <article key={claim.id} className="vellum-card claim-card stack">
+              <article
+                key={claim.id}
+                ref={(node) => {
+                  if (node) claimRefs.current.set(claim.id, node);
+                  else claimRefs.current.delete(claim.id);
+                }}
+                data-claim-id={claim.id}
+                tabIndex={highlighted ? -1 : undefined}
+                aria-current={highlighted ? 'true' : undefined}
+                className={`vellum-card claim-card stack ${highlighted ? 'claim-card--highlighted' : ''}`}
+              >
                 <div className="split-row wrap">
                   <div className="chip-group">
                     <ClaimPills claim={claim} />

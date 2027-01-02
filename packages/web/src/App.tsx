@@ -25,19 +25,19 @@ import { SignInView } from './views/SignInView';
 import { SourcesView } from './views/SourcesView';
 import { useStudy } from './useStudy';
 import { Sidebar } from './Sidebar';
+import { pushRoute, readHashRoute, replaceRoute } from './routes';
 
 export type { AppViewId } from './routes';
 
 export const App: React.FC = () => {
-  const [searchSeed, setSearchSeed] = useState('');
-
   const [theme, setTheme] = useState<'light' | 'dark'>(() =>
     typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
 
   const [createSpaceOpen, setCreateSpaceOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [addSourceOpen, setAddSourceOpen] = useState(false);
-  const [readerSourceId, setReaderSourceId] = useState<string | null>(null);
+  const [readerSourceId, setReaderSourceId] = useState<string | null>(() => readHashRoute().source ?? null);
+  const sourcePushedRef = useRef(false);
   const isMobileViewport = useMobileViewport();
   const [toast, notify] = useState<string | null>(null);
   const sidebarRef = useRef<HTMLElement | null>(null);
@@ -50,17 +50,27 @@ export const App: React.FC = () => {
   }, [toast]);
 
   const resetOverlays = useCallback(() => {
+    sourcePushedRef.current = false;
     setReaderSourceId(null);
     setPaletteOpen(false);
     setAddSourceOpen(false);
     setCreateSpaceOpen(false);
-    setSearchSeed('');
     notify(null);
+  }, []);
+
+  useEffect(() => {
+    const onHash = () => {
+      sourcePushedRef.current = false;
+      setReaderSourceId(readHashRoute().source ?? null);
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
   const study = useStudy(resetOverlays, notify, mobileMenuBtnRef);
   const {
-    view, claimsTab, selectedEntityId, navigate, openEntity, inspectEntity, selectGraphEntity,
+    view, claimsTab, selectedEntityId, selectedClaimId, searchParams,
+    navigate, pushNavigate, syncSearchParams, openEntity, openClaim, openFullSearch, inspectEntity, selectGraphEntity,
     session, principal, sessionGen, isAuthenticated, handleSignOut, openConnect, retryConnection,
     spaces, spaceId, spaceKey, spaceName, activeSpace, spaceReady, bundle, loadSpaceData, mutations,
     loadError, offlineError, onSpaceCreated, showCreateSpace, menuOpen, setMenuOpen, closeMobileNav,
@@ -110,13 +120,29 @@ export const App: React.FC = () => {
       if (hit.kind === 'entity') {
         navigate('graph', { entity: hit.id });
       } else if (hit.kind === 'source') {
-        navigate('sources');
+        pushNavigate('sources');
         setReaderSourceId(hit.id);
       } else {
-        navigate('claims', { tab: hit.reviewState === 'disputed' ? 'contradictions' : 'claims' });
+        openClaim(hit.id);
       }
     },
-    [navigate],
+    [navigate, pushNavigate, openClaim],
+  );
+
+  const handleSelectSearchViewHit = useCallback(
+    (hit: SearchHitItem) => {
+      if (hit.kind === 'entity') {
+        openEntity(hit.id);
+      } else if (hit.kind === 'source') {
+        const currentSearch = readHashRoute().search ?? searchParams;
+        sourcePushedRef.current = true;
+        setReaderSourceId(hit.id);
+        pushRoute('search', { search: currentSearch, source: hit.id });
+      } else {
+        openClaim(hit.id);
+      }
+    },
+    [openEntity, openClaim, searchParams],
   );
 
   const openAddSource = useCallback(() => setAddSourceOpen(true), []);
@@ -124,11 +150,19 @@ export const App: React.FC = () => {
 
   const closePalette = useCallback(() => setPaletteOpen(false), []);
   const closeAddSource = useCallback(() => setAddSourceOpen(false), []);
-  const closeReader = useCallback(() => setReaderSourceId(null), []);
-  const openFullSearch = useCallback((query: string) => {
-    setSearchSeed(query);
-    navigate('search');
-  }, [navigate]);
+  const closeReader = useCallback(() => {
+    if (sourcePushedRef.current) {
+      sourcePushedRef.current = false;
+      setReaderSourceId(null);
+      window.history.back();
+      return;
+    }
+    setReaderSourceId(null);
+    const route = readHashRoute();
+    if (route.source) {
+      replaceRoute(route.view, { ...route, source: undefined });
+    }
+  }, []);
 
   const ocrWork = useMemo(() => readerSourceId ? bundle?.queue.items.find((item) =>
     item.type === 'extract_text' && item.inputRefs.includes(readerSourceId) &&
@@ -264,8 +298,10 @@ export const App: React.FC = () => {
               {view === 'search' && (
                 <SearchView
                   spaceId={spaceId}
-                  initialQuery={searchSeed}
-                  onSelectHit={hit => hit.kind === 'entity' ? openEntity(hit.id) : handleSelectSearchHit(hit)}
+                  initialQuery={searchParams.q ?? ''}
+                  routeParams={searchParams}
+                  onSyncParams={syncSearchParams}
+                  onSelectHit={handleSelectSearchViewHit}
                 />
               )}
 
@@ -283,6 +319,7 @@ export const App: React.FC = () => {
                   claims={bundle.claims}
                   sources={bundle.sources}
                   initialTab={claimsTab}
+                  selectedClaimId={selectedClaimId}
                   onInspectInGraph={inspectEntity}
                   onOpenSource={setReaderSourceId}
                   onJumpToReviews={jumpToReviews}
