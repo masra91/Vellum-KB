@@ -26,13 +26,14 @@ export function createLimiter(limit = BLOB_READ_CONCURRENCY) {
   let active = 0;
   const queue: Array<() => void> = [];
   return async function runLimited<T>(fn: () => Promise<T>): Promise<T> {
-    if (active >= max) await new Promise<void>((resolve) => queue.push(resolve));
-    active++;
+    if (active < max) active++;
+    else await new Promise<void>((resolve) => queue.push(resolve));
     try {
       return await fn();
     } finally {
-      active--;
-      queue.shift()?.();
+      const next = queue.shift();
+      if (next) next();
+      else active--;
     }
   };
 }

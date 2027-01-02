@@ -77,6 +77,55 @@ describe('mapBounded & fileDigest', () => {
     }, 8);
     expect(leafPeak).toBeGreaterThan(1);
     expect(leafPeak).toBeLessThanOrEqual(5);
+
+    // Direct slot handoff preserves strict concurrency=1 and FIFO order even under microtask barge-in.
+    const serial = createLimiter(1);
+    let serialActive = 0;
+    let serialPeak = 0;
+    const order: number[] = [];
+    let release1!: () => void;
+    const t1 = serial(async () => {
+      serialActive++;
+      serialPeak = Math.max(serialPeak, serialActive);
+      order.push(1);
+      await new Promise<void>((r) => { release1 = r; });
+      serialActive--;
+    });
+    const t2 = serial(async () => {
+      serialActive++;
+      serialPeak = Math.max(serialPeak, serialActive);
+      order.push(2);
+      await Promise.resolve();
+      serialActive--;
+    });
+    const t3 = serial(async () => {
+      serialActive++;
+      serialPeak = Math.max(serialPeak, serialActive);
+      order.push(3);
+      serialActive--;
+    });
+    let t4!: Promise<void>;
+    const barge = t1.then(() => {
+      t4 = serial(async () => {
+        serialActive++;
+        serialPeak = Math.max(serialPeak, serialActive);
+        order.push(4);
+        serialActive--;
+      });
+    });
+    release1();
+    await Promise.all([t1, t2, t3, barge]);
+    await t4;
+    expect(serialPeak).toBe(1);
+    expect(order).toEqual([1, 2, 3, 4]);
+
+    // Clamping (0, -1, 1.9, NaN) and sync/async throws never leak slots.
+    for (const bad of [0, -1, 1.9, Number.NaN]) {
+      const lim = createLimiter(bad);
+      await expect(lim(() => { throw new Error('sync-err'); })).rejects.toThrow('sync-err');
+      await expect(lim(async () => { throw new Error('async-err'); })).rejects.toThrow('async-err');
+      expect(await lim(async () => 'recovered')).toBe('recovered');
+    }
   });
 
   test('streams SHA-256 across multi-chunk and empty files identically to Buffer digest', async () => {
@@ -234,7 +283,7 @@ describe('Azure snapshot streaming & bounded blob concurrency', () => {
     const store = new AzureSpaceStore(clients);
     await store.upsertSpace(privateSpace(owner, spaceId, 'Evidence Concurrency', new Date().toISOString()));
 
-    const count = 8;
+    const count = 20;
     const sources: Array<{ id: string; quote: string }> = [];
     for (let i = 0; i < count; i++) {
       const quote = `seawall gauge reading ${i}`;
@@ -292,17 +341,23 @@ describe('Azure snapshot streaming & bounded blob concurrency', () => {
       expect(peak).toBeLessThanOrEqual(BLOB_READ_CONCURRENCY);
 
       // Duplicate mismatched citations on the same source share description lookup cleanly.
-      const mismatched = await store.checkCitations(
-        owner,
-        spaceId,
-        [
-          { sourceId: sources[0]!.id, quote: 'nonexistent quote alpha' },
-          { sourceId: sources[0]!.id, quote: 'nonexistent quote beta' },
-        ],
-        'Verify mismatched citation check',
-      );
-      expect(mismatched).toHaveLength(2);
-      expect(mismatched.every((r) => !r.quoteMatched)).toBe(true);
+      const descSpy = vi.spyOn(Tx.prototype, 'withDescriptions');
+      try {
+        const mismatched = await store.checkCitations(
+          owner,
+          spaceId,
+          [
+            { sourceId: sources[0]!.id, quote: 'nonexistent quote alpha' },
+            { sourceId: sources[0]!.id, quote: 'nonexistent quote beta' },
+          ],
+          'Verify mismatched citation check',
+        );
+        expect(mismatched).toHaveLength(2);
+        expect(mismatched.every((r) => !r.quoteMatched)).toBe(true);
+        expect(descSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        descSpy.mockRestore();
+      }
     } finally {
       spy.mockRestore();
     }
