@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { PrincipalContext } from '@vellum/core';
 import { ApiHttpError, ServerUnreachableError, VellumApiClient } from '../api/client';
+import { combineSignals, NonJsonResponse, parseResponse } from '../api/http';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -722,4 +723,26 @@ it('undoes a commit with CSRF proof, and returns a dependency refusal as a resul
   // Any other conflict is still an error.
   answer = () => jsonResponse({ error: 'Space changed' }, 409);
   await expect(undo()).rejects.toMatchObject({ status: 409, message: 'HTTP 409: Space changed' });
+});
+
+it('combineSignals skips setTimeout when externalSignal is already aborted and parseResponse handles case-insensitive JSON', () => {
+  const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+  try {
+    const preAborted = new AbortController();
+    const reason = new DOMException('Already cancelled', 'AbortError');
+    preAborted.abort(reason);
+    const { signal, cleanup } = combineSignals(10_000, preAborted.signal);
+    expect(signal.aborted).toBe(true);
+    expect(signal.reason).toBe(reason);
+    expect(setTimeoutSpy).not.toHaveBeenCalled();
+    cleanup();
+  } finally {
+    setTimeoutSpy.mockRestore();
+  }
+
+  const okRes = new Response('{"ok":true}', { status: 200, headers: { 'Content-Type': 'Application/JSON; charset=utf-8' } });
+  expect(parseResponse(okRes, 'Application/JSON; charset=utf-8', '{"ok":true}')).toEqual({ ok: true });
+  expect(parseResponse(okRes, 'Application/JSON', '')).toEqual({});
+  expect(() => parseResponse(okRes, 'application/json', '{truncated')).toThrow(SyntaxError);
+  expect(() => parseResponse(okRes, 'text/html', '<html></html>')).toThrow(NonJsonResponse);
 });

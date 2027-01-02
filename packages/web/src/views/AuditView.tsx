@@ -51,15 +51,32 @@ const KNOWN_AUDIT_ACTIONS: readonly AuditAction[] = [
 
 export const AUDIT_PAGE_LIMIT = 50;
 
-function toIsoBoundary(dateTimeLocal: string, endOfDay = false): string | undefined {
+export function toIsoBoundary(dateTimeLocal: string, endOfDay = false): string | undefined {
   const trimmed = dateTimeLocal.trim();
   if (!trimmed) return undefined;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-    return endOfDay ? `${trimmed}T23:59:59.999Z` : `${trimmed}T00:00:00.000Z`;
+  const datePrefix = /^(\d{4})-(\d{2})-(\d{2})(?:$|T)/.exec(trimmed);
+  if (datePrefix) {
+    const year = Number(datePrefix[1]);
+    const month = Number(datePrefix[2]);
+    const day = Number(datePrefix[3]);
+    const check = new Date(Date.UTC(year, month - 1, day));
+    if (check.getUTCFullYear() !== year || check.getUTCMonth() + 1 !== month || check.getUTCDate() !== day) {
+      return undefined;
+    }
+    if (trimmed.length === 10) {
+      return endOfDay ? `${trimmed}T23:59:59.999Z` : `${trimmed}T00:00:00.000Z`;
+    }
   }
   const parsed = Date.parse(trimmed);
   if (Number.isNaN(parsed)) return undefined;
   return new Date(parsed).toISOString();
+}
+
+export function auditDateRangeError(sinceIso?: string, untilIso?: string): string | null {
+  if (sinceIso && untilIso && Date.parse(sinceIso) > Date.parse(untilIso)) {
+    return 'Start date must be on or before the end date.';
+  }
+  return null;
 }
 
 const initialFilters = {
@@ -135,6 +152,8 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
     limit: AUDIT_PAGE_LIMIT,
   }), [spaceId, showReads, action, connection, text, subjectId, since, until]);
 
+  const dateRangeError = auditDateRangeError(filter.since, filter.until);
+
   const query = useCallback(async (signal: AbortSignal, cursor?: string) => {
     setError(null);
     try {
@@ -174,6 +193,11 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
     previous.current = { filter, initialResult };
     if (unchanged) return;
     moreRequest.current?.abort();
+    if (dateRangeError) {
+      setLoading(null);
+      setError(dateRangeError);
+      return;
+    }
     setLoading('query');
     const controller = new AbortController();
     const timer = window.setTimeout(() => void query(controller.signal), 150);
@@ -181,7 +205,7 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [filter, initialResult, query]);
+  }, [filter, initialResult, query, dateRangeError]);
 
   useEffect(() => () => moreRequest.current?.abort(), []);
 
@@ -194,7 +218,7 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
   )), [entries, expandedIds, toggleEntry]);
 
   function handleLoadMore() {
-    if (!nextCursor || loading) return;
+    if (!nextCursor || loading || dateRangeError) return;
     const controller = new AbortController();
     moreRequest.current = controller;
     setLoading('more');
@@ -288,7 +312,7 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
           <button
             type="button"
             className="btn"
-            disabled={Boolean(loading)}
+            disabled={Boolean(loading || dateRangeError)}
             onClick={handleLoadMore}
           >
             {loading === 'more'

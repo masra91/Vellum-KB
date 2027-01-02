@@ -149,6 +149,7 @@ export const App: React.FC = () => {
   const jumpToReviews = useCallback(() => navigate('reviews'), [navigate]);
 
   const closePalette = useCallback(() => setPaletteOpen(false), []);
+  const closeCreateSpace = useCallback(() => setCreateSpaceOpen(false), []);
   const closeAddSource = useCallback(() => setAddSourceOpen(false), []);
   const closeReader = useCallback(() => {
     if (sourcePushedRef.current) {
@@ -360,7 +361,7 @@ export const App: React.FC = () => {
       />
 
       {creatingSpace && principal && (
-        <CreateSpaceModal key={sessionGen} onClose={() => setCreateSpaceOpen(false)} onSuccess={onSpaceCreated} />
+        <CreateSpaceModal key={sessionGen} onClose={closeCreateSpace} onSuccess={onSpaceCreated} />
       )}
 
       <AddSourceModal
