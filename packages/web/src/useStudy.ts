@@ -8,7 +8,10 @@ import { canCreateSpace } from '../../core/src/spaceCreation.js';
 import { AUDIT_PAGE_LIMIT } from './views/AuditView';
 import { type EntitiesClaimsTab } from './views/EntitiesClaimsView';
 import { entityHref } from './lib/entityHref';
-import { type AppViewId, type RouteOptions, readHashRoute, replaceRoute } from './routes';
+import {
+  type AppViewId, EMPTY_SEARCH_PARAMS, type RouteOptions, type SearchRouteParams,
+  pushRoute, readHashRoute, replaceRoute, sameSearchParams,
+} from './routes';
 
 async function readSpace(spaceId: string, signal: AbortSignal) {
   const [overview, graph, { sources }, { entities }, { claims }, reviews, queue, auditResult] =
@@ -39,6 +42,8 @@ export function useStudy(
   const [view, setView] = useState<AppViewId>(initialRoute.view);
   const [claimsTab, setClaimsTab] = useState<EntitiesClaimsTab>(initialRoute.tab ?? 'claims');
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(initialRoute.entity ?? null);
+  const [selectedClaimId, setSelectedClaimId] = useState<string | null>(initialRoute.claim ?? null);
+  const [searchParams, setSearchParams] = useState<SearchRouteParams>(initialRoute.search ?? EMPTY_SEARCH_PARAMS);
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [spaces, setSpaces] = useState<SpaceRecord[]>([]);
   const [spaceId, setSpaceId] = useState<string>('');
@@ -157,6 +162,13 @@ export function useStudy(
     setView(nextView);
     if (opts?.tab) setClaimsTab(opts.tab);
     setSelectedEntityId(requested && requested !== activeSpaceRef.current ? null : opts?.entity ?? null);
+    setSelectedClaimId(nextView === 'claims' ? opts?.claim ?? null : null);
+    if (nextView === 'search') {
+      const nextSearch = opts?.search ?? EMPTY_SEARCH_PARAMS;
+      setSearchParams((prev) => (sameSearchParams(prev, nextSearch) ? prev : nextSearch));
+    } else {
+      setSearchParams(EMPTY_SEARCH_PARAMS);
+    }
   }, [spaces, resetSpace]);
 
   useEffect(() => {
@@ -169,8 +181,9 @@ export function useStudy(
   }, [applyRoute]);
 
   useEffect(() => {
+    if (view === 'claims' && selectedClaimId) return;
     window.scrollTo(0, 0);
-  }, [view, spaceId]);
+  }, [view, spaceId, selectedClaimId]);
 
   useEffect(() => {
     if (!markThinking) return;
@@ -185,6 +198,19 @@ export function useStudy(
 
     replaceRoute(nextView, opts);
   }, [applyRoute, reducedMotion]);
+
+  const pushNavigate = useCallback((nextView: AppViewId, opts?: RouteOptions) => {
+    applyRoute(nextView, opts);
+    setMenuOpen(false);
+    if (!reducedMotion) setMarkThinking(true);
+
+    pushRoute(nextView, opts);
+  }, [applyRoute, reducedMotion]);
+
+  const syncSearchParams = useCallback((nextParams: SearchRouteParams) => {
+    setSearchParams((prev) => (sameSearchParams(prev, nextParams) ? prev : nextParams));
+    replaceRoute('search', { search: nextParams });
+  }, []);
 
   const handleSignOut = useCallback(async () => {
     const res = await vellumClient.logout();
@@ -218,6 +244,13 @@ export function useStudy(
   const openEntity = useCallback((id: string) => {
     window.location.hash = entityHref(id, spaceId);
   }, [spaceId]);
+  const openClaim = useCallback((claimId: string) => {
+    pushNavigate('claims', { tab: 'claims', claim: claimId });
+  }, [pushNavigate]);
+  const openFullSearch = useCallback((query: string) => {
+    const trimmed = query.trim();
+    pushNavigate('search', trimmed ? { search: { q: trimmed } } : undefined);
+  }, [pushNavigate]);
   const inspectEntity = useCallback((entity: string) => navigate('graph', { entity }), [navigate]);
 
   // Each mutation retains the session and space in which it was started.
@@ -254,7 +287,8 @@ export function useStudy(
   const mutations = { spaceId, onError: onMutationError, onSuccess: onMutationSuccess };
 
   return {
-    view, claimsTab, selectedEntityId, navigate, openEntity, inspectEntity, selectGraphEntity,
+    view, claimsTab, selectedEntityId, selectedClaimId, searchParams,
+    navigate, pushNavigate, syncSearchParams, openEntity, openClaim, openFullSearch, inspectEntity, selectGraphEntity,
     session, principal, sessionGen, isAuthenticated, handleSignOut, openConnect, retryConnection,
     spaces, spaceId, spaceKey, spaceName, activeSpace, spaceReady, bundle, loadSpaceData, mutations,
     loadError, offlineError, changeSpace, onSpaceCreated, showCreateSpace, menuOpen, setMenuOpen, markThinking, closeMobileNav,

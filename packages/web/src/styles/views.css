@@ -480,6 +480,64 @@ button.vellum-card, .palette-item { width: 100%; }
   font-weight: 500;
   line-height: 1.5;
 }
+.claim-card--highlighted {
+  border: 1.5px solid var(--slate);
+  background: var(--tint-slate);
+}
+.search-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  min-width: 0;
+}
+.search-field-inline, .search-date {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  font-size: 0.78rem;
+  color: var(--stone);
+}
+.search-field-inline .select, .search-date .input {
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 5px 8px;
+  font-size: 0.78rem;
+}
+.search-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  font-size: 0.8rem;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.search-toggle input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--slate);
+}
+.search-guidance__body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-width: 0;
+}
+.search-guidance__terms {
+  color: var(--stone);
+}
+.search-load-more {
+  display: flex;
+  justify-content: center;
+  margin-top: 18px;
+}
 .contradiction-pair { padding: 18px; gap: 14px; }
 
 .contradiction-side, .token-item {
@@ -721,7 +779,8 @@ button.vellum-card, .palette-item { width: 100%; }
   .btn, .filter-chip, .segmented__btn, .connect-tabs .segmented__btn, .nav-item, .search-trigger,
   .account-btn, .sidebar__brand-btn, .space-picker__select, .select, .input, .graph-search-input,
   .quote-card__source-btn, .source-check, .connection-trust, .disclosure > summary,
-  .graph-toolbar .filter-chip, .review-option, .palette-input, .hop-btn, .source-enqueue { min-height: 44px; }
+  .graph-toolbar .filter-chip, .review-option, .palette-input, .hop-btn, .source-enqueue,
+  .search-toggle { min-height: 44px; }
   .filter-chip { min-width: 44px; justify-content: center; }
   .icon-btn, .mobile-menu-btn, .theme-btn, .graph-controls__btn, .topbar__right .btn { min-width: 44px; min-height: 44px; }
   .icon-btn, .mobile-menu-btn, .theme-btn { width: 44px; height: 44px; }

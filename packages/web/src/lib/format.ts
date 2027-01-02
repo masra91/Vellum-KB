@@ -159,30 +159,181 @@ function excerpt(text: string, sourceId?: string) {
   return expectedSuffix(body, quotedId) === tag.length - quotedId.length ? body : text;
 }
 
+const DESCRIPTION_PREFIX = 'Model description (discovery only)\n';
+const WORD_CHAR = /[\p{L}\p{N}]/u;
+const SINGLE_DIGIT = /^\p{N}$/u;
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function foldToken(token: string): string {
+  return token.normalize('NFKD').replace(/\p{Diacritic}/gu, '').toLowerCase().replace(/['’]s$/, '');
+}
+
+function roughStem(token: string): string {
+  const folded = foldToken(token);
+  if (folded.length > 5 && folded.endsWith('ation')) return folded.slice(0, -5);
+  if (folded.length > 5 && folded.endsWith('ition')) return folded.slice(0, -5);
+  if (folded.length > 4 && folded.endsWith('ies')) return folded.slice(0, -3);
+  if (folded.length > 4 && folded.endsWith('ied')) return folded.slice(0, -3);
+  if (folded.length > 5 && folded.endsWith('ing')) {
+    const base = folded.slice(0, -3);
+    return base.length >= 3 && base.at(-1) === base.at(-2) ? base.slice(0, -1) : base;
+  }
+  if (folded.length > 4 && folded.endsWith('ed')) {
+    const base = folded.slice(0, -2);
+    return base.length >= 3 && base.at(-1) === base.at(-2) ? base.slice(0, -1) : base;
+  }
+  if (folded.length > 4 && folded.endsWith('es') && /(?:ch|sh|ss|x|z)es$/.test(folded)) {
+    return folded.slice(0, -2);
+  }
+  if (folded.length > 3 && folded.endsWith('s') && !folded.endsWith('ss')) return folded.slice(0, -1);
+  if (folded.length > 3 && folded.endsWith('y')) return folded.slice(0, -1);
+  return folded;
+}
+
+function tokensCompatible(spanToken: string, queryToken: string): boolean {
+  const a = foldToken(spanToken);
+  const b = foldToken(queryToken);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a.length < 3 || b.length < 3) return false;
+  const sa = roughStem(a);
+  const sb = roughStem(b);
+  if (sa === sb && sa.length >= 3) return true;
+  // Handle common English derivation differences (e.g. "electric" vs "electrification", "charge" vs "charging").
+  const shorter = a.length <= b.length ? a : b;
+  const longer = a.length <= b.length ? b : a;
+  if (longer.startsWith(shorter) && shorter.length >= 3) return true;
+  const trimmedShort = sa.replace(/e$/, '');
+  const trimmedLong = sb.replace(/e$/, '');
+  if (trimmedShort.length >= 3 && trimmedShort === trimmedLong) return true;
+  const minPrefix = Math.min(trimmedShort.length, trimmedLong.length);
+  if (minPrefix >= 5) {
+    let shared = 0;
+    while (shared < minPrefix && trimmedShort[shared] === trimmedLong[shared]) shared++;
+    if (shared >= 5 && shared >= minPrefix - 2) return true;
+  }
+  return false;
+}
+
+function extractQueryTokens(query: string): string[] {
+  return query.trim().match(/[\p{L}\p{N}]+(?:['’]s)?/gu) ?? [];
+}
+
+function isFtsMatchSpan(
+  inner: string,
+  prevChar: string,
+  nextChar: string,
+  queryTokens: string[],
+  matchType?: SearchHitItem['matchType'],
+): boolean {
+  if (!inner || inner !== inner.trim() || !WORD_CHAR.test(inner)) return false;
+  if (WORD_CHAR.test(prevChar) || WORD_CHAR.test(nextChar)) return false;
+  const spanTokens = inner.match(/[\p{L}\p{N}]+(?:['’]s)?/gu) ?? [];
+  if (spanTokens.length === 0) return false;
+  if (spanTokens.every((st) => queryTokens.some((qt) => tokensCompatible(st, qt)))) return true;
+  // Alias expansion can cause SQLite FTS to highlight an entity alias or acronym absent from the raw query.
+  if (matchType === 'alias' && !/^\d+$/.test(inner)) return true;
+  return false;
+}
+
+function buildHighlightRegex(query: string): RegExp | null {
+  const trimmed = query.trim();
+  if (!trimmed) return null;
+  const rawTokens = [...new Set(trimmed.split(/\s+/).filter(Boolean))]
+    .sort((a, b) => b.length - a.length);
+  const patterns: string[] = [];
+  for (const token of rawTokens) {
+    const escaped = escapeRegex(token);
+    if (token.length >= 2) {
+      patterns.push(escaped);
+    } else if (SINGLE_DIGIT.test(token)) {
+      // Allow standalone 1-character digit tokens (e.g. "Berth 3") without matching inside "30", "B3", or "2.3".
+      patterns.push(`(?<!\\d\\.)(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])(?!\\.\\d)`);
+    }
+  }
+  if (patterns.length === 0) return null;
+  return new RegExp(patterns.join('|'), 'giu');
+}
+
+function pushPlainHighlights(target: HighlightSegment[], text: string, regex: RegExp | null) {
+  if (!text) return;
+  if (!regex) {
+    target.push({ text, match: false });
+    return;
+  }
+  regex.lastIndex = 0;
+  let cursor = 0;
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(text)) !== null) {
+    if (!m[0]) {
+      regex.lastIndex++;
+      continue;
+    }
+    if (m.index > cursor) target.push({ text: text.slice(cursor, m.index), match: false });
+    target.push({ text: m[0], match: true });
+    cursor = m.index + m[0].length;
+  }
+  if (cursor < text.length) target.push({ text: text.slice(cursor), match: false });
+}
+
 /** Pass null for titles and entity text, which are never fenced by the server. */
 export function splitHighlight(text: string, query: string, sourceId?: string | null): HighlightSegment[] {
   if (sourceId !== null) text = excerpt(text, sourceId);
-  const trimmed = query.trim();
-  if (!trimmed) return [{ text, match: false }];
-  const tokens = trimmed
-    .split(/\s+/)
-    .filter((t) => t.length >= 2)
-    .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  if (tokens.length === 0) return [{ text, match: false }];
-
-  const regex = new RegExp(`(${tokens.join('|')})`, 'gi');
-  // The sole capture in split alternates plain text with literal matches,
-  // including adjacent hits separated by an empty string.
+  const regex = buildHighlightRegex(query);
+  if (!regex || !text) return [{ text, match: false }];
   const segments: HighlightSegment[] = [];
-  text.split(regex).forEach((part, i) => {
-    if (part) segments.push({ text: part, match: i % 2 === 1 });
-  });
-  return segments;
+  pushPlainHighlights(segments, text, regex);
+  return segments.length ? segments : [{ text, match: false }];
 }
 
-export function splitSnippet(hit: Pick<SearchHitItem, 'kind' | 'id' | 'sourceIds' | 'snippet'>, query: string) {
-  const sourceId = hit.kind === 'claim' ? hit.sourceIds?.[0] ?? hit.id : hit.id;
-  return splitHighlight(hit.snippet, query, hit.kind === 'entity' ? null : sourceId);
+export function splitSnippet(
+  hit: Pick<SearchHitItem, 'kind' | 'id' | 'sourceIds' | 'snippet' | 'matchKind' | 'matchType'>,
+  query: string,
+): HighlightSegment[] {
+  const sourceId = hit.kind === 'entity' ? null : (hit.kind === 'claim' ? hit.sourceIds?.[0] ?? hit.id : hit.id);
+  let text = sourceId !== null ? excerpt(hit.snippet, sourceId) : hit.snippet;
+  const failedFence = sourceId !== null && hit.snippet.startsWith('--- SOURCE BEGIN') && text === hit.snippet;
+  if (hit.matchKind === 'description' && !failedFence && text.startsWith(DESCRIPTION_PREFIX)) {
+    text = text.slice(DESCRIPTION_PREFIX.length);
+  }
+  if (!query.trim() || failedFence || !text) return [{ text, match: false }];
+
+  const queryTokens = extractQueryTokens(query);
+  const regex = buildHighlightRegex(query);
+  const segments: HighlightSegment[] = [];
+  let plainStart = 0;
+  let i = 0;
+
+  while (i < text.length) {
+    if (text[i] !== '[') {
+      i++;
+      continue;
+    }
+    let j = i + 1;
+    while (j < text.length && text[j] !== ']' && text[j] !== '[' && text[j] !== '\n') j++;
+    if (j >= text.length || text[j] !== ']') {
+      // Unclosed, nested, or multiline '[' stays literal; resume scanning right at any inner '['.
+      i = j < text.length && text[j] === '[' ? j : j + 1;
+      continue;
+    }
+    const inner = text.slice(i + 1, j);
+    const prevChar = i > 0 ? text[i - 1]! : '';
+    const nextChar = j + 1 < text.length ? text[j + 1]! : '';
+    if (isFtsMatchSpan(inner, prevChar, nextChar, queryTokens, hit.matchType)) {
+      pushPlainHighlights(segments, text.slice(plainStart, i), regex);
+      segments.push({ text: inner, match: true });
+      i = j + 1;
+      plainStart = i;
+    } else {
+      i = j + 1;
+    }
+  }
+
+  pushPlainHighlights(segments, text.slice(plainStart), regex);
+  return segments.length ? segments : [{ text, match: false }];
 }
 
 const capturedDate = new Intl.DateTimeFormat('en-US', {

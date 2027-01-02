@@ -11,6 +11,11 @@ export const HitPills = memo(function HitPills({ hit, showSuperseded }: {
   return (
     <>
       {hit.entityKind ? <EntityKindPill kind={hit.entityKind} /> : <span className="pill pill--stone">{hit.kind}</span>}
+      {hit.matchKind === 'description' && (
+        <span className="pill pill--gold" title="Matched a model-generated image description (discovery only)">
+          Image description
+        </span>
+      )}
       {(state === 'disputed' || state === 'reviewed' || state === 'unreviewed' ||
         (showSuperseded && state === 'superseded')) && <ReviewStatePill state={state} />}
     </>

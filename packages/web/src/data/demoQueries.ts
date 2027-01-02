@@ -82,73 +82,156 @@ export function createQueries(getDataset: (spaceId: string) => SpaceDataset) {
     search(
       spaceId: string,
       query: string,
-      opts?: { kinds?: SearchHitItem['kind'][]; limit?: number },
+      opts?: {
+        kinds?: SearchHitItem['kind'][];
+        limit?: number;
+        cursor?: string;
+        currentOnly?: boolean;
+        since?: string;
+        until?: string;
+        sortBy?: 'relevance' | 'recency';
+      },
     ): SearchResponse {
       const started = performance.now();
       const ds = getDataset(spaceId);
       const q = query.trim().toLowerCase();
       const kinds = opts?.kinds;
-      const limit = opts?.limit ?? 30;
+      const requestedLimit = opts?.limit ?? 30;
+      const limit = Math.max(1, Math.min(200, Number.isFinite(requestedLimit) ? Math.trunc(requestedLimit) : 30));
+      const dayMs = 86_400_000;
+      const from = opts?.since ? Date.parse(opts.since) : -Infinity;
+      const to = opts?.until ? Date.parse(opts.until) + (opts.until.length === 10 ? dayMs - 1 : 0) : Infinity;
+      if ((opts?.since && Number.isNaN(from)) || (opts?.until && Number.isNaN(to)) || !(from <= to)) {
+        throw new Error('Invalid search date range');
+      }
+      if (q.length > 4096) throw new Error('Invalid search query length');
+      const tokens = q.match(/[\p{L}\p{N}\p{Co}]+/gu) ?? [];
+      if (tokens.length > 64) throw new Error('Invalid search query length');
+
+      if (!tokens.length) {
+        return {
+          spaceId: ds.space.spaceId,
+          query,
+          hits: [],
+          totalMatched: 0,
+          hasMore: false,
+          confidence: 'none',
+          hasStrongEvidence: false,
+          abstentionRecommended: true,
+          abstentionReason: 'No matching visible evidence',
+          indexSequence: ds.space.indexSequence,
+          headSequence: ds.space.headSequence,
+          elapsedMs: Math.max(1, Math.round(performance.now() - started)),
+        };
+      }
+
       const wants = (kind: SearchHitItem['kind']) => !kinds?.length || kinds.includes(kind);
-      const tokens = q.split(/\s+/);
+      const currentOnly = Boolean(opts?.currentOnly);
+      const checkTime = Boolean(opts?.since || opts?.until);
+      const boundaryRegexes = new Map<string, RegExp>();
+      function containsToken(lower: string, token: string): boolean {
+        if (token.length >= 2) return lower.includes(token);
+        let re = boundaryRegexes.get(token);
+        if (!re) {
+          re = new RegExp(`(?<![\\p{L}\\p{N}])${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'u');
+          boundaryRegexes.set(token, re);
+        }
+        return re.test(lower);
+      }
       function scoreText(text: string) {
         const lower = text.toLowerCase();
         let score = 0;
         for (const token of tokens) {
+          if (!containsToken(lower, token)) return 0;
           if (lower.startsWith(token)) score += 3;
-          else if (lower.includes(token)) score += 1.5;
+          else score += 1.5;
         }
         return score;
       }
+      function leadingDate(value: string): string | undefined {
+        const date = /^(\d{4}-\d{2}-\d{2})(?!\d)/.exec(value.trimStart())?.[1];
+        if (!date) return undefined;
+        const parsed = new Date(date);
+        return Number.isFinite(parsed.getTime()) && parsed.toISOString().startsWith(date) ? date : undefined;
+      }
+      function inDateRange(effectiveAt?: string): boolean {
+        if (!checkTime) return true;
+        const time = Date.parse(effectiveAt ?? '') || 0;
+        return time >= from && time <= to;
+      }
 
-      // Preserve dataset order for ties. Empty queries don't need to read or
-      // concatenate the raw source bodies, which can be much larger than previews.
+      // Preserve dataset order for ties. AND-match multi-word queries like live search.
       const hits: SearchHitItem[] = [];
       if (wants('entity')) {
         for (const e of activeEntities(ds.entities)) {
-          const score = q ? scoreText(`${e.name} ${e.aliases.join(' ')} ${e.summary} ${e.tags.join(' ')} ${e.kind}`) : 1;
+          if (!inDateRange(e.updatedAt)) continue;
+          const score = scoreText(`${e.name} ${e.aliases.join(' ')} ${e.summary} ${e.tags.join(' ')} ${e.kind}`);
           if (!score) continue;
           hits.push({
             kind: 'entity', id: e.id, title: e.name, snippet: e.summary,
-            rank: score + (q && e.name.toLowerCase().includes(q) ? 4 : 0),
+            rank: score + (e.name.toLowerCase().includes(q) ? 4 : 0),
             entityKind: e.kind, reviewState: e.reviewState, sourceIds: e.derivedFrom,
+            effectiveAt: e.updatedAt, superseded: false,
           });
         }
       }
       if (wants('claim')) {
         for (const c of liveClaims(ds)) {
-          const rank = q ? scoreText(`${c.statement} ${c.quotes.map((qt) => qt.quote).join(' ')} ${c.status} ${c.reviewState}`) : 1;
+          const superseded = c.reviewState === 'superseded' ||
+            Boolean(c.supersededAt || c.supersededByWorkItemId || c.supersededByDirectiveId);
+          if (currentOnly && superseded) continue;
+          if (!inDateRange(c.updatedAt)) continue;
+          const rank = scoreText(`${c.statement} ${c.quotes.map((qt) => qt.quote).join(' ')} ${c.status} ${c.reviewState}`);
           if (!rank) continue;
           hits.push({
             kind: 'claim', id: c.id, title: c.statement, snippet: c.quotes[0]?.quote ?? c.statement,
             rank, reviewState: c.reviewState, sourceIds: c.derivedFrom,
+            effectiveAt: c.updatedAt, superseded,
           });
         }
       }
       if (wants('source')) {
         for (const s of ds.sources) {
-          const rank = q ? scoreText(`${s.title} ${s.preview} ${s.origin} ${ds.rawContents[s.id] ?? ''}`) : 1;
+          const superseded = Boolean(s.supersededBySourceId);
+          const effectiveAt = s.effectiveAt ?? leadingDate(s.preview) ?? leadingDate(s.title) ?? s.createdAt;
+          if (currentOnly && superseded) continue;
+          if (!inDateRange(effectiveAt)) continue;
+          const rank = scoreText(`${s.title} ${s.preview} ${s.origin} ${ds.rawContents[s.id] ?? ''}`);
           if (!rank) continue;
           hits.push({
             kind: 'source', id: s.id, title: s.title, snippet: s.preview,
             rank, reviewState: s.status, sourceIds: [s.id],
             url: s.url, capturedAt: s.capturedAt,
+            effectiveAt, superseded,
           });
         }
       }
 
-      hits.sort((a, b) => b.rank - a.rank);
+      if (opts?.sortBy === 'recency') {
+        hits.sort((a, b) =>
+          (Date.parse(b.effectiveAt ?? '') || 0) - (Date.parse(a.effectiveAt ?? '') || 0) ||
+          b.rank - a.rank);
+      } else {
+        hits.sort((a, b) => b.rank - a.rank);
+      }
+
+      const totalMatched = hits.length;
+      const offset = opts?.cursor ? Math.max(0, Number.parseInt(opts.cursor, 10) || 0) : 0;
+      const page = hits.slice(offset, offset + limit);
+      const nextOffset = offset + page.length;
+      const hasMore = nextOffset < totalMatched;
 
       return {
         spaceId: ds.space.spaceId,
         query,
-        hits: hits.slice(0, limit),
-        totalMatched: hits.length,
-        hasMore: hits.length > limit,
-        confidence: hits.length ? 'low' : 'none',
+        hits: page,
+        totalMatched,
+        hasMore,
+        nextCursor: hasMore ? String(nextOffset) : undefined,
+        confidence: totalMatched ? 'low' : 'none',
         hasStrongEvidence: false,
         abstentionRecommended: true,
-        abstentionReason: 'Synthetic preview only',
+        abstentionReason: totalMatched ? 'Synthetic preview only' : 'No matching visible evidence',
         indexSequence: ds.space.indexSequence,
         headSequence: ds.space.headSequence,
         elapsedMs: Math.max(1, Math.round(performance.now() - started)),
