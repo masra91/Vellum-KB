@@ -4,6 +4,7 @@ import {
   browsePage, entityCandidates, foldDiacritics, routingTerms, type ClaimRecord,
   evidenceContext, fenceUntrustedSource, searchKnowledge, sourcePassage, type AddSourceInput, type EntityRecord,
 } from './index.js';
+import { ftsTokens } from './ftsExcerpt.js';
 import { Partition } from './partition.js';
 
 const spaceId = 'readings', why = 'Check station history', since = '2000-01-01';
@@ -400,4 +401,102 @@ it('reports actionable search query length limits for characters and words', asy
     .rejects.toThrow('Invalid search query length: maximum 4096 characters');
   await expect(store.search(owner, spaceId, Array.from({ length: 65 }, (_, i) => 'w' + i).join(' ')))
     .rejects.toThrow('Invalid search query length: maximum 64 words');
+});
+
+it('rejects search queries exceeding 64 SQLite FTS5 tokens even when JS counts fewer words', async () => {
+  for (const sep of ['\u19B0', '\u0305', '\u1CF2']) {
+    const over = ('a' + sep).repeat(65);
+    const exact = ('a' + sep).repeat(64);
+    await expect(store.search(owner, spaceId, over), `U+${sep.codePointAt(0)!.toString(16)}`)
+      .rejects.toThrow('Invalid search query length: maximum 64 words');
+    await expect(store.search(owner, spaceId, exact), `U+${sep.codePointAt(0)!.toString(16)}`)
+      .resolves.toMatchObject({ hits: [] });
+  }
+});
+
+it('bounds alias-expansion FTS phrases using SQLite token counts across JS/SQLite splitters', async () => {
+  const { tenantId } = owner;
+  const origin = await add('Origin', 'Origin notes.');
+  const target = await add('Field log', 'foo beacon station.');
+  const install = async (entity: EntityRecord) => {
+    const partition = new Partition((await store.getSpace(tenantId, spaceId))!);
+    for (const source of [origin, target]) partition.saveSource({ source, rawContent: source.preview });
+    partition.saveEntity(entity);
+    const expressions: string[] = [];
+    const res = searchKnowledge({
+      scope: [spaceId],
+      visibleEntities: [entity],
+      superseded: new Set(),
+      visible: () => true,
+      read: request => {
+        if (request.expression) expressions.push(request.expression);
+        return partition.index.read(request);
+      },
+    }, entity.name === 'Long Canonical Station' ? entity.name : 'foo', { kinds: ['source'] });
+    partition.index.close();
+    const aliasExpr = expressions.find(expr => expr.includes(' OR ')) ?? expressions.find(expr => expr.startsWith('(')) ?? '';
+    const literals = [...aliasExpr.matchAll(/"((?:[^"]|"")*)"/g)].map(m => m[1]!.replaceAll('""', '"'));
+    return { res, aliasExpr, literals, tokenLists: literals.length ? ftsTokens(literals) : [] };
+  };
+  const baseEntity: EntityRecord = {
+    tenantId, spaceId, id: 'beacon', name: 'Long Canonical Station', kind: 'system',
+    aliases: [], summary: '', tags: [], reviewState: 'reviewed',
+    derivedFrom: [origin.id], createdAt: since, updatedAt: since, version: 1,
+  };
+
+  for (const sep of ['\u19B0', '\u1CF2', '\u0305']) {
+    const aliases = [...Array.from({ length: 62 }, (_, i) => ('a' + sep).repeat(95) + 'q' + i), 'foo'];
+    const { res, aliasExpr, tokenLists } = await install({ ...baseEntity, aliases });
+    const label = `U+${sep.codePointAt(0)!.toString(16)}`;
+    expect(res.hits.map(h => h.id), label).toContain(target.id);
+    expect(aliasExpr, label).toContain('"long canonical station"');
+    expect(aliasExpr, label).toContain('"foo"');
+    expect(aliasExpr, label).not.toContain('q0');
+    expect(aliasExpr, label).not.toContain('q61');
+    for (const tokens of tokenLists) expect(tokens.length, label).toBeLessThanOrEqual(12);
+    expect(tokenLists.reduce((sum, tokens) => sum + tokens.length, 0), label).toBeLessThanOrEqual(128);
+  }
+
+  // Canonical names exceeding 24 SQLite tokens are dropped while short aliases remain.
+  const longCanonical = await install({ ...baseEntity, name: 'a\u19B0'.repeat(25), aliases: ['foo'] });
+  expect(longCanonical.res.hits.map(h => h.id)).toContain(target.id);
+  expect(longCanonical.aliasExpr).toContain('"foo"');
+  expect(longCanonical.aliasExpr).not.toContain('\u19B0');
+
+  // Total 128-token budget is enforced against SQLite tokens (12 tokens * 10 aliases + 1 canonical = 121 <= 128).
+  const totalBudget = await install({
+    ...baseEntity,
+    name: 'zed',
+    aliases: ['foo', ...Array.from({ length: 20 }, (_, i) => 'a\u19B0'.repeat(11) + 'q' + i)],
+  });
+  expect(totalBudget.tokenLists.reduce((sum, tokens) => sum + tokens.length, 0)).toBeLessThanOrEqual(128);
+  expect(totalBudget.literals.length).toBeLessThanOrEqual(12);
+  expect(totalBudget.literals).toContain('zed');
+  expect(totalBudget.literals).toContain('foo');
+
+  // Deduplication uses SQLite token sequences so folded/stemmed variants do not consume slots.
+  const deduped = await install({
+    ...baseEntity,
+    name: 'Tides',
+    aliases: ['tide', 'tíde', ...Array.from({ length: 62 }, (_, i) => `k${i}w`), 'foo'],
+  });
+  expect(deduped.literals.filter(l => /tide/i.test(l))).toEqual(['tides']);
+  expect(deduped.literals).toContain('foo');
+  expect(deduped.literals.length).toBeLessThanOrEqual(64);
+
+  // Huge overlong alias lists remain bounded and do not crowd out short valid aliases.
+  const huge = await install({
+    ...baseEntity,
+    aliases: [
+      '',
+      '!!!',
+      'a'.repeat(201),
+      ...Array.from({ length: 1000 }, (_, i) => 'a\u19B0'.repeat(95) + 'q' + i),
+      'foo',
+    ],
+  });
+  expect(huge.res.hits.map(h => h.id)).toContain(target.id);
+  expect(huge.literals).toContain('long canonical station');
+  expect(huge.literals).toContain('foo');
+  expect(huge.literals.some(l => /q\d+$/.test(l))).toBe(false);
 });
