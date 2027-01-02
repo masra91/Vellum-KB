@@ -3,11 +3,14 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { vellumClient } from '../api/client';
 import { CreateSpaceModal } from '../components/CreateSpaceModal';
+import { SourceReaderDrawer } from '../components/SourceReaderDrawer';
 import { createSyntheticStore } from '../data/syntheticFallback';
+import { useEscape } from '../lib/useFocusTrap';
 import { EntitiesClaimsView } from '../views/EntitiesClaimsView';
 import { EntityPageView } from '../views/EntityPageView';
 import { GraphView } from '../views/GraphView';
 import { OverviewView } from '../views/OverviewView';
+import { QueueView } from '../views/QueueView';
 
 // Lightweight hook harness (same pattern as queueView.test.ts / reviewsView.test.ts)
 // so stateful views can be exercised without a DOM environment.
@@ -319,6 +322,61 @@ describe('GraphView inspector error state and retry', () => {
     expect(afterSwitch.find((el) => typeof el.type === 'function' && el.type.name === 'ErrorBanner')).toBeUndefined();
     await flushPromises();
   });
+
+  it('clears entity-scoped retrying state when switching entities mid-flight', async () => {
+    const firstId = graph.nodes[0]!.id;
+    const secondId = graph.nodes[1]!.id;
+    let resolveDeferred: (() => void) | undefined;
+    const deferred = new Promise<never>((_, reject) => {
+      resolveDeferred = () => reject(new Error('HTTP 503: Still down'));
+    });
+    vi.spyOn(vellumClient, 'getEntity')
+      .mockRejectedValueOnce(new Error('HTTP 500: Backend unavailable'))
+      .mockReturnValueOnce(deferred)
+      .mockRejectedValueOnce(new Error('HTTP 503: Second entity down'));
+
+    startHooks();
+    const View = (GraphView as unknown as { type: (props: Props) => ReactNode }).type;
+    const render = (selectedEntityId: string | null) => {
+      hooks.next = 0;
+      hooks.refNext = 0;
+      hooks.effectNext = 0;
+      const tree = View({
+        spaceId: 'personal-lab',
+        graph,
+        sources,
+        theme: 'light',
+        selectedEntityId,
+        onSelectEntity: noop,
+        onOpenSource: noop,
+      });
+      if (hooks.refs[1] && !hooks.refs[1].current) {
+        hooks.refs[1].current = { addEventListener: noop, removeEventListener: noop, querySelector: () => null };
+      }
+      flushEffects();
+      return elements(tree);
+    };
+
+    render(firstId);
+    await flushPromises();
+    const retryA = render(firstId).find((el) => el.type === 'button' && elementText(el) === 'Retry')!;
+    retryA.props.onClick();
+    // Retry on A is now in flight
+    expect(render(firstId).find((el) => el.type === 'aside')?.props['aria-busy']).toBe(true);
+
+    // Switch to B while A's retry is still in flight (A's effect aborts without running .then/.catch)
+    render(secondId);
+    await flushPromises();
+    const secondErrorTree = render(secondId);
+    const retryB = secondErrorTree.find((el) => el.type === 'button' && elementText(el) === 'Retry');
+    expect(retryB).toBeTruthy();
+    expect(retryB?.props.disabled).toBe(false);
+    expect(secondErrorTree.find((el) => el.type === 'aside')?.props['aria-busy']).toBeUndefined();
+
+    // Settling the aborted promise for A has no effect
+    resolveDeferred?.();
+    await flushPromises();
+  });
 });
 
 describe('CreateSpaceModal punctuation-only name guidance', () => {
@@ -399,5 +457,184 @@ describe('EntityPageView ambiguous candidates separation', () => {
     expect(html).toContain('href="#entity?entity=ent-1&amp;space=personal-lab"');
     expect(html).toContain('href="#entity?entity=ent-2&amp;space=personal-lab"');
     vi.unstubAllGlobals();
+  });
+
+  it('uses type="button" on Retry and clears stale error state when entityId changes', async () => {
+    const secondEntityId = graph.nodes[0]!.id;
+    const secondPage = store.getEntityPage('personal-lab', secondEntityId);
+    vi.spyOn(vellumClient, 'getEntityPage')
+      .mockRejectedValueOnce(new Error('HTTP 500: Dossier unavailable'))
+      .mockResolvedValueOnce(secondPage);
+    vi.stubGlobal('window', { scrollTo: noop });
+
+    startHooks();
+    const render = (entityId: string | null) => {
+      hooks.next = 0;
+      hooks.refNext = 0;
+      hooks.effectNext = 0;
+      const tree = EntityPageView({ spaceId: 'personal-lab', entityId });
+      flushEffects();
+      return tree;
+    };
+
+    render('ent-broken');
+    await flushPromises();
+    const errorEls = elements(render('ent-broken'));
+    const retryBtn = errorEls.find((el) => el.type === 'button' && elementText(el) === 'Retry');
+    expect(retryBtn?.props.type).toBe('button');
+
+    // Switching entityId clears the prior error and loads the new dossier
+    render(secondEntityId);
+    await flushPromises();
+    const html = renderToStaticMarkup(render(secondEntityId) as ReactElement);
+    expect(html).not.toContain('Unable to load this page');
+    expect(html).toContain(graph.nodes[0]!.name);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('SourceReaderDrawer prop-change reset and QueueView idle timer gating', () => {
+  afterEach(() => {
+    resetHooks();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('clears stale SourceReaderDrawer error state when sourceId changes', async () => {
+    const goodSource = sources[0]!;
+    vi.spyOn(vellumClient, 'getSource')
+      .mockRejectedValueOnce(new Error('HTTP 500: Read failed'))
+      .mockResolvedValueOnce({ source: goodSource, rawContent: 'Fresh source body.' });
+    vi.stubGlobal('HTMLElement', class {});
+    vi.stubGlobal('document', { addEventListener: noop, removeEventListener: noop, activeElement: null });
+    vi.stubGlobal('window', {
+      addEventListener: noop,
+      removeEventListener: noop,
+      setTimeout: () => 1,
+      clearTimeout: noop,
+    });
+
+    startHooks();
+    const View = (SourceReaderDrawer as unknown as { type: (props: Props) => ReactNode }).type;
+    const render = (sourceId: string) => {
+      hooks.next = 0;
+      hooks.refNext = 0;
+      hooks.effectNext = 0;
+      const tree = View({ spaceId: 'personal-lab', sourceId, onClose: noop });
+      flushEffects();
+      return elements(tree);
+    };
+
+    render('src-missing');
+    await flushPromises();
+    expect(render('src-missing').some((el) => typeof el.type === 'function' && el.type.name === 'ErrorBanner')).toBe(true);
+
+    render(goodSource.id);
+    await flushPromises();
+    const loaded = render(goodSource.id);
+    expect(loaded.some((el) => typeof el.type === 'function' && el.type.name === 'ErrorBanner')).toBe(false);
+    expect(loaded.some((el) => el.type === 'h2' && elementText(el) === goodSource.title)).toBe(true);
+  });
+
+  it('only starts the 5s lease countdown interval in QueueView when a leased item has leaseExpiresAt', () => {
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval').mockReturnValue(42 as unknown as ReturnType<typeof setInterval>);
+    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval').mockImplementation(() => {});
+    const queue = store.getQueue('personal-lab');
+    const idleItems = queue.items.filter((w) => w.status !== 'leased');
+    const leasedItem = {
+      ...idleItems[0]!,
+      id: 'wrk-leased-1',
+      status: 'leased' as const,
+      leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+
+    startHooks();
+    const View = (QueueView as unknown as { type: (props: Props) => ReactNode }).type;
+    const render = (items: typeof queue.items) => {
+      hooks.next = 0;
+      hooks.refNext = 0;
+      hooks.effectNext = 0;
+      View({ spaceId: 'personal-lab', stats: queue.stats, items, onSuccess: noop, onError: noop });
+      flushEffects();
+    };
+
+    // No leased jobs -> no interval started
+    render(idleItems);
+    expect(setIntervalSpy).not.toHaveBeenCalled();
+
+    // A leased job with leaseExpiresAt -> starts interval
+    render([...idleItems, leasedItem]);
+    expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+
+    // Back to idle -> clears interval
+    render(idleItems);
+    expect(clearIntervalSpy).toHaveBeenCalledWith(42);
+  });
+
+  it('handles Escape in capture phase LIFO order and stops propagation to underlying views', () => {
+    let captureListener: ((e: KeyboardEvent) => void) | null = null;
+    const addEventListener = vi.fn((type: string, fn: EventListenerOrEventListenerObject, capture?: boolean) => {
+      if (type === 'keydown' && capture === true) captureListener = fn as (e: KeyboardEvent) => void;
+    });
+    const removeEventListener = vi.fn((type: string, fn: EventListenerOrEventListenerObject, capture?: boolean) => {
+      if (type === 'keydown' && capture === true && captureListener === fn) captureListener = null;
+    });
+    vi.stubGlobal('window', { addEventListener, removeEventListener });
+
+    const closeOuterInitial = vi.fn();
+    const closeOuterUpdated = vi.fn();
+    const closeInner = vi.fn();
+    startHooks();
+
+    function Stacked({ outer, inner, outerClose }: { outer: boolean; inner: boolean; outerClose: () => void }) {
+      useEscape(outer, outerClose, false);
+      useEscape(inner, closeInner, true);
+      return null;
+    }
+
+    const render = (outer: boolean, inner: boolean, outerClose = closeOuterInitial) => {
+      hooks.next = 0;
+      hooks.refNext = 0;
+      hooks.effectNext = 0;
+      Stacked({ outer, inner, outerClose });
+      flushEffects();
+    };
+
+    render(true, true, closeOuterInitial);
+    expect(captureListener).toBeTruthy();
+
+    // Re-rendering the outer overlay with a fresh callback must NOT re-push it above inner or churn listeners.
+    render(true, true, closeOuterUpdated);
+    expect(addEventListener).toHaveBeenCalledTimes(1);
+
+    // First Escape closes only the topmost overlay and stops propagation (preventing underlying view close).
+    const firstEvent = {
+      key: 'Escape',
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    } as unknown as KeyboardEvent;
+    captureListener!(firstEvent);
+    expect(closeInner).toHaveBeenCalledTimes(1);
+    expect(closeOuterInitial).not.toHaveBeenCalled();
+    expect(closeOuterUpdated).not.toHaveBeenCalled();
+    expect(firstEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(firstEvent.stopPropagation).toHaveBeenCalledTimes(1);
+
+    // Unmounting inner leaves outer active; second Escape invokes outer's latest callback reference.
+    render(true, false, closeOuterUpdated);
+    const secondEvent = {
+      key: 'Escape',
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    } as unknown as KeyboardEvent;
+    captureListener!(secondEvent);
+    expect(closeOuterInitial).not.toHaveBeenCalled();
+    expect(closeOuterUpdated).toHaveBeenCalledTimes(1);
+    expect(secondEvent.preventDefault).not.toHaveBeenCalled();
+    expect(secondEvent.stopPropagation).toHaveBeenCalledTimes(1);
+
+    // Unmounting all overlays removes the capture listener cleanly.
+    render(false, false, closeOuterUpdated);
+    expect(captureListener).toBeNull();
   });
 });

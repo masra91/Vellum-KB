@@ -731,6 +731,7 @@ mark.search-hl {
 a.web-source__link { color: var(--slate-ink); text-decoration: underline; }
 a.web-source__link:hover { color: var(--viridian-ink); }
 @media (max-width: 800px) {
+  .web-source { align-items: center; }
   a.web-source__link { display: inline-flex; align-items: center; min-height: 44px; }
 }
 .web-record { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
