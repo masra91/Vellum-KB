@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AddSourceResult, ChangesPage, SearchResponse } from '@vellum/core';
+import { recallTools } from '../toolsRecall.js';
 import { base, principals, seedSurvey, since, spaceId, startLab, why, type Lab } from './securityFixture.js';
 
 let lab: Lab;
@@ -50,6 +51,23 @@ it('validates search enums, booleans, cursor length and date ranges at the appro
     '/changes?since=2024-02-29&kinds=work', '/changes?afterSequence=-1', '/changes?afterSequence=1.5',
     '/changes?afterSequence=', '/changes?afterSequence=9007199254740992',
   ]) expect((await lab.request('alpha', base + path)).status, path).toBe(400);
+  const badParam = await lab.request('alpha', base + '/search?q=water&unknownFilter=1');
+  expect(badParam.status).toBe(400);
+  expect(await badParam.json()).toMatchObject({ error: 'Invalid search parameter: unknownFilter' });
+  const tooLongChars = await lab.request('alpha', base + '/search?q=' + 'x'.repeat(4097));
+  expect(tooLongChars.status).toBe(400);
+  expect(await tooLongChars.json()).toMatchObject({ error: 'Invalid search query length: maximum 4096 characters' });
+  const tooManyWords = await lab.request('alpha', base + '/search?q=' + encodeURIComponent(Array.from({ length: 65 }, (_, i) => 'w' + i).join(' ')));
+  expect(tooManyWords.status).toBe(400);
+  expect(await tooManyWords.json()).toMatchObject({ error: 'Invalid search query length: maximum 64 words' });
+  expect(await lab.invoke('alpha', 'kb_search', { query: 'x'.repeat(4097) }, 'denied'))
+    .toMatchObject({ code: 'TOOL_ERROR', error: expect.stringContaining('Invalid search query length: maximum 4096 characters') });
+  expect(await lab.invoke('alpha', 'kb_search', { query: Array.from({ length: 65 }, (_, i) => 'w' + i).join(' ') }, 'denied'))
+    .toMatchObject({ code: 'TOOL_ERROR', error: expect.stringContaining('Invalid search query length: maximum 64 words') });
+  const searchTool = recallTools.find(t => t.definition.name === 'kb_search')!;
+  const queryDescription = (searchTool.definition.inputSchema.properties as Record<string, { description?: string }>).query?.description;
+  expect(queryDescription).toContain('4096 characters');
+  expect(queryDescription).toContain('64 words');
 });
 
 it('centers an exact budget on the q alias, prefers query and enforces the passage bounds', async () => {
