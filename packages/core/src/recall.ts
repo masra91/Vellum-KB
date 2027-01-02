@@ -144,39 +144,62 @@ export function significantTerms(tokens: string[]) {
   return terms.length ? terms : all;
 }
 
+// Cap buffered occurrences so normal documents run in one regex pass while dense
+// multi-megabyte documents fall back to a second scan with bounded memory.
+const MAX_CLUSTER_HITS = 65_536;
+
 // A sliding window of the last occurrence of each query term is sufficient
 // to find the tightest span covering the most distinct terms. Break ties in
 // favor of rarer terms so a repeated header cannot swamp a specific attribute.
 function cluster(raw: string, query: string, length: number) {
-  const queryTerms = new Set(significantTerms(words(query)).slice(0, 32));
-  const frequency = new Map<string, number>();
+  const uniqueTerms = significantTerms(words(query)).slice(0, 32);
+  if (!uniqueTerms.length) return;
+  const termToId = new Map<string, number>();
+  for (let i = 0; i < uniqueTerms.length; i++) termToId.set(uniqueTerms[i]!, i);
+  const frequency = new Int32Array(uniqueTerms.length);
+  let matchedTerms = 0;
+  const hitStarts: number[] = [];
+  const hitEnds: number[] = [];
+  const hitTerms: number[] = [];
+  let overflowed = false;
   for (const m of raw.matchAll(word)) {
-    const term = m[0].toLowerCase();
-    if (queryTerms.has(term)) frequency.set(term, (frequency.get(term) ?? 0) + 1);
+    const tid = termToId.get(m[0].toLowerCase());
+    if (tid === undefined) continue;
+    if (frequency[tid]! === 0) matchedTerms++;
+    frequency[tid]!++;
+    if (!overflowed) {
+      if (hitStarts.length < MAX_CLUSTER_HITS) {
+        hitStarts.push(m.index);
+        hitEnds.push(m.index + m[0].length);
+        hitTerms.push(tid);
+      } else {
+        overflowed = true;
+        hitStarts.length = 0;
+        hitEnds.length = 0;
+        hitTerms.length = 0;
+      }
+    }
   }
-  if (!frequency.size) return;
+  if (!matchedTerms) return;
   // Keep at most one window of occurrence offsets. A single matched
   // term can still have a dense local cluster far beyond the first mention.
   const events: number[] = [];
   let head = 0;
-  const last = new Map<string, number>();
+  const last = new Map<number, number>();
   let best = -1, bestSpan = Infinity, bestCount = 0, start = 0;
-  for (const m of raw.matchAll(word)) {
-    const term = m[0].toLowerCase();
-    if (!frequency.has(term)) continue;
-    const end = m.index + m[0].length;
+  const visit = (tid: number, idx: number, end: number) => {
     while (head < events.length && end - events[head]! > length) head++;
     if (head > 1024 && head > events.length / 2) {
       events.splice(0, head);
       head = 0;
     }
-    events.push(m.index);
-    last.set(term, m.index);
-    let left = m.index, weight = 0;
+    events.push(idx);
+    last.set(tid, idx);
+    let left = idx, weight = 0;
     for (const [key, index] of last) {
-      if (end - index > length && key !== term) last.delete(key);
+      if (end - index > length && key !== tid) last.delete(key);
       else {
-        weight += 1 + 1 / (frequency.size * frequency.get(key)!);
+        weight += 1 + 1 / (matchedTerms * frequency[key]!);
         left = Math.min(left, index);
       }
     }
@@ -189,6 +212,14 @@ function cluster(raw: string, query: string, length: number) {
       bestSpan = span;
       bestCount = count;
       start = Math.max(0, Math.min(raw.length - length, left - Math.floor((length - span) / 2)));
+    }
+  };
+  if (!overflowed) {
+    for (let i = 0; i < hitStarts.length; i++) visit(hitTerms[i]!, hitStarts[i]!, hitEnds[i]!);
+  } else {
+    for (const m of raw.matchAll(word)) {
+      const tid = termToId.get(m[0].toLowerCase());
+      if (tid !== undefined) visit(tid, m.index, m.index + m[0].length);
     }
   }
   return start;
