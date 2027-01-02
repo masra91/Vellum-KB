@@ -499,4 +499,20 @@ it('bounds alias-expansion FTS phrases using SQLite token counts across JS/SQLit
   expect(huge.literals).toContain('long canonical station');
   expect(huge.literals).toContain('foo');
   expect(huge.literals.some(l => /q\d+$/.test(l))).toBe(false);
+
+  // Zero-token splitter-only aliases (e.g. 550 combos of U+19B0..U+19C0) never crowd out valid aliases.
+  const splitters = [...Array.from({ length: 17 }, (_, i) => String.fromCodePoint(0x19B0 + i)), '\u19C8', '\u19C9', '\u1CF2', '\u1CF3'];
+  const zeroTokenAliases: string[] = [];
+  for (let i = 0; zeroTokenAliases.length < 550; i++) {
+    const a = splitters[i % splitters.length]!;
+    const b = splitters[Math.floor(i / splitters.length) % splitters.length]!;
+    const c = splitters[Math.floor(i / (splitters.length * splitters.length)) % splitters.length]!;
+    zeroTokenAliases.push(a + b + c);
+  }
+  const crowded = await install({
+    ...baseEntity,
+    aliases: [...zeroTokenAliases, 'foo'],
+  });
+  expect(crowded.res.hits.map(h => h.id)).toContain(target.id);
+  expect(crowded.literals).toContain('foo');
 });

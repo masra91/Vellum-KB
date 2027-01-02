@@ -6,7 +6,7 @@ import { describe, expect, test, vi } from 'vitest';
 import type { PrincipalContext } from '@vellum/core/contracts';
 import { AzureSpaceStore } from '../src/azureSpaceStore.js';
 import { rebuildSpaceIndex } from '../src/maintenance.js';
-import { BLOB_READ_CONCURRENCY, compactPages, digest, fileDigest, mapBounded, Tx } from '../src/storage.js';
+import { BLOB_READ_CONCURRENCY, compactPages, createLimiter, digest, fileDigest, mapBounded, Tx } from '../src/storage.js';
 import { emulator } from './emulator.js';
 import { privateSpace } from './space.js';
 
@@ -51,6 +51,81 @@ describe('mapBounded & fileDigest', () => {
       }, 3),
     ).rejects.toThrow('boom-2');
     expect(started).toBeLessThan(items.length);
+
+    // Non-finite concurrency falls back safely instead of producing sparse holes.
+    expect(await mapBounded([1, 2, 3], async (x) => x + 1, Number.NaN)).toEqual([2, 3, 4]);
+
+    // Multi-worker simultaneous rejections settle cleanly with no unhandled rejections.
+    await expect(
+      mapBounded([1, 2, 3, 4, 5, 6], async (n) => {
+        await new Promise((r) => setTimeout(r, 2));
+        throw new Error(`fail-${n}`);
+      }, 4),
+    ).rejects.toThrow(/^fail-/);
+
+    // Shared leaf limiter strictly bounds total concurrent operations across nested mapBounded calls.
+    const leafLimit = createLimiter(5);
+    let leafActive = 0;
+    let leafPeak = 0;
+    await mapBounded(Array.from({ length: 8 }, (_, i) => i), async () => {
+      await mapBounded(Array.from({ length: 4 }, (_, j) => j), () => leafLimit(async () => {
+        leafActive++;
+        leafPeak = Math.max(leafPeak, leafActive);
+        await new Promise((r) => setTimeout(r, 3));
+        leafActive--;
+      }), 4);
+    }, 8);
+    expect(leafPeak).toBeGreaterThan(1);
+    expect(leafPeak).toBeLessThanOrEqual(5);
+
+    // Direct slot handoff preserves strict concurrency=1 and FIFO order even under microtask barge-in.
+    const serial = createLimiter(1);
+    let serialActive = 0;
+    let serialPeak = 0;
+    const order: number[] = [];
+    let release1!: () => void;
+    const t1 = serial(async () => {
+      serialActive++;
+      serialPeak = Math.max(serialPeak, serialActive);
+      order.push(1);
+      await new Promise<void>((r) => { release1 = r; });
+      serialActive--;
+    });
+    const t2 = serial(async () => {
+      serialActive++;
+      serialPeak = Math.max(serialPeak, serialActive);
+      order.push(2);
+      await Promise.resolve();
+      serialActive--;
+    });
+    const t3 = serial(async () => {
+      serialActive++;
+      serialPeak = Math.max(serialPeak, serialActive);
+      order.push(3);
+      serialActive--;
+    });
+    let t4!: Promise<void>;
+    const barge = t1.then(() => {
+      t4 = serial(async () => {
+        serialActive++;
+        serialPeak = Math.max(serialPeak, serialActive);
+        order.push(4);
+        serialActive--;
+      });
+    });
+    release1();
+    await Promise.all([t1, t2, t3, barge]);
+    await t4;
+    expect(serialPeak).toBe(1);
+    expect(order).toEqual([1, 2, 3, 4]);
+
+    // Clamping (0, -1, 1.9, NaN) and sync/async throws never leak slots.
+    for (const bad of [0, -1, 1.9, Number.NaN]) {
+      const lim = createLimiter(bad);
+      await expect(lim(() => { throw new Error('sync-err'); })).rejects.toThrow('sync-err');
+      await expect(lim(async () => { throw new Error('async-err'); })).rejects.toThrow('async-err');
+      expect(await lim(async () => 'recovered')).toBe('recovered');
+    }
   });
 
   test('streams SHA-256 across multi-chunk and empty files identically to Buffer digest', async () => {
@@ -180,22 +255,111 @@ describe('Azure snapshot streaming & bounded blob concurrency', () => {
     const search = await store.search(owner, spaceId, 'breakwater', { limit: 50 });
     expect(search.hits).toHaveLength(count);
 
-    // Coalesce concurrent Tx.raw() reads on the same (source, version) and evict failed reads for retry.
+    // Coalesce concurrent Tx.raw() reads (both rejecting and succeeding) and evict failed reads for retry.
     const tx = new Tx(store.db, owner.tenantId, spaceId, owner);
     expect(await tx.open()).toBe(true);
     await tx.loadPoint('source', addedIds[0]!);
     const source = tx.get('source', addedIds[0]!)!;
     const rawSpy = vi.spyOn(tx, 'indexContent');
+    try {
+      rawSpy.mockRejectedValueOnce(new Error('transient-blob-error'));
+      const [failA, failB] = await Promise.allSettled([tx.raw(source), tx.raw(source)]);
+      expect(failA).toMatchObject({ status: 'rejected', reason: new Error('transient-blob-error') });
+      expect(failB).toMatchObject({ status: 'rejected', reason: new Error('transient-blob-error') });
 
-    rawSpy.mockRejectedValueOnce(new Error('transient-blob-error'));
-    await expect(tx.raw(source)).rejects.toThrow('transient-blob-error');
+      const [a, b, c] = await Promise.all([tx.raw(source), tx.raw(source), tx.raw(source)]);
+      expect(a).toContain('breakwater token_0');
+      expect(b).toBe(a);
+      expect(c).toBe(a);
+      // 1 shared failed attempt + 1 coalesced live attempt = 2 total indexContent calls.
+      expect(rawSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      rawSpy.mockRestore();
+    }
+  }, 60_000);
 
-    const [a, b, c] = await Promise.all([tx.raw(source), tx.raw(source), tx.raw(source)]);
-    expect(a).toContain('breakwater token_0');
-    expect(b).toBe(a);
-    expect(c).toBe(a);
-    // 1 failed attempt + 1 coalesced live attempt = 2 total indexContent calls.
-    expect(rawSpy).toHaveBeenCalledTimes(2);
-    rawSpy.mockRestore();
+  test('bounds concurrent blob reads during getEvidence and coalesces mismatched-citation descriptions', async () => {
+    const spaceId = randomUUID();
+    const store = new AzureSpaceStore(clients);
+    await store.upsertSpace(privateSpace(owner, spaceId, 'Evidence Concurrency', new Date().toISOString()));
+
+    const count = 20;
+    const sources: Array<{ id: string; quote: string }> = [];
+    for (let i = 0; i < count; i++) {
+      const quote = `seawall gauge reading ${i}`;
+      const { source } = await store.addSource(owner, {
+        spaceId,
+        title: `Sensor ${i}`,
+        content: `Station ${i} recorded ${quote} during high tide.`,
+        why: 'Seed evidence test',
+      });
+      sources.push({ id: source.id, quote });
+    }
+    const { workItem } = (await store.claimWork(owner, { spaceId, leaseSeconds: 30 }))!;
+    await store.commitWork(owner, {
+      spaceId,
+      workItemId: workItem.id,
+      expectedBaseSequence: workItem.baseSequence,
+      leaseToken: workItem.leaseToken!,
+      idempotencyKey: randomUUID(),
+      why: 'Commit multi-source claims',
+      result: {
+        entities: [{ id: 'seawall', name: 'Seawall Gauge', kind: 'system', derivedFrom: sources.map((s) => s.id) }],
+        claims: sources.map((s, i) => ({
+          id: `claim-${i}`,
+          subjectEntityId: 'seawall',
+          statement: `Seawall gauge reading ${i} logged`,
+          quotes: [{ sourceId: s.id, quote: s.quote }],
+        })),
+      },
+    });
+
+    let inFlight = 0;
+    let peak = 0;
+    const origGetBlobClient = clients.container.getBlobClient.bind(clients.container);
+    const spy = vi.spyOn(clients.container, 'getBlobClient').mockImplementation((blobName: string) => {
+      const client = origGetBlobClient(blobName);
+      const origDownload = client.downloadToBuffer.bind(client);
+      vi.spyOn(client, 'downloadToBuffer').mockImplementation(async (...args) => {
+        inFlight++;
+        peak = Math.max(peak, inFlight);
+        try {
+          await new Promise((r) => setTimeout(r, 8));
+          return await origDownload(...args);
+        } finally {
+          inFlight--;
+        }
+      });
+      return client;
+    });
+
+    try {
+      const bundle = await store.evidence(owner, spaceId, 'seawall gauge reading', { limit: 20 });
+      expect(bundle.claims).toHaveLength(count);
+      expect(bundle.claims.every((c) => c.quotes[0]?.fencedContext.includes('seawall gauge reading'))).toBe(true);
+      expect(peak).toBeGreaterThan(1);
+      expect(peak).toBeLessThanOrEqual(BLOB_READ_CONCURRENCY);
+
+      // Duplicate mismatched citations on the same source share description lookup cleanly.
+      const descSpy = vi.spyOn(Tx.prototype, 'withDescriptions');
+      try {
+        const mismatched = await store.checkCitations(
+          owner,
+          spaceId,
+          [
+            { sourceId: sources[0]!.id, quote: 'nonexistent quote alpha' },
+            { sourceId: sources[0]!.id, quote: 'nonexistent quote beta' },
+          ],
+          'Verify mismatched citation check',
+        );
+        expect(mismatched).toHaveLength(2);
+        expect(mismatched.every((r) => !r.quoteMatched)).toBe(true);
+        expect(descSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        descSpy.mockRestore();
+      }
+    } finally {
+      spy.mockRestore();
+    }
   }, 60_000);
 });

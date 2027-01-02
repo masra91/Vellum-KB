@@ -5,15 +5,15 @@ import {
 import type {
   AuditEntry, ClaimRecord, SourceDescription, SourceRecord, SourceTextVersion,
 } from '@vellum/core/contracts';
-import { check, digest, hashInput, id, mapBounded, segment, status } from './storageShared.js';
+import { check, createLimiter, digest, hashInput, id, mapBounded, segment, status } from './storageShared.js';
 import { key, decode, findRow, type StoredSource } from './tableRecords.js';
 import { immutable } from './fileBlobs.js';
 import { TableRows } from './tableRows.js';
 
 export { members } from './access.js';
 export {
-  BLOB_READ_CONCURRENCY, id, digest, fileDigest, hashInput, check, mapBounded, segment, partition, status,
-  isMissingEntity, retry, type Storage,
+  BLOB_READ_CONCURRENCY, createLimiter, id, digest, fileDigest, hashInput, check, mapBounded, segment, partition,
+  status, isMissingEntity, retry, type Storage,
 } from './storageShared.js';
 export { BlobIntegrityError, stageBlob, verifiedBlob, immutable } from './fileBlobs.js';
 export { compactPages, system, decode, findRow, publicSpace, type Stored, type Actor } from './tableRecords.js';
@@ -26,6 +26,11 @@ export class Tx extends TableRows {
   // Only verified immutable content, per transaction and source object. A replacement
   // row decodes to a different object. Snapshot builds still stream via indexContent.
   private readonly texts = new WeakMap<SourceRecord, Map<number, Promise<string>>>();
+  // Cap total leaf blob downloads per transaction so nested mapBounded calls never fan out past BLOB_READ_CONCURRENCY.
+  private readonly blobLimit = createLimiter();
+  private downloadBlob(blobRef: string) {
+    return this.blobLimit(() => this.db.container.getBlobClient(blobRef).downloadToBuffer());
+  }
 
   descriptionFiles(s: SourceRecord): DescriptionFile[] {
     const data = this.row('source', s.id)?.descriptionFiles;
@@ -58,7 +63,7 @@ export class Tx extends TableRows {
     const files = this.descriptionFiles(s);
     if (!files.length) return s;
     const sourceDescriptions = await mapBounded(files, async ({ blobRef, sha256, ...metadata }): Promise<SourceDescription> => {
-      const data = await this.db.container.getBlobClient(blobRef).downloadToBuffer();
+      const data = await this.downloadBlob(blobRef);
       check(digest(data) === sha256, 'Description integrity failure');
       return { ...metadata, text: data.toString() };
     });
@@ -130,7 +135,7 @@ export class Tx extends TableRows {
     return path;
   }
   async original(s: SourceRecord) {
-    const data = await this.db.container.getBlobClient(this.originalPath(s)).downloadToBuffer();
+    const data = await this.downloadBlob(this.originalPath(s));
     check(digest(data) === s.contentHash, 'Source integrity failure');
     return data;
   }
@@ -146,10 +151,9 @@ export class Tx extends TableRows {
     const current = saved === history.at(-1);
     check(!current || s.textBlobRef === saved.blobRef, 'Invalid text reference');
     const { textStage } = this.row('source', s.id)!;
-    const blob = this.db.container.getBlobClient(saved.blobRef);
     let data: Buffer;
     try {
-      data = await blob.downloadToBuffer();
+      data = await this.downloadBlob(saved.blobRef);
     } catch (error) {
       if (status(error) !== 404 || !current || !textStage) throw error;
       // Readers can repair a crash between the winning OCR EGT and publication.
@@ -173,7 +177,7 @@ export class Tx extends TableRows {
         saved.blobRef === this.sourcePath(s) + textVersionFile(saved.version),
       'Invalid staged text reference',
     );
-    const bytes = artifact ?? (await this.db.container.getBlobClient(staged).downloadToBuffer());
+    const bytes = artifact ?? (await this.downloadBlob(staged));
     const result = JSON.parse(bytes.toString()).extractedText;
     check(result?.sourceId === s.id && typeof result.text === 'string', 'Invalid staged text');
     const data = Buffer.from(result.text);

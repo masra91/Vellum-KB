@@ -314,7 +314,11 @@ function expansion(terms: string[], entities: SearchEntity[], query: string) {
   const ftsBatch: string[] = [];
   const ftsIndex = new Map<string, number>();
   const seenCandidates = new Set<string>();
+  // The 21 [\p{L}\p{N}\p{Co}] code points that SQLite unicode61 treats as gaps never produce FTS tokens.
+  // Skip strings composed solely of them so hostile zero-token aliases cannot crowd out valid aliases.
+  const zeroTokenSplitters = /^[\u19B0-\u19C0\u19C8\u19C9\u1CF2\u1CF3\s]+$/;
   const queueCandidate = (text: string, raw?: string) => {
+    if (zeroTokenSplitters.test(text)) return;
     const checkRaw = raw !== undefined && raw !== text && raw.length <= MAX_EXPANSION_NAME_CHARS && combiningMarks.test(raw);
     const key = checkRaw ? text + '\0' + raw : text;
     if (seenCandidates.has(key)) return;

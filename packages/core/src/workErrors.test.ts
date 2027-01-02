@@ -24,8 +24,10 @@ describe('stack-frame redaction', () => {
   });
 
   it.each([' at (', ' at fn ('])('scales linearly for malformed %j candidates', (fragment) => {
-    // Measure the entire sanitizer with a real clock. Use the median to limit
-    // scheduler/GC noise, and verify the scanner really traverses the suffix.
+    // Measure the entire sanitizer with a real clock. Warm up JIT and use the median
+    // to limit scheduler/GC noise, and verify the scanner really traverses the suffix.
+    const warmup = 'error' + fragment.repeat(2_000) + 'end';
+    for (let i = 0; i < 5; i++) sanitizeWorkError(warmup, warmup.length);
     const sizes = [2_000, 4_000, 8_000, 16_000];
     const times = sizes.map((size) => {
       const text = 'error' + fragment.repeat(size) + 'end';
@@ -40,7 +42,8 @@ describe('stack-frame redaction', () => {
     });
     console.info('Median ms at', sizes, JSON.stringify(fragment), times.map((ms) => ms.toFixed(3)));
     expect(times[3]).toBeLessThan(5);
-    // 8x input. Allow 2x timing jitter above linear, well below quadratic (64x).
-    expect(times[3]!).toBeLessThan(times[0]! * 16);
+    // 8x input. Floor the tiny 2k baseline at 0.25ms against sub-millisecond CI jitter,
+    // while still failing loudly on quadratic behavior (64x).
+    expect(times[3]!).toBeLessThan(Math.max(times[0]!, 0.25) * 16);
   });
 });
