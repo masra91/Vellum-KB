@@ -205,7 +205,7 @@ describe.each(['memory', 'Azure'])('%s generation isolation', storage => {
     const original = await read('Old');
     const candidate = await start();
     const rebuilt = await read('New');
-    const poll = (afterSequence: number) => store.listChanges(owner, spaceId, { afterSequence, limit: 200 });
+    const poll = (afterSequence: number) => store.listChanges(owner, spaceId, { afterSequence, limit: 200, includeDetails: true });
     const before = await poll(original.commitSequence);
     expect(before.items).toEqual([]);
     expect(before.nextSequence).toBe(rebuilt.commitSequence);
