@@ -47,11 +47,18 @@ describe('Audit log', () => {
     expect(toIsoBoundary('2026-02-28')).toBe('2026-02-28T00:00:00.000Z');
     expect(toIsoBoundary('2026-02-28', true)).toBe('2026-02-28T23:59:59.999Z');
     expect(toIsoBoundary('2024-02-29')).toBe('2024-02-29T00:00:00.000Z');
+    expect(toIsoBoundary('2000-02-29')).toBe('2000-02-29T00:00:00.000Z');
+    expect(toIsoBoundary('2100-02-29')).toBeUndefined();
+    expect(toIsoBoundary('2026-02-29')).toBeUndefined();
     expect(toIsoBoundary('2026-02-31')).toBeUndefined();
     expect(toIsoBoundary('2026-02-31', true)).toBeUndefined();
     expect(toIsoBoundary('2026-02-31T10:30')).toBeUndefined();
+    expect(toIsoBoundary('2026-02-31t10:30')).toBeUndefined();
+    expect(toIsoBoundary('2026-02-31 10:30')).toBeUndefined();
     expect(toIsoBoundary('2026-04-31T10:30:00Z')).toBeUndefined();
     expect(toIsoBoundary('2026-05-01T10:30:00Z')).toBe('2026-05-01T10:30:00.000Z');
+    expect(toIsoBoundary('2026-05-01t10:30:00Z')).toBe('2026-05-01T10:30:00.000Z');
+    expect(toIsoBoundary('2026-05-01 10:30:00Z')).toBe('2026-05-01T10:30:00.000Z');
     expect(auditDateRangeError('2026-05-10T00:00:00.000Z', '2026-05-01T23:59:59.999Z'))
       .toBe('Start date must be on or before the end date.');
     expect(auditDateRangeError('2026-05-01T00:00:00.000Z', '2026-05-01T23:59:59.999Z')).toBeNull();

@@ -4,7 +4,7 @@ import { MAX_WHY_CHARS } from '../../../core/src/auditContext.js';
 import { safeWebUrl } from '../../../core/src/webSource.js';
 import { errorMessage } from '../lib/errors';
 import { vellumClient } from '../api/client';
-import { formatBytes } from '../lib/format';
+import { formatBytes, parseCalendarDateTime } from '../lib/format';
 import { EXTRACTION_LABELS, isFileSource, FILE_ACCEPT, fileMime, fileProblem } from '../lib/sourceFiles';
 import { useEscape, useFocusTrap } from '../lib/useFocusTrap';
 import { IconClose, IconSources, IconUpload } from './Icons';
@@ -106,14 +106,15 @@ export const AddSourceModal = React.memo(function AddSourceModal({
       setError('Enter a web address that starts with http:// or https://, without spaces or credentials.');
       return;
     }
-    // The picker reports local wall-clock time. Store it as an unambiguous ISO instant.
-    const captured = capturedAt ? new Date(capturedAt) : undefined;
-    if (captured && Number.isNaN(captured.getTime())) {
+    // The picker reports local wall-clock time. Store it as an unambiguous ISO instant,
+    // rejecting impossible calendar dates like 2026-02-31 instead of rolling them over.
+    const capturedIso = capturedAt.trim() ? parseCalendarDateTime(capturedAt) : undefined;
+    if (capturedAt.trim() && !capturedIso) {
       setDetails(true);
       setError('Enter a valid capture date and time.');
       return;
     }
-    const web = { url: url.trim() || undefined, capturedAt: captured?.toISOString() };
+    const web = { url: url.trim() || undefined, capturedAt: capturedIso };
     setSubmitting(true);
     setError(null);
     try {
@@ -133,6 +134,7 @@ export const AddSourceModal = React.memo(function AddSourceModal({
       if (upload) {
         setFile(null);
         setFileDraft(emptyDraft);
+        setDetails(false);
         setUpload(false);
       } else {
         setNoteDraft(emptyDraft);

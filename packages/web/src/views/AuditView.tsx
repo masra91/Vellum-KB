@@ -5,7 +5,7 @@ import { FilterSelect, SearchField } from '../components/Filters';
 import type { AuditAction, AuditEntry, AuditQueryFilter, AuditQueryResult } from '@vellum/core';
 import { errorMessage, isAbortError } from '../lib/errors';
 import { vellumClient } from '../api/client';
-import { formatRelativeTime, formatShortDate } from '../lib/format';
+import { formatRelativeTime, formatShortDate, parseCalendarDateTime } from '../lib/format';
 import { isReadAction } from '../../../core/src/auditContext.js';
 import { TabList } from '../components/TabList';
 import { AuditOutcomePill } from '../components/Pills';
@@ -52,24 +52,7 @@ const KNOWN_AUDIT_ACTIONS: readonly AuditAction[] = [
 export const AUDIT_PAGE_LIMIT = 50;
 
 export function toIsoBoundary(dateTimeLocal: string, endOfDay = false): string | undefined {
-  const trimmed = dateTimeLocal.trim();
-  if (!trimmed) return undefined;
-  const datePrefix = /^(\d{4})-(\d{2})-(\d{2})(?:$|T)/.exec(trimmed);
-  if (datePrefix) {
-    const year = Number(datePrefix[1]);
-    const month = Number(datePrefix[2]);
-    const day = Number(datePrefix[3]);
-    const check = new Date(Date.UTC(year, month - 1, day));
-    if (check.getUTCFullYear() !== year || check.getUTCMonth() + 1 !== month || check.getUTCDate() !== day) {
-      return undefined;
-    }
-    if (trimmed.length === 10) {
-      return endOfDay ? `${trimmed}T23:59:59.999Z` : `${trimmed}T00:00:00.000Z`;
-    }
-  }
-  const parsed = Date.parse(trimmed);
-  if (Number.isNaN(parsed)) return undefined;
-  return new Date(parsed).toISOString();
+  return parseCalendarDateTime(dateTimeLocal, endOfDay);
 }
 
 export function auditDateRangeError(sinceIso?: string, untilIso?: string): string | null {
@@ -198,6 +181,7 @@ export const AuditView = React.memo(function AuditView({ spaceId, initialResult 
       setError(dateRangeError);
       return;
     }
+    setError(null);
     setLoading('query');
     const controller = new AbortController();
     const timer = window.setTimeout(() => void query(controller.signal), 150);
