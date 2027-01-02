@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { TableClient } from '@azure/data-tables';
 import { payloadSha256 as hashInput } from '@vellum/core';
@@ -11,8 +12,44 @@ export type Storage = {
   now?: () => number;
 };
 export const id = randomUUID;
+export const BLOB_READ_CONCURRENCY = 16;
 export function digest(data: string | Buffer) {
   return createHash('sha256').update(data).digest('hex');
+}
+export async function fileDigest(path: string) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest('hex');
+}
+export async function mapBounded<T, R>(
+  items: readonly T[],
+  fn: (item: T, index: number) => Promise<R>,
+  concurrency = BLOB_READ_CONCURRENCY,
+): Promise<R[]> {
+  if (!items.length) return [];
+  if (items.length === 1) return [await fn(items[0]!, 0)];
+  const results = new Array<R>(items.length);
+  let next = 0;
+  let failed = false;
+  let firstError: unknown;
+  const workers = Math.min(Math.max(1, concurrency), items.length);
+  await Promise.all(Array.from({ length: workers }, async () => {
+    while (!failed) {
+      const index = next++;
+      if (index >= items.length) return;
+      try {
+        results[index] = await fn(items[index]!, index);
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          firstError = error;
+        }
+        return;
+      }
+    }
+  }));
+  if (failed) throw firstError;
+  return results;
 }
 export { hashInput };
 export function check(test: unknown, reason: string): asserts test {

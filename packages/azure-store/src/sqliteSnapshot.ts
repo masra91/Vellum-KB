@@ -2,11 +2,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import {
   claimBody, descriptionBody, entityBody, foldDiacritics, isSuperseded, readFts, routingTerms, searchKnowledge, searchMetadata,
-  type ClaimRecord, type FtsRequest, type SearchContext,
+  type ClaimRecord, type FtsRequest, type SearchContext, type SourceRecord,
 } from '@vellum/core';
 import type { SearchOptions, SearchResponse } from '@vellum/core/contracts';
 import { loadKnowledge } from './queueShared.js';
-import { Tx, check, decode, digest, id, immutable } from './storage.js';
+import { Tx, check, decode, digest, fileDigest, id, immutable, mapBounded } from './storage.js';
 
 const root = '/tmp/vellum-index';
 async function cacheDir() {
@@ -23,15 +23,8 @@ export const indexPath = (tx: Tx, sequence: number) => tx.prefix + 'index/librar
 // and retired metadata fields. Select by name and never read those.
 type Routes = Pick<SearchContext, 'visibleEntities' | 'superseded'>;
 async function populate(db: DatabaseSync, tx: Tx, since: number, delta?: Routes) {
-  // Both snapshot and delta databases are private to this build. Closing
-  // on failure rolls back the whole transaction before it can be published.
-  db.exec('BEGIN; ' + schema);
-  // Delta routes are already in memory. Only durable snapshots need
-  // to serialize them for future queries.
-  if (!delta) db.exec('CREATE TABLE routing(kind TEXT, id TEXT, data TEXT, anchors TEXT)');
-  const route = delta ? undefined : db.prepare('INSERT INTO routing VALUES (?,?,?,?)');
-  const add = db.prepare('INSERT INTO docs VALUES (?,?,?,?,?)');
   const claims: ClaimRecord[] = [];
+  const sources: SourceRecord[] = [];
   let missingSubjects = false;
   for (const row of tx.rows.values()) {
     if (row.sequence <= since) continue;
@@ -46,16 +39,37 @@ async function populate(db: DatabaseSync, tx: Tx, since: number, delta?: Routes)
     const s = decode<'source'>(row);
     if (s.status !== 'accepted') continue;
     check(s.tenantId === tx.tenantId && s.spaceId === tx.spaceId, 'Invalid source partition');
+    sources.push(s);
+  }
+  if (missingSubjects) await tx.load('entity');
+  // Fetch immutable source blobs with bounded concurrency before opening the SQLite transaction,
+  // preserving deterministic row insertion order.
+  const preparedSources = await mapBounded(sources, async (s) => {
+    const needsBody = !s.originalBlobRef || !!s.textBlobRef;
+    const [described, body] = await Promise.all([
+      tx.withDescriptions(s),
+      needsBody ? tx.indexContent(s) : undefined,
+    ]);
+    return { source: s, descriptions: descriptionBody(described), body };
+  });
+
+  // Both snapshot and delta databases are private to this build. Closing
+  // on failure rolls back the whole transaction before it can be published.
+  db.exec('BEGIN; ' + schema);
+  // Delta routes are already in memory. Only durable snapshots need
+  // to serialize them for future queries.
+  if (!delta) db.exec('CREATE TABLE routing(kind TEXT, id TEXT, data TEXT, anchors TEXT)');
+  const route = delta ? undefined : db.prepare('INSERT INTO routing VALUES (?,?,?,?)');
+  const add = db.prepare('INSERT INTO docs VALUES (?,?,?,?,?)');
+  for (const { source: s, descriptions, body } of preparedSources) {
     if (s.supersedesSourceId) {
       if (delta) delta.superseded.add(s.supersedesSourceId);
       else route!.run('source', s.id, JSON.stringify({ supersedesSourceId: s.supersedesSourceId }), null);
     }
-    const descriptions = descriptionBody(await tx.withDescriptions(s));
-    if (descriptions) add.run('description', s.id, s.title, descriptions, JSON.stringify(searchMetadata(s)));
-    if (!s.originalBlobRef || s.textBlobRef)
-      add.run('source', s.id, s.title, await tx.indexContent(s), JSON.stringify(searchMetadata(s)));
+    const meta = JSON.stringify(searchMetadata(s));
+    if (descriptions) add.run('description', s.id, s.title, descriptions, meta);
+    if (body !== undefined) add.run('source', s.id, s.title, body, meta);
   }
-  if (missingSubjects) await tx.load('entity');
   const names = new Map<string, string>();
   for (const e of tx.all('entity')) {
     names.set(e.id, e.name);
@@ -117,8 +131,8 @@ async function loadSnapshot(tx: Tx) {
   const hash = tx.head.indexHash!;
   const path = (await cacheDir()) + '/' + digest(tx.pk + hash) + '.db';
   if (
-    await readFile(path).then(
-      (b) => digest(b) === hash,
+    await fileDigest(path).then(
+      (actual) => actual === hash,
       () => false,
     )
   )
