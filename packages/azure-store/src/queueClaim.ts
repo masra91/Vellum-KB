@@ -2,9 +2,9 @@ import {
   fenceUntrustedSource, isActiveEntityMerge, leaseDeadline, scansForEntities, waitingWorkBlockedBy, workerContext,
   jobGeneration, leaseInstructions, runnable, workOrder,
 } from '@vellum/core';
-import type { ClaimWorkInput, WorkItem } from '@vellum/core/contracts';
+import type { ClaimWorkInput, SourceRecord, WorkItem } from '@vellum/core/contracts';
 import { sharedDirectives } from './reviewDirective.js';
-import { id, Tx } from './storage.js';
+import { id, mapBounded, Tx } from './storage.js';
 import { auditDeadLetter, loadKnowledge, loadWorkInputs, transition } from './queueShared.js';
 
 export async function claim(tx: Tx, input: ClaimWorkInput) {
@@ -65,15 +65,15 @@ export async function claim(tx: Tx, input: ClaimWorkInput) {
     }
     tx.require('work', w.id);
     tx.subjects.workItemId = w.id;
-    const sources = [];
-    const sourceTexts: string[] = [];
-    for (const ref of w.inputRefs) {
-      const s = tx.get('source', ref);
-      if (!s) continue;
-      const text = await tx.raw(s);
-      sourceTexts.push(text);
-      sources.push({ id: s.id, title: s.title, fencedContent: fenceUntrustedSource(text, s.id) });
-    }
+    const sourceRecords = w.inputRefs
+      .map((ref) => tx.get('source', ref))
+      .filter((s): s is SourceRecord => !!s);
+    const sourceTexts = await mapBounded(sourceRecords, (s) => tx.raw(s));
+    const sources = sourceRecords.map((s, index) => ({
+      id: s.id,
+      title: s.title,
+      fencedContent: fenceUntrustedSource(sourceTexts[index]!, s.id),
+    }));
     // Directives follow their target by name after a rebuild, and those saved without an anchor need the target itself.
     const accepted = tx.all('directive').filter((d) => d.status === 'accepted');
     if (accepted.length) await tx.load('entity');

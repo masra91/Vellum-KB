@@ -45,8 +45,11 @@ export function addSource(ops: AzureOperations, p: Principal, x: AddSourceInput)
       check(x.content.trim() && byteLength <= 8 * 1024 * 1024, 'Invalid source length');
       const i = id(),
         blobRef = t.prefix + 'sources/' + i + '/raw.txt';
-      for (const ref of [x.supersedesSourceId, x.supersededBySourceId])
-        if (ref) await t.loadSource(ref);
+      const timingRefs = [...new Set([x.supersedesSourceId, x.supersededBySourceId].filter((ref): ref is string => !!ref))];
+      const [connection] = await Promise.all([
+        ops.store.getConnection(p, p.connectionId),
+        ...timingRefs.map((ref) => t.loadSource(ref)),
+      ]);
       const source: SourceRecord = {
         ...sourceTiming(x, ref => t.visibleSource(ref)),
         ...checkedWebMetadata(p, x.kind ?? 'note', x),
@@ -57,7 +60,7 @@ export function addSource(ops: AzureOperations, p: Principal, x: AddSourceInput)
         origin: x.origin ?? 'direct',
         tags: x.tags,
         kind: x.kind ?? 'note',
-        status: directSourceAllowed(p, x.spaceId, await ops.store.getConnection(p, p.connectionId), Date.parse(t.now))
+        status: directSourceAllowed(p, x.spaceId, connection, Date.parse(t.now))
           ? 'accepted' : 'pending_review',
         authoredByAgent: x.authoredByAgent ?? p.authMethod === 'api_token',
         addedBy: p.principalId,
@@ -133,11 +136,15 @@ function saveFile(
         const extracted = extract();
         const base = t.prefix + 'sources/' + i + '/';
         text = extracted.text;
-        for (const ref of [x.supersedesSourceId, x.supersededBySourceId])
-          if (ref) await t.loadSource(ref);
+        const timingRefs = [...new Set([x.supersedesSourceId, x.supersededBySourceId].filter((ref): ref is string => !!ref))];
         // A signed transfer without a permission map cannot gain trust after issuance.
-        const trustedDirectAdd = (p.spacePermissions !== undefined || p.trustedDirectAdd === true) &&
-          directSourceAllowed(p, x.spaceId, await ops.store.getConnection(p, p.connectionId), Date.parse(t.now));
+        const canDirectAdd = p.spacePermissions !== undefined || p.trustedDirectAdd === true;
+        const [connection] = await Promise.all([
+          canDirectAdd ? ops.store.getConnection(p, p.connectionId) : Promise.resolve(undefined),
+          ...timingRefs.map((ref) => t.loadSource(ref)),
+        ]);
+        const trustedDirectAdd = canDirectAdd &&
+          directSourceAllowed(p, x.spaceId, connection, Date.parse(t.now));
         const textHash = digest(text);
         const source = compactPages(withUploadedText(uploadedSource({ ...p, trustedDirectAdd }, x, file, extracted, {
           ...sourceTiming(x, ref => t.visibleSource(ref)),
@@ -150,9 +157,12 @@ function saveFile(
         t.put('source', i, source, source.textBlobRef ? { textHash } : undefined);
         const item = submitSource(t, source, x.autoEnqueue);
         await reserve();
-        await publishOriginal(source.blobRef);
-        if (source.textBlobRef)
-          await immutable(t.db.container, source.textBlobRef, Buffer.from(text), 'text/plain');
+        await Promise.all([
+          publishOriginal(source.blobRef),
+          source.textBlobRef
+            ? immutable(t.db.container, source.textBlobRef, Buffer.from(text), 'text/plain')
+            : undefined,
+        ]);
         return {
           source,
           workItemId: item?.id,

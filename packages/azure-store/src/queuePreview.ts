@@ -3,14 +3,31 @@ import { auditWhy, commitReason, jobGeneration, previewCommit, type SourceRecord
 import { leased } from './queueShared.js';
 import { commit } from './queueCommit.js';
 import { extraction } from './queueExtract.js';
-import { findRow, hashInput, id, segment, type Tx } from './storage.js';
+import { findRow, hashInput, id, mapBounded, segment, type Tx } from './storage.js';
 
 export async function preview(tx: Tx, input: CommitPreviewInput) {
   tx.preview = true;
   const { workItemId, idempotencyKey, result } = input;
   const { principalId, connectionId } = tx.actor;
-  const usedKey = idempotencyKey !== undefined && !!await findRow(tx.db.table, tx.pk,
-    'receipt!' + hashInput([principalId, connectionId, 'queue.commit', idempotencyKey]));
+  const quoteFetches: Array<{ source: SourceRecord; textVersion?: number }> = [];
+  const seenFetches = new Set<string>();
+  for (const c of result.claims ?? []) for (const q of c.quotes) {
+    const source = tx.visibleSource(q.sourceId);
+    if (source?.status !== 'accepted') continue;
+    const cacheKey = source.id + ':' + (q.textVersion ?? '');
+    if (!seenFetches.has(cacheKey)) {
+      seenFetches.add(cacheKey);
+      quoteFetches.push({ source, textVersion: q.textVersion });
+    }
+  }
+  const [usedKey] = await Promise.all([
+    idempotencyKey !== undefined
+      ? findRow(tx.db.table, tx.pk, 'receipt!' + hashInput([principalId, connectionId, 'queue.commit', idempotencyKey])).then(Boolean)
+      : Promise.resolve(false),
+    quoteFetches.length > 1
+      ? mapBounded(quoteFetches, ({ source, textVersion }) => tx.textAt(source, textVersion))
+      : Promise.resolve(undefined),
+  ]);
   const cited = new Map<string, SourceRecord>();
   const texts = new Map<ClaimQuote, string | undefined>();
   for (const c of result.claims ?? []) for (const q of c.quotes) {
