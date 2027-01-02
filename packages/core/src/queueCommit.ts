@@ -6,9 +6,9 @@ import {
 } from './storeRecords.js';
 import { savedTextWhy } from './auditContext.js';
 import { commitEntityIds, redirectCommitEntities, suppressEntityMerge, validateMergeReviews } from './entityMerge.js';
-import { contradictionReview } from './reviewContradiction.js';
+import { applyOwnerAnswerOverride, contradictionReview } from './reviewContradiction.js';
 import { directiveTargets, sharedDirectives } from './reviewDirective.js';
-import type { WorkItem, ExtractionRunMetadata, CommitWorkInput, CommitWorkResult, WorkCommitReviewInput } from './contracts.js';
+import type { ClaimRecord, WorkItem, ExtractionRunMetadata, CommitWorkInput, CommitWorkResult, WorkCommitReviewInput } from './contracts.js';
 import { extractionRun, jobGeneration } from './generations.js';
 import { commitHistory, planUndo } from './commitUndo.js';
 import { now, Operation } from './partition.js';
@@ -85,6 +85,7 @@ function save(op: Operation, input: CommitWorkInput, item: WorkItem, run: Extrac
   const findRestatedClaim = restatedClaimMatcher(earlierClaims.kept);
   const findRestatedLink = restatedLinkMatcher(earlierLinks.kept);
   const newClaimIds: string[] = [];
+  const ownerSuperseded = new Map<string, ClaimRecord>();
   const savedClaimIds = writes.claims.map((claim) => {
     const relatedEntityIds = claim.relatedEntityIds ?? [];
     const entities = [claim.subjectEntityId, ...relatedEntityIds];
@@ -100,11 +101,23 @@ function save(op: Operation, input: CommitWorkInput, item: WorkItem, run: Extrac
       const restated = findRestatedClaim(saved);
       if (restated) return restated.id;
     }
-    if (correction) heldReviews.push(heldClaimReview(saved, correction));
-    d.saveClaim(correction ? supersededClaim(saved, correction.id, ts) : saved);
+    if (correction) {
+      heldReviews.push(heldClaimReview(saved, correction));
+      d.saveClaim(supersededClaim(saved, correction.id, ts));
+    } else {
+      const override = applyOwnerAnswerOverride(
+        saved,
+        sid => d.sources.get(sid)?.source,
+        cid => ownerSuperseded.get(cid) ?? d.claims.get(cid),
+        ts,
+      );
+      for (const prior of override.superseded) ownerSuperseded.set(prior.id, prior);
+      d.saveClaim(override.claim);
+    }
     newClaimIds.push(id);
     return id;
   });
+  for (const prior of ownerSuperseded.values()) d.saveClaim(prior);
   const newLinkIds: string[] = [];
   const savedLinkIds = writes.links.map((link) => {
     requireEntity(link.fromEntityId);
@@ -121,8 +134,11 @@ function save(op: Operation, input: CommitWorkInput, item: WorkItem, run: Extrac
     return id;
   });
   const stamp = { at: ts, workItemId: item.id };
-  supersedeClaims(earlierClaims.retired, [...newClaimIds.map(id => d.claims.get(id)!), ...earlierClaims.kept], stamp)
-    .forEach(claim => d.saveClaim(claim));
+  supersedeClaims(
+    earlierClaims.retired.filter(c => !ownerSuperseded.has(c.id)),
+    [...newClaimIds.map(id => d.claims.get(id)!), ...earlierClaims.kept],
+    stamp,
+  ).forEach(claim => d.saveClaim(claim));
   supersedeLinks(earlierLinks.retired, [...newLinkIds.map(id => d.links.get(id)!), ...earlierLinks.kept], stamp)
     .forEach(link => d.saveLink(link));
   const reviews = [

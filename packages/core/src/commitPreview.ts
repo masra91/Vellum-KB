@@ -9,6 +9,7 @@ import {
   acceptedDirectives, committedClaim, committedEntity, earlierReading, inspectEntityCreations,
   rereadReviews, rereadSources, validateCommitBaseline, violatedCorrection,
 } from './storeRecords.js';
+import { isOwnerAnswerClaim } from './reviewContradiction.js';
 import { workerOutputs, type PendingArtifact } from './workerOutputs.js';
 import { descriptionMismatch, quoteProblem } from './validators.js';
 import { MAX_EXTRACTION_BYTES } from './fileSources.js';
@@ -179,7 +180,10 @@ export function previewCommit(input: CommitPreviewInput, ctx: PreviewContext): C
     const saved = committedClaim(claim, { tenantId: item?.tenantId ?? '', spaceId: input.spaceId, id: '', updatedAt: '' }, workItemId, '');
     const correction = violatedCorrection(saved, directives, recorded, targets);
     if (correction) violatedCorrections.push({ field: path, directiveId: correction.id });
-    if (correction || claim.contradictsClaimIds?.length) generated++;
+    if (correction) generated++;
+    else if (claim.contradictsClaimIds?.length) {
+      generated += isOwnerAnswerClaim(saved, source) ? new Set(claim.contradictsClaimIds).size : 1;
+    }
   });
   writes.links.forEach((link, i) => {
     const path = 'result.links[' + i + ']';

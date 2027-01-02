@@ -86,7 +86,7 @@ describe.each([
     })).rejects.toThrow(/duration/i);
   });
 
-  test.each(['keep', 'dispute', 'superseded'])('resolves a generated contradiction (%s)', async action => {
+  test.each(['keep', 'use_new', 'dispute', 'superseded'])('resolves a generated contradiction (%s)', async action => {
     const { store, add, commit, resolve, head } = await fixture(create());
     const sourceId = await add();
     const claim = (statement: string) => ({
@@ -105,7 +105,11 @@ describe.each([
     expect(await store.listReviews(owner, spaceId, 'open')).toMatchObject([{
       id: reviewId, kind: 'contradiction', subjectIds: [id, prior], sourceIds: [sourceId],
       question: 'Resolve conflicting claims', detail: 'The station opened in 1912.',
-      options: [{ id: 'keep', label: 'Keep both' }, { id: 'dispute', label: 'Dispute new claim' }],
+      options: [
+        { id: 'keep', label: 'Keep both' },
+        { id: 'use_new', label: 'Use the new one' },
+        { id: 'dispute', label: 'Dispute new claim' },
+      ],
     }]);
     if (action === 'superseded') {
       const proposal = await store.addDirective(owner, {
@@ -114,10 +118,11 @@ describe.each([
       await resolve(proposal.reviewId!, 'accept');
     }
     const before = await head();
-    expect((await resolve(reviewId, action === 'keep' ? 'keep' : 'dispute')).review.status).toBe('resolved');
+    const option = action === 'superseded' ? 'dispute' : action;
+    expect((await resolve(reviewId, option)).review.status).toBe('resolved');
     expect(await head()).toBe(before + 1);
-    expect((await store.getClaim!(owner, spaceId, prior))!.reviewState).toBe('unreviewed');
-    const expected = action === 'keep' ? 'unreviewed' : action === 'dispute' ? 'disputed' : 'superseded';
+    expect((await store.getClaim!(owner, spaceId, prior))!.reviewState).toBe(action === 'use_new' ? 'superseded' : 'unreviewed');
+    const expected = action === 'keep' ? 'unreviewed' : action === 'use_new' ? 'reviewed' : action === 'dispute' ? 'disputed' : 'superseded';
     expect((await store.getClaim!(owner, spaceId, id))!.reviewState).toBe(expected);
     expect(await store.getQueueStats(owner, spaceId)).toMatchObject({ done: 2, needsReview: 0 });
   });
