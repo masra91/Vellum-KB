@@ -133,12 +133,14 @@ export const recallTools = [
 
   defineTool('kb_list_changes', ['read'], READ, {
     title: 'List Recent Space Changes',
-    description: 'Poll numbered changes oldest first. Pass nextSequence as afterSequence to resume. Numbered pages keep a whole transaction together, even above the limit. Timestamp-only pages interleave kinds, newest first per kind, then authorized audits. Continue with nextCursor.',
+    description: 'Poll numbered changes oldest first. Pass nextSequence as afterSequence to resume. Numbered pages keep a whole transaction together, even above the limit, and return compact items by default (pass includeDetails: true for full source, entity, and claim records). Timestamp-only pages (since without afterSequence) interleave kinds newest first per kind, then authorized audits, and include full details unless includeDetails is false. Continue with nextCursor.',
     fields: {
       afterSequence: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional()
         .describe('Return changes strictly after this nonnegative space sequence. Start at zero, then use nextSequence.'),
       since: sinceTimestamp().optional().describe('Include only changes after this ISO-8601 timestamp.'),
       kinds: z.array(ChangeKindSchema).optional().describe('Filter by record type. For audit logs use audit_query or request audit with since and no afterSequence.'),
+      includeDetails: z.boolean().optional()
+        .describe('Include full source, entity, and claim records alongside items. Defaults to false for numbered polling and true for timestamp-only polling (since without afterSequence).'),
       limit: pageLimit().describe('Request 1 to 200 results, default 50. Numbered pages finish the last transaction.'),
       cursor: cursor(),
     },

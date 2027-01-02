@@ -114,7 +114,7 @@ describe.each(['memory', 'Azure'])('%s text versions', storage => {
     expect(await f.store.undoWorkCommit(owner, f.spaceId, { workItemId: saved.workItemId, why }))
       .toMatchObject({ undone: true });
     expect((await f.source(id)).rawContent).toBe(first);
-    const changes = await f.store.listChanges(owner, f.spaceId, { afterSequence: saved.commitSequence });
+    const changes = await f.store.listChanges(owner, f.spaceId, { afterSequence: saved.commitSequence, includeDetails: true });
     expect(changes.items.map(i => i.id).sort()).toEqual([
       id, 'circuit', saved.workItemId, ...saved.enqueuedWorkIds, ...saved.savedClaimIds,
     ].sort());
@@ -231,11 +231,11 @@ describe.each(['memory', 'Azure'])('%s text versions', storage => {
     const east = 'Panel on the east bank', west = 'Panel on the west bank';
     revisions.push((await f.extract(sourceId, east)).commitSequence);
     revisions.push((await f.reextract(sourceId, west)).commitSequence);
-    const changes = await store.listChanges(owner, spaceId, { kinds: ['source'], afterSequence: revisions[0]! - 1 });
+    const changes = await store.listChanges(owner, spaceId, { kinds: ['source'], afterSequence: revisions[0]! - 1, includeDetails: true });
     expect(changes.items.map(item => item.sequence)).toEqual(revisions);
     expect(changes.sources[0]?.sourceDescriptions?.map(d => d.text)).toEqual(descriptions);
     const reader = { ...owner, scopes: ['read' as const] };
-    const redacted = await store.listChanges(reader, spaceId, { kinds: ['source'] });
+    const redacted = await store.listChanges(reader, spaceId, { kinds: ['source'], includeDetails: true });
     expect(JSON.stringify(redacted)).not.toMatch(/sourceDescriptions|kingfisher|descriptionFiles/);
 
     async function verify(reader: typeof store) {

@@ -151,3 +151,41 @@ it('polls by number across REST and MCP without a timestamp or a reason', async 
   expect(next).toMatchObject({ items: [{ sequence: 2 }, { sequence: 3 }], nextSequence: 3, hasMore: false });
   expect(await get('/changes?since=' + since + '&afterSequence=1&kinds=' + kinds.join(','))).toEqual(next);
 });
+
+it('omits duplicate full records on numbered polls by default and honors includeDetails across MCP and REST', async () => {
+  const { source } = await lab.invoke<AddSourceResult>('alpha', 'kb_add_source', {
+    title: 'Grill note', content: 'Alex brings the charcoal grill.', why, autoEnqueueExtract: false,
+  });
+
+  // Default numbered poll (MCP + REST) returns compact items with empty sources/entities/claims arrays.
+  const compactMcp = await lab.invoke<ChangesPage>('alpha', 'kb_list_changes', { afterSequence: 0 });
+  const compactRest = await get<ChangesPage>('/changes?afterSequence=0');
+  expect(compactMcp.items).toMatchObject([{ sequence: 1, kind: 'source', id: source.id }]);
+  expect(compactMcp.sources).toEqual([]);
+  expect(compactMcp.entities).toEqual([]);
+  expect(compactMcp.claims).toEqual([]);
+  expect(compactRest).toEqual(compactMcp);
+
+  // Explicit includeDetails: true returns full records on numbered polls.
+  const detailedMcp = await lab.invoke<ChangesPage>('alpha', 'kb_list_changes', { afterSequence: 0, includeDetails: true });
+  const detailedRest = await get<ChangesPage>('/changes?afterSequence=0&includeDetails=true');
+  expect(detailedMcp.sources).toMatchObject([{ id: source.id, title: 'Grill note' }]);
+  expect(detailedRest).toEqual(detailedMcp);
+
+  // Legacy timestamp-only calls remain detailed by default and trim when includeDetails is false.
+  const legacyMcp = await lab.invoke<ChangesPage>('alpha', 'kb_list_changes', { since, kinds: ['source'] });
+  expect(legacyMcp.sources).toMatchObject([{ id: source.id, title: 'Grill note' }]);
+  const trimmedLegacyMcp = await lab.invoke<ChangesPage>('alpha', 'kb_list_changes', {
+    since, kinds: ['source'], includeDetails: false,
+  });
+  const trimmedLegacyRest = await get<ChangesPage>('/changes?since=' + since + '&kinds=source&includeDetails=false');
+  expect(trimmedLegacyMcp.sources).toEqual([]);
+  expect(trimmedLegacyMcp.items).toEqual(legacyMcp.items);
+  expect(trimmedLegacyRest).toEqual(trimmedLegacyMcp);
+
+  // Invalid REST includeDetails values fail closed with 400.
+  for (const bad of ['', 'yes', '1']) {
+    const res = await lab.request('alpha', base + '/changes?includeDetails=' + encodeURIComponent(bad));
+    expect(res.status).toBe(400);
+  }
+});

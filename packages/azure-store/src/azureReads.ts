@@ -189,7 +189,7 @@ export function listChanges(
       source: id => t.get('source', id), entity: id => t.get('entity', id), claim: id => t.get('claim', id),
       auditEntries: t.all('audit'),
     }, readSources);
-    if (readSources) page.sources = await t.sourceViews(page.sources, true);
+    if (readSources && page.sources.length) page.sources = await t.sourceViews(page.sources, true);
     return page;
   }, 'journal');
 }

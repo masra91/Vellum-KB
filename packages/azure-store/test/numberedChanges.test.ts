@@ -224,6 +224,57 @@ describe.each(['memory', 'Azure'])('%s numbered changes', storage => {
     const { items } = await poll(0, 100);
     expect(items.filter(i => i.id === source.id).map(i => i.extractionVersion)).toEqual([undefined, 1, 2]);
   });
+
+  test('omits duplicate full records on numbered polls by default and hydrates when includeDetails is true', async () => {
+    const { store, spaceId } = await fixture(storage);
+    const { source } = await store.addSource(owner, {
+      spaceId, title: 'Cookout Plan', content: 'Alex brings the charcoal grill.', autoEnqueueExtract: false, why,
+    });
+    await store.enqueueWork(owner, { spaceId, type: 'custom', inputRefs: [source.id], why });
+    const job = (await store.claimWork(owner, { spaceId }))!.workItem;
+    const saved = await store.commitWork(owner, {
+      spaceId, workItemId: job.id, leaseToken: job.leaseToken!, why, idempotencyKey: 'grill-plan',
+      result: {
+        entities: [{ id: 'alex', name: 'Alex', kind: 'person', derivedFrom: [source.id] }],
+        claims: [{ subjectEntityId: 'alex', statement: 'Alex brings the charcoal grill.', status: 'fact', quotes: [{ sourceId: source.id, quote: 'Alex brings the charcoal grill.' }] }],
+      },
+    });
+
+    // Default numbered poll returns compact items + accurate totalCounts without duplicating full records.
+    const compact = await store.listChanges(owner, spaceId, { afterSequence: 0 });
+    expect(compact.items.map(i => i.kind)).toContain('source');
+    expect(compact.items.map(i => i.kind)).toContain('entity');
+    expect(compact.items.map(i => i.kind)).toContain('claim');
+    expect(compact.sources).toEqual([]);
+    expect(compact.entities).toEqual([]);
+    expect(compact.claims).toEqual([]);
+    expect(compact.totalCounts).toMatchObject({ sources: 1, entities: 1, claims: 1 });
+
+    // Explicit includeDetails: true hydrates full sources, entities, and claims on numbered polls.
+    const detailed = await store.listChanges(owner, spaceId, { afterSequence: 0, includeDetails: true });
+    expect(detailed.items).toEqual(compact.items);
+    expect(detailed.sources).toMatchObject([{ id: source.id, title: 'Cookout Plan' }]);
+    expect(detailed.entities).toMatchObject([{ id: 'alex', name: 'Alex' }]);
+    expect(detailed.claims).toMatchObject([{ id: saved.savedClaimIds[0], statement: 'Alex brings the charcoal grill.' }]);
+    expect(JSON.stringify(compact).length).toBeLessThan(JSON.stringify(detailed).length);
+
+    // Timestamp-only polls stay backwards-compatible by default and honor explicit includeDetails: false.
+    const legacy = await store.listChanges(owner, spaceId, { since: '2000-01-01' });
+    expect(legacy.sources).toHaveLength(1);
+    expect(legacy.entities).toHaveLength(1);
+    expect(legacy.claims).toHaveLength(1);
+    const trimmedLegacy = await store.listChanges(owner, spaceId, { since: '2000-01-01', includeDetails: false });
+    expect(trimmedLegacy.items).toEqual(legacy.items);
+    expect(trimmedLegacy.sources).toEqual([]);
+    expect(trimmedLegacy.entities).toEqual([]);
+    expect(trimmedLegacy.claims).toEqual([]);
+
+    // Cursors bind includeDetails so switching detail modes mid-walk is rejected.
+    const page1 = await store.listChanges(owner, spaceId, { afterSequence: 0, limit: 1 });
+    expect(page1.hasMore).toBe(true);
+    await expect(store.listChanges(owner, spaceId, { afterSequence: 0, includeDetails: true, cursor: page1.nextCursor }))
+      .rejects.toThrow(/cursor/i);
+  });
 });
 
 test('a pre-journal Azure source remains visible after its first edit and process restart', async () => {

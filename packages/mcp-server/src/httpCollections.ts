@@ -33,9 +33,14 @@ function changes(store: SpaceStore, principal: PrincipalContext, spaceId: string
   const since = timestampParam(params, 'since');
   const after = params.get('afterSequence');
   if (after !== null && !/^\d+$/.test(after)) throw new HttpError(400, 'Invalid afterSequence');
+  const includeDetails = params.get('includeDetails');
+  if (includeDetails !== null && includeDetails !== 'true' && includeDetails !== 'false') {
+    throw new HttpError(400, 'Invalid includeDetails');
+  }
   return listChanges(store, principal, spaceId, since, {
     afterSequence: intParam(params, 'afterSequence', Number.MAX_SAFE_INTEGER, 0),
     kinds: kindsParam(params, ChangeKindSchema.options, 'change'),
+    ...(includeDetails !== null && { includeDetails: includeDetails === 'true' }),
     ...pageOptions(params), why: params.get('why')?.trim(),
   });
 }

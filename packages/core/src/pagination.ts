@@ -101,6 +101,7 @@ export function changeQuery(p: PrincipalContext, spaceId: string, opts: ChangesO
   // Timestamp-only clients expect grouped knowledge and a frozen audit tail.
   // Read audits never enter the numbered stream or advance the space head.
   const legacy = date !== undefined && opts.afterSequence === undefined;
+  const includeDetails = opts.includeDetails ?? legacy;
   const kinds = new Set<ChangeKind | 'audit'>(opts.kinds ?? (legacy ? ['source', 'entity', 'claim', 'audit'] : CHANGE_KINDS));
   if (!legacy && kinds.has('audit'))
     throw new InvalidChangeQueryError(
@@ -108,7 +109,7 @@ export function changeQuery(p: PrincipalContext, spaceId: string, opts: ChangesO
     );
   // Timestamp walks hydrate current records. Only numbered continuations
   // can rely on the immutable journal across revisions.
-  const scope = ['changes', cursorScope(p, spaceId, legacy ? headSequence : 0), date, [...kinds].sort(), legacy, generation];
+  const scope = ['changes', cursorScope(p, spaceId, legacy ? headSequence : 0), date, [...kinds].sort(), legacy, generation, includeDetails];
   const position = pagePosition(scope, opts.cursor);
   if (!hasScope(p, 'queue_read') && !hasScope(p, 'queue_work')) kinds.delete('work_item');
   const limit = pageSize(opts.limit, 50);
@@ -124,7 +125,7 @@ export function changeQuery(p: PrincipalContext, spaceId: string, opts: ChangesO
           high > headSequence || typeof auditHigh !== 'string') throw Error();
     } catch { throw new Error('Invalid cursor'); }
   }
-  return { generation, cutoff, kinds, position, limit, low, high, headSequence, auditHigh, legacy };
+  return { generation, cutoff, kinds, position, limit, low, high, headSequence, auditHigh, legacy, includeDetails };
 }
 
 interface ChangeRecords {
@@ -137,7 +138,7 @@ interface ChangeRecords {
 export function changesPage(
   query: ReturnType<typeof changeQuery>, changes: Iterable<JournalEntry>, records: ChangeRecords, readSources: boolean,
 ): ChangesPage {
-  const { cutoff, kinds, position, limit, legacy, low, high, headSequence } = query;
+  const { cutoff, kinds, position, limit, legacy, low, high, headSequence, includeDetails } = query;
   const auditHigh = query.auditHigh ?? records.auditEntries.reduce((id, a) => a.id > id ? a.id : id, '');
   const order = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
   let rows: ChangeItem[] = [];
@@ -189,8 +190,9 @@ export function changesPage(
   }
   return {
     headSequence, nextSequence, items, totalCounts,
-    sources: selected('source', records.source).map(row => sourceSummary(withoutTextHistory(row), readSources)),
-    entities: selected('entity', records.entity), claims: selected('claim', records.claim),
+    sources: includeDetails ? selected('source', records.source).map(row => sourceSummary(withoutTextHistory(row), readSources)) : [],
+    entities: includeDetails ? selected('entity', records.entity) : [],
+    claims: includeDetails ? selected('claim', records.claim) : [],
     auditEntries: audit.slice(Math.max(0, position.offset - rows.length), Math.max(0, end - rows.length)).map(sanitizeAuditEntry),
     ...position.next(end, total, JSON.stringify([low, high, auditHigh])),
   };
