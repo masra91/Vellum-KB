@@ -19,7 +19,7 @@ import {
   type ProviderConfig,
 } from './federatedAuth.js';
 import { connectionStore, connectionVersion, signInReference } from './connectionStore.js';
-import { createMcpOAuth, OAuthError, refreshLifetime, requireOAuth } from './mcpOAuth.js';
+import { createMcpOAuth, OAuthClientDisconnectedError, OAuthError, refreshLifetime, requireOAuth } from './mcpOAuth.js';
 import { clientLabel, consentPage } from './consentPage.js';
 
 type Resolution =
@@ -300,8 +300,28 @@ export function createAzureAuthResolver(options: AuthOptions) {
         }
         if (post && path === '/oauth/register')
           return json(oauth.register(await readRegistration(req)), 201);
-        if (post && path === '/oauth/token')
-          return json(await oauth.exchange(await readForm(req)));
+        if (post && path === '/oauth/token') {
+          let disconnected = false;
+          const onClose = () => {
+            if (!res.writableFinished) disconnected = true;
+          };
+          res.once('close', onClose);
+          const isDisconnected = () =>
+            disconnected || res.destroyed || Boolean(res.socket?.destroyed) || (!res.writableFinished && res.closed);
+          try {
+            const form = await readForm(req);
+            if (isDisconnected()) return true;
+            const tokens = await oauth.exchange(form, { isDisconnected });
+            if (isDisconnected()) return true;
+            return json(tokens);
+          } catch (error) {
+            if (error instanceof OAuthClientDisconnectedError || (isDisconnected() && !(error instanceof OAuthError)))
+              return true;
+            throw error;
+          } finally {
+            res.off('close', onClose);
+          }
+        }
         if ((get || post) && path === '/oauth/authorize') {
           const binding = oauth.binding(params);
           const browser = await session(req).catch(() => null);
