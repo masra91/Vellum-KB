@@ -64,15 +64,39 @@ export function mapDomainErrorToStatus(err: unknown): number {
 export const isApi = (pathname: string) => pathname === '/api' || pathname.startsWith('/api/');
 
 const stripWeakTag = (tag: string) => (tag.startsWith('W/') ? tag.slice(2) : tag);
+const isQuotedOpaqueTag = (tag: string) => tag.length >= 2 && tag.startsWith('"') && tag.endsWith('"');
 
 /** RFC 9110 §13.1.2 weak entity-tag comparison for If-None-Match. */
 export function etagMatches(header: string | string[] | undefined, etag: string): boolean {
   if (!header) return false;
-  const raw = Array.isArray(header) ? header.join(',') : header;
   const target = stripWeakTag(etag.trim());
-  for (const part of raw.split(',')) {
-    const candidate = part.trim();
-    if (candidate === '*' || stripWeakTag(candidate) === target) return true;
+  if (!isQuotedOpaqueTag(target)) return false;
+  const raw = (Array.isArray(header) ? header.join(',') : header).trim();
+  if (raw === '*') return true;
+  let i = 0;
+  while (i < raw.length) {
+    while (i < raw.length && (raw[i] === ' ' || raw[i] === '\t' || raw[i] === ',')) i++;
+    if (i >= raw.length) break;
+    if (raw.startsWith('W/', i)) i += 2;
+    if (raw[i] !== '"') {
+      const nextComma = raw.indexOf(',', i);
+      if (nextComma === -1) break;
+      i = nextComma + 1;
+      continue;
+    }
+    const endQuote = raw.indexOf('"', i + 1);
+    if (endQuote === -1) break;
+    const opaque = raw.slice(i, endQuote + 1);
+    i = endQuote + 1;
+    while (i < raw.length && (raw[i] === ' ' || raw[i] === '\t')) i++;
+    if (i === raw.length || raw[i] === ',') {
+      if (opaque === target) return true;
+      if (raw[i] === ',') i++;
+    } else {
+      const nextComma = raw.indexOf(',', i);
+      if (nextComma === -1) break;
+      i = nextComma + 1;
+    }
   }
   return false;
 }

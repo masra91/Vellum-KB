@@ -43,11 +43,15 @@ function closeDownloadStream(stream: AsyncIterable<Uint8Array>) {
     destroy?: () => void;
     return?: () => unknown;
   };
-  if (typeof candidate.destroy === 'function') {
-    candidate.on?.('error', () => {});
-    candidate.destroy();
-  } else if (typeof candidate.return === 'function') {
-    void Promise.resolve(candidate.return()).catch(() => {});
+  try {
+    if (typeof candidate.destroy === 'function') {
+      candidate.on?.('error', () => {});
+      candidate.destroy();
+    } else if (typeof candidate.return === 'function') {
+      void Promise.resolve(candidate.return()).catch(() => {});
+    }
+  } catch {
+    // Cleanup in finally must never mask the primary HTTP response or error.
   }
 }
 
