@@ -1214,6 +1214,8 @@ export interface ChangesOptions {
   kinds?: Array<ChangeKind | 'audit'>;
   limit?: number;
   cursor?: string;
+  /** Include full source, entity, and claim records alongside items. Defaults to false for numbered polling and true for legacy timestamp-only polling. */
+  includeDetails?: boolean;
   why?: string;
 }
 
