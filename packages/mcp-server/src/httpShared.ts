@@ -63,6 +63,20 @@ export function mapDomainErrorToStatus(err: unknown): number {
 
 export const isApi = (pathname: string) => pathname === '/api' || pathname.startsWith('/api/');
 
+const stripWeakTag = (tag: string) => (tag.startsWith('W/') ? tag.slice(2) : tag);
+
+/** RFC 9110 §13.1.2 weak entity-tag comparison for If-None-Match. */
+export function etagMatches(header: string | string[] | undefined, etag: string): boolean {
+  if (!header) return false;
+  const raw = Array.isArray(header) ? header.join(',') : header;
+  const target = stripWeakTag(etag.trim());
+  for (const part of raw.split(',')) {
+    const candidate = part.trim();
+    if (candidate === '*' || stripWeakTag(candidate) === target) return true;
+  }
+  return false;
+}
+
 export function applySecurityHeaders(res: ServerResponse, pathname: string): void {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
