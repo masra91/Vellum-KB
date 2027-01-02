@@ -4,7 +4,7 @@ import type {
 } from './contracts.js';
 import { denseExcerpt, distinctFtsTerms, ftsTokens } from './ftsExcerpt.js';
 import { pagePosition, pageSize } from './pagination.js';
-import { isoTime, significantTerms, unchanged, words, sourceWebFields } from './recall.js';
+import { isoTime, isStopWord, significantTerms, unchanged, words, sourceWebFields } from './recall.js';
 import { isSuperseded } from './storeRecords.js';
 import { fenceUntrustedSource } from './untrustedSource.js';
 
@@ -499,9 +499,9 @@ export function searchKnowledge(context: SearchContext | RoutedSearchContext, qu
       results.set(key, Object.assign(item, { type, linked, date }));
     }
   }
-  if (tokens.length) collect({ expression: and(tokens), kinds }, 'exact');
+  if (terms.length) collect({ expression: and(terms), kinds }, 'exact');
   if (bridge && kinds.some(k => k !== 'entity')) {
-    const rest = and(bridge.remaining);
+    const rest = and(bridge.remaining.filter(t => !isStopWord(t)));
     const names = distinctFtsTerms(bridge.names).map(ftsLiteral).join(' OR ');
     if (names) collect({ expression: ['(' + names + ')', rest].filter(Boolean).join(' AND '),
       kinds: kinds.filter(k => k !== 'entity') }, 'alias');

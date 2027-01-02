@@ -138,6 +138,9 @@ const stop = new Set('a an the and or of for in on to at by with from is are was
 export function words(text: string): string[] {
   return text.toLowerCase().match(word) ?? [];
 }
+export function isStopWord(token: string): boolean {
+  return stop.has(token);
+}
 export function significantTerms(tokens: string[]) {
   const all = [...new Set(tokens)];
   const terms = all.filter(t => !stop.has(t));
