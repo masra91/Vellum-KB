@@ -268,8 +268,12 @@ export const GraphView = React.memo(function GraphView({
   const inspectorRef = useRef<HTMLElement>(null);
 
   const [inspectorData, setInspectorData] = useState<EntityDetail>(null);
-  const [inspectorError, setInspectorError] = useState<string | null>(null);
+  const [inspectorError, setInspectorError] = useState<{ entityId: string; message: string } | null>(null);
+  const [inspectorRetrying, setInspectorRetrying] = useState(false);
   const [inspectorAttempt, setInspectorAttempt] = useState(0);
+  const activeInspectorError = selectedEntityId && inspectorError?.entityId === selectedEntityId
+    ? inspectorError.message
+    : null;
 
   useEffect(() => {
     setNodes(baseLayout);
@@ -282,19 +286,20 @@ export const GraphView = React.memo(function GraphView({
   }, [baseLayout, initialViewport]);
 
   useEffect(() => {
-    if (!inspectorData && !inspectorError) return;
+    if (!inspectorData && !activeInspectorError) return;
     inspectorRef.current?.focus({ preventScroll: true });
     inspectorRef.current?.scrollIntoView({ block: 'nearest' });
-  }, [inspectorData, inspectorError]);
+  }, [inspectorData, activeInspectorError]);
 
   // Fetch inspector detail whenever selectedEntityId changes
   useEffect(() => {
     if (!selectedEntityId) {
       setInspectorData(null);
       setInspectorError(null);
+      setInspectorRetrying(false);
       return;
     }
-    setInspectorError(null);
+    setInspectorError((prev) => (prev?.entityId === selectedEntityId ? prev : null));
     const controller = new AbortController();
     void vellumClient
       .getEntity(spaceId, selectedEntityId, controller.signal)
@@ -302,11 +307,16 @@ export const GraphView = React.memo(function GraphView({
         if (controller.signal.aborted) return;
         setInspectorData(res);
         setInspectorError(null);
+        setInspectorRetrying(false);
       })
       .catch((err) => {
         if (controller.signal.aborted || isAbortError(err)) return;
         setInspectorData(null);
-        setInspectorError(errorMessage(err, 'Could not load entity details. Try again.'));
+        setInspectorError({
+          entityId: selectedEntityId,
+          message: errorMessage(err, 'Could not load entity details. Try again.'),
+        });
+        setInspectorRetrying(false);
       });
     return () => controller.abort();
   }, [spaceId, selectedEntityId, inspectorAttempt]);
@@ -542,7 +552,7 @@ export const GraphView = React.memo(function GraphView({
 
   // Keep the quote cards and connection list out of hover, zoom and pan renders.
   const inspector = useMemo(() => {
-    if (selectedEntityId && inspectorError) {
+    if (selectedEntityId && activeInspectorError) {
       const failedNode = nodeMap.get(selectedEntityId);
       return (
         <aside
@@ -551,6 +561,7 @@ export const GraphView = React.memo(function GraphView({
           tabIndex={-1}
           className="graph-inspector column"
           aria-label={`Entity inspector for ${failedNode?.name ?? selectedEntityId}`}
+          aria-busy={inspectorRetrying || undefined}
           onKeyDown={(e) => {
             if (e.key === 'Escape') closeInspector();
           }}
@@ -570,16 +581,17 @@ export const GraphView = React.memo(function GraphView({
           </div>
           <div className="graph-inspector__body detail-body">
             <ErrorBanner style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 10 }}>
-              <span>{inspectorError}</span>
+              <span>{activeInspectorError}</span>
               <button
                 type="button"
                 className="btn btn--sm"
+                disabled={inspectorRetrying}
                 onClick={() => {
-                  setInspectorError(null);
+                  setInspectorRetrying(true);
                   setInspectorAttempt((n) => n + 1);
                 }}
               >
-                Retry
+                {inspectorRetrying ? 'Retrying…' : 'Retry'}
               </button>
             </ErrorBanner>
           </div>
@@ -697,10 +709,10 @@ export const GraphView = React.memo(function GraphView({
         </div>
       </aside>
     );
-  }, [inspectorData, inspectorError, selectedEntityId, closeInspector, onOpenSource, sourceById, nodeMap, hopToEntity]);
+  }, [inspectorData, activeInspectorError, inspectorRetrying, selectedEntityId, closeInspector, onOpenSource, sourceById, nodeMap, hopToEntity]);
 
   const hasInspector = Boolean(selectedEntityId && (
-    inspectorData?.entity.id === selectedEntityId || inspectorError
+    inspectorData?.entity.id === selectedEntityId || activeInspectorError
   ));
 
   return (

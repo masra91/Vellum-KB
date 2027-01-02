@@ -7,7 +7,7 @@ import { errorMessage, isAbortError } from './errors';
 export type ResultKind = 'all' | SearchHitItem['kind'];
 export type SearchSortBy = 'relevance' | 'recency';
 
-export interface SearchFilterOptions {
+interface SearchFilterOptions {
   sortBy?: SearchSortBy;
   currentOnly?: boolean;
   since?: string;
