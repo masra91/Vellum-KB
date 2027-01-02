@@ -471,6 +471,35 @@ describe.each([
     }
     expect(await tool('audit_query', { cursor: 'nonsense' })).toMatchObject({ isError: true, body: { error: expect.stringContaining('Invalid cursor') } });
   });
+
+  test('evidence() preserves quote offsets and textVersion identically across memory and Azure', async () => {
+    const { store, commit, note } = await setup();
+    const body = 'North berth voltage stayed steady at 480V during the evening tide.';
+    const quote = 'voltage stayed steady at 480V';
+    const startOffset = body.indexOf(quote);
+    const endOffset = startOffset + quote.length;
+    const { source } = await note(body);
+    await commit({
+      entities: [{ id: 'north-berth', name: 'North Berth', kind: 'place', derivedFrom: [source.id] }],
+      claims: [{
+        subjectEntityId: 'north-berth',
+        statement: 'North berth voltage stayed steady at 480V',
+        status: 'fact',
+        quotes: [{ sourceId: source.id, quote, startOffset, endOffset, textVersion: 1 }],
+      }],
+    });
+    const bundle = await store.evidence(owner, spaceId, 'North berth voltage 480V');
+    expect(bundle.claims).toHaveLength(1);
+    expect(bundle.claims[0]!.subjectName).toBe('North Berth');
+    expect(bundle.claims[0]!.quotes[0]).toMatchObject({
+      sourceId: source.id,
+      sourceTitle: 'Log',
+      quote,
+      startOffset,
+      endOffset,
+      textVersion: 1,
+    });
+  });
 });
 
 test('refuses to undo a job from the seeded demo library with 409', async () => {

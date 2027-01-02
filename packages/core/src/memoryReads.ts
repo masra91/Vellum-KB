@@ -67,11 +67,11 @@ export async function evidence(
         const fencedContext = canReadSources
           ? evidenceContext(d.textAt(sourceId, citation.textVersion ?? 1) ?? '', sourceId, quote, citation.startOffset, citation.endOffset)
           : fenceUntrustedSource(quote, sourceId);
-        return { sourceId, sourceTitle: source.title, ...sourceWebFields(source), quote, fencedContext };
+        return { ...citation, sourceTitle: source.title, ...sourceWebFields(source), fencedContext };
       });
       return {
         claim,
-        subjectName: d.entities.get(claim.subjectEntityId)!.name,
+        subjectName: d.entities.get(claim.subjectEntityId)?.name ?? '',
         disputed: claim.reviewState === 'disputed' || !!claim.contradictsClaimIds?.length,
         quotes,
       };
@@ -93,7 +93,12 @@ export async function listClaims(ops: MemoryOperations, p: PrincipalContext, spa
     'List recorded claims',
     ({ data }) => {
       const entityId = opts.entityId && (activeEntity(id => data.entities.get(id), opts.entityId)?.id ?? opts.entityId);
-      return { claims: [...data.claims.values()].filter(c => matchesClaim(c, { ...opts, entityId })) };
+      const filter = { ...opts, entityId };
+      const claims = [];
+      for (const claim of data.claims.values()) {
+        if (matchesClaim(claim, filter)) claims.push(claim);
+      }
+      return { claims };
     },
     { subjects: opts.entityId ? { entityId: opts.entityId } : {} },
   );
@@ -138,9 +143,10 @@ export async function getEntity(ops: MemoryOperations, p: PrincipalContext, spac
     if (!entity) return null;
     op.subjects = { entityId: entity.id };
     const knowledge = entityKnowledge(entity, d.claims.values(), sharedDirectives(d), directiveTargets(d));
-    const links = [...d.links.values()].filter(
-      (l) => visibleLink(l) && [l.fromEntityId, l.toEntityId].includes(entity.id),
-    );
+    const links = [];
+    for (const l of d.links.values()) {
+      if (visibleLink(l) && (l.fromEntityId === entity.id || l.toEntityId === entity.id)) links.push(l);
+    }
     return { entity, ...knowledge, links, candidates, ambiguous: candidates.length > 1 };
   });
 }

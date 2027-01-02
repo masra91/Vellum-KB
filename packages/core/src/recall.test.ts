@@ -516,3 +516,51 @@ it('bounds alias-expansion FTS phrases using SQLite token counts across JS/SQLit
   expect(crowded.res.hits.map(h => h.id)).toContain(target.id);
   expect(crowded.literals).toContain('foo');
 });
+
+it('InMemorySpaceStore.evidence preserves quote offsets and textVersion, and listClaims/getEntity match links directly', async () => {
+  const body = 'Marrow pier crane rated capacity is 24 tonnes under calm wind.';
+  const quote = 'rated capacity is 24 tonnes';
+  const startOffset = body.indexOf(quote);
+  const endOffset = startOffset + quote.length;
+  const { source } = await store.addSource(owner, { spaceId, title: 'Crane spec', content: body });
+  const lease = (await store.claimWork(owner, { spaceId, leaseSeconds: 60 }))!;
+  await store.commitWork(owner, {
+    spaceId,
+    workItemId: lease.workItem.id,
+    expectedBaseSequence: lease.workItem.baseSequence,
+    leaseToken: lease.workItem.leaseToken!,
+    idempotencyKey: 'evidence-offsets-core',
+    result: {
+      entities: [
+        { id: 'crane-1', name: 'Marrow Pier Crane', kind: 'equipment', derivedFrom: [source.id] },
+        { id: 'pier-1', name: 'Marrow Pier', kind: 'place', derivedFrom: [source.id] },
+      ],
+      claims: [{
+        subjectEntityId: 'crane-1',
+        statement: 'Marrow pier crane rated capacity is 24 tonnes',
+        status: 'fact',
+        quotes: [{ sourceId: source.id, quote, startOffset, endOffset, textVersion: 1 }],
+      }],
+      links: [{
+        fromEntityId: 'crane-1', toEntityId: 'pier-1', relation: 'installed_at', reason: 'Spec sheet', sourceIds: [source.id],
+      }],
+    },
+  });
+
+  const bundle = await store.evidence(owner, spaceId, 'crane rated capacity 24 tonnes');
+  expect(bundle.claims).toHaveLength(1);
+  expect(bundle.claims[0]!.quotes[0]).toMatchObject({
+    sourceId: source.id,
+    sourceTitle: 'Crane spec',
+    quote,
+    startOffset,
+    endOffset,
+    textVersion: 1,
+  });
+
+  const claims = await store.listClaims(owner, spaceId, { entityId: 'crane-1' });
+  expect(claims.claims).toHaveLength(1);
+  const entity = await store.getEntity(owner, spaceId, 'crane-1');
+  expect(entity?.links).toHaveLength(1);
+  expect(entity?.links[0]!.relation).toBe('installed_at');
+});

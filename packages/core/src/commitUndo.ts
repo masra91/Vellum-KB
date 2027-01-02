@@ -115,11 +115,13 @@ function dependencies(job: WorkItem, before: CommitHistory, ctx: UndoContext): C
   const revision = (row: ClaimRecord | LinkRecord | ReviewRecord) =>
     row.updatedSequence ?? (row.workItemId ? later.get(row.workItemId) : undefined) ?? 0;
   const include = (id?: string) => { if (id && later.has(id)) work.add(id); };
-  for (const fact of [...ctx.claims, ...ctx.links]) {
-    if (fact.workItemId !== job.id) continue;
+  const recordOutput = (fact: ClaimRecord | LinkRecord) => {
+    if (fact.workItemId !== job.id) return;
     output.add(fact.id);
     include(fact.supersededByWorkItemId);
-  }
+  };
+  for (const fact of ctx.claims) recordOutput(fact);
+  for (const fact of ctx.links) recordOutput(fact);
   // A created ID disappears on undo. An updated entity still exists, so only
   // references made after this commit depend on the version being rolled back.
   const references = (ids: string[], revision = 0) =>
@@ -128,6 +130,7 @@ function dependencies(job: WorkItem, before: CommitHistory, ctx: UndoContext): C
   // A later reading can itself be undone, restoring its predecessor's references.
   const relevant = (fact: ClaimRecord | LinkRecord) => fact.workItemId !== job.id && !fact.undoneAt &&
     (!isSuperseded(fact) || (fact.supersededByWorkItemId && !undone.has(fact.supersededByWorkItemId)));
+  const children = new Set(before.children);
   for (const w of ctx.jobs) {
     if (w.id === job.id || w.undoneAt || w.status === 'cancelled') continue;
     // Entity IDs are local. Explicit dependencies and source text span graphs.
@@ -136,7 +139,7 @@ function dependencies(job: WorkItem, before: CommitHistory, ctx: UndoContext): C
         work.add(w.id);
       continue;
     }
-    const child = before.children.includes(w.id);
+    const child = children.has(w.id);
     if (child && !w.commitSequence) continue; // Cancel only jobs actually spawned here.
     if (child || w.dependsOn.includes(job.id) || references(w.inputRefs, w.commitSequence)) work.add(w.id);
     if (!later.has(w.id)) continue;

@@ -1129,10 +1129,8 @@ export interface EvidenceBundle extends EvidenceStrength {
   claims: Array<{
     claim: ClaimRecord;
     subjectName: string;
-    quotes: Array<WebSourceMetadata & {
-      sourceId: string;
+    quotes: Array<ClaimQuote & WebSourceMetadata & {
       sourceTitle: string;
-      quote: string;
       fencedContext: string;
     }>;
     disputed: boolean;
