@@ -130,6 +130,9 @@ export const SourceReaderDrawer = React.memo(function SourceReaderDrawer({
   useFocusTrap(true, panelRef, closeBtnRef);
 
   useEffect(() => {
+    setLoading(true);
+    setError(null);
+    setData(null);
     const controller = new AbortController();
     void vellumClient
       .getSource(spaceId, sourceId, controller.signal)

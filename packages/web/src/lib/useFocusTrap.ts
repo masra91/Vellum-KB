@@ -88,15 +88,33 @@ export function useFocusTrap(
   }, [active, containerRef, initialFocusRef]);
 }
 
+const escapeStack: Array<{ close: () => void; preventDefault: boolean }> = [];
+let escapeListening = false;
+
+function onEscapeCapture(e: KeyboardEvent) {
+  if (e.key !== 'Escape' || !escapeStack.length) return;
+  const top = escapeStack[escapeStack.length - 1]!;
+  if (top.preventDefault) e.preventDefault();
+  e.stopPropagation();
+  top.close();
+}
+
 export function useEscape(active: boolean, close: () => void, preventDefault = false) {
   useEffect(() => {
     if (!active) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      if (preventDefault) e.preventDefault();
-      close();
+    const entry = { close, preventDefault };
+    escapeStack.push(entry);
+    if (!escapeListening) {
+      window.addEventListener('keydown', onEscapeCapture, true);
+      escapeListening = true;
+    }
+    return () => {
+      const idx = escapeStack.lastIndexOf(entry);
+      if (idx !== -1) escapeStack.splice(idx, 1);
+      if (!escapeStack.length && escapeListening) {
+        window.removeEventListener('keydown', onEscapeCapture, true);
+        escapeListening = false;
+      }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
   }, [active, close, preventDefault]);
 }

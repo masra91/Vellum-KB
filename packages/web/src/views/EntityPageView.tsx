@@ -114,6 +114,8 @@ export function EntityPageView({ spaceId, entityId }: { spaceId: string; entityI
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     window.scrollTo(0, 0);
+    setResult(undefined);
+    setFailed(false);
     if (!entityId?.trim()) return;
     const controller = new AbortController();
     const { signal } = controller;
@@ -125,7 +127,7 @@ export function EntityPageView({ spaceId, entityId }: { spaceId: string; entityI
   }, [spaceId, entityId, attempt]);
 
   if (failed) return <ErrorBanner>Unable to load this page.
-    <button className="btn btn--sm" onClick={() => { setFailed(false); setAttempt(n => n + 1); }}>Retry</button>
+    <button type="button" className="btn btn--sm" onClick={() => { setFailed(false); setAttempt(n => n + 1); }}>Retry</button>
   </ErrorBanner>;
   if (!entityId?.trim() || result?.status === 'not_found') return <EmptyState title="Entity not found">
     <a href="#claims?tab=entities">Browse entities</a>

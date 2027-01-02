@@ -115,12 +115,18 @@ export const QueueView = React.memo(function QueueView({
     }
   }
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const hasLeasedExpiry = useMemo(
+    () => items.some((w) => w.status === 'leased' && !!w.leaseExpiresAt),
+    [items],
+  );
 
-  // Gentle 5s tick for lease expiry countdowns
+  // Gentle 5s tick for active lease expiry countdowns only
   useEffect(() => {
+    if (!hasLeasedExpiry) return;
+    setNowMs(Date.now());
     const id = setInterval(() => setNowMs(Date.now()), 5000);
     return () => clearInterval(id);
-  }, []);
+  }, [hasLeasedExpiry]);
 
   const filtered = useMemo(
     () => statusFilter === 'all' ? items : items.filter((w) => w.status === statusFilter),
