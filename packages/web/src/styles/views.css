@@ -695,7 +695,7 @@ button.vellum-card, .palette-item { width: 100%; }
     height: auto;
   }
   .graph-canvas-card { min-height: min(700px, calc(100dvh - 100px)); }
-  .graph-inspector { max-height: calc(100dvh - 100px); }
+  .graph-inspector { max-height: calc(100dvh - 100px); animation-name: viewEnter; }
 }
 
 @media (max-width: 1320px) {

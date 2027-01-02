@@ -730,6 +730,9 @@ mark.search-hl {
 .web-source__link { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 a.web-source__link { color: var(--slate-ink); text-decoration: underline; }
 a.web-source__link:hover { color: var(--viridian-ink); }
+@media (max-width: 800px) {
+  a.web-source__link { display: inline-flex; align-items: center; min-height: 44px; }
+}
 .web-record { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .web-record > button { width: 100%; flex: 1; }
 .web-record > .web-source { padding: 0 6px; }

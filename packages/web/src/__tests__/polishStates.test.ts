@@ -288,9 +288,14 @@ describe('GraphView inspector error state and retry', () => {
     expect(retryBtn).toBeTruthy();
     expect(errorTree[0]?.props.className).toContain('has-inspector');
 
-    // Clicking Retry re-fetches and displays the entity inspector cleanly
+    // Clicking Retry keeps the inspector mounted with a disabled "Retrying…" state (no empty flash),
+    // then displays the entity inspector once the retry resolves.
     retryBtn!.props.onClick();
-    render(firstId);
+    const retryingTree = render(firstId);
+    expect(retryingTree.find((el) => typeof el.type === 'function' && el.type.name === 'ErrorBanner')).toBeTruthy();
+    const retryingBtn = retryingTree.find((el) => el.type === 'button' && elementText(el) === 'Retrying…');
+    expect(retryingBtn?.props.disabled).toBe(true);
+    expect(retryingTree.find((el) => el.type === 'aside')?.props['aria-busy']).toBe(true);
     await flushPromises();
     const recoveredTree = render(firstId);
     expect(getEntity).toHaveBeenCalledTimes(2);
