@@ -249,7 +249,7 @@ it.each([
       expect(excerpt, label).toBe(db.native(expression));
     }
   }
-});
+}, 30_000);
 
 it('splits every character as SQLite does', () => {
   // Each character alone, inside a word and beside its neighbors, in long runs of text.

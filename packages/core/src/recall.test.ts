@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import {
   DEFAULT_DEV_PRINCIPAL, InMemorySpaceStore, UNTRUSTED_SOURCE_DELIMITER_NOTE,
-  browsePage, entityCandidates, type ClaimRecord,
+  browsePage, entityCandidates, foldDiacritics, routingTerms, type ClaimRecord,
   evidenceContext, fenceUntrustedSource, searchKnowledge, sourcePassage, type AddSourceInput, type EntityRecord,
 } from './index.js';
 import { Partition } from './partition.js';
@@ -274,4 +274,130 @@ it('counts convergent merged references once per active claim across byte-limite
   const items = pages.flatMap(page => page.items);
   expect(items.map(i => i.id)).toEqual(entities.slice(0, 15).map(e => e.id));
   expect(items.filter(i => i.factCount)).toMatchObject([{ id: '00', factCount: 1 }, { id: '14', factCount: 1 }]);
+});
+
+it('folds Latin diacritics in entity expansion and routing without altering non-Latin scripts', async () => {
+  const { tenantId } = owner;
+  const pier = await add('Berth log', 'Berth 4 crane inspection passed.');
+  const school = await add('Harbor register', 'North channel buoy schedule.');
+  const cjk = await add('Tide table', 'Evening high water reading.');
+  const cyrillic = await add('Station note', 'Morning pressure check.');
+  const partition = new Partition((await store.getSpace(tenantId, spaceId))!);
+  store.close();
+  for (const source of [pier, school, cjk, cyrillic]) partition.saveSource({ source, rawContent: source.preview });
+  const base = {
+    tenantId, spaceId, kind: 'place', summary: '', reviewState: 'reviewed' as const,
+    createdAt: since, updatedAt: since, version: 1,
+  };
+  const cafe: EntityRecord = {
+    ...base, id: 'cafe-pier', name: 'Café Pier', aliases: ['Allée Nord'], tags: ['résumé'], derivedFrom: [pier.id],
+  };
+  const ecole: EntityRecord = {
+    ...base, id: 'ecole-pier', name: 'École Pier', aliases: [], tags: [], derivedFrom: [school.id],
+  };
+  const scripts: EntityRecord[] = [
+    { ...base, id: 'cjk', name: '潮汐 港', aliases: ['한국', 'مرحبا', 'हिन्दी'], tags: [], derivedFrom: [cjk.id] },
+    { ...base, id: 'cyrillic', name: 'Крым йё', aliases: ['Αθήνα'], tags: [], derivedFrom: [cyrillic.id] },
+  ];
+  for (const entity of [cafe, ecole, ...scripts]) partition.saveEntity(entity);
+  store.installFixture(partition);
+
+  expect(routingTerms(cafe)).toContain(' cafe ');
+  expect(routingTerms(cafe)).toContain(' allee ');
+  expect(routingTerms(cafe)).toContain(' resume ');
+  expect(routingTerms(ecole)).toContain(' ep ');
+  expect(foldDiacritics('Café Nôrd Allée')).toBe('Cafe Nord Allee');
+  expect(foldDiacritics('潮汐 한국 مرحبا हिन्दी Крым йё Αθήνα')).toBe('潮汐 한국 مرحبا हिन्दी Крым йё Αθήνα');
+
+  for (const query of ['Cafe Pier berth', 'Café Pier berth', 'Cafe\u0301 Pier berth', 'Allee Nord crane', 'resume inspection']) {
+    const result = await store.search(owner, spaceId, query, { kinds: ['source'] });
+    expect(result.hits, query).toMatchObject([{ id: pier.id, matchType: 'alias', termCoverage: 1 }]);
+  }
+  for (const query of ['EP buoy', 'ÉP buoy']) {
+    const result = await store.search(owner, spaceId, query, { kinds: ['source'] });
+    expect(result.hits, query).toMatchObject([{ id: school.id, matchType: 'alias', termCoverage: 1 }]);
+  }
+  for (const query of ['潮汐 港 reading', '한국 reading', 'مرحبا reading', 'हिन्दी reading']) {
+    expect((await store.search(owner, spaceId, query, { kinds: ['source'] })).hits, query)
+      .toMatchObject([{ id: cjk.id, matchType: 'alias', termCoverage: 1 }]);
+  }
+  for (const query of ['Крым йё pressure', 'Αθήνα pressure']) {
+    expect((await store.search(owner, spaceId, query, { kinds: ['source'] })).hits, query)
+      .toMatchObject([{ id: cyrillic.id, matchType: 'alias', termCoverage: 1 }]);
+  }
+  // Cyrillic й/ё must not collapse into и/е.
+  expect((await store.search(owner, spaceId, 'Крым ие pressure', { kinds: ['source'] })).hits).toEqual([]);
+});
+
+it('does not mark shared tags as ambiguous homonyms while preserving true name/alias homonym ambiguity', async () => {
+  const { tenantId } = owner;
+  const pump = await add('Marine pump log', 'The marine pump delivered 42 liters.');
+  const homonymSource = await add('Harbor inspection', 'Harbor inspection found two seals.');
+  const partition = new Partition((await store.getSpace(tenantId, spaceId))!);
+  store.close();
+  for (const source of [pump, homonymSource]) partition.saveSource({ source, rawContent: source.preview });
+  const base = {
+    tenantId, spaceId, kind: 'place', summary: '', reviewState: 'reviewed' as const,
+    createdAt: since, updatedAt: since, version: 1,
+  };
+  partition.saveEntity({ ...base, id: 'north', name: 'North Berth', aliases: ['Harbor'], tags: ['marine'], derivedFrom: [pump.id] });
+  partition.saveEntity({ ...base, id: 'south', name: 'South Berth', aliases: ['Harbor'], tags: ['marine'], derivedFrom: [homonymSource.id] });
+  store.installFixture(partition);
+
+  const sharedTag = await store.search(owner, spaceId, 'marine pump', { kinds: ['source'] });
+  expect(sharedTag).toMatchObject({
+    abstentionRecommended: false,
+    hasStrongEvidence: true,
+    hits: [{ id: pump.id, matchType: 'exact' }],
+  });
+  expect(sharedTag.confidence).not.toBe('low');
+  expect(sharedTag.abstentionReason).toBeUndefined();
+
+  const homonym = await store.search(owner, spaceId, 'Harbor inspection', { kinds: ['source'] });
+  expect(homonym).toMatchObject({
+    confidence: 'low',
+    abstentionRecommended: true,
+    hasStrongEvidence: false,
+    abstentionReason: 'Multiple entities share this name',
+  });
+});
+
+it('bounds alias-expansion FTS phrases while preserving canonical names and short aliases', async () => {
+  const { tenantId } = owner;
+  const origin = await add('Origin', 'Origin notes.');
+  const target = await add('Field log', 'Shortcode beacon and long canonical station.');
+  const partition = new Partition((await store.getSpace(tenantId, spaceId))!);
+  store.close();
+  for (const source of [origin, target]) partition.saveSource({ source, rawContent: source.preview });
+  const overlongAliases = Array.from({ length: 40 }, (_, i) => 'a '.repeat(20) + 'q' + i);
+  partition.saveEntity({
+    tenantId, spaceId, id: 'beacon', name: 'Long Canonical Station', kind: 'system',
+    aliases: [...overlongAliases, 'Shortcode Beacon'], summary: '', tags: [], reviewState: 'reviewed',
+    derivedFrom: [origin.id], createdAt: since, updatedAt: since, version: 1,
+  });
+  store.installFixture(partition);
+
+  const expressions: string[] = [];
+  const res = searchKnowledge({
+    scope: [spaceId],
+    visibleEntities: [...partition.entities.values()],
+    superseded: new Set(),
+    visible: () => true,
+    read: request => {
+      if (request.expression) expressions.push(request.expression);
+      return partition.index.read(request);
+    },
+  }, 'Long Canonical Station', { kinds: ['source'] });
+  expect(res.hits.map(h => h.id)).toContain(target.id);
+  const aliasExpr = expressions.find(expr => expr.includes(' OR '))!;
+  expect(aliasExpr).toContain('"long canonical station"');
+  expect(aliasExpr).toContain('"shortcode beacon"');
+  expect(aliasExpr).not.toContain('q0');
+});
+
+it('reports actionable search query length limits for characters and words', async () => {
+  await expect(store.search(owner, spaceId, 'x'.repeat(4097)))
+    .rejects.toThrow('Invalid search query length: maximum 4096 characters');
+  await expect(store.search(owner, spaceId, Array.from({ length: 65 }, (_, i) => 'w' + i).join(' ')))
+    .rejects.toThrow('Invalid search query length: maximum 64 words');
 });
