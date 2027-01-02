@@ -415,7 +415,7 @@ describe('Azure snapshot streaming & bounded blob concurrency', () => {
     const prefix = `gc-test-${randomUUID()}-`;
     const past = Date.now() - 60_000;
     const future = Date.now() + 600_000;
-    const expiredKeys = Array.from({ length: 135 }, (_, i) => `${prefix}exp-${i}`);
+    const expiredKeys = Array.from({ length: 135 }, (_, i) => `${prefix}exp-${String(i).padStart(3, '0')}`);
     const keepKey = `${prefix}keep`;
     const patExpiredKey = `${prefix}pat-exp`;
     await mapBounded(expiredKeys, (rowKey) =>
@@ -444,14 +444,218 @@ describe('Azure snapshot streaming & bounded blob concurrency', () => {
       await gcExpiredOAuthCodes(clients.tokens);
       expect(delPeak).toBeGreaterThan(1);
       expect(delPeak).toBeLessThanOrEqual(BLOB_READ_CONCURRENCY);
-      await expect(clients.tokens.getEntity('code', expiredKeys[0]!)).rejects.toThrow();
-      await expect(clients.tokens.getEntity('code', expiredKeys.at(-1)!)).rejects.toThrow();
+      const remainingCodes: string[] = [];
+      for await (const row of clients.tokens.listEntities({
+        queryOptions: { filter: `PartitionKey eq 'code'` },
+      })) {
+        if (row.rowKey?.startsWith(prefix)) remainingCodes.push(row.rowKey);
+      }
+      expect(remainingCodes).toEqual([keepKey]);
       await expect(clients.tokens.getEntity('pat', patExpiredKey)).rejects.toThrow();
       const kept = await clients.tokens.getEntity('code', keepKey);
       expect(kept.rowKey).toBe(keepKey);
     } finally {
       tokSpy.mockRestore();
       await clients.tokens.deleteEntity('code', keepKey).catch(() => {});
+    }
+  }, 60_000);
+
+  test('parallelizes receipt lookup, queue claim/preview/commit blob reads, and sourceView fetches', async () => {
+    const spaceId = randomUUID();
+    const store = new AzureSpaceStore(clients);
+    await store.upsertSpace(privateSpace(owner, spaceId, 'Queue Concurrency'));
+
+    // 1. Tx.replay fetches primary and legacy receipts concurrently on a first-time idempotent write.
+    let receiptActive = 0;
+    let receiptPeak = 0;
+    const origGetEntity = clients.table.getEntity.bind(clients.table);
+    const tableSpy = vi.spyOn(clients.table, 'getEntity').mockImplementation(async (pk, rk, ...rest) => {
+      const isReceipt = rk.startsWith('receipt!');
+      if (isReceipt) {
+        receiptActive++;
+        receiptPeak = Math.max(receiptPeak, receiptActive);
+      }
+      try {
+        if (isReceipt) await new Promise((r) => setTimeout(r, 12));
+        return await origGetEntity(pk, rk, ...rest);
+      } finally {
+        if (isReceipt) receiptActive--;
+      }
+    });
+    const idemKey = `idem-${randomUUID()}`;
+    let firstAddId = '';
+    try {
+      const first = await store.addSource(owner, {
+        spaceId,
+        title: 'Receipt Check Note',
+        content: 'Parallel receipt lookup body.',
+        autoEnqueueExtract: false,
+        idempotencyKey: idemKey,
+      });
+      firstAddId = first.source.id;
+      expect(first.idempotentReplay).toBe(false);
+      expect(receiptPeak).toBeGreaterThanOrEqual(2);
+
+      const replay = await store.addSource(owner, {
+        spaceId,
+        title: 'Receipt Check Note',
+        content: 'Parallel receipt lookup body.',
+        autoEnqueueExtract: false,
+        idempotencyKey: idemKey,
+      });
+      expect(replay.idempotentReplay).toBe(true);
+      expect(replay.source.id).toBe(firstAddId);
+    } finally {
+      tableSpy.mockRestore();
+    }
+
+    // 2. Seed 6 accepted sources for multi-source claim, preview, and commit concurrency checks.
+    const seeded = await Promise.all(
+      Array.from({ length: 6 }, (_, i) =>
+        store.addSource(owner, {
+          spaceId,
+          title: `Queue Source ${i}`,
+          content: `Unique anchor quote number ${i} for parallel queue verification.`,
+          autoEnqueueExtract: false,
+        })),
+    );
+    const sourceIds = seeded.map((r) => r.source.id);
+
+    const { workItem } = await store.enqueueWork(owner, {
+      spaceId,
+      type: 'extract_source',
+      inputRefs: sourceIds,
+      payload: {},
+      why: 'Multi-source concurrency job',
+    });
+
+    let active = 0;
+    let peak = 0;
+    const origGetBlobClient = clients.container.getBlobClient.bind(clients.container);
+    const blobSpy = vi.spyOn(clients.container, 'getBlobClient').mockImplementation((blobName: string) => {
+      const client = origGetBlobClient(blobName);
+      const origDownload = client.downloadToBuffer.bind(client);
+      vi.spyOn(client, 'downloadToBuffer').mockImplementation(async (...args) => {
+        active++;
+        peak = Math.max(peak, active);
+        try {
+          await new Promise((r) => setTimeout(r, 12));
+          return await origDownload(...args);
+        } finally {
+          active--;
+        }
+      });
+      return client;
+    });
+
+    try {
+      // 2a. queueClaim downloads all inputRefs concurrently while preserving input order.
+      const lease = await store.claimWork(owner, { spaceId, leaseSeconds: 120 });
+      expect(lease).not.toBeNull();
+      expect(lease!.workItem.id).toBe(workItem.id);
+      expect(lease!.sources.map((s) => s.id)).toEqual(sourceIds);
+      expect(peak).toBeGreaterThan(1);
+      expect(peak).toBeLessThanOrEqual(BLOB_READ_CONCURRENCY);
+
+      const entityId = `ent-${randomUUID()}`;
+      const claims = sourceIds.map((sourceId, i) => ({
+        subjectEntityId: entityId,
+        statement: `Fact ${i} verified from source ${i}.`,
+        status: 'confirmed' as const,
+        quotes: [{ sourceId, quote: `Unique anchor quote number ${i}` }],
+      }));
+      const commitPayload = {
+        spaceId,
+        workItemId: lease!.workItem.id,
+        leaseToken: lease!.workItem.leaseToken!,
+        idempotencyKey: `commit-${randomUUID()}`,
+        result: {
+          entities: [{ id: entityId, name: 'Parallel Harbor', kind: 'place', derivedFrom: [sourceIds[0]!] }],
+          claims,
+        },
+      };
+
+      // 2b. queuePreview prefetches cited blobs concurrently.
+      peak = 0;
+      const previewReport = await store.commitWork(owner, { ...commitPayload, dryRun: true });
+      expect(previewReport.valid).toBe(true);
+      expect(peak).toBeGreaterThan(1);
+      expect(peak).toBeLessThanOrEqual(BLOB_READ_CONCURRENCY);
+
+      // 2c. Quote mismatch still fails cleanly with the exact error.
+      await expect(
+        store.commitWork(owner, {
+          ...commitPayload,
+          idempotencyKey: `bad-commit-${randomUUID()}`,
+          result: {
+            ...commitPayload.result,
+            claims: [
+              {
+                subjectEntityId: entityId,
+                statement: 'Bad quote claim.',
+                status: 'confirmed' as const,
+                quotes: [{ sourceId: sourceIds[0]!, quote: 'definitely missing quote text' }],
+              },
+              ...claims.slice(1),
+            ],
+          },
+        }),
+      ).rejects.toThrow(/Quote does not match source/);
+
+      // 2d. queueCommit prefetches cited blobs concurrently and commits cleanly.
+      peak = 0;
+      const committed = await store.commitWork(owner, commitPayload);
+      expect(committed.savedClaimIds).toHaveLength(6);
+      expect(peak).toBeGreaterThan(1);
+      expect(peak).toBeLessThanOrEqual(BLOB_READ_CONCURRENCY);
+
+      // 3. Tx.sourceView fetches pageRanges text and descriptionFiles concurrently when both exist.
+      const bigBody = `${'P'.repeat(13_000)}\n${'Q'.repeat(13_000)}`;
+      const uploaded = await store.addFileSource(owner, {
+        spaceId,
+        filename: 'paged-and-described.txt',
+        mimeType: 'text/plain',
+        bytes: Buffer.from(bigBody),
+        autoEnqueue: false,
+      });
+      const txSetup = new Tx(clients, owner.tenantId, spaceId, owner);
+      expect(await txSetup.open()).toBe(true);
+      await txSetup.loadPoint('source', uploaded.source.id);
+      const rawSource = txSetup.get('source', uploaded.source.id)!;
+      const withCompact = compactPages(
+        {
+          ...rawSource,
+          pages: [
+            { page: 1, text: bigBody.slice(0, 13_000) },
+            { page: 2, text: bigBody.slice(13_001) },
+          ],
+          sourceDescriptions: [
+            {
+              version: 1,
+              text: 'Concise visual description for concurrency verification.',
+              createdAt: new Date().toISOString(),
+              workItemId: 'work-desc-1',
+            },
+          ],
+        },
+        bigBody,
+      );
+      expect('pageRanges' in withCompact && withCompact.pageRanges).toBeTruthy();
+      await txSetup.putWorkerSource(withCompact);
+      await txSetup.finish('kb.source.add', 'Seed paged+described source', { writeHead: true });
+
+      const txRead = new Tx(clients, owner.tenantId, spaceId, owner);
+      expect(await txRead.open()).toBe(true);
+      await txRead.loadPoint('source', uploaded.source.id);
+      const stored = txRead.get('source', uploaded.source.id)!;
+      peak = 0;
+      const view = await txRead.sourceView(stored);
+      expect(view.pages).toHaveLength(2);
+      expect(view.sourceDescriptions).toHaveLength(1);
+      expect(view.sourceDescriptions![0]!.text).toContain('Concise visual description');
+      expect(peak).toBeGreaterThanOrEqual(2);
+    } finally {
+      blobSpy.mockRestore();
     }
   }, 60_000);
 });

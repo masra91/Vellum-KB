@@ -5,8 +5,8 @@ import {
   rereadReviews, rereadSources, restatedClaim, restatedLink, supersedeClaims, supersededClaim, supersedeLinks,
   suppressEntityMerge, validateCommitBaseline, validateMergeReviews, violatedCorrection, type FactRow,
 } from '@vellum/core';
-import type { ClaimRecord, CommitWorkInput, CommitWorkResult, LinkRecord, WorkItem, WorkItemStatus } from '@vellum/core/contracts';
-import { check, digest, findRow, id, immutable, segment, Tx } from './storage.js';
+import type { ClaimRecord, CommitWorkInput, CommitWorkResult, LinkRecord, SourceRecord, WorkItem, WorkItemStatus } from '@vellum/core/contracts';
+import { check, digest, findRow, id, immutable, mapBounded, segment, Tx } from './storage.js';
 import { saveHistory } from './queueUndo.js';
 import { makeWork } from './queueEnqueue.js';
 import { commitFollowUps, extraction, saveExtraction } from './queueExtract.js';
@@ -80,6 +80,25 @@ export async function commit(tx: Tx, input: CommitWorkInput): Promise<CommitWork
   const children = commitFollowUps(w, followUpWork, updated);
   // Children include the extraction queued automatically for transcribed text.
   check(items + children.length <= maxItems, 'EGT exceeds 100 entities');
+  const quoteFetches: Array<{ cited: SourceRecord; textVersion?: number }> = [];
+  const seenQuoteFetches = new Set<string>();
+  if (claims.every((c) => c.statement.trim() && c.quotes.length)) {
+    for (const c of claims) {
+      for (const { sourceId, textVersion } of c.quotes) {
+        if (updated?.id === sourceId && textVersion === updated.extractionVersion) continue;
+        const cited = tx.get('source', sourceId);
+        if (!cited || cited.status !== 'accepted') continue;
+        const cacheKey = sourceId + ':' + (textVersion ?? '');
+        if (!seenQuoteFetches.has(cacheKey)) {
+          seenQuoteFetches.add(cacheKey);
+          quoteFetches.push({ cited, textVersion });
+        }
+      }
+    }
+  }
+  if (quoteFetches.length > 1) {
+    await mapBounded(quoteFetches, ({ cited, textVersion }) => tx.textAt(cited, textVersion));
+  }
   for (const c of claims) {
     check(c.statement.trim() && c.quotes.length, 'Missing statement or claim quote');
     for (const { sourceId, quote, startOffset, endOffset, textVersion } of c.quotes) {

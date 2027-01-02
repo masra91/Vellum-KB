@@ -47,16 +47,20 @@ export class Tx extends TableRows {
   async putWorkerSource(s: SourceRecord, text?: { textHash: string; textStage: string }) {
     const { sourceDescriptions, ...source } = s;
     if (!sourceDescriptions?.length) return this.put('source', s.id, source, text);
-    const files = this.descriptionFiles(s);
+    const existing = this.descriptionFiles(s);
     // Only new descriptions (and any legacy inline history) are in the row.
     // Each attempt uses a fresh path. A losing EGT leaves only GC candidates.
-    for (const { text: body, ...metadata } of sourceDescriptions) {
-      const blobRef = this.sourcePath(s) + 'descriptions/' + id() + '.txt';
-      if (!this.preview) await immutable(this.db.container, blobRef, Buffer.from(body), 'text/plain');
-      files.push({ ...metadata, version: files.length + 1, blobRef, sha256: digest(body) });
-    }
-    const descriptionFiles = JSON.stringify(files);
+    const prefix = this.sourcePath(s) + 'descriptions/';
+    const prepared = sourceDescriptions.map(({ text: body, ...metadata }, index) => ({
+      body,
+      file: { ...metadata, version: existing.length + index + 1, blobRef: prefix + id() + '.txt', sha256: digest(body) },
+    }));
+    const descriptionFiles = JSON.stringify([...existing, ...prepared.map(({ file }) => file)]);
     check(descriptionFiles.length <= 32000, 'Description metadata exceeds 64 KiB');
+    if (!this.preview) {
+      await mapBounded(prepared, ({ body, file }) =>
+        immutable(this.db.container, file.blobRef, Buffer.from(body), 'text/plain'));
+    }
     this.put('source', s.id, source, { ...text, descriptionFiles });
   }
   async withDescriptions(s: SourceRecord): Promise<SourceRecord> {
@@ -119,7 +123,10 @@ export class Tx extends TableRows {
     };
   }
   async sourceView(s: StoredSource, raw?: string) {
-    return this.withDescriptions(s.pageRanges ? await this.withPages(s, raw) : s);
+    if (!s.pageRanges) return this.withDescriptions(s);
+    if (!this.descriptionFiles(s).length) return this.withPages(s, raw);
+    const [paged, described] = await Promise.all([this.withPages(s, raw), this.withDescriptions(s)]);
+    return { ...paged, sourceDescriptions: described.sourceDescriptions };
   }
   async sourceViews(rows: StoredSource[], readSources: boolean) {
     if (!readSources) return rows.map(row => sourceSummary(withoutTextHistory(row)));
@@ -195,18 +202,19 @@ export class Tx extends TableRows {
     if (k === undefined) return fn();
     check(k.trim() && k.length <= 512, 'Invalid idempotency key');
     const rk = hashInput([this.actor.principalId, this.actor.connectionId, action, k]);
-    let r = await findRow(this.db.table, this.pk, key('receipt', rk));
+    const legacyKey = hashInput([this.actor.principalId, this.actor.connectionId, k]);
+    const [primary, legacy] = await Promise.all([
+      findRow(this.db.table, this.pk, key('receipt', rk)),
+      findRow(this.db.table, this.pk, key('receipt', legacyKey)),
+    ]);
+    let r = primary;
     // Before action-scoped keys, the original audit recorded the receipt's action.
     // Honor those retries without letting an old key shadow unrelated operations.
-    if (!r) {
-      const legacyKey = hashInput([this.actor.principalId, this.actor.connectionId, k]);
-      const legacy = await findRow(this.db.table, this.pk, key('receipt', legacyKey));
-      if (legacy) {
-        const { auditEntryId } = decode<'receipt'>(legacy).result as { auditEntryId: string };
-        const audit = await findRow(this.db.table, this.pk, key('audit', auditEntryId));
-        check(audit, 'Missing receipt audit');
-        if (decode<'audit'>(audit).action === action) r = legacy;
-      }
+    if (!r && legacy) {
+      const { auditEntryId } = decode<'receipt'>(legacy).result as { auditEntryId: string };
+      const audit = await findRow(this.db.table, this.pk, key('audit', auditEntryId));
+      check(audit, 'Missing receipt audit');
+      if (decode<'audit'>(audit).action === action) r = legacy;
     }
     if (r) {
       const saved = decode<'receipt'>(r);
