@@ -124,15 +124,57 @@ function workerClaim(claim: ClaimRecord): WorkerClaim {
 const unspaced = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\p{sc=Thai}]/u;
 const tokens = (text: string) => words(text.normalize('NFKC'));
 
+interface Automaton<K> {
+  next: Array<Map<K, number>>;
+  fail: Int32Array;
+  bfsOrder: number[];
+  outputs: Array<string[] | undefined>;
+}
+
+function buildAutomaton<K>(patterns: ReadonlyArray<{ keys: readonly K[]; id: string }>): Automaton<K> {
+  const next: Array<Map<K, number>> = [new Map()];
+  const outputs: Array<string[] | undefined> = [undefined];
+  for (const { keys, id } of patterns) {
+    let state = 0;
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i]!;
+      let child = next[state]!.get(k);
+      if (child === undefined) {
+        child = next.length;
+        next[state]!.set(k, child);
+        next.push(new Map());
+        outputs.push(undefined);
+      }
+      state = child;
+    }
+    let list = outputs[state];
+    if (!list) outputs[state] = list = [];
+    list.push(id);
+  }
+  const fail = new Int32Array(next.length);
+  const bfsOrder: number[] = [];
+  for (const child of next[0]!.values()) bfsOrder.push(child);
+  for (let head = 0; head < bfsOrder.length; head++) {
+    const state = bfsOrder[head]!;
+    for (const [k, child] of next[state]!) {
+      bfsOrder.push(child);
+      let f = fail[state]!;
+      while (f !== 0 && !next[f]!.has(k)) f = fail[f]!;
+      fail[child] = next[f]!.get(k) ?? 0;
+    }
+  }
+  return { next, fail, bfsOrder, outputs };
+}
+
 /**
- * Count whole-word, case-insensitive mentions of each entity's name and aliases. One pass over the text,
- * so the cost does not grow with the number of entities times the length of the sources.
+ * Count whole-word, case-insensitive mentions of each entity's name and aliases. One linear Aho-Corasick pass
+ * over each text plus reverse-BFS count propagation, so the cost never grows with entities times source length.
  */
 function mentions(texts: readonly string[], entities: readonly EntityRecord[]) {
   const found = new Map<string, number>();
-  const count = (id: string) => found.set(id, (found.get(id) ?? 0) + 1);
-  const byFirstWord = new Map<string, Array<{ term: string[]; id: string }>>();
-  const substrings: Array<{ term: string; id: string }> = [];
+  if (!texts.length || !entities.length) return found;
+  const wordPatterns: Array<{ keys: readonly string[]; id: string }> = [];
+  const subPatterns: Array<{ keys: readonly number[]; id: string }> = [];
   for (const { id, name, aliases = [] } of entities) {
     const seen = new Set<string>();
     for (const label of [name, ...aliases]) {
@@ -143,23 +185,62 @@ function mentions(texts: readonly string[], entities: readonly EntityRecord[]) {
       const word = unspaced.test(key) && !/\p{M}/u.test(label.normalize('NFKC'));
       if (!key || (key.length < 2 && !word) || seen.has(key)) continue;
       seen.add(key);
-      if (unspaced.test(key)) substrings.push({ term: key, id });
-      else {
-        let list = byFirstWord.get(term[0]!);
-        if (!list) byFirstWord.set(term[0]!, list = []);
-        list.push({ term, id });
+      if (unspaced.test(key)) {
+        const codes = new Array<number>(key.length);
+        for (let i = 0; i < key.length; i++) codes[i] = key.charCodeAt(i);
+        subPatterns.push({ keys: codes, id });
+      } else {
+        wordPatterns.push({ keys: term, id });
       }
     }
   }
-  for (const text of texts) {
-    const body = tokens(text);
-    for (let i = 0; i < body.length; i++) {
-      for (const { term, id } of byFirstWord.get(body[i]!) ?? [])
-        if (term.every((word, n) => body[i + n] === word)) count(id);
+  const wordAc = wordPatterns.length ? buildAutomaton(wordPatterns) : undefined;
+  const subAc = subPatterns.length ? buildAutomaton(subPatterns) : undefined;
+  if (!wordAc && !subAc) return found;
+  const wordHits = wordAc ? new Float64Array(wordAc.next.length) : undefined;
+  const subSeen = subAc ? new Int32Array(subAc.next.length) : undefined;
+
+  for (let textIdx = 0; textIdx < texts.length; textIdx++) {
+    const body = tokens(texts[textIdx]!);
+    if (wordAc && wordHits) {
+      let state = 0;
+      for (let i = 0; i < body.length; i++) {
+        const token = body[i]!;
+        while (state !== 0 && !wordAc.next[state]!.has(token)) state = wordAc.fail[state]!;
+        state = wordAc.next[state]!.get(token) ?? 0;
+        if (state !== 0) wordHits[state]!++;
+      }
     }
-    if (!substrings.length) continue;
-    const joined = body.join(' ');
-    for (const { term, id } of substrings) if (joined.includes(term)) count(id);
+    if (subAc && subSeen) {
+      const stamp = textIdx + 1;
+      const joined = body.join(' ');
+      let state = 0;
+      for (let i = 0; i < joined.length; i++) {
+        const code = joined.charCodeAt(i);
+        while (state !== 0 && !subAc.next[state]!.has(code)) state = subAc.fail[state]!;
+        state = subAc.next[state]!.get(code) ?? 0;
+        if (state !== 0) subSeen[state] = stamp;
+      }
+      for (let idx = subAc.bfsOrder.length - 1; idx >= 0; idx--) {
+        const s = subAc.bfsOrder[idx]!;
+        if (subSeen[s] !== stamp) continue;
+        const f = subAc.fail[s]!;
+        if (f !== 0) subSeen[f] = stamp;
+        const ids = subAc.outputs[s];
+        if (ids) for (const id of ids) found.set(id, (found.get(id) ?? 0) + 1);
+      }
+    }
+  }
+  if (wordAc && wordHits) {
+    for (let idx = wordAc.bfsOrder.length - 1; idx >= 0; idx--) {
+      const s = wordAc.bfsOrder[idx]!;
+      const c = wordHits[s]!;
+      if (c === 0) continue;
+      const f = wordAc.fail[s]!;
+      if (f !== 0) wordHits[f]! += c;
+      const ids = wordAc.outputs[s];
+      if (ids) for (const id of ids) found.set(id, (found.get(id) ?? 0) + c);
+    }
   }
   return found;
 }

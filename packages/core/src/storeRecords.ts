@@ -5,7 +5,7 @@ import type {
   SourceTextVersion, SpaceRecord, SpaceRole, Supersession,
   WorkCommitClaimInput, WorkCommitEntityInput, WorkCommitLinkInput, WorkCommitReviewInput, WorkItem, WorkItemStatus,
 } from './contracts.js';
-import { activeEntities, activeEntity, entityCandidates } from './recall.js';
+import { activeEntities, activeEntity, normalizeEntityName } from './recall.js';
 import { RESTORE_CLAIM, spaceMemberAllowsScope } from './connections.js';
 import { descriptionMismatch, payloadSha256, verifyQuoteInSource } from './validators.js';
 
@@ -481,9 +481,46 @@ export function inspectEntityCreations(
     const { name, kind, aliases = prior?.aliases ?? [], summary = prior?.summary ?? '' } = entity;
     visible.set(id, { id, name, kind, aliases, summary, ...(!prior && { proposedIndex }) });
   });
+  const byName = new Map<string, EntityMatchCandidate[]>();
+  const byAlias = new Map<string, EntityMatchCandidate[]>();
+  const addIndex = (index: Map<string, EntityMatchCandidate[]>, label: string, candidate: EntityMatchCandidate) => {
+    const norm = normalizeEntityName(label);
+    if (!norm) return;
+    let list = index.get(norm);
+    if (!list) index.set(norm, list = []);
+    list.push(candidate);
+  };
+  for (const candidate of visible.values()) {
+    addIndex(byName, candidate.name, candidate);
+    const seenAliases = new Set<string>();
+    for (const alias of candidate.aliases) {
+      const norm = normalizeEntityName(alias);
+      if (!norm || seenAliases.has(norm)) continue;
+      seenAliases.add(norm);
+      let list = byAlias.get(norm);
+      if (!list) byAlias.set(norm, list = []);
+      list.push(candidate);
+    }
+  }
   for (const { entity: { name, kind, aliases = [] }, id, proposedIndex } of unchecked) {
-    const candidates = entityCandidates(visible.values(), [name, ...aliases])
-      .filter(match => match.entity.id !== id).map(match => match.entity);
+    const queryNames = new Set([name, ...aliases].map(normalizeEntityName));
+    queryNames.delete('');
+    const matched = new Map<string, { entity: EntityMatchCandidate; score: number }>();
+    for (const norm of queryNames) {
+      for (const candidate of byName.get(norm) ?? []) {
+        if (candidate.id !== id) matched.set(candidate.id, { entity: candidate, score: 0.95 });
+      }
+    }
+    for (const norm of queryNames) {
+      for (const candidate of byAlias.get(norm) ?? []) {
+        if (candidate.id !== id && !matched.has(candidate.id)) {
+          matched.set(candidate.id, { entity: candidate, score: 0.85 });
+        }
+      }
+    }
+    const candidates = [...matched.values()]
+      .sort((a, b) => b.score - a.score || a.entity.id.localeCompare(b.entity.id))
+      .map(match => match.entity);
     const merges = reviews.filter(review => review.kind === 'entity_merge' && review.subjectIds.includes(id));
     if (candidates.some(candidate => !merges.some(review => review.subjectIds.includes(candidate.id)))) {
       matchedIndexes.push(proposedIndex);
