@@ -484,6 +484,7 @@ describe.each([
       claims: [{
         subjectEntityId: 'north-berth',
         statement: 'North berth voltage stayed steady at 480V',
+        status: 'fact',
         quotes: [{ sourceId: source.id, quote, startOffset, endOffset, textVersion: 1 }],
       }],
     });

@@ -538,6 +538,7 @@ it('InMemorySpaceStore.evidence preserves quote offsets and textVersion, and lis
       claims: [{
         subjectEntityId: 'crane-1',
         statement: 'Marrow pier crane rated capacity is 24 tonnes',
+        status: 'fact',
         quotes: [{ sourceId: source.id, quote, startOffset, endOffset, textVersion: 1 }],
       }],
       links: [{
